@@ -155,6 +155,14 @@ function M.color_ok(fd, getenv, guess)
   return ok and kind == "tty"
 end
 
+-- Plain output (--plain, BOGGART_PLAIN=1; docs/tui-quality.md 10.7): what a
+-- pipe gets -- no spinner, status row, logo colour or full-screen UI -- even on
+-- a terminal. Colour is already off by then (--plain sets NO_COLOR as well).
+function M.plain(getenv)
+  local v = (getenv or os.getenv)("BOGGART_PLAIN")
+  return v ~= nil and v ~= "" and v ~= "0"
+end
+
 -- The palette for one stream: the codes when colour is on, empty strings when
 -- it is off, so a call site writes COL.err .. msg .. COL.reset either way.
 function M.palette(on)

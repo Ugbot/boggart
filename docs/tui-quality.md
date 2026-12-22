@@ -237,8 +237,12 @@ called done.** A half-passing row is a fail.
 - [ ] **8.6** A very long paste (e.g. 5 000 chars) does not corrupt the line
   editor or the status line. *Verify:* paste, then edit; line stays consistent.
   **Surface:** both · **Phase:** S3/G1
-- [ ] **8.7** Brace/bracket **match highlighting** is shown while editing.
+- [x] **8.7** Brace/bracket **match highlighting** is shown while editing.
   **(visual)** **Surface:** both · **Phase:** S3
+  *Done (cTUI composer, BMUX-327):* the bracket at or just behind the caret and
+  its partner are bold + underlined, over a band when colour is on
+  (`tui/input.lua` `brace_pair`; `tests/termtheme.lua`). The REPL line editor
+  is isocline's, which has its own brace matching.
 - [ ] **8.8** Wide/CJK and emoji characters in the input advance the cursor by the
   correct cell width; backspace deletes one grapheme. **(visual)** **Surface:**
   both · **Phase:** S3
@@ -287,11 +291,15 @@ called done.** A half-passing row is a fail.
   full-screen mode and falls back to a plain line-reader that still works. *Verify:*
   run under `TERM=dumb`; a turn completes with readable output. **Surface:** both ·
   **Phase:** S3/B0
-- [ ] **10.4** The theme respects terminal **background (light vs dark)**: colours
+- [x] **10.4** The theme respects terminal **background (light vs dark)**: colours
   chosen for a dark bg are not illegible on a light bg. Detection uses
   `COLORFGBG`/OSC-11 where available, with a manual override. **(visual)**
   *Verify:* light-bg profile yields legible code/diff colours. **Surface:** both ·
   **Phase:** A2/A4
+  *Done (BMUX-327):* `lua/termtheme.lua` reads `BOGGART_BACKGROUND=light|dark`,
+  then `COLORFGBG`; on light, termrender's palette and the cTUI chrome darken
+  every foreground to at least 4.5:1 against white (dim roles 3:1) and invert
+  background bands. OSC 11 is not queried yet.
 - [ ] **10.5** On a **256-colour or truecolour**-incapable terminal (8/16-colour),
   styles map down to the nearest palette rather than emitting unsupported codes
   that print as garbage. *Verify:* `TERM=xterm-16color` capture uses only 16-colour
@@ -301,9 +309,12 @@ called done.** A half-passing row is a fail.
   cannot drift in their error/add/delete/command colours. *Verify:* grep for a
   hardcoded colour literal outside the style table → none. **Surface:** both ·
   **Phase:** S3/§0-G3
-- [ ] **10.7** A **`--no-color`**/`--plain` flag (or equivalent) forces 10.2-style
+- [x] **10.7** A **`--no-color`**/`--plain` flag (or equivalent) forces 10.2-style
   degradation even on a TTY, for screenshots and logs. *Verify:* flag capture has
   no SGR. **Surface:** both · **Phase:** A2
+  *Done (BMUX-327):* `--no-color` sets `NO_COLOR=1`; `--plain` (or
+  `BOGGART_PLAIN=1`) also drops the REPL's spinner, status row and logo colour
+  and keeps the full-screen cTUI off. Approvals and Esc-to-cancel still work.
 
 ---
 

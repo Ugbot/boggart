@@ -15,6 +15,18 @@ local STYLE_FG = {
 }
 local MENU_FG, MENU_BG, DIM = "e1e1e6", "252529", "525257"
 
+-- Brace matching (docs/tui-quality.md 8.7): the bracket at or just before the
+-- caret and its partner are drawn bold + underlined, and on a coloured
+-- terminal over a band. The attributes alone carry it under NO_COLOR.
+local OPENS = { ["("] = ")", ["["] = "]", ["{"] = "}" }
+local CLOSES = { [")"] = "(", ["]"] = "[", ["}"] = "{" }
+local BRACE_ATTR = { bold = true, underline = true }
+local BRACE_BG = require("termtheme").adapt({ bg = "3a3a42" }, { bg = "bg" }).bg
+local function colour_on()
+  local nc = os.getenv("NO_COLOR")
+  return nc == nil or nc == ""
+end
+
 local function ulen(s)
   return (utf8 and utf8.len(s)) or #s
 end
@@ -487,16 +499,53 @@ function Input:_cells()
     cells[#cells+1]={ch=text,fg=fg_at(bytepos-1),cp0=cp,cp1=cp+count}
     cp=cp+count
   end
+  local i, j = M.brace_pair(cells, self.cursor)
+  if i then cells[i].brace, cells[j].brace = true, true end
   return cells
+end
+
+-- The bracket the caret is on (the cell starting at `cursor`), else the one
+-- just behind it (the one just typed), and its partner across the whole
+-- buffer, newlines included. Returns the two cell indexes, or nil when the
+-- caret is not by a bracket or the bracket is unbalanced. Brackets inside
+-- quotes count like any other: the composer holds prose, not one language.
+function M.brace_pair(cells, cursor)
+  local at
+  for k, c in ipairs(cells) do
+    if c.cp0 == cursor and (OPENS[c.ch] or CLOSES[c.ch]) then at = k; break end
+  end
+  if not at then
+    for k, c in ipairs(cells) do
+      if c.cp1 == cursor and (OPENS[c.ch] or CLOSES[c.ch]) then at = k; break end
+    end
+  end
+  if not at then return nil end
+  local ch = cells[at].ch
+  local same, other, step = ch, OPENS[ch], 1
+  if not other then other, step = CLOSES[ch], -1 end
+  local depth, k = 0, at
+  while cells[k] do
+    local c = cells[k].ch
+    if c == same then depth = depth + 1
+    elseif c == other then
+      depth = depth - 1
+      if depth == 0 then return at, k end
+    end
+    k = k + step
+  end
+  return nil
 end
 
 local function coalesce(cells, from, to)
   local runs, i = {}, from
   while i <= to do
-    local fg, buf = cells[i].fg, { cells[i].ch }
+    local fg, hl, buf = cells[i].fg, cells[i].brace, { cells[i].ch }
     i = i + 1
-    while i <= to and cells[i].fg == fg do buf[#buf + 1] = cells[i].ch; i = i + 1 end
-    runs[#runs + 1] = { text = table.concat(buf), fg = fg, bg = nil, attr = nil }
+    while i <= to and cells[i].fg == fg and cells[i].brace == hl do
+      buf[#buf + 1] = cells[i].ch; i = i + 1
+    end
+    runs[#runs + 1] = { text = table.concat(buf), fg = fg,
+      bg = hl and colour_on() and BRACE_BG or nil, attr = hl and BRACE_ATTR or nil }
   end
   return runs
 end

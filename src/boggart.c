@@ -17,6 +17,7 @@
 #include <io.h>
 #endif
 
+#include "uv.h"
 #include "lua.h"
 #include "bogcrash.h"
 #include "bctl.h"
@@ -154,7 +155,8 @@ static const struct { const char *name; const char *arity; } CORE_FLAGS[] = {
   { "--host", "value" }, { "--token", "value" }, { "--socket", "value" },
   { "--bmux-session", "value" }, { "--output-format", "value" }, { "--tui", "none" },
   { "--role", "value" }, { "--sandbox", "value" }, { "--sandbox-network", "value" },
-  { "--safe", "none" }, { "--help", "none" }, { "-h", "none" }, { NULL, NULL }
+  { "--safe", "none" }, { "--plain", "none" }, { "--no-color", "none" },
+  { "--help", "none" }, { "-h", "none" }, { NULL, NULL }
 };
 
 #ifndef BOGGART_DEFAULT_EXTENSIONS
@@ -193,6 +195,7 @@ static void configure(lua_State *L, int argc, char **argv) {
   const char *model = NULL;
   int resume = 0;
   int tui = 0;
+  int plain = 0; /* --plain: forces tui off below */
   const char *resume_id = NULL;
   int consumed = argc; /* index after which remaining args go to boggart.args */
   int prompt_index = 0; /* argv index of a bare-word prompt, 0 when none */
@@ -339,6 +342,14 @@ static void configure(lua_State *L, int argc, char **argv) {
       lua_setfield(L, -2, "role");
     } else if (strcmp(a, "--tui") == 0) {
       tui = 1;
+    } else if (strcmp(a, "--no-color") == 0 || strcmp(a, "--plain") == 0) {
+      /* Through the environment, not a field on boggart: every colour
+       * decision (util.color_ok, termrender, isocline, child boggarts)
+       * already reads NO_COLOR, so one setting reaches them all. --plain
+       * goes further: no spinner, status row or logo either, as when piped
+       * (docs/tui-quality.md 10.2/10.7) -- for screenshots and logs. */
+      uv_os_setenv("NO_COLOR", "1");
+      if (a[2] == 'p') { uv_os_setenv("BOGGART_PLAIN", "1"); plain = 1; }
     } else if (strcmp(a, "--safe") == 0) {
       /* Boot with no overlay Lua and no extensions (lua/ext.lua, boot.lua).
        * Any mode: it is for recovering whichever one will not start. */
@@ -357,6 +368,8 @@ static void configure(lua_State *L, int argc, char **argv) {
      * it is a flag an extension declared or one to warn about. */
   }
 
+  /* The full-screen UI has no plain form; --plain asks for the line one. */
+  if (plain) tui = 0;
   lua_pushstring(L, mode);           lua_setfield(L, -2, "mode");
   if (eval_file)    { lua_pushstring(L, eval_file);    lua_setfield(L, -2, "eval_file"); }
   if (reset_target) { lua_pushstring(L, reset_target); lua_setfield(L, -2, "reset_target"); }
@@ -511,6 +524,9 @@ static void print_core_help(void) {
         "      --resume [id]          resume a saved session\n"
         "      --eval <file.lua>      run a Lua file in the harness\n"
         "      --tui                  full-screen UI (chat cTUI; swarm dashboard with swarm)\n"
+        "      --no-color             no colour (as NO_COLOR=1)\n"
+        "      --plain                no colour, spinner, status row or full-screen UI,\n"
+        "                             even on a terminal (as BOGGART_PLAIN=1)\n"
         "      --safe                 start with no overlay Lua and no extensions (also\n"
         "                             BOGGART_SAFE=1); doctor says when it is on\n"
         "      --port <n>             serve: port to listen on (0 = pick one)\n"
@@ -559,6 +575,9 @@ static void print_core_help(void) {
         " output and data\n"
         "  BOGGART_OUTPUT_FORMAT      as --output-format\n"
         "  NO_COLOR                   set: no colour (none when not a terminal)\n"
+        "  BOGGART_PLAIN              1: as --plain\n"
+        "  BOGGART_BACKGROUND         light | dark: the terminal background, when\n"
+        "                             COLORFGBG does not say\n"
         "  BOGGART_TRACE              1 or a pattern: tail the bus to stderr\n"
         "  BOGGART_HOME               data directory (store, credentials, overlay Lua)\n"
         "  BOGGART_IMAGES_MAX_BYTES   image store cap; least recently used go first\n"

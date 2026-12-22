@@ -1340,6 +1340,12 @@ end
 -- the live tty (or COLUMNS). On a real terminal a line that fills every column
 -- plus a newline autowraps then advances -- a blank row between wrapped lines
 -- -- so we keep one column spare. Pipes and logs wrap at the full width.
+-- Whether to decorate the scrolling REPL (spinner, status row, logo colour):
+-- a real terminal, unless --plain asked for what a pipe would get.
+local function deco_tty()
+  return (term and term.istty and term.istty()) and not require("util").plain()
+end
+
 local function repl_wrap_width()
   local width = 80
   if term and term.size then
@@ -1388,6 +1394,9 @@ local function run_one_turn(text)
   bog.activate_agents()
   local uv = require("uv")
   local tty = term and term.istty and term.istty()
+  -- tty still means "someone can answer an approval or press Esc"; deco is
+  -- the painting, which --plain turns off.
+  local deco = tty and not require("util").plain()
   -- The row first, before anything takes the session's id: the session's own
   -- agent record and its checkpoint below, and the scheduler actor. Left to
   -- api.run_on (which creates it lazily), a new conversation reached them with
@@ -1429,9 +1438,9 @@ local function run_one_turn(text)
   local function render_block()
     if #block == 0 then return end
     local md = table.concat(block, "\n"); block = {}
-    if tty then clear_status() end
+    if deco then clear_status() end
     local ok, out = pcall(bog.termrender.assistant,
-      { role = "assistant", text = md }, { width = width, color = tty })
+      { role = "assistant", text = md }, { width = width, color = deco })
     io.write(ok and out or md, "\n"); io.flush()
   end
   local function feed_line(line)
@@ -1561,7 +1570,7 @@ local function run_one_turn(text)
   -- The timer fires on the loop the scheduler is already running, so it only
   -- ticks while the turn is in flight, repainting the activity line in place.
   local timer
-  if tty then
+  if deco then
     io.write(CURSOR_HIDE); io.flush() -- steady cursor while the status line repaints
     timer = uv.new_timer()
     timer:start(120, 120, function()
@@ -1589,7 +1598,7 @@ local function run_one_turn(text)
     pcall(function() input:set_mode(0) end) -- restore cooked mode for isocline
   end
   if timer then timer:stop(); timer:close() end
-  if tty then clear_status() end
+  if deco then clear_status() end
   flush_render() -- emit the final round's prose (or a partial turn on abort)
   if abort then
     if bog.supervisor then pcall(bog.supervisor.kill_all)
@@ -1602,7 +1611,7 @@ local function run_one_turn(text)
   else
     io.write("\n")
   end
-  if tty then io.write(CURSOR_SHOW); io.flush() end -- restore the cursor for the prompt
+  if deco then io.write(CURSOR_SHOW); io.flush() end -- restore the cursor for the prompt
   print_turn_error(ok and turn_err == nil, turn_err or (not ok and "scheduler error") or nil)
   last_turn_failed = abort or not ok or turn_err ~= nil
   if bog.thread and bog.thread.session_finished then
@@ -1636,7 +1645,7 @@ local function status_line()
 end
 
 local function do_repl()
-  local tty = term and term.istty and term.istty()
+  local tty = deco_tty()
   io.write(require("logo").render(tty and COL.on), "\n")
   io.write("boggart ", bog.version, "  model=", bog.session.model,
     "  (/help for commands)\n")
@@ -1675,7 +1684,7 @@ local function do_repl()
   end
   bog.choose_ask = function(rec)
     local choose = require("choose")
-    local tty = term and term.istty and term.istty()
+    local tty = deco_tty()
     io.write("\n", choose.render(rec, repl_wrap_width(), tty), "\n")
     local line = sys.readline("choose> ")
     return choose.parse_line(rec, line or "")
@@ -1683,7 +1692,7 @@ local function do_repl()
   -- Tab completion, hints and (later) highlighting. `term` is a CLI-only C
   -- module (src/lterm.c); it is absent in the studio, so the call is guarded.
   if term and term.enable then pcall(term.enable) end
-  local tty = term and term.istty and term.istty()
+  local tty = deco_tty()
   while true do
     -- A fresh status row above each prompt keeps "which model am I about to
     -- spend on, and how full is the context" always in view. Interactive only,
@@ -2480,7 +2489,7 @@ else
   -- its own session and bows out (returns false) when there is no real terminal,
   -- so a pipe or a dumb term falls straight through to the scrolling REPL. The
   -- ltui swarm dashboard (`boggart swarm --tui`) is a separate mode, untouched.
-  if boggart.tui and tc then
+  if boggart.tui and tc and not require("util").plain() then
     local ok, tui = pcall(require, "tui")
     if ok and tui and tui.run() then
       require("sessionend").finish(require("sessionend").current_id(), "tui")

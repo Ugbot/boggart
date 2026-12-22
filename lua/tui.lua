@@ -60,6 +60,11 @@ local C = {
   tool   = "7c86b8", -- the activity strip's muted blue
   plum   = "9b7ad4", -- the logo wardrobe (a touch brighter so it reads on dark)
 }
+-- Written for a dark background; a light terminal gets darkened foregrounds
+-- and an inverted status bar (lua/termtheme.lua, docs/tui-quality.md 10.4).
+-- The caret is painted as a background but must stand out like ink, so it
+-- darkens with the foregrounds rather than inverting with the bar.
+C = require("termtheme").adapt(C, { dim = "dim", divider = "dim", bar_bg = "bg" })
 
 -- The tool/activity strip: a fixed, bounded, rolling region at the foot of the
 -- transcript. Tool calls and notes go HERE, not into the conversation, so the

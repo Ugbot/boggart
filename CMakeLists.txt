@@ -1675,6 +1675,8 @@ list(APPEND BOGGART_LUA_SUITES agentmodel)
 list(APPEND BOGGART_LUA_SUITES skillrouter)
 list(APPEND BOGGART_LUA_SUITES complete)
 list(APPEND BOGGART_LUA_SUITES termrender)
+# BMUX-327: light/dark palettes, --plain, composer brace matching
+list(APPEND BOGGART_LUA_SUITES termtheme)
 list(APPEND BOGGART_LUA_SUITES goal)
 # BSWARM-13/15: a stored goal resumes, replans and navigates to its workers
 list(APPEND BOGGART_LUA_SUITES goal_resume)
@@ -1903,8 +1905,10 @@ foreach(suite IN LISTS BOGGART_LUA_SUITES)
   else()
     set(_home_env HOME=${_home})
   endif()
+  # The terminal palettes adapt to a light background (lua/termtheme.lua);
+  # suites that pin colours must not depend on the terminal running ctest.
   add_test(NAME ${suite}
-    COMMAND ${CMAKE_COMMAND} -E env ${_home_env}
+    COMMAND ${CMAKE_COMMAND} -E env --unset=COLORFGBG --unset=BOGGART_BACKGROUND ${_home_env}
       $<TARGET_FILE:boggart> --eval tests/${suite}.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endforeach()

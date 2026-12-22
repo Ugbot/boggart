@@ -4,8 +4,9 @@
 -- the same transcript into a GPU/software canvas, this renders it into the
 -- scrolling REPL. It is deliberately PURE -- every function is (input -> value)
 -- with no side effects, no terminal control (no cursor moves, no clearing), and
--- no global state. The one environment read is NO_COLOR, which the spec (and the
--- de-facto https://no-color.org convention) requires.
+-- no global state. The environment reads are NO_COLOR, which the spec (and the
+-- de-facto https://no-color.org convention) requires, and, once at load, the
+-- terminal's background (lua/termtheme.lua), which picks the palette.
 --
 -- The core (Contract B) produces STYLED RUNS, not strings:
 --   runs(entry, opts) -> lines,  lines = { line, ... },  line = { run, ... }
@@ -31,6 +32,7 @@ local M = {}
 -- agree. good/error are the diff pair, keyword is the tool-call colour, and the
 -- syntax table mirrors style.syntax for fenced code.
 -- ---------------------------------------------------------------------------
+local termtheme = require("termtheme")
 local PAL = {
   text        = "97979c",
   accent      = "e1e1e6",
@@ -42,18 +44,20 @@ local PAL = {
   warn        = "ffa94d",
   inline_code = "f79b83",   -- `code` in prose
   link        = "93ddfa",
+  codebg      = "252529",   -- subtle band behind fenced code, = style.background2
 }
-
--- Subtle band behind fenced code, = style.background2.
-local CODEBG = "252529"
+-- These hexes are for a dark background. On a light one (docs/tui-quality.md
+-- 10.4) foregrounds are darkened to stay legible and the code band inverted.
+PAL = termtheme.adapt(PAL, { dim = "dim", divider = "dim", codebg = "bg" })
+local CODEBG = PAL.codebg
 
 -- style.syntax, by token type.
-local SYN = {
+local SYN = termtheme.adapt({
   normal   = "e1e1e6", symbol  = "e1e1e6", comment  = "676b6f",
   keyword  = "e58ac9", keyword2 = "f77483", number  = "ffa94d",
   literal  = "ffa94d", string  = "f7c95c", operator = "93ddfa",
   ["function"] = "93ddfa",
-}
+}, { comment = "dim" })
 
 -- SGR attribute codes, kept named so the paint sites read as intent.
 local BOLD, DIM, ITALIC, UNDERLINE, REVERSE = "1", "2", "3", "4", "7"
