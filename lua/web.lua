@@ -1,9 +1,10 @@
 -- web.lua -- the `web_fetch` and `web_search` tools and /websearch.
 --
 -- web_fetch reads one URL a model chose, so it is built to be safe to point
--- anywhere: http/https only; no loopback, private or link-local address unless
--- config.web.allow_private is on (checked in C on the address curl actually
--- connects to, so a public name that resolves to 127.0.0.1 is refused too);
+-- anywhere: http/https only; the session's egress policy (lua/egress.lua): no
+-- loopback, private or link-local address unless allowed (checked in C on the
+-- address curl actually connects to, so a public name that resolves to
+-- 127.0.0.1 is refused too), proxy variables ignored, an optional run header;
 -- redirects followed here, one hop at a time, each hop re-checked, at most
 -- five; a 20 s limit; a download cap (2 MB by default). HTML comes back as
 -- text with its links kept; binary content is refused; a long page is cut to a
@@ -19,6 +20,7 @@
 -- The key is attached in C (src/lauth.c) and never stored in config.
 local json = require("json")
 local util = require("util")
+local egress = require("egress")
 
 local M = {}
 
@@ -28,7 +30,7 @@ M.MAX_REDIRECTS = 5
 M.DEFAULT_BYTES = 2 * 1024 * 1024
 M.MAX_BYTES = 10 * 1024 * 1024
 M.OUTPUT_BYTES = 40000          -- text handed back before the rest is spilled
-M.ALLOW_PRIVATE_KEY = "config.web.allow_private"
+M.ALLOW_PRIVATE_KEY = egress.ALLOW_PRIVATE_KEY
 M.SEARCH_KEY = "config.web.search"
 
 M.PRESETS = {
@@ -48,8 +50,8 @@ local function kv_set(k, v)
 end
 
 function M.allow_private()
-  local v = kv_get(M.ALLOW_PRIVATE_KEY)
-  return v == "on" or v == "true" or v == "1"
+  local p = egress.settings()
+  return p ~= nil and p.private == "allow"
 end
 
 function M.search_config()
@@ -113,17 +115,20 @@ function M.literal_private(host)
   return false
 end
 
-local function check_url(url, allow)
-  local scheme, host = M.parse_url(url)
+-- check_url(url, policy) -> egress request options | nil, err
+-- Every hop is judged on its own host, so a redirect from an allowed dev
+-- server to another LAN address is still refused.
+local function check_url(url, policy)
+  local scheme, host, port = M.parse_url(url)
   if not scheme then return nil, "not an absolute URL: " .. tostring(url) end
   if scheme ~= "http" and scheme ~= "https" then
     return nil, "only http and https URLs can be fetched (got " .. scheme .. ")"
   end
-  if not allow and M.literal_private(host) then
-    return nil, "private address refused: " .. host
-      .. " (set " .. M.ALLOW_PRIVATE_KEY .. " on to allow local and LAN hosts)"
-  end
-  return true
+  local ro, err = egress.request_opts(scheme, host, port, policy)
+  if not ro then return nil, err end
+  if ro.check_private and M.literal_private(host) then return nil, egress.refusal(host) end
+  ro.host = host
+  return ro
 end
 
 -- Resolve href against the page it appeared on.
@@ -324,26 +329,26 @@ local REDIRECT = { [301] = true, [302] = true, [303] = true, [307] = true, [308]
 -- get(url, opts) -> { url = final, status, body, content_type, truncated } | nil, err
 function M.get(url, opts)
   opts = opts or {}
-  local allow = opts.allow_private
-  if allow == nil then allow = M.allow_private() end
+  local policy, perr = egress.settings()
+  if not policy then return nil, perr end
+  if opts.allow_private ~= nil then policy.private = opts.allow_private and "allow" or "deny" end
   local max_bytes = math.floor(tonumber(opts.max_bytes) or M.DEFAULT_BYTES)
   if max_bytes < 1 then max_bytes = M.DEFAULT_BYTES end
   if max_bytes > M.MAX_BYTES then max_bytes = M.MAX_BYTES end
   local hops = 0
   while true do
-    local okc, why = check_url(url, allow)
-    if not okc then return nil, why end
+    local ro, why = check_url(url, policy)
+    if not ro then return nil, why end
+    local headers = { "accept: text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
+                      "user-agent: boggart-web_fetch/1" }
+    for _, h in ipairs(ro.headers) do headers[#headers + 1] = h end
     local status, body, info = M.request{
       url = url, method = "GET", timeout = M.TIMEOUT, connect_timeout = M.CONNECT_TIMEOUT,
-      max_bytes = max_bytes, public_only = not allow,
-      headers = { "accept: text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5",
-                  "user-agent: boggart-web_fetch/1" },
+      max_bytes = max_bytes, public_only = ro.spec.public_only, proxy = ro.spec.proxy,
+      headers = headers,
     }
     if not status then
-      if tostring(body):find("private address", 1, true) then
-        return nil, "private address refused: " .. url
-          .. " (set " .. M.ALLOW_PRIVATE_KEY .. " on to allow local and LAN hosts)"
-      end
+      if tostring(body):find("private address", 1, true) then return nil, egress.refusal(ro.host) end
       return nil, body
     end
     if REDIRECT[status] and info.redirect_url and info.redirect_url ~= "" then
@@ -546,6 +551,7 @@ function M.command(rest)
       lines[#lines + 1] = "  key: " .. key
     end
     lines[#lines + 1] = "web_fetch private/LAN addresses: " .. (M.allow_private() and "allowed" or "refused")
+      .. "  (/egress for the full policy)"
     lines[#lines + 1] = M.USAGE
     return table.concat(lines, "\n")
   elseif sub == "none" or sub == "off" then

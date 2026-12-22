@@ -7,6 +7,7 @@
 #   /bin         application/octet-stream
 #   /brave       Brave-shaped search JSON; echoes the X-Subscription-Token seen
 #   /searx/search  SearXNG-shaped search JSON
+#   /echo        the request's headers, as text (tests/egress.lua)
 import http.server, json, os, socketserver, sys, threading, urllib.parse
 
 PAGE = b"""<!DOCTYPE html>
@@ -65,6 +66,8 @@ class H(http.server.BaseHTTPRequestHandler):
             res = [{"title": "Result <strong>%d</strong>" % i, "url": "https://r%d.example/" % i,
                     "description": "about %s token=%s" % (q.get("q", [""])[0], tok)} for i in range(1, 11)]
             self.send(200, "application/json", json.dumps({"web": {"results": res[:n]}}).encode())
+        elif u.path == "/echo":
+            self.send(200, "text/plain", "".join("%s: %s\n" % kv for kv in self.headers.items()).encode())
         elif u.path == "/searx/search":
             res = [{"title": "Searx %d" % i, "url": "https://s%d.example/" % i, "content": "hit %d" % i}
                    for i in range(1, 8)]

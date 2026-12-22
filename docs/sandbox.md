@@ -49,6 +49,9 @@ Network (`--sandbox-network`, `BOGGART_SANDBOX_NETWORK`):
 Unix-domain sockets are not network here: they are files, and the write rules
 decide which can be created.
 
+Fetches the agent makes itself (`web_fetch`) are not jailed commands; they
+follow the egress policy in [egress.md](egress.md).
+
 ## Choosing the mode
 
 Highest first:

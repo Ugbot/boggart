@@ -122,7 +122,7 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 | **Doom-loop guard** (same call 3×) | ❌ | ❌ | ❌ | ✅ | ◐ |
 | In-VM capability boundary for agent-written code | ✅ **unique** | ❌ | ❌ (plugins are full Node) | ❌ | — |
 | **OS sandbox for the subprocess tier** | ◐ Seatbelt jail for bash + `sys.exec` on macOS ([sandbox.md](sandbox.md)); Linux next | ◐ | ✅ sandbox plugin | ◐ | ✅ VM per session |
-| Network policy per session | ❌ | ◐ | ✅ | ◐ | ✅ |
+| Network policy per session | ◐ agent fetches: private denied, allow list, per-session override ([egress.md](egress.md)); bash via the jail | ◐ | ✅ | ◐ | ✅ |
 
 ### C. Multi-agent and autonomy
 

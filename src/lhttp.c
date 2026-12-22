@@ -242,6 +242,8 @@ static int l_http_request(lua_State *L) {
  *                      with info().truncated = true, not as a write error.
  *   public_only = true refuse to connect to a loopback, private, link-local or
  *                      otherwise non-public address, http/https only, no proxy.
+ *   proxy = "..."      "" ignores the proxy environment variables; a URL is
+ *                      used as the proxy. Absent: curl's default (the env).
  *
  * Unlike the blocking path, the write callback touches no Lua state (the
  * scheduler, not curl, drives Lua), and the body is copied into curl
@@ -634,6 +636,15 @@ static int l_http_begin(lua_State *L) {
     lua_Integer mb = luaL_checkinteger(L, -1);
     if (mb > 0) r->max_bytes = (size_t)mb;
   }
+  lua_pop(L, 1);
+  /* proxy = "" connects direct whatever http_proxy/https_proxy/ALL_PROXY say;
+   * a URL uses that proxy. Absent, curl reads the environment as usual. The
+   * egress policy (lua/egress.lua) passes "" so a proxy variable inherited by
+   * the agent cannot reroute, or observe, the requests a model chose. Set
+   * before public_only, which must win. */
+  lua_getfield(L, 1, "proxy");
+  if (lua_type(L, -1) == LUA_TSTRING)
+    curl_easy_setopt(r->easy, CURLOPT_PROXY, lua_tostring(L, -1)); /* curl copies */
   lua_pop(L, 1);
   lua_getfield(L, 1, "public_only");
   if (lua_toboolean(L, -1)) {

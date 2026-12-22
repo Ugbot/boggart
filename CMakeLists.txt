@@ -1557,6 +1557,9 @@ list(APPEND BOGGART_LUA_SUITES auth_file)
 list(APPEND BOGGART_LUA_SUITES looplag)
 list(APPEND BOGGART_LUA_SUITES http_body)
 list(APPEND BOGGART_LUA_SUITES web)
+# BBONE-152: fetches a model chose: private addresses refused, allow list,
+# per-session override, proxy variables ignored, optional run header
+list(APPEND BOGGART_LUA_SUITES egress)
 list(APPEND BOGGART_LUA_SUITES stream_timeouts)
 list(APPEND BOGGART_LUA_SUITES json_c)
 list(APPEND BOGGART_LUA_SUITES store_save)
