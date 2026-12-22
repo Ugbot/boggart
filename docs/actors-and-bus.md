@@ -181,7 +181,12 @@ These are load-bearing; the pool must respect them:
        and pub/sub is the cross-thread wake (`supervisor.wake`) plus the
        observable `ctl:*` stream. `pause/resume/kill/pause_fleet/kill_all/
        kill_worker`; installed from `activate_agents` (and the studio's
-       `setup_swarm`). The cTUI and swarm dashboard drive `bog.supervisor.*`
+       `setup_swarm`). `steer(id, text)` rides the same queue and lands on the
+       agent's session inbox, which `api.run_on` folds into its next model
+       request; `inspect(id)` is a direct main-thread read (status, queue depth
+       = mailbox + pending steers, current step = turn/tool-round counters and
+       the tool running now) and returns `nil, "no agent N"` for an unknown id.
+       The cTUI and swarm dashboard drive `bog.supervisor.*`
        (direct-sched fallback) instead of poking `sched` — one observable path.
        The studio's SwarmView (stop-all + targeted kill) and AgentView
        (cancel-turn) now route through `bog.supervisor.kill` too (existence guard
