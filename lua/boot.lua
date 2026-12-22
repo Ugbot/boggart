@@ -938,17 +938,31 @@ local function handle_command(line)
         s.up and ("(" .. tostring(s.endpoint) .. ")")
           or (" -- " .. tostring(s.why_disabled or s.why_down or "?"))))
       io.write(string.format("  binary: %s   autostart: %s   search routing: %s\n",
-        s.binary or "not found", s.autostart and "on" or "off",
+        s.binary and (s.binary .. " (" .. tostring(s.source) .. ")") or "llm-station not installed",
+        s.autostart and "on" or "off",
         (s.up and os.getenv("BOGGART_STATION_SEARCH") ~= "0") and "on" or "off"))
+      local d = s.daemon
+      if d and d.pid then
+        io.write(string.format("  daemon: %s, pid %d%s\n",
+          d.owner == "boggart" and "Boggart-owned" or "external (not stopped or restarted by boggart)",
+          d.pid, d.cmdline and ("  " .. d.cmdline) or ""))
+      end
       local st = require("searchroute").stats
       io.write(string.format("  searches this session: %d via station, %d fell back\n", st.routed, st.failed))
     end
     if a == "" or a == "status" then show()
     elseif a == "start" or a == "restart" then
-      if a == "restart" then stn.stop() end
+      local refused
+      if a == "restart" then
+        local ok, why = stn.stop()
+        -- an external daemon is never restarted: other clients share it
+        if not ok and tostring(why):match("^refusing") then refused = why end
+      end
+      if refused then io.write("station: " .. refused .. "\n") else
       io.write("station: starting llm-station for " .. sys.cwd() .. " ...\n")
       local ok, how = stn.start()
       io.write(ok and ("station: " .. how .. "\n") or ("station: " .. tostring(how) .. "\n"))
+      end
     elseif a == "stop" then
       local ok, why = stn.stop()
       io.write(ok and "station: stopped\n" or ("station: " .. tostring(why) .. "\n"))

@@ -584,6 +584,12 @@ function M.doctor()
   kv("llm-station", zmq_up and ("ZMQ " .. (stn.conn and stn.conn:endpoint() or ""))
     or (station and "connected (MCP)" or "not connected"))
   kv("native index", nidx > 0 and (nidx .. " files indexed") or "empty (builds on first code_search)")
+  -- Which llm-station binary would be launched, where it was found, and
+  -- whose daemon is serving this workspace (boggart never stops an external one).
+  local okr, rows = pcall(function() return (require("llmstation").report((sys.cwd and sys.cwd()) or ".")) end)
+  if okr and type(rows) == "table" then
+    for _, r in ipairs(rows) do kv("station " .. r[1], r[2]) end
+  end
 
   -- The native ZMQ transport gets its own section when the binary carries it;
   -- built-but-down is worth explaining, not-built is not worth mentioning

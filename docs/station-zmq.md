@@ -217,9 +217,23 @@ recent sessions), so routing happens at the `bash` tool:
 `llm-station start --workspace <cwd>` fully detached and waits for the
 socket (a cold daemon indexes before binding: ~40-90s on this repository).
 `autostart on` (kv `config.station.autostart`) launches it the first time
-anything wants the link and never waits. The binary is the NEWEST match
-among the known locations, not the first glob hit (an old build-mcp binary
-launched but did not speak the current protocol).
+anything wants the link and never waits.
+
+Binary discovery (`llmstation.locate()`) prefers an installed binary:
+`BOGGART_LLM_STATION`/`LLM_STATION_BIN`, then `PATH`, then
+`~/.local/opt/llm-station/current/bin` and `~/.local/bin`, then the Homebrew
+and system bin dirs. Source-tree builds under `~/llm-station/build*` are
+considered only with kv `config.station.dev_builds = on` (or
+`BOGGART_STATION_DEV_BUILDS=1`), and then the NEWEST build wins (an old
+build-mcp binary launched but did not speak the current protocol). The source
+(`env`, `path`, `installed`, `system`, `dev_build`) is shown by `/station`
+and `doctor`; with none found they say `llm-station not installed`.
+
+`/station` and `doctor` also report who owns the workspace daemon: the pid
+listening on its registered port, its command line, and whether boggart
+started it. The listener pid is recorded (kv `station.owned_pid.<workspace>`)
+when a daemon boggart launched first answers. Any other daemon is external:
+another client shares it, so `/station stop` and `/station restart` refuse it.
 
 Measured on this repository, daemon warm: scoped searches (`lua/`) answer in
 50-170ms vs 10-50ms for local grep; `grep_search` is a single-threaded

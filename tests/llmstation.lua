@@ -54,5 +54,83 @@ do
   end
 end
 
+-- BSTAT-32: an installed binary beats a source build; builds only with
+-- dev_builds; neither -> nil and the report says "llm-station not installed".
+do
+  local home = os.tmpname(); os.remove(home)
+  local made = {}
+  local function touch(p)
+    local dir = p:match("^(.*)/[^/]+$")
+    sys.mkdir_p(dir)
+    local f = assert(io.open(p, "w")); f:write("#!/bin/sh\n"); f:close()
+    made[#made + 1] = p
+  end
+  local noenv = function() return nil end
+  local base = { home = home, getenv = noenv, path_lookup = function() return nil end, system_dirs = {} }
+  local function with(extra)
+    local o = {}; for k, v in pairs(base) do o[k] = v end
+    for k, v in pairs(extra or {}) do o[k] = v end
+    return o
+  end
+  local build = home .. "/llm-station/build-mcp/llm-station"
+  touch(build)
+  local p, why = ls.locate(with{ dev_builds = false })
+  ok(p == nil and why == "llm-station not installed", "a source build alone is ignored without dev_builds")
+  local rows = ls.report(".", with{ dev_builds = false })
+  eq(rows[1][2], "llm-station not installed", "report names a missing install")
+  local dp, dsrc = ls.locate(with{ dev_builds = true })
+  ok(dp == build and dsrc == "dev_build", "dev_builds opts into a source build and records the source")
+  local inst = home .. "/.local/opt/llm-station/current/bin/llm-station"
+  touch(inst)
+  local ip, isrc = ls.locate(with{ dev_builds = true })
+  ok(ip == inst and isrc == "installed", "an installed binary beats a newer source build")
+  local sys_dir = home .. "/brew/bin"
+  touch(sys_dir .. "/llm-station")
+  local sp, ssrc = ls.locate(with{ system_dirs = { sys_dir }, home = home .. "/none" })
+  ok(sp == sys_dir .. "/llm-station" and ssrc == "system", "a Homebrew/system bin dir is found")
+  local onp = home .. "/onpath/llm-station"; touch(onp)
+  local pp, psrc = ls.locate(with{ path_lookup = function() return onp end, system_dirs = { sys_dir } })
+  ok(pp == onp and psrc == "path", "PATH beats the per-user install")
+  local ep, esrc = ls.locate(with{ getenv = function(n) if n == "BOGGART_LLM_STATION" then return build end end })
+  ok(ep == build and esrc == "env", "the env override wins over everything")
+  -- leave nothing behind: files, then their now-empty parent dirs
+  for i = #made, 1, -1 do
+    os.remove(made[i])
+    local d = made[i]:match("^(.*)/[^/]+$")
+    while d and #d > #home do os.remove(d); d = d:match("^(.*)/[^/]+$") end
+  end
+  os.remove(home)
+end
+
+-- BSTAT-32: daemon ownership. A daemon boggart did not start is reported as
+-- external with its pid, and stop/restart refuse it.
+do
+  local saved = { port = ls.port, pid = ls.listener_pid, cmd = ls.cmdline, locate = ls.locate }
+  local saved_store = bog.store
+  local mem = {}
+  bog.store = { kv_get = function(k) return mem[k] end, kv_set = function(k, v) mem[k] = v end }
+  ls.port = function() return 7700 end
+  ls.listener_pid = function() return 4242 end
+  ls.cmdline = function() return "llm-station mcp --workspace /x" end
+  ls.locate = function() return "/fake/llm-station", "installed" end
+  local d = ls.daemon(".")
+  ok(d.owner == "external" and d.pid == 4242 and d.port == 7700, "unclaimed daemon is external, with pid")
+  local rows = ls.report(".")
+  ok(rows[2][2]:match("^external, pid 4242") ~= nil, "report shows the external daemon's pid")
+  local stn = require("stationlink")
+  local okc, why = stn.stop(".")
+  ok(okc == nil and tostring(why):match("^refusing") and tostring(why):match("4242"),
+    "stop refuses a daemon boggart did not start")
+  eq(ls.claim("."), 4242, "claim records the listening pid")
+  eq(ls.daemon(".").owner, "boggart", "a claimed daemon is Boggart-owned")
+  ok(ls.report(".")[2][2]:match("^Boggart%-owned") ~= nil, "report shows Boggart-owned")
+  ls.listener_pid = function() return 5555 end
+  eq(ls.daemon(".").owner, "external", "a replaced daemon (new pid) is external again")
+  ls.listener_pid = function() return nil end
+  eq(ls.daemon(".").owner, "none", "nothing listening reports none")
+  ls.port, ls.listener_pid, ls.cmdline, ls.locate = saved.port, saved.pid, saved.cmd, saved.locate
+  bog.store = saved_store
+end
+
 io.write(string.format("llmstation: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

@@ -27,6 +27,7 @@ M.why = "not yet attempted"    -- last reason for being down
 M.index_state = nil            -- "held", "indexing" or "ready"; partial unless ready
 M.topics = { "chat.*" }        -- re-subscribed after every (re)connect
 local last_attempt = 0
+local pending_claim = nil      -- workspace we launched a daemon for, not yet claimed
 
 -- msg_types the daemon answers inline on its poll thread.
 local QUERY_MSG = { ping = true, hello = true, list_tools = true, tool_schema = true, status = true }
@@ -136,6 +137,13 @@ local function try_connect(workspace)
   end
   for _, t in ipairs(M.topics) do pcall(function() conn:subscribe(t) end) end
   M.state, M.why = "up", ""
+  -- The first answer after our own launch is the daemon we started: record
+  -- its pid so stop/restart can tell ours from someone else's.
+  if pending_claim then
+    local okl, ls = pcall(require, "llmstation")
+    if okl and ls.claim then pcall(ls.claim, pending_claim) end
+    pending_claim = nil
+  end
   bog.log("station: ZMQ transport up (" .. conn:endpoint() .. ")")
   emit("station.up", conn:endpoint())
   return conn
@@ -293,7 +301,9 @@ end
 
 local function binary()
   local ok, ls = pcall(require, "llmstation")
-  return ok and ls and ls.binary and ls.binary() or nil, ls
+  if not (ok and ls and ls.locate) then return nil, nil end
+  local p, src = ls.locate()
+  return p, ls, src
 end
 
 -- Start the workspace daemon (if not already answering) and wait for it,
@@ -312,6 +322,7 @@ function M.start(workspace, wait_s)
   if M.ensure(workspace) then return true, "already running" end
   if not ls.launch(workspace) then return nil, "could not launch " .. bin end
   last_launch = os.time()
+  pending_claim = workspace
   local deadline = os.time() + (wait_s or M.START_WAIT_S)
   local proc = require("proc")
   while os.time() <= deadline do
@@ -323,10 +334,18 @@ function M.start(workspace, wait_s)
 end
 
 -- Stop this workspace's daemon. -> true | nil, why
+-- Refuses a daemon some other client started: it is shared, and stopping it
+-- pulls the index out from under whoever launched it. Unknown ownership (no
+-- lsof, not registered) is not proof it is someone else's, so it proceeds.
 function M.stop(workspace)
-  local bin = binary()
+  local bin, ls = binary()
   if not bin then return nil, "llm-station binary not found" end
   workspace = workspace or (sys.cwd and sys.cwd()) or "."
+  local okd, d = pcall(ls.daemon, workspace)
+  if okd and type(d) == "table" and d.owner == "external" then
+    return nil, string.format("refusing: the daemon (pid %d) was not started by boggart%s",
+      d.pid, d.cmdline and (" -- " .. d.cmdline) or "")
+  end
   mark_down("stopped by user")
   local q = function(x) return "'" .. tostring(x):gsub("'", "'\\''") .. "'" end
   local ok, r = pcall(sys.exec, q(bin) .. " stop --workspace " .. q(workspace) .. " 2>&1", 60)
@@ -335,17 +354,22 @@ function M.stop(workspace)
     local msg = (r.out or ""):gsub("%s+$", "")
     return nil, msg ~= "" and msg or ("exit " .. tostring(r.code))
   end
+  pcall(ls.release, workspace)
   return true
 end
 
 function M.status()
   local okd, why = M.enabled()
+  local bin, ls, source = binary()
+  local okp, daemon = false, nil
+  if ls and ls.daemon then okp, daemon = pcall(ls.daemon, (sys.cwd and sys.cwd()) or ".") end
   return {
     built = okd or why ~= "not built",
     enabled = okd, why_disabled = (not okd) and why or nil,
     up = M.up(), endpoint = M.up() and M.conn:endpoint() or nil,
     why_down = (not M.up()) and M.why or nil,
-    binary = binary(), autostart = M.autostart_enabled(),
+    binary = bin, source = source, autostart = M.autostart_enabled(),
+    daemon = okp and type(daemon) == "table" and daemon or nil,
   }
 end
 
@@ -363,7 +387,8 @@ function M.active()
     local bin, ls = binary()
     if bin then
       last_launch = now
-      pcall(ls.launch, (sys.cwd and sys.cwd()) or ".")
+      pending_claim = (sys.cwd and sys.cwd()) or "."
+      pcall(ls.launch, pending_claim)
       if bog and bog.log then bog.log("station: autostarting llm-station for this workspace") end
     end
   end

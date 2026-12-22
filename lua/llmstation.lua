@@ -12,42 +12,185 @@ local M = {}
 
 M.SERVER = "llm-station"
 
--- Locate the llm-station binary. Order: an explicit override, then PATH, then a
--- wheel `bin/` or a source build under ~/llm-station, then the usual bin dirs.
-function M.binary()
-  local override = os.getenv("BOGGART_LLM_STATION") or os.getenv("LLM_STATION_BIN")
-  if override and override ~= "" and sys.stat(override) == "file" then return override end
+-- Locate the llm-station binary. An installed binary always beats a source
+-- build: a source tree accumulates stale build dirs, and a build that predates
+-- the current daemon protocol launches and then never answers a ZMQ ping.
+-- Source builds are considered only when asked for (kv config.station.dev_builds
+-- = on, or BOGGART_STATION_DEV_BUILDS=1), for people who develop llm-station.
+--
+-- Order: an explicit override (env), PATH, the per-user install
+-- (~/.local/opt/llm-station/current/bin, ~/.local/bin), Homebrew / system bin
+-- dirs, then (dev builds only) ~/llm-station builds, newest first.
+-- -> path, source | nil, why. `source` is env|path|installed|system|dev_build.
+-- `opts` injects the environment for tests: home, path_lookup(), system_dirs,
+-- dev_builds, getenv.
+M.DEV_BUILDS_KEY = "config.station.dev_builds"
 
-  -- on PATH
+local function dev_builds_enabled(getenv)
+  if getenv("BOGGART_STATION_DEV_BUILDS") == "1" then return true end
+  local store = type(bog) == "table" and bog.store
+  if not (store and store.kv_get) then return false end
+  local ok, v = pcall(store.kv_get, M.DEV_BUILDS_KEY)
+  return ok and v == "on"
+end
+
+local function on_path()
   local ok, r = pcall(sys.exec, "command -v llm-station 2>/dev/null", 5)
   if ok and r and type(r.out) == "string" then
     local p = r.out:gsub("%s+$", "")
-    if p ~= "" and sys.stat(p) == "file" then return p end
+    if p ~= "" then return p end
+  end
+  return nil
+end
+
+local function is_file(p) return p and sys.stat(p) == "file" end
+
+function M.locate(opts)
+  opts = opts or {}
+  local getenv = opts.getenv or os.getenv
+  local override = getenv("BOGGART_LLM_STATION") or getenv("LLM_STATION_BIN")
+  if override and override ~= "" then
+    if is_file(override) then return override, "env" end
   end
 
-  -- common install / build locations (globbed, so a preset subdir is found)
-  local home = sys.home()
-  local candidates = {
-    home .. "/llm-station/bin/llm-station",
-    home .. "/llm-station/build*/llm-station",     -- build, build-mcp, build-arm64...
-    home .. "/llm-station/build*/bin/llm-station",
-    home .. "/llm-station/build*/*/llm-station",    -- preset subdir layouts
+  local p = (opts.path_lookup or on_path)()
+  if is_file(p) then return p, "path" end
+
+  local home = opts.home or sys.home()
+  for _, c in ipairs({
+    home .. "/.local/opt/llm-station/current/bin/llm-station",
     home .. "/.local/bin/llm-station",
-    "/usr/local/bin/llm-station",
-    "/opt/homebrew/bin/llm-station",
-  }
-  -- The NEWEST match wins, not the first. A source tree accumulates build
-  -- dirs (build-mcp, build/macos-arm64, ...) and glob order is alphabetical,
-  -- so "first" was an old build that no longer speaks the current daemon
-  -- protocol: it launched, then never answered a ZMQ ping.
-  local best, best_t = nil, -1
-  for _, g in ipairs(candidates) do
-    for _, p in ipairs(gold.fs.glob(g)) do
-      local kind, mtime = sys.stat(p)
-      if kind == "file" and (mtime or 0) > best_t then best, best_t = p, mtime or 0 end
-    end
+  }) do
+    if is_file(c) then return c, "installed" end
   end
-  return best
+  for _, d in ipairs(opts.system_dirs or { "/opt/homebrew/bin", "/usr/local/bin" }) do
+    local c = d .. "/llm-station"
+    if is_file(c) then return c, "system" end
+  end
+
+  local dev = opts.dev_builds
+  if dev == nil then dev = dev_builds_enabled(getenv) end
+  if dev then
+    -- The NEWEST match wins, not the first: glob order is alphabetical, so
+    -- "first" was an old build that no longer spoke the daemon protocol.
+    local best, best_t = nil, -1
+    for _, g in ipairs({
+      home .. "/llm-station/bin/llm-station",
+      home .. "/llm-station/build*/llm-station",
+      home .. "/llm-station/build*/bin/llm-station",
+      home .. "/llm-station/build*/*/llm-station",
+    }) do
+      for _, c in ipairs(gold.fs.glob(g)) do
+        local kind, mtime = sys.stat(c)
+        if kind == "file" and (mtime or 0) > best_t then best, best_t = c, mtime or 0 end
+      end
+    end
+    if best then return best, "dev_build" end
+  end
+  return nil, "llm-station not installed"
+end
+
+-- Compatibility shape: path or nil, plus where it came from.
+function M.binary(opts)
+  local p, src = M.locate(opts)
+  if p then return p, src end
+  return nil
+end
+
+-- ---- who owns the daemon --------------------------------------------------
+-- A workspace daemon may be ours (started by /station start or autostart) or
+-- someone else's (another editor or agent session spawned it). Boggart must
+-- never stop or restart a daemon it did not start: other clients are using
+-- it. Ownership is recorded as the listener pid seen right after our launch,
+-- kept in kv so it survives a boggart restart; a pid that no longer matches
+-- means the daemon was replaced by someone else.
+M.OWNER_KEY_PREFIX = "station.owned_pid."
+
+local function kv(op, k, v)
+  local store = type(bog) == "table" and bog.store
+  local f = store and store[op]
+  if not f then return nil end
+  local ok, r = pcall(f, k, v)
+  return ok and r or nil
+end
+
+-- The kv key must match however the workspace was named ("." vs its path),
+-- as llm-station's own registry does (realpath).
+local function canon(ws)
+  ws = ws or (sys.cwd and sys.cwd()) or "."
+  local q = "'" .. tostring(ws):gsub("'", "'\\''") .. "'"
+  local ok, r = pcall(sys.exec, "cd " .. q .. " && pwd -P", 5)
+  local p = ok and r and type(r.out) == "string" and r.out:gsub("%s+$", "") or ""
+  return p ~= "" and p or ws
+end
+
+-- The pid listening on a TCP port, or nil. lsof is the portable-enough probe
+-- on macOS and Linux; its absence just means "unknown owner".
+function M.listener_pid(port)
+  local ok, r = pcall(sys.exec, "lsof -nP -t -iTCP:" .. tonumber(port)
+    .. " -sTCP:LISTEN 2>/dev/null", 5)
+  if not (ok and r and type(r.out) == "string") then return nil end
+  return tonumber(r.out:match("(%d+)"))
+end
+
+function M.cmdline(pid)
+  local ok, r = pcall(sys.exec, "ps -o command= -p " .. tonumber(pid) .. " 2>/dev/null", 5)
+  if not (ok and r and type(r.out) == "string") then return nil end
+  local c = r.out:gsub("%s+$", "")
+  return c ~= "" and c or nil
+end
+
+-- The daemon's port for a workspace, from llm-station's own registry.
+function M.port(workspace)
+  local st = rawget(_G, "station")
+  if not (st and st.endpoint) then return nil, "station discovery not built" end
+  local ok, ep, port = pcall(st.endpoint, workspace or ".")
+  if not ok or not ep then return nil, ok and port or tostring(ep) end
+  return port
+end
+
+-- -> { port, pid, cmdline, owner = "boggart"|"external"|"none" } | nil, why.
+-- "none" means registered but nothing is listening.
+function M.daemon(workspace)
+  local port, why = M.port(workspace)
+  if not port then return nil, why end
+  local pid = M.listener_pid(port)
+  if not pid then return { port = port, owner = "none" } end
+  local mine = tonumber(kv("kv_get", M.OWNER_KEY_PREFIX .. canon(workspace)))
+  return { port = port, pid = pid, cmdline = M.cmdline(pid),
+           owner = (mine == pid) and "boggart" or "external" }
+end
+
+-- Record the daemon now listening for `workspace` as boggart's own.
+function M.claim(workspace)
+  local port = M.port(workspace)
+  local pid = port and M.listener_pid(port)
+  if not pid then return nil end
+  kv("kv_set", M.OWNER_KEY_PREFIX .. canon(workspace), tostring(pid))
+  return pid
+end
+
+-- Forget ownership (after we stop it).
+function M.release(workspace)
+  kv("kv_set", M.OWNER_KEY_PREFIX .. canon(workspace), "")
+end
+
+-- Lines for doctor and /station: { {label, value}, ... }.
+function M.report(workspace, opts)
+  local rows = {}
+  local bin, src = M.locate(opts)
+  rows[#rows + 1] = { "binary", bin and (bin .. "  (" .. src .. ")") or "llm-station not installed" }
+  local d, why = M.daemon(workspace)
+  if not d then
+    rows[#rows + 1] = { "daemon", tostring(why) }
+  elseif d.owner == "none" then
+    rows[#rows + 1] = { "daemon", "not running (port " .. d.port .. ")" }
+  else
+    rows[#rows + 1] = { "daemon", string.format("%s, pid %d, port %d%s",
+      d.owner == "boggart" and "Boggart-owned" or "external", d.pid, d.port,
+      d.cmdline and ("  " .. d.cmdline) or "") }
+  end
+  return rows, bin, src, d
 end
 
 function M.available() return M.binary() ~= nil end
