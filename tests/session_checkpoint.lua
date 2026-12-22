@@ -9,7 +9,7 @@
 --   * `restore` to a turn's sha puts the tree back, as for a thread's turn
 --   * `history` lists them newest first with the files each turn changed,
 --     filters by path and session, and stays within its limit
---   * a non-git directory checkpoints nothing and raises nothing
+--   * a non-git directory checkpoints to the file store instead
 --
 -- Skips (77) when git is not on PATH.
 local uv = require("uv")
@@ -158,13 +158,16 @@ local result_ok, err = xpcall(function()
   os.getenv = env_get
   ok(cp == nil and why == "disabled", "BOGGART_AUTO_CHECKPOINT=0 turns it off")
 
-  -- a folder with no repo: nothing, and no error
+  -- a folder with no repo goes to the file store (lua/snapshot.lua, BPROJ-26;
+  -- tests/snapshot_files.lua covers it), not to git and not to nothing
   local plain = real .. "/plain"
   assert(sys.mkdir_p(plain))
   uv.chdir(plain)
-  local c2, w2 = GT.on_turn_end({ session = S.id })
-  ok(c2 == nil and tostring(w2):find("not a git"), "a non-git folder is skipped quietly")
-  ok(tools.run("history", {}):find("not a git work tree"), "history outside a repo says why")
+  local saved_userdir = bog.userdir
+  bog.userdir = real .. "/data"
+  local c2 = GT.on_turn_end({ session = S.id })
+  bog.userdir = saved_userdir
+  ok(c2 and c2.n == 1 and #refs(4242) == 2, "a non-git folder checkpoints to the file store, not the repo")
 end, debug.traceback)
 
 uv.chdir(original)

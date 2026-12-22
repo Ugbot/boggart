@@ -172,18 +172,32 @@ borrowing from t3code, generalised so it does not require git.
   in the session/journal. `git.restore` resets the tree from that sha;
   `git.diff` diffs against it. Hidden refs keep `git branch` and the user's
   history clean.
-- **git-free backend.** For a folder with no repo, a checkpoint is a manifest of
-  `path → content-hash` for the files a turn touched, with contents
-  content-addressed into the store (SQLite blobs / the data dir). `restore`
-  rewrites those files; `diff` is a line diff of the snapshot against current.
-  Touched-only keeps it cheap; the journal already records what a turn wrote
-  (`file:write`/`file:edit` events carry the paths), so the manifest is nearly
-  free.
+- **git-free backend (built, `lua/snapshot.lua`).** For a folder with no repo,
+  a checkpoint is a manifest of `path → content-hash` (plus size, mtime and
+  mode) for every file under the root, with the contents content-addressed
+  under `<data>/snapshots/<root-hash>/objects/` and the refs, named as in git
+  (`refs/boggart/checkpoints/<label>`, `refs/boggart/sessions/<sid>/turn-<n>`),
+  as files beside them. The whole tree rather than only the files a turn
+  touched, because a shell command changes files the journal never sees; it
+  stays cheap because a file whose size and mtime match the previous snapshot
+  is not re-read (unless its mtime is not older than that snapshot, so a
+  same-second edit is still caught) and identical contents are stored once.
+  `restore` rewrites changed and deleted files, removes files made since and
+  resets modes, after checkpointing the tree it replaces
+  (`refs/boggart/checkpoints/pre-restore-<time>`); `diff` is a line diff of the
+  snapshot against the tree. Symlinks are never followed; `.git`, `.hg`,
+  `.svn`, `node_modules` and a data directory inside the root are skipped;
+  files over 16 MB are left out and left alone; a tree of more than 20,000
+  files or 512 MB is refused rather than half-snapshotted; the home directory
+  and `/` are refused outright.
 
-Both surface as the same `checkpoint`/`restore`/`history`/`diff` tools (the
-git backend's are built: `checkpoint`, `restore`, `history`, `git_diff`). The
-non-coder types "undo the last change" or "what changed since this morning" and
-never learns that one backend is git and the other is a blob store.
+Both surface as the same `checkpoint`/`restore`/`history`/`git_diff` tools,
+and the per-turn checkpoint uses whichever the root has. The backend is chosen
+by capability detection (`snapshot.backend`): git when the `git` capability is
+there and the root is a work tree, the file store otherwise; `boggart doctor`
+prints the one in use under "workspace". The non-coder types "undo the last
+change" or "what changed since this morning" and never learns that one backend
+is git and the other is a blob store.
 
 ---
 
@@ -249,9 +263,10 @@ being git-first, simply do not offer.
   their own checkpoints (`lua/threadops.lua`). The `history` tool lists every
   checkpoint under `refs/boggart/` newest first, with the files each changed
   since the previous one in its series, filtered by `path` or `session`.
-- **Then (git-free backend):** the snapshot store (touched-file manifests,
-  content-addressed) behind the same tools; backend auto-detection in a
-  `workspace` capability.
+- **Built since (git-free backend, BPROJ-26):** the snapshot store
+  (`lua/snapshot.lua`, §3) behind the same tools and the per-turn checkpoint,
+  picked by capability detection; doctor reports it. Not yet: collecting
+  objects no ref reaches (pruned turns leave their blobs in the store).
 - **Studio (BSTUD-81/82/85):** the Threads view (`studio/data/core/threadsview.lua`)
   lists a joined serve's threads (also in the sidebar), reviews a thread's diff
   with comment, discard, commit, push and PR, and shows the per-turn checkpoint

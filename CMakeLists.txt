@@ -2129,6 +2129,14 @@ add_test(NAME session_checkpoint
     $<TARGET_FILE:boggart> --eval tests/session_checkpoint.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(session_checkpoint PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+# BPROJ-26: the git-free checkpoint backend (lua/snapshot.lua) in a folder
+# with no repo, and the capability detection that picks it.
+add_test(NAME snapshot_files
+  COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+    GIT_CEILING_DIRECTORIES=${_tops_tmp}
+    $<TARGET_FILE:boggart> --eval tests/snapshot_files.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(snapshot_files PROPERTIES TIMEOUT 60)
 # BMUX-153: a foreign agent's Stop hook in a thread's terminal is that
 # thread's next turn checkpoint; its revert is files-only.
 add_test(NAME foreign_checkpoint

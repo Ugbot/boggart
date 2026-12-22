@@ -16,6 +16,17 @@ local function have_git()
   return type(_G.git) == "table" and type(_G.git.checkpoint) == "function"
 end
 
+-- Which checkpoint backend this root uses (lua/snapshot.lua): git refs in a
+-- work tree, the file store elsewhere. checkpoint / restore / history /
+-- git_diff and the per-turn checkpoint all go through it, so a folder with no
+-- repo still gets undo.
+local function backend(cwd)
+  local b, why = require("snapshot").backend(cwd or repo())
+  if b == "git" and not have_git() then return nil, "git capability unavailable" end
+  return b, why
+end
+M.backend = backend
+
 local function sanitize(label)
   if type(label) ~= "string" or label == "" then return tostring(os.time()) end
   return (label:gsub("[^%w_%-%.]", "_"))
@@ -73,11 +84,11 @@ end
 -- ref at the previous turn's commit, so a no-op turn has an empty diff rather
 -- than a new commit with the same tree -- the rule threadops uses too.
 function M.checkpoint_session_turn(cwd, sid)
-  if not have_git() then return nil, "no git" end
   if sid == nil then return nil, "no session" end
   cwd = cwd or repo()
-  local okr, is = pcall(git.is_repo, cwd)
-  if not (okr and is) then return nil, "not a git work tree" end
+  local b, why = backend(cwd)
+  if b == "files" then return require("snapshot").checkpoint_session_turn(cwd, sid, M.SESSION_KEEP) end
+  if b ~= "git" then return nil, why end
   local prefix = M.SESSION_PREFIX .. sanitize(tostring(sid)) .. "/"
   local ns = session_turns(cwd, prefix)
   local last = ns[#ns]
@@ -154,17 +165,9 @@ M.HISTORY_DEFAULT = 20
 M.HISTORY_MAX = 100
 M.HISTORY_FILES = 20   -- files listed per entry before "+N more"
 
--- Which series a checkpoint ref belongs to, and its turn number if it has one.
-local function series_of(ref)
-  local rest = ref:sub(#"refs/boggart/" + 1)
-  local sid, n = rest:match("^sessions/([^/]+)/turn%-(%d+)$")
-  if sid then return "session " .. sid, tonumber(n), "sessions/" .. sid end
-  local tid, tn = rest:match("^([^/]+)/turn%-(%d+)$")
-  if tid then return "thread " .. tid, tonumber(tn), tid end
-  local label = rest:match("^checkpoints/(.+)$")
-  if label then return "checkpoint " .. label, nil, "checkpoints" end
-  return rest, nil, rest:match("^(.*)/[^/]*$") or rest
-end
+-- Which series a checkpoint ref belongs to, and its turn number if it has one
+-- (shared with the file backend so both histories read alike).
+local function series_of(ref) return require("snapshot").series_of(ref) end
 
 -- history(opts) -> entries | nil, why. opts: cwd, session, path, limit.
 -- Entries newest first: { ref, sha, time, series, turn, files = {...}, more }.
@@ -173,10 +176,13 @@ end
 -- commit it was taken on, so it lists what was uncommitted at that point.
 function M.history(opts)
   opts = opts or {}
-  if not have_git() then return nil, "git capability unavailable" end
   local cwd = opts.cwd or repo()
-  local okr, is = pcall(git.is_repo, cwd)
-  if not (okr and is) then return nil, "not a git work tree" end
+  local b, why = backend(cwd)
+  if b == "files" then
+    return require("snapshot").history({ cwd = cwd, session = opts.session, path = opts.path,
+      limit = opts.limit, max = M.HISTORY_MAX, files = M.HISTORY_FILES })
+  end
+  if b ~= "git" then return nil, why end
   local limit = math.tointeger(tonumber(opts.limit) or M.HISTORY_DEFAULT) or M.HISTORY_DEFAULT
   limit = math.max(1, math.min(M.HISTORY_MAX, limit))
   local scope = "refs/boggart/"
@@ -241,31 +247,43 @@ end
 
 M.tools = {
   checkpoint = {
-    description = "Snapshot the whole working tree (including new files) to a hidden "
-      .. "git ref, so this point is restorable. Touches nothing else -- not HEAD, not "
-      .. "your branch, not the index. Returns a sha. Take one before a risky edit and "
+    description = "Snapshot the whole working tree (including new files) so this point is "
+      .. "restorable. In a git repo it is a hidden git ref and touches nothing else -- not "
+      .. "HEAD, not your branch, not the index; in a folder with no repo it goes to "
+      .. "boggart's own snapshot store. Returns a sha. Take one before a risky edit and "
       .. "at the end of a turn.",
     input_schema = { type = "object",
       properties = { label = { type = "string", description = "a name for this checkpoint" } } },
     run = function(a)
-      if not have_git() then return "Tool error: [host_capability_error] git capability unavailable" end
+      local b, why = backend()
+      if not b then return "Tool error: [host_capability_error] " .. tostring(why) end
       local ref = "refs/boggart/checkpoints/" .. sanitize(a.label)
-      local sha, err = git.checkpoint(repo(), ref)
+      local sha, err
+      if b == "files" then sha, err = require("snapshot").checkpoint(repo(), ref)
+      else sha, err = git.checkpoint(repo(), ref) end
       if not sha then return "Tool error: [host_capability_error] " .. tostring(err) end
       return string.format("checkpoint '%s' -> %s (%s)", sanitize(a.label), sha:sub(1, 12), ref)
     end,
   },
 
   restore = {
-    description = "Undo: reset the working tree to a checkpoint sha (or any git ref) "
-      .. "without rewriting history or moving your branch. Use checkpoint first, and "
+    description = "Undo: reset the working tree to a checkpoint sha (or ref, or checkpoint "
+      .. "label) without rewriting history or moving your branch. Use checkpoint first, and "
       .. "git_diff to see what would change.",
     input_schema = { type = "object",
       properties = { sha = { type = "string", description = "a checkpoint sha or ref" } },
       required = { "sha" } },
     run = function(a)
-      if not have_git() then return "Tool error: [host_capability_error] git capability unavailable" end
+      local b, why = backend()
+      if not b then return "Tool error: [host_capability_error] " .. tostring(why) end
       if type(a.sha) ~= "string" then return "Tool error: [validation_error] restore requires 'sha'" end
+      if b == "files" then
+        local r, err = require("snapshot").restore(repo(), a.sha)
+        if not r then return "Tool error: [host_capability_error] " .. tostring(err) end
+        return string.format("restored working tree to %s (%d file%s written, %d removed; "
+          .. "the tree before is %s)", r.id:sub(1, 12), r.written, r.written == 1 and "" or "s",
+          r.removed, r.safety)
+      end
       local ok, err = git.restore(repo(), a.sha)
       if not ok then return "Tool error: [host_capability_error] " .. tostring(err) end
       return "restored working tree to " .. a.sha:sub(1, 12)
@@ -285,7 +303,6 @@ M.tools = {
         limit = { type = "integer", description = "entries to return (default 20, max 100)" },
       } },
     run = function(a)
-      if not have_git() then return "Tool error: [host_capability_error] git capability unavailable" end
       if a.path ~= nil and type(a.path) ~= "string" then
         return "Tool error: [validation_error] 'path' must be a string"
       end
@@ -308,12 +325,15 @@ M.tools = {
 
   git_diff = {
     description = "Show what changed in the working tree versus a checkpoint sha, a "
-      .. "ref, or HEAD (the default).",
+      .. "ref, or HEAD (the default; in a folder with no repo, the newest checkpoint).",
     input_schema = { type = "object",
       properties = { ref = { type = "string", description = "sha/ref to diff against (default HEAD)" } } },
     run = function(a)
-      if not have_git() then return "Tool error: [host_capability_error] git capability unavailable" end
-      local out, code = git.diff(repo(), a.ref)
+      local b, why = backend()
+      if not b then return "Tool error: [host_capability_error] " .. tostring(why) end
+      local out, code
+      if b == "files" then out, code = require("snapshot").diff(repo(), a.ref)
+      else out, code = git.diff(repo(), a.ref) end
       if out == nil then return "Tool error: [host_capability_error] " .. tostring(code) end
       return out ~= "" and out or "(no differences)"
     end,

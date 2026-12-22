@@ -331,6 +331,17 @@ function M.doctor()
       ". Set BOGGART_HOME=" .. p.legacy .. " to go back to the older one.")
   end
 
+  -- workspace: which checkpoint backend undo uses here (lua/snapshot.lua) --
+  -- git refs in a repo, boggart's own store elsewhere, or none and why, so a
+  -- missing undo is explained before anyone needs it
+  do
+    head("workspace")
+    local okc, cwd = pcall(sys.cwd)
+    kv("root", okc and cwd or ".")
+    local okd, desc = pcall(function() return require("snapshot").describe(".") end)
+    kv("checkpoints", okd and desc or ("unknown: " .. tostring(desc)))
+  end
+
   -- database ----------------------------------------------------------------
   head("database")
   kv("path", dbpath)
