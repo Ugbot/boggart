@@ -100,6 +100,19 @@ end
 -- this runs, so the hook is only another place to read from.
 M.read_source = nil
 
+-- write_sink(path, content): told of every write the write/edit tools have
+-- just made to the disk. lua/acp.lua sets it so an editor that offers
+-- fs.writeTextFile gets the same text into its buffer, rather than holding a
+-- stale one the person might save over the agent's change. The disk stays
+-- the record (checkpoints and diffs read it); a sink that fails changes
+-- nothing about the result.
+M.write_sink = nil
+local function sink(path, content)
+  if M.write_sink and type(path) == "string" and type(content) == "string" then
+    pcall(M.write_sink, path, content)
+  end
+end
+
 local function tool_read(a)
   local path = a.path
   if type(path) ~= "string" then return M.err(M.ERR.validation, "read requires 'path'") end
@@ -212,6 +225,7 @@ local function tool_write(a)
   -- and pretending otherwise would be worse than the gap: this is "the agent
   -- used its write tool", not "the disk changed".
   events.emit("file:write", { path = a.path, bytes = #a.content, lines = n })
+  sink(a.path, a.content)
   local msg = string.format("Wrote %s (%d bytes, %d lines)%s", a.path, #a.content, n, note)
   -- Footgun guard: writing a .lua file into a tools/ dir looks like it defines a
   -- tool, but `write` only touches disk -- nothing is registered until the dir is
@@ -252,6 +266,7 @@ local function tool_edit(a)
   local ok, werr = toolfs.write(a.path, updated)
   if not ok then return M.err(M.ERR.runtime, tostring(werr)) end
   events.emit("file:edit", { path = a.path, bytes = #updated })
+  sink(a.path, updated)
 
   -- return post-edit context (ds4 6.4): cheap tokens to save a re-read
   local start_line = select(2, before:gsub("\n", "\n")) + 1
@@ -286,6 +301,7 @@ local function tool_multi_edit(a)
   local ok, cerr = P.commit({ { kind = "update", path = a.path, dest = a.path, old = data, new = updated } })
   if not ok then return M.err(M.ERR.runtime, tostring(cerr)) end
   events.emit("file:edit", { path = a.path, bytes = #updated })
+  sink(a.path, updated)
   local where = {}
   for i, l in ipairs(at) do where[#where + 1] = string.format("%d@%d", i, l) end
   return string.format("Edited %s: %d edits applied (edit@line: %s).%s",
@@ -319,6 +335,7 @@ local function tool_apply_patch(a)
       lines[#lines + 1] = "deleted " .. c.path
     else
       events.emit(c.kind == "add" and "file:write" or "file:edit", { path = c.dest, bytes = #c.new })
+      sink(c.dest, c.new)
       lines[#lines + 1] = (c.kind == "add" and "added " or c.kind == "move" and ("moved " .. c.path .. " -> ")
         or "updated ") .. c.dest
     end

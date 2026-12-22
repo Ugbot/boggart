@@ -54,6 +54,7 @@ the in-process serve core that `boggart thread` uses.
 | `session/delete {sessionId}` | `DELETE /threads/:id`: the session leaves `session/list` and `boggart thread list`. Files in `cwd` are not touched. A managed thread is refused: its worktree and branch are removed with `boggart thread remove`. |
 | `mcpServers` on `session/new`, `load`, `resume` and `fork` | Connected in the agent process (stdio, `http` and `sse`), with their tools registered as `mcp__<name>__<tool>` and gated like any tool. The process serves one client, so a server one session names is there for that client's other sessions too. A name Boggart's own MCP configuration already connects keeps that connection. They close when the client goes. At most 16 per connection; a server that fails to connect is logged on stderr and the session goes on. |
 | `fs/read_text_file` | When the client's `clientCapabilities.fs.readTextFile` is true, a `read` in one of its sessions' turns asks the client for the file (so the model sees unsaved editor buffers). A client error, or no answer in 10 s, reads the disk. |
+| `fs/write_text_file` | When `clientCapabilities.fs.writeTextFile` is true, every `write`, `edit`, `multi_edit` and `apply_patch` in one of its sessions' turns writes the disk first, then sends the client the file's new text, so an open buffer holds the agent's change rather than a stale copy. The disk stays the record: checkpoints and diffs read it. A client error, or no answer in 10 s, leaves the disk's copy. |
 | `choose` questions | Go to the client as `session/request_permission`: the question is the tool call's title and content, each choice an option (`question:<key>`), and a last option (`skip_question`) skips it. The pick is the question's answer and the turn goes on. A cancelled outcome or an unknown option cancels the question, and the model is told so. A question that also takes typed text offers only its choices here. |
 | `session/list {cwd?, cursor?}` | Lists the active threads that have a directory, filtered by `cwd`, 50 per page. |
 | `models` on `session/new` and `session/load` | `{currentModelId, availableModels}`: the thread's model first, then presets, then the catalog (at most 100). This is the shape t3code reads. The same list also goes out as a `model` config option. |
@@ -134,7 +135,8 @@ cancels what is running and exits 0.
 
 ## Not supported
 
-- **Client writes and terminals** (`fs/write_text_file`, `terminal/*`). The
-  agent writes files and runs commands itself: a turn's checkpoints and diffs
-  are taken from the disk, and `bash` keeps its own timeouts and output
-  handling.
+- **Client terminals** (`terminal/*`). The agent runs commands itself:
+  `bash` keeps its OS jail (docs/sandbox.md), its own timeouts and its output
+  handling, none of which a client terminal would honour. Running commands
+  in the editor's terminal instead is a product decision that has not been
+  made.

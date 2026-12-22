@@ -12,7 +12,9 @@
 #         the model's request and a call to it returns the server's answer;
 #         an image block reaches the model as an image; an audio block is
 #         stored and named to the model; a `read` in a session whose client
-#         offers fs.readTextFile returns the client's text, not the disk's
+#         offers fs.readTextFile returns the client's text, not the disk's;
+#         a `write` lands on the disk and, when the client offers
+#         fs.writeTextFile, goes to it as fs/write_text_file too
 #   BTEAM-81 a `choose` question goes to the client as a request with its
 #         options, the client's pick is the tool's answer and the turn goes on
 #   BTEAM-79 session/fork answers a new session holding the conversation (the
@@ -70,6 +72,8 @@ SCRIPT = [
     {"text": "heard it"},                                                                        # 3 audio
     {"tool_use": {"id": "toolu_f1", "name": "read", "input": {"path": "f.txt"}}},                # 4 client fs
     {"text": "read done"},
+    {"tool_use": {"id": "toolu_w1", "name": "write", "input": {"path": "g.txt", "content": "WRITTEN\n"}}},  # 4b
+    {"text": "write done"},
     {"tool_use": {"id": "toolu_q1", "name": "choose", "input": {"prompt": "Pick a colour",
         "input": False, "options": [{"label": "red"}, {"label": "blue"}]}}},                      # 5 choose
     {"text": "chose done"},
@@ -219,7 +223,7 @@ try:
     # ---- process 1 ------------------------------------------------------------------
     a = Agent("p1"); agents.append(a)
     r, _ = a.request("initialize", {"protocolVersion": 1, "clientInfo": {"name": "acp_sessions", "version": "1"},
-                                    "clientCapabilities": {"fs": {"readTextFile": True, "writeTextFile": False}}})
+                                    "clientCapabilities": {"fs": {"readTextFile": True, "writeTextFile": True}}})
     caps = (r.get("result") or {}).get("agentCapabilities") or {}
     sc = caps.get("sessionCapabilities") or {}
     ck(all(isinstance(sc.get(k), dict) for k in ("resume", "fork", "delete")),
@@ -278,6 +282,17 @@ try:
     reqs = requests()[n0:]
     t2 = all_text(reqs[1]) if len(reqs) >= 2 else ""
     ck("IN_THE_EDITOR" in t2 and "ON_DISK" not in t2, "the model sees the client's text, not the disk's")
+
+    # BTEAM-80: a write lands on the disk and the same text goes to the client
+    a.handlers["fs/write_text_file"] = lambda p: None
+    r, notes = prompt(a, sid, "write g.txt")
+    ck(stop(r) == "end_turn", "the write turn ends end_turn: %s" % r)
+    w_calls = [p for m, p in a.seen if m == "fs/write_text_file"]
+    ck(len(w_calls) == 1 and w_calls[0].get("path") == os.path.realpath(REPO) + "/g.txt"
+       and w_calls[0].get("content") == "WRITTEN\n" and w_calls[0].get("sessionId") == sid,
+       "the write was sent to the client with the absolute path and the text: %s" % w_calls)
+    ck(os.path.exists(REPO + "/g.txt") and open(REPO + "/g.txt").read() == "WRITTEN\n",
+       "and the disk has it (checkpoints and diffs read the disk)")
 
     # BTEAM-81: a choose question is put to the client and its pick answers it
     asked = []

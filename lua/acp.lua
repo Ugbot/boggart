@@ -438,21 +438,47 @@ end
 -- gives (tools.read_source). Only a read made inside one of this
 -- connection's sessions' turns, from a coroutine that can wait for the
 -- answer; anything else, a client error or no answer in FS_READ_S, reads the
--- disk. Writes still go to the disk: the turn's checkpoints and diffs are
--- taken from it.
+-- disk.
+--
+-- Writes go to the disk first: the turn's checkpoints and diffs are taken
+-- from it. When the client offers fs.writeTextFile the same text then goes to
+-- it (fs/write_text_file, through tools.write_sink), so the editor's buffer
+-- holds the agent's change instead of a stale copy the person could save over
+-- it. A client error or no answer in FS_WRITE_S leaves the disk's copy as the
+-- only one, as for a client without the capability.
 M.FS_READ_S = 10
-function M.client_read(path)
+M.FS_WRITE_S = 10
+
+-- The session whose turn is running on this coroutine, when the client
+-- offers `cap` and the call can wait for its answer.
+local function fs_session(cap, path)
   local fs = type(client.caps) == "table" and type(client.caps.fs) == "table" and client.caps.fs or nil
-  if not (fs and fs.readTextFile == true) or type(path) ~= "string" or path == "" then return nil end
+  if not (fs and fs[cap] == true) or type(path) ~= "string" or path == "" then return nil end
   if not coroutine.isyieldable() then return nil end
   local okT, T = pcall(require, "threadops")
   local tid = okT and T.current() or nil
   local s = tid and sessions[tid]
   if not s or not s.prompting then return nil end
+  return s
+end
+
+function M.client_read(path)
+  local s = fs_session("readTextFile", path)
+  if not s then return nil end
   local res = call_client("fs/read_text_file", { sessionId = s.id, path = abs_in(s.cwd, path) },
     { deadline = clock() + M.FS_READ_S })
   if type(res) == "table" and type(res.content) == "string" then return res.content end
   return nil
+end
+
+-- -> true when the client took the text.
+function M.client_write(path, content)
+  local s = fs_session("writeTextFile", path)
+  if not s or type(content) ~= "string" then return false end
+  -- the answer's result is null on success, so success is "no error"
+  local _, why = call_client("fs/write_text_file", { sessionId = s.id, path = abs_in(s.cwd, path), content = content },
+    { deadline = clock() + M.FS_WRITE_S })
+  return why == nil
 end
 
 local ask_question               -- defined with the choose questions below
@@ -1293,6 +1319,7 @@ function M.main(args, fd)
       conn = c
       -- a session's reads go to the client when it offers its file system
       require("tools").read_source = M.client_read
+      require("tools").write_sink = M.client_write
       local eof, drain = false, false
       local close_stdin, serr = open_stdin(M.feed, function(from_file)
         -- the end of a file is the end of the script, not a client gone:
@@ -1320,6 +1347,7 @@ function M.main(args, fd)
       while inflight > 0 and clock() - t0 < 5 do sleep(0.05) end
       for _, h in ipairs(sig) do pcall(function() h:stop(); h:close() end) end
       require("tools").read_source = nil
+      require("tools").write_sink = nil
       -- the client's MCP servers were for its sessions; they go with it
       for name in pairs(mcp_added) do pcall(require("mcphost").drop, name) end
       conn.close()
