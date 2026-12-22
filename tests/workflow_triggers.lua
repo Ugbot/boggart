@@ -127,4 +127,42 @@ check(assert(other:execute(p2)):snapshot().status=='succeeded' and effects==befo
 check(assert(other:execute(other_queue[#other_queue])):snapshot().status=='succeeded' and effects==before_pair+3,'third runs after a slot freed')
 check(coordinator:preview('pair').overlap==2,'preview reports the overlap')
 
+-- BSWARM-100: a claim that is not dispatched within its lease is taken over
+-- by another scheduler; the stale executor is fenced and the run happens once.
+check(not coordinator:bind(plain('bad-lease',{lease=0})),'lease must be positive')
+local queue_a,queue_b={},{}
+local sched_a=T.open{db=db,now=function()return now end,enqueue=function(job)queue_a[#queue_a+1]=job end}
+local sched_b=T.open{db=db,now=function()return now end,enqueue=function(job)queue_b[#queue_b+1]=job end}
+assert(sched_a:bind(plain('leased',{lease=30})));assert(sched_b:bind(plain('leased',{lease=30})))
+local takeovers={}
+local listener=bog.events.on('workflow:takeover',function(_,event)takeovers[#takeovers+1]=event end)
+local stale=assert(sched_a:enqueue('leased','l-1','named'))
+local function detail(id,occ)
+ for _,o in ipairs(sched_b:status(id).occurrences)do if o.occurrence==occ then return o end end
+end
+local owner_a=detail('leased','l-1').detail.owner
+now=now+20
+check(#sched_b:takeover(now)==0,'live lease is not taken over')
+check(sched_a:renew(stale),'holder renews its lease')
+now=now+40
+check(#sched_b:takeover(now-15)==0,'renewal moved the lease forward')
+local before_lease=effects
+check(sched_b:tick(now)==1 and #queue_b==1,'expired lease is taken over on tick')
+check(#sched_a:takeover(now)==0,'a second scheduler cannot take the same lease again')
+local row=detail('leased','l-1')
+local moved=row.detail.takeovers and row.detail.takeovers[1]
+check(row.status=='claimed' and moved and moved.from==owner_a and moved.to==row.detail.owner and moved.to~=owner_a,'takeover records old and new owner')
+check(#takeovers==1 and takeovers[1].from==owner_a and takeovers[1].occurrence=='l-1','takeover is emitted as an event')
+local _,fenced=sched_a:execute(stale)
+check(fenced and fenced.code=='occurrence_superseded' and effects==before_lease,'stale executor is fenced off')
+check(not sched_a:renew(stale),'stale executor cannot renew')
+check(assert(sched_b:execute(queue_b[1])):snapshot().status=='succeeded' and effects==before_lease+1,'new owner runs the occurrence')
+check(detail('leased','l-1').status=='succeeded' and effects==before_lease+1,'the occurrence ran exactly once')
+bog.events.off(listener)
+-- Without a lease nothing is ever taken over: the default stays explicit recovery.
+assert(sched_a:bind(plain('pair',{overlap=2})));assert(sched_b:bind(plain('pair',{overlap=2})))
+local held=assert(sched_a:enqueue('pair','p-held','named'))
+now=now+100000
+check(#sched_b:takeover(now)==0,'bindings without a lease are never taken over')
+check(assert(sched_a:execute(held)):snapshot().status=='succeeded','unleased claim still runs')
 io.write('workflow_triggers: ',n,' passed\n')

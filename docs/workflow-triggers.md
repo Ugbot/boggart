@@ -15,6 +15,8 @@ triggers.bind {
   context_provider = { participants = current_participants_provider },
   schedule = { at = '09:00' }, timezone = 'Europe/London',
   misfire = 'once', overlap = 1,
+  -- lease = 300,      -- optional: seconds a claim may wait undispatched
+  -- deadline_s = 3600, -- optional: wall-clock bound on each run
   -- on = 'hook:followup', -- optional additional event source
   -- policy_scope = an_additional_restrictive_policy_scope,
 }
@@ -25,7 +27,9 @@ local handle, why = triggers.run('followups', 'named')
 provider tables; each value retains the context runtime's provenance/cache
 contract. Preview never invokes these providers. Reconnecting a binding keeps
 its persisted original restriction floor. Changing workflow, project, schedule,
-timezone, hook, overlap or missed-run policy requires a new identity.
+timezone, hook, overlap, missed-run policy, lease or deadline requires a new
+identity.
+
 A schedule is exactly one of:
 
 - `{every = seconds}`: a fixed interval that keeps its original phase.
@@ -54,8 +58,8 @@ within nine years, such as 30 February (`schedule_next_unavailable`), is refused
 before anything is stored.
 
 The coordinator returned by `configure_workflows` supports `bind`, `run`,
-`enqueue`, `execute`, `claim`, `tick`, `status`, `preview`, `pause`, `cancel` and
-`recover`. `run(id, origin, occurrence)` is synchronous; origins are `named`,
+`enqueue`, `execute`, `claim`, `renew`, `takeover`, `tick`, `status`, `preview`,
+`pause`, `cancel` and `recover`. `run(id, origin, occurrence)` is synchronous; origins are `named`,
 `button`, `timer`, `hook`. `enqueue` only claims and queues. Timer and HTTP
 callbacks enqueue; the serve actor executes. The Studio Run button executes on
 a Studio thread, through the same coordinator. Hosts may supply `enqueue(job)`
@@ -65,12 +69,25 @@ The queue token's identity is private; editing event fields cannot retarget it.
 SQLite primary keys deduplicate `(binding ID, occurrence ID)` across processes.
 A schedule's occurrence ID is its due UTC second. Claiming does not mean effects
 occurred: rows distinguish claimed, dispatching, suspended, uncertain and terminal
-workflow statuses. There is no elapsed-time lease takeover. `overlap=N` (1 to
-64, default 1) lets up to N occurrences
+workflow statuses. `overlap=N` (1 to 64, default 1) lets up to N occurrences
 of a binding hold slots at once; a further occurrence is skipped with
 `trigger_overlap`, never queued, and the slot count is checked in the same
 write transaction as the claim, so two schedulers share one limit. Uncertain and
-recovering work retains the slot. Cancellation of another executor records a request and denies its next
+recovering work retains the slot.
+
+With `lease = seconds` a claim must be dispatched (or renewed with
+`renew(job)`) within its lease. Once it lapses, the next `tick` or
+`takeover(now)` on any scheduler moves the claim to a new owner by
+compare-and-swap on the old owner, queues it, records
+`{from, to, at, lease_until}` in the occurrence's `takeovers` list and emits
+`workflow:takeover`. The old executor's queue token is fenced: its `execute`
+answers `occurrence_superseded`. Takeover applies only to claims that never
+dispatched, because nothing has run yet; dispatched work is not repeated on
+elapsed time. Bound it with `deadline_s`, forwarded to the workflow's
+wall-clock deadline, and recover it with the quiescence proof below. Without a
+lease nothing is taken over.
+
+Cancellation of another executor records a request and denies its next
 admission; it does not assert that an already dispatched effect disappeared.
 
 Intervals preserve their original phase. Daily `HH:MM` matching uses explicit
