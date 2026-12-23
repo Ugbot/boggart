@@ -20,6 +20,7 @@ M.CONTINUES = "[Recent conversation continues below.]"
 -- over its budget (highest first); spans go last, oldest first.
 local SECTIONS = {
   { title = "Spans (oldest first):", types = { span = true }, drop = 1 },
+  { title = "Procedures:", types = { procedure = true }, drop = 2 },
   { title = "Files:", types = { file = true }, drop = 3 },
   { title = "Packages:", types = { package = true }, drop = 4 },
   { title = "Tests:", types = { test = true }, drop = 5 },

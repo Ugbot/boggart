@@ -73,6 +73,19 @@ local function contract(be, label)
   be.put_nodes(sid, { rec("file/a.py", "file", "a.py", 3, { stub = "a.py v2" }) })
   eq(be.get(sid, "file/a.py").stub, "a.py v2", L("an entity is replaced in place"))
   eq(#be.scan(sid, { "file" }), 1, L("...not duplicated"))
+  -- a procedure (BBENCH-19 P3): steps to follow again, with what taught them
+  local steps = "1. export PYTHONPATH=src\n2. python -m pytest\n"
+  be.put_nodes(sid, { rec("procedure/run-tests", "procedure", "run the wombat tests", 6, { body = steps,
+    links = { { type = "derived_from", dst = "s/1/step/1" } } }) })
+  local p = be.get(sid, "procedure/run-tests")
+  ck(p and p.type == "procedure" and port.valid_record(p), L("a procedure is a valid record"))
+  eq(p and p.body, steps, L("...whose steps round-trip"))
+  ck(p and #p.links == 1 and p.links[1].type == "derived_from" and p.links[1].dst == "s/1/step/1", L("...and its links"))
+  eq(ids(be.scan(sid, { "procedure" })), "procedure/run-tests", L("scan finds procedures"))
+  local ph = be.search(sid, "wombat", { types = { "procedure" } })
+  eq(ph[1] and ph[1].type, "procedure", L("search finds procedures by type"))
+  be.put_nodes(sid, { rec("procedure/run-tests", "procedure", "run the wombat tests", 6, { body = "make check\n" }) })
+  eq(be.get(sid, "procedure/run-tests").body, "make check\n", L("a better procedure replaces the old one"))
   -- search: returns stubs with ids, honours limit and types
   local hs
   local hits = be.search(sid, "zebra", { limit = 5 })
@@ -141,7 +154,7 @@ local function contract(be, label)
   eq(be.meta(other, "steps"), nil, L("meta is scoped to the session"))
   -- export
   local b = be.export_bundle(sid)
-  eq(#b.records, 7, L("export_bundle has every record"))
+  eq(#b.records, 8, L("export_bundle has every record"))
   local bad = 0
   for _, x in ipairs(b.records) do if not port.valid_record(x) then bad = bad + 1 end end
   eq(bad, 0, L("every exported record is LOKF-shaped"))

@@ -22,7 +22,8 @@
 --   id          string, unique within the session's graph ("s/7/step/3",
 --               "file/src/a.c", "file/src/a.c@v2", "claim/1f0c...")
 --   type        step | reasoning | span | thread | compaction |
---               file | version | package | command | test | error | claim
+--               file | version | package | command | test | error |
+--               procedure | claim
 --   title       one line, human-readable
 --   stub        the outline line for this node (rule-made, byte-stable)
 --   links       array of { type = <edge type>, dst = <id> }, typed out-links
@@ -48,7 +49,11 @@
 -- - a step, when user text joins its messages after it was ingested (steering
 --   merged into its trailing tool-results message): body, raw, digest, tokens
 --   and frontmatter.h (the hash of its messages) change, nothing else.
--- Entities (file, package, command, test, error) are replaced in place as new
+-- A procedure is a way of doing something that is worth following again: its
+-- title is the goal, its body the steps to take, its links the steps or claims
+-- it was learnt from. Core lists, searches and expands procedures but makes
+-- none itself: an extension or a backend puts them.
+-- Entities (file, package, command, test, error, procedure) are replaced in place as new
 -- versions or observations arrive; their history is in version records and
 -- links. Claims only add; set_claim_state is the one mutation they allow.
 -- Once a graph has been forked, a record core replaces in place also carries
@@ -161,7 +166,8 @@ M.OPS = { "put_nodes", "put_edges", "get", "children", "referrers", "versions",
           "scan", "search", "record_claim", "set_claim_state", "meta", "export_bundle" }
 
 M.EVENT_TYPES = { step = true, reasoning = true, span = true, thread = true, compaction = true }
-M.ENTITY_TYPES = { file = true, version = true, package = true, command = true, test = true, error = true }
+M.ENTITY_TYPES = { file = true, version = true, package = true, command = true, test = true, error = true,
+                   procedure = true }
 -- How far a search reads, narrowest first, and where a hit can live.
 M.READ_MODES = { "session", "project", "open" }
 M.HIT_SCOPES = { session = true, project = true, ["global"] = true }

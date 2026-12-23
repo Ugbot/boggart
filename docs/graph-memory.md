@@ -59,7 +59,7 @@ Steps are cut into **spans** at a shift in the entities being touched, at the
 end of a retry run, at a spawn, at a new request, or at 12 steps / 8k tokens.
 
 The first message becomes the **outline**: the request, then one line per
-span, file, package, test, error, thread, repeated command and claim (exit
+span, procedure, file, package, test, error, thread, repeated command and claim (exit
 status claims are left out; they repeat their command's line), each with its
 id. It is rebuilt only at a compaction, so between compactions the system
 prompt, tools and outline are a byte-identical prefix and prompt caches keep
@@ -158,7 +158,10 @@ Storage sits behind a port, `lua/ctxgraph/backend.lua`: `put_nodes`,
 `put_edges`, `get`, `children`, `referrers`, `versions`, `scan`, `search`,
 `record_claim`, `set_claim_state`, `meta`, `export_bundle`. Records are
 LOKF-shaped (id, type, title, stub, typed links, frontmatter, body or
-body_ref, digest, claim state). `set_claim_state(sid, id, state, change?)`
+body_ref, digest, claim state). Besides what core ingests there is a
+`procedure` type (title: the goal; body: the steps to follow; links: what it
+was learnt from), which core lists in the outline, searches and expands but
+does not write itself; an extension puts them. `set_claim_state(sid, id, state, change?)`
 takes an optional `{ actor, evidence }` and stores it on the claim as
 frontmatter `state_actor` and `state_evidence`. A backend is registered with
 `require("ctxgraph").register_backend(name, impl)`, or shipped as a module

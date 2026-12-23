@@ -89,6 +89,17 @@ ck(run("note", { text = "the tests need PYTHONPATH=src", about = "src/parser.py"
   "claims only add: the same note twice is one claim")
 eq(sess.messages[1].content, outline_text, "a note does not change the outline before the next compaction")
 
+-- ---- a procedure an extension put (BBENCH-19 P3) --------------------------------------
+be.put_nodes("401", { { id = "procedure/release", type = "procedure", title = "cut a release", stub = "cut a release",
+  body = "1. tag it\n2. push the tag", digest = ex_sha("release"), seq = 9000, frontmatter = {},
+  links = { { type = "derived_from", dst = "s/401/step/1" } } } })
+ck(run("graph_recall", { query = "release tag" }):find("- procedure/release  cut a release", 1, true), "recall finds it")
+out = run("expand", { id = "procedure/release" })
+ck(out:find("2. push the tag", 1, true) and out:find("derived_from -> s/401/step/1", 1, true),
+  "expand shows its steps and where it came from: " .. out)
+ck(require("ctxgraph.outline").render(be, "401", "t", { cap_tokens = 100000 })
+  :find("Procedures:\n- procedure/release  cut a release", 1, true), "an outline lists it")
+
 -- ---- auto-expand --------------------------------------------------------------------
 local function round(calls, result_text)
   local msg = { role = "assistant", content = {} }
