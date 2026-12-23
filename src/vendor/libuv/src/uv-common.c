@@ -978,13 +978,17 @@ void uv_library_shutdown(void) {
     return;
 
   uv__process_title_cleanup();
-  uv__signal_cleanup();
+  /* boggart patch: join the threadpool before closing the signal pipe, not
+   * after. A worker thread may be in uv_spawn (lgit.c runs git there), which
+   * takes the signal lock through that pipe and aborts when it is gone, so a
+   * process that exited with a git job in flight crashed. */
 #ifdef __MVS__
   /* TODO(itodorov) - zos: revisit when Woz compiler is available. */
   uv__os390_cleanup();
 #else
   uv__threadpool_cleanup();
 #endif
+  uv__signal_cleanup();
 }
 
 
