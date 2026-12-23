@@ -964,8 +964,15 @@ local function actor_turn(rec, task, sink)
     -- the child's tool marker (a log line, a job's progress event), with the
     -- call's input, as run_on calls it on main
     tool_input = o.on_tool ~= nil or nil,
+    -- a meter or a cap on this thread sees the child's model calls as its
+    -- own: asked and counted under the child's session, as on main
+    relay = { "model:usage" }, gate_session = s.id,
     on_event = function(ev)
       if ev.kind == "text" and ev.text then sink(ev.text)
+      elseif ev.kind == "event" and ev.name == "model:usage" then
+        local data = type(ev.data) == "table" and ev.data or {}
+        if s.id ~= nil then data.session = s.id end
+        require("events").emit("model:usage", data)
       elseif ev.kind == "tool" and o.on_tool and type(ev.name) == "string" then
         local okh, herr = pcall(o.on_tool, ev.name, type(ev.input) == "table" and ev.input or {})
         if not okh then io.stderr:write("boggart: agent tool hook failed: ", tostring(herr), "\n") end

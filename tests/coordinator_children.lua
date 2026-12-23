@@ -106,6 +106,10 @@ return {
     local text = string.format("child %s offered=%s sys=%s seen=[%s] %s", where,
       table.concat(offered, ","), #sys > 0 and "yes" or "no", seen, steer)
     if sink then sink(text) end
+    -- what api.stream_async does around a real request (this stands in for it)
+    local ev = require("events")
+    if ev.any("model:request") then ev.ask("model:request", { model = "m" }) end
+    if ev.any("model:usage") then ev.emit("model:usage", { model = "m", input_tokens = 7, output_tokens = 3 }) end
     return { role = "assistant", content = { { type = "text", text = text } },
       usage = { input_tokens = 1, output_tokens = 1 } }, "end_turn"
   end,
@@ -116,6 +120,11 @@ return {
 bog.thread.child_actors = true
 bog.thread.child_actor_setup = CHILD
 local main0 = bog.api.main_turns
+-- a meter on this thread (a cost ledger, a spend cap) hears of the child's
+-- model calls, once each and under the child's own session id (BBONE-206)
+local metered, asked = {}, {}
+local meter = bog.events.on("model:usage", function(_, d) metered[#metered + 1] = d end)
+local gate = bog.events.on("model:request", function(_, d) asked[#asked + 1] = d end)
 local c = workers.coordinator("fan out", { id = "coord-children", setup = COORD })
 local text, err = c:wait(60)
 ok(text and text:find("AWAITED", 1, true), "the coordinator spawned and awaited (" .. tostring(text or err) .. ")")
@@ -125,6 +134,14 @@ ok(text and text:find("sys=yes", 1, true), "the child's system prompt (built on 
 ok(text and text:find("offered=[^ ]*spawn"), "spawn is offered on a child's actor (it runs back on main)")
 ok(bog.api.main_turns == main0, "no agent turn started on the main thread ("
   .. (bog.api.main_turns - main0) .. ")")
+bog.events.off(meter); bog.events.off(gate)
+local child_id = text and text:match("[Aa]gent (%d+)")
+ok(#metered == 1 and metered[1].input_tokens == 7 and metered[1].output_tokens == 3,
+  "the child's model:usage reached the main thread once (" .. #metered .. ")")
+ok(metered[1] and metered[1].session ~= nil and tostring(metered[1].session) == child_id,
+  "under the child's id (" .. tostring(metered[1] and metered[1].session) .. ", agent " .. tostring(child_id) .. ")")
+ok(#asked == 1 and tostring(asked[1].session) == child_id,
+  "and so was the model:request that preceded it (" .. tostring(asked[1] and asked[1].session) .. ")")
 local kid
 for _, r in ipairs(bog.store.thread_list(true) or {}) do
   if c.mbox ~= nil and r.parent_id == c.mbox then kid = r end
