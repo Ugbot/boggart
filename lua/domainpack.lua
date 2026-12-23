@@ -290,6 +290,23 @@ local function clash(name, origin, project)
   end
 end
 
+-- The origin of a manifest that is, byte for byte, one a colleague shared in the
+-- team folder: copying it out of there and installing it is installing theirs.
+-- Returns nil for one this person signed, or one not shared; nil, why when it is
+-- there but would be refused. Who the version says it is from is not asked:
+-- anyone who can write to the folder can write that.
+local function shared_origin(m, opts)
+  local ok, art = pcall(function()
+    return require("moot").get("domainpack", m.name, { principal = opts and opts.principal, root = opts and opts.root })
+  end)
+  local body = ok and art and art.body
+  if type(body) ~= "table" or type(body.manifest) ~= "table" or M.hash(body.manifest) ~= M.hash(m) then return nil end
+  local same, origin = M.check_shared(body, m.name)
+  if not same then return nil, "domain-pack '" .. m.name .. "' is shared by " .. tostring(art.from) .. " and refused: " .. tostring(origin) end
+  if require("packtrust").status(origin).tier == "own" then return nil end
+  return origin
+end
+
 -- install(manifest | json, { project }) -> report | nil, why
 --   report = { name, project, skills = {...}, tools = {...}, terms = n, replaced,
 --              trust? }
@@ -307,6 +324,10 @@ local function install(m, opts, origin)
     -- it does not become this machine's own by the round trip.
     local ok, known = pcall(json.decode, bog.store.kv_get(ORIGIN .. M.hash(m)) or "")
     if ok and type(known) == "table" and known.hash == M.hash(m) then origin = known end
+  end
+  if not origin then
+    origin, why = shared_origin(m, opts)
+    if why then return nil, why end
   end
   local other = clash(m.name, origin, project)
   if other then
@@ -336,6 +357,10 @@ local function install(m, opts, origin)
   if prev then remove(project, prev) end
 
   local rec = { manifest = m, skills = {}, tools = {}, terms = {}, origin = origin }
+  -- On every skill of the pack, not only the one with the bodies: each is what
+  -- its signer wrote, and none may be exported as this person's own.
+  local from = origin and { id = origin.id, version = origin.version, hash = origin.hash,
+    capabilities = origin.capabilities, signature = origin.signature } or nil
   local function rollback(err)
     pcall(remove, project, rec)
     return nil, err
@@ -359,8 +384,7 @@ local function install(m, opts, origin)
     instructions = "You are working in the " .. m.name .. " domain."
       .. (voc ~= "" and ("\n\nVocabulary:\n" .. voc) or ""),
     tools = {}, provides = provides, invocation = "model",
-    origin = origin and { id = origin.id, version = origin.version, hash = origin.hash,
-      capabilities = origin.capabilities, signature = origin.signature } or nil,
+    origin = from,
   }, "domainpack:" .. m.name, "db")
   if not ok then return rollback("carrier skill: " .. tostring(err)) end
   rec.skills[#rec.skills + 1] = carrier
@@ -382,7 +406,7 @@ local function install(m, opts, origin)
       -- code = true: on a unit run of the skill (spawn{skills=}) the verifier
       -- runs in code on the answer, as well as being offered to the model
       tools = tools, verify = s.verify and { tool = M.tool_name(m.name, s.verify), code = true } or nil,
-      invocation = "model",
+      invocation = "model", origin = from,
     }, "domainpack:" .. m.name, "db")
     if not oks then return rollback("skill " .. qual .. ": " .. tostring(serr)) end
     rec.skills[#rec.skills + 1] = qual
@@ -397,6 +421,7 @@ local function install(m, opts, origin)
   end
 
   bog.store.kv_set(kv_key(project, m.name), json.encode(rec))
+  if origin then bog.store.kv_set(ORIGIN .. origin.hash, json.encode(origin)) end
   index_set(project, m.name, true)
   if rawget(_G, "bog") and bog.events and bog.events.emit then
     pcall(bog.events.emit, "domainpack:installed", { name = m.name, project = project })
@@ -416,12 +441,9 @@ function M.share_body(name, opts)
   local rec = M.get(project_of(opts), name)
   if rec.origin then return { manifest = m, sig = rec.origin.sig } end
   local SP = require("skillpack")
-  local me = require("principals").acting()
-  local key, kerr = SP.my_key(me)
-  if not key then return nil, kerr end
   local h = M.hash(m)
-  local sig, serr = auth.sign(me, SP.message(M.trust_id(name), M.SHARE_VERSION, h))
-  if not sig then return nil, serr end
+  local sig, key, me = SP.person_sign(SP.message(M.trust_id(name), M.SHARE_VERSION, h))
+  if not sig then return nil, key end
   return { manifest = m, sig = { format = SP.FORMAT, alg = SP.ALG, principal = me, key = key, hash = h, sig = sig } }
 end
 
@@ -436,7 +458,6 @@ function M.install_shared(name, opts)
   if not m then return nil, "domain-pack '" .. tostring(name) .. "' refused: " .. tostring(origin) end
   local r, err = install(m, opts, origin)
   if not r then return nil, err end
-  bog.store.kv_set(ORIGIN .. origin.hash, json.encode(origin))
   r.conflicts = #art.conflicts
   return r
 end

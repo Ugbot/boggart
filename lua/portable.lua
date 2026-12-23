@@ -61,7 +61,7 @@ local function render_instructions(skill)
 end
 
 -- skill_md(name, skill) -> text, skipped. `skipped` names the provided tools
--- that are Lua functions and so are not in the file.
+-- that are not in the file: Lua functions, and those of someone's shared pack.
 function M.skill_md(name, skill)
   local fm = { "---", "name: " .. M.file_name(name), "description: " .. yaml_str(skill.description or name) }
   local tools = {}
@@ -78,7 +78,10 @@ function M.skill_md(name, skill)
   local body = { table.concat(fm, "\n"), "", render_instructions(skill):match("^%s*(.-)%s*$") }
   local names, skipped = {}, {}
   for tname, p in pairs(type(skill.provides) == "table" and skill.provides or {}) do
-    if type(p) == "table" and type(p.body) == "string" then names[#names + 1] = tname
+    -- The bodies of a shared pack stay behind: read back from the file they would
+    -- be this person's own, free of the trust the pack is held to
+    -- (lua/packtrust.lua).
+    if type(p) == "table" and type(p.body) == "string" and not skill.origin then names[#names + 1] = tname
     else skipped[#skipped + 1] = tname end
   end
   table.sort(names); table.sort(skipped)

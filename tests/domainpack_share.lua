@@ -100,6 +100,15 @@ has(call(SHIP, { path = ws .. "/shipped.txt" }), "permission_error", "nor a roun
 eq(DP.share_body("orders", { project = "shop" }).sig.principal, "human:ana", "shared on, it is still ana's")
 local src, serr = require("toolshare").private_source(SHIP, "session")
 ck(src == nil, "nor publishing its tool on its own"); has(serr, "share the pack", "which is refused")
+-- nor exporting a skill of it as a pack of bo's own
+for _, sn in ipairs({ "domain_orders", "orders_count" }) do
+  local out, xerr = SP.export(sn, { dir = base .. "/exp/" .. sn })
+  ck(out == nil, sn .. " is not exported as bo's"); has(xerr, "belongs to the shared pack domain:orders", "saying whose it is")
+end
+local _, terr = moot.skill_body("orders_count"); has(terr, "belongs to the shared pack", "nor shared as a team skill")
+local md, left = require("portable").skill_md("domain_orders", S.load("domain_orders"))
+ck(not md:find("shipped", 1, true), "nor written out as a SKILL.md, whose tools import as bo's")
+eq(table.concat(left, ","), "open_orders,says_open,ship", "the tools left out are named")
 -- a different pack of the name in another project would change this one's tools
 local mine = manifest(); mine.description = "bo's"
 _, e = DP.install(mine, { project = "blog" }); has(e, "different domain-pack", "a local pack does not replace a shared one from another project")
@@ -154,6 +163,28 @@ has(call(SHIP, { path = ws .. "/shipped.txt" }), "permission_error", "and still 
 -- someone outside the team sees no such pack
 _, e = DP.install_shared("orders", { project = "shop", principal = "human:eve" })
 has(e, "you can see", "a pack outside your teams is not there")
+
+-- a manifest copied out of the team folder and installed directly is still ana's
+assert(moot.write({ kind = "domainpack", id = "orders", scope = "eng", body = good }))
+be("cy")
+r = assert(DP.install(json.encode(good.manifest), { project = "shop" }))
+eq(r.signer, "human:ana", "installed by hand, the shared manifest keeps its signer")
+has(call(SHIP, { path = ws .. "/shipped.txt" }), "permission_error", "and its sandbox")
+local stripped = json.decode(json.encode(good)); stripped.sig = nil
+assert(DP.uninstall("orders", { project = "shop" }))
+bog.store.kv_set("domainpack_origin:" .. DP.hash(good.manifest), "")
+assert(moot.write({ kind = "domainpack", id = "orders", scope = "eng", body = stripped }))
+local none, nerr = DP.install(good.manifest, { project = "shop" })
+ck(none == nil, "with its signature taken off in the folder it is refused"); has(nerr, "not signed", "saying so")
+-- sharing makes a signature, which an agent's shell may not
+local own = manifest(); own.name = "cyown"
+assert(DP.install(own, { project = "shop" }))
+require("uv").os_setenv("BOGGART_AGENT_SHELL", "1")
+text, code = A.main({ "share", "domainpack", "cyown", "--team", "eng", "--project", "shop" })
+require("uv").os_unsetenv("BOGGART_AGENT_SHELL")
+eq(code, 1, "an agent's shell cannot share a domain-pack as the person"); has(text, "person_required", "saying why")
+eq(moot.get("domainpack", "cyown"), nil, "and nothing is shared")
+be("bo"); tools.materialize_skill("domain_orders")
 
 -- ---- uninstall --------------------------------------------------------------------------------
 text, code = CLI.main({ "uninstall", "domain:orders", "--project", "shop" })
