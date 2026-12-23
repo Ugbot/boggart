@@ -234,7 +234,7 @@ function M.say_command(text, s)
   s = s or M.settings()
   local rate = M.rate(s)
   if M.windows then
-    local exe = find_exe({ "powershell", "pwsh" })
+    local exe = M.find_exe({ "powershell", "pwsh" })
     if not exe then return nil, "no system voice found (PowerShell is needed for Windows speech)" end
     local dir = (sys.tmpdir and sys.tmpdir()) or os.getenv("TEMP") or "."
     local file = string.format("%s/boggart-say-%d-%d.txt", dir:gsub("[/\\]$", ""), os.time(), math.random(1, 1e9))
@@ -250,7 +250,7 @@ function M.say_command(text, s)
       .. "$s.Speak([IO.File]::ReadAllText(" .. ps_quote(file) .. "))"
     return exe, { "-NoProfile", "-NonInteractive", "-Command", script }, file
   end
-  local exe = find_exe({ "say", "spd-say", "espeak-ng", "espeak" })
+  local exe = M.find_exe({ "say", "spd-say", "espeak-ng", "espeak" })
   if not exe then return nil, "no system voice found (say, spd-say or espeak)" end
   local args = {}
   local wpm = tostring(math.floor(175 * rate + 0.5))
@@ -429,7 +429,7 @@ local function say(text, s, after)
 end
 
 local function play_file(path, after)
-  local exe = find_exe({ "afplay", "mpg123", "ffplay", "mpv" })
+  local exe = M.find_exe({ "afplay", "mpg123", "ffplay", "mpv" })
   if not exe then return nil, "no audio player found (afplay, mpg123, ffplay or mpv)" end
   local args = { path }
   if exe:match("/ffplay[^/]*$") then args = { "-nodisp", "-autoexit", "-loglevel", "quiet", path } end

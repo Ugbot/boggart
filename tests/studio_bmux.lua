@@ -49,10 +49,11 @@ local ok,err=xpcall(function()
   system._test_event{type='textinput',text="printf 'BMUX_LIVE\\n'"}
   key('Return');key('Return',0,'keyreleased');frame()
   until_true(function()return has_line(first,'BMUX_LIVE')end)
-  first.terminal:feed('\27]7;file:///private/tmp\7');first:sync(true)
+  local reported=assert(require('uv').fs_realpath('/tmp')) -- /private/tmp on macOS
+  first.terminal:feed('\27]7;file://'..reported..'\7');first:sync(true)
   click_control('bmux:new-terminal');local tab=core.active_view
   assert(tab~=first and #leaves()==1 and #leaves()[1].views==2,'new terminal opens a tab')
-  assert(tab.bmux_cwd=='/private/tmp','new shell inherits decoded reported cwd')
+  assert(tab.bmux_cwd==reported,'new shell inherits decoded reported cwd')
   assert(tab.terminal:process_state().pid~=first_pid,'tabs own independent processes')
   local function command_key(name)
     key('Left GUI',terminal.SUPER);key(name,terminal.SUPER)

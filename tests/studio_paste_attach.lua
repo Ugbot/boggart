@@ -48,7 +48,7 @@ local ok,err=xpcall(function()
   assert(data==big,'the stored file is the paste')
   assert(sent:find('<attachment name="paste-2.txt">',1,true),'and its text is inline for the model')
   local dir=path:match('^(.*)/[^/]+$')
-  local p=io.popen("stat -f '%Lp' '"..dir.."' 2>/dev/null || stat -c '%a' '"..dir.."'");local mode=p:read('l');p:close()
+  local p=io.popen("stat -c '%a' '"..dir.."' 2>/dev/null || stat -f '%Lp' '"..dir.."'");local mode=p:read('l');p:close()
   assert(mode=='700','the attachments directory is 0700: '..tostring(mode))
   assert(#view.attachments==0,'the chips clear once sent')
   -- typed text and a chip together

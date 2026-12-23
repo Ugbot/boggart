@@ -287,13 +287,13 @@ local result_ok, err = xpcall(function()
   if not start_serve("BOGGART_HEADLESS_POLICY=allow") then return end
   s = http("POST", "/threads/" .. A.id .. "/prompt", { text = "sleep then write", approvals = "headless" })
   eq(s, 202, "prompt A with a slow bash call")
-  ck(wait_for(function() return sh("pgrep -f 'sleep 30; echo late' || true"):find("%d") end, 100),
+  ck(wait_for(function() return sh("pgrep -f '[s]leep 30; echo late' || true"):find("%d") end, 100),
     "the bash call is running")
   s = http("POST", "/threads/" .. A.id .. "/cancel", {})
   eq(s, 202, "cancel the turn")
   ck(idle(A.id) ~= nil, "the turn ends")
   -- the command is killed, not left to finish: it would write in 30 s
-  ck(wait_for(function() return not sh("pgrep -f 'sleep 30; echo late' || true"):find("%d") end, 100),
+  ck(wait_for(function() return not sh("pgrep -f '[s]leep 30; echo late' || true"):find("%d") end, 100),
     "and the command is gone")
   -- searched under the whole scratch root: bash starts in the project root,
   -- which for this serve is its launch directory, not the thread worktree

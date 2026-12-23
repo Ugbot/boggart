@@ -144,7 +144,7 @@ local r = require("threadstore").get(%q)
 io.write("MV", require("json").encode(r.meta.moved or {}), "\n")]], A))
   F.ck(mv:find(B, 1, true), "meta.moved names the target thread")
   F.eq(F.sh("ls -A " .. q(F.root .. "/bh/moves")):gsub("%s+$", ""), "", "the bundle is removed after the confirm")
-  F.eq(F.sh("stat -f %Lp " .. q(F.root .. "/bh/moves") .. " 2>/dev/null || stat -c %a " .. q(F.root .. "/bh/moves")):gsub("%s+$", ""),
+  F.eq(F.sh("stat -c %a " .. q(F.root .. "/bh/moves") .. " 2>/dev/null || stat -f %Lp " .. q(F.root .. "/bh/moves")):gsub("%s+$", ""),
     "700", "moves/ is 0700")
   F.eq(F.sh("git -C " .. q(wt) .. " status --porcelain"), status_before, "the source worktree is kept as it was")
 

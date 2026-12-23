@@ -148,8 +148,8 @@ local result_ok, err = xpcall(function()
   ck((read_file(out) or ""):find("token file: " .. tfile, 1, true), "banner names the token file")
   ck((read_file(out) or ""):find("/console/#token=" .. token, 1, true), "banner prints a console URL carrying the token")
   eq((read_file(tfile) or ""):gsub("%s+$", ""), token, "token file holds the token")
-  eq(sh("stat -f %Lp " .. q(tfile) .. " 2>/dev/null || stat -c %a " .. q(tfile)):gsub("%s+$", ""), "600", "token file mode")
-  eq(sh("stat -f %Lp " .. q(root .. "/bh/serve") .. " 2>/dev/null || stat -c %a " .. q(root .. "/bh/serve")):gsub("%s+$", ""), "700", "token dir mode")
+  eq(sh("stat -c %a " .. q(tfile) .. " 2>/dev/null || stat -f %Lp " .. q(tfile)):gsub("%s+$", ""), "600", "token file mode")
+  eq(sh("stat -c %a " .. q(root .. "/bh/serve") .. " 2>/dev/null || stat -f %Lp " .. q(root .. "/bh/serve")):gsub("%s+$", ""), "700", "token dir mode")
 
   -- ---- auth ------------------------------------------------------------------
   eq((http("GET", "/threads", nil, { token = false })), 401, "no token -> 401")
@@ -377,6 +377,12 @@ local result_ok, err = xpcall(function()
   eq(type(b) == "table" and b.gap, false, "a since older than the thread's first event is not a gap")
   eq((http("POST", "/threads/" .. B.id .. "/commit", { message = "x", confirm = true })), 409, "commit during a turn -> 409")
   eq((http("POST", "/threads/" .. A.id .. "/cancel", {})), 409, "cancel with no active turn -> 409")
+  -- The stand-in answers in order, so the turn must have asked before it is
+  -- cancelled: otherwise B's second turn gets the reply that hangs.
+  ck(wait_for(function()
+    local _, asked = (read_file(reqlog) or ""):gsub("\n", "")
+    return asked >= 3
+  end, 200), "B's first turn reached the model")
   s, b = http("POST", "/threads/" .. B.id .. "/cancel", { turn = turnB.id })
   eq(s, 202, "cancel B's turn")
   t = idle(B.id)

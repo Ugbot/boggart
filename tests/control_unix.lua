@@ -57,7 +57,7 @@ assert(uv.fs_lstat(lock_path).type=='link');assert(uv.fs_unlink(lock_path))
 -- between bind and chmod would leave a 0755 socket nobody may recover: the
 -- path must only ever appear already private. (Startup is slow under a loaded
 -- ctest run, hence the long wait.)
-local stale=proc.start('BOGGART_TEST_SOCKET='..quote(path)..' '..quote(uv.exepath())..' --eval tests/fixtures/control_stale.lua',40)
+local stale=proc.start('BOGGART_TEST_SOCKET='..quote(path)..' exec '..quote(uv.exepath())..' --eval tests/fixtures/control_stale.lua',40)
 local until_stale=uv.hrtime()+35e9
 repeat uv.run('nowait');if uv.fs_lstat(path)then break end;uv.sleep(1)until uv.hrtime()>until_stale
 local first=assert(uv.fs_lstat(path));stale:kill('sigkill');stale:wait()

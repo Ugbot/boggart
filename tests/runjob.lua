@@ -312,6 +312,8 @@ end
 
 -- ---- cancel stops the child and its tool process -------------------------------
 do
+  -- pgrep -f sees the shell that runs it on Linux; [/] keeps the pattern from
+  -- matching its own text
   local marker = root .. "/long-" .. tostring(math.random(1e9)) .. ".sh"
   write_file(marker, "#!/bin/sh\nsleep 30\n")
   sh("chmod +x " .. q(marker))
@@ -329,7 +331,7 @@ do
   local until_ = uv.now() + 60000
   repeat
     uv.run("nowait")
-    running = select(2, sh("pgrep -f " .. q(marker))) == 0
+    running = select(2, sh("pgrep -f " .. q("[/]" .. marker:sub(2)))) == 0
     if not running then uv.sleep(20); uv.update_time() end
   until running or uv.now() > until_
   ok(running, "the tool process is running")
@@ -344,7 +346,7 @@ do
   ok(uv.now() - c0 < 15000, "cancel lands within the grace window (" .. (uv.now() - c0) .. " ms)")
   local gone = false
   for _ = 1, 150 do
-    if select(2, sh("pgrep -f " .. q(marker))) ~= 0 then gone = true; break end
+    if select(2, sh("pgrep -f " .. q("[/]" .. marker:sub(2)))) ~= 0 then gone = true; break end
     uv.sleep(100)
   end
   ok(gone, "the tool's process is gone too")

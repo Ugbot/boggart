@@ -94,6 +94,8 @@ return function(name, opts)
     F.sh('git init -q -b main ' .. q(F.repo))
     F.G = 'git -C ' .. q(F.repo) .. ' -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false '
     F.write(F.repo .. '/a.txt', 'one\ntwo\nthree\n')
+    -- the suites commit in worktrees too, and a CI machine has no identity
+    F.sh(F.G .. 'config user.name t'); F.sh(F.G .. 'config user.email t@example.invalid')
     F.sh(F.G .. 'add -A'); F.sh(F.G .. 'commit -q -m init')
     F.sh(F.G .. 'remote add origin ' .. q(F.origin)); F.sh(F.G .. 'push -q -u origin main')
     F.sh(F.G .. 'remote set-head origin main')

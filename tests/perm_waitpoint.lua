@@ -146,7 +146,8 @@ ck(not approvals.owner_alive({tag='zz',pid=live_pid,host=host},{state='pending',
 local mid=approvals.machine_id()
 local function has_id_source()
   if uv.os_uname and uv.os_uname().sysname=='Darwin' then return true end
-  local f=io.open('/etc/machine-id');if f then f:close();return true end
+  -- a container image ships the file empty: no id there
+  local f=io.open('/etc/machine-id');if f then local id=f:read('l');f:close();return id~=nil and id~='' end
   return false
 end
 if has_id_source() then

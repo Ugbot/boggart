@@ -120,7 +120,7 @@ local function body()
   if alive(pid) then os.execute(string.format("kill -KILL %d", pid)) end
   F.pid = nil
   F.ck(secs < 25, string.format("it exited within 25 s (%.1f s)", secs))
-  local left = F.sh("pgrep -f 'sleep " .. SLEEP .. "' 2>/dev/null")
+  local left = F.sh("pgrep -f '[s]leep " .. SLEEP .. "' 2>/dev/null")
   F.ck(not left:find("%d"), "the turn's child process is gone [" .. F.oneline(left) .. "]")
   F.sh("pkill -f 'sleep " .. SLEEP .. "' 2>/dev/null")
   local meta = stored(A)
@@ -263,7 +263,7 @@ local function body()
   if alive(pid) then os.execute(string.format("kill -KILL %d", pid)) end
   F.pid = nil
   F.ck(secs < 8, string.format("before the 10 s grace ran out (%.1f s from the first signal)", secs))
-  left = F.sh("pgrep -f 'sleep " .. SLEEP_C .. "' 2>/dev/null")
+  left = F.sh("pgrep -f '[s]leep " .. SLEEP_C .. "' 2>/dev/null")
   F.ck(not left:find("%d"), "C's child process is gone after a second signal [" .. F.oneline(left) .. "]")
   F.sh("pkill -f 'sleep " .. SLEEP_C .. "' 2>/dev/null")
 end

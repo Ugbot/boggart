@@ -39,7 +39,7 @@ end
 local function read(path) local f = io.open(path, "r"); if not f then return nil end; local s = f:read("a"); f:close(); return s end
 local function write(path, s) local f = assert(io.open(path, "w")); f:write(s); f:close() end
 local function mode_of(path)
-  return (sh("stat -f %Lp " .. q(path) .. " 2>/dev/null || stat -c %a " .. q(path)):gsub("%s+$", ""))
+  return (sh("stat -c %a " .. q(path) .. " 2>/dev/null || stat -f %Lp " .. q(path)):gsub("%s+$", ""))
 end
 
 math.randomseed(os.time() + math.floor(os.clock() * 1e6))

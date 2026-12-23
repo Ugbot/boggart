@@ -206,13 +206,18 @@ do
   end
   -- every trick run for real: under the old reading these were allowed, so
   -- prove the ones the check now asks about would in fact have escaped
+  -- (dash, Ubuntu's sh, has no brace expansion and no `time` keyword, so there
+  -- those two cases are only live under bash; the check asks either way)
+  local function sh_does(c) return (os.execute("/bin/sh -c " .. string.format("%q", c) .. " >/dev/null 2>&1")) == true end
+  local braces = sh_does('[ "$(echo {a,b})" = "a b" ]')
+  local time_keyword = sh_does("time -p cd /")
   local escaped = 0
   for _, c in ipairs({ "echo x > \\.\\./\\.\\./outside/bs", "touch {../..,.}/outside/brace" }) do
     os.execute("cd " .. string.format("%q", W) .. " && /bin/sh -c " .. string.format("%q", c) .. " 2>/dev/null")
   end
   if exists(OUT .. "/bs") then escaped = escaped + 1 end
   if exists(OUT .. "/brace") then escaped = escaped + 1 end
-  eq(escaped, 2, "sh really does turn those two into outside writes (the cases are live, not theoretical)")
+  eq(escaped, braces and 2 or 1, "sh really does turn those two into outside writes (the cases are live, not theoretical)")
   -- the round-2 cases too: each writes to $HOME under sh, so each must ask
   local FH = base .. "/fakehome"
   sys.mkdir_p(FH)
@@ -229,7 +234,7 @@ do
     local f = io.open(base .. "/live.sh", "w"); f:write(c[1], "\n"); f:close()
     os.execute("cd " .. string.format("%q", W) .. " && HOME=" .. string.format("%q", FH) ..
       " /bin/sh " .. string.format("%q", base .. "/live.sh") .. " >/dev/null 2>&1")
-    ck(exists(FH .. "/" .. c[2]), "sh really writes to $HOME for [" .. c[1] .. "] (the case is live)")
+    ck(exists(FH .. "/" .. c[2]) or (c[2] == "timecd" and not time_keyword), "sh really writes to $HOME for [" .. c[1] .. "] (the case is live)")
   end
   -- the round-3 link cases: under sh each writes through lsub/link to OUT
   for _, c in ipairs({ { "cd lsub && echo x > link/viacd", "viacd" }, { "cd lsub; touch link/viacd2", "viacd2" },

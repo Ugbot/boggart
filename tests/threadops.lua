@@ -277,7 +277,7 @@ local result_ok, err = xpcall(function()
     eq(ship.net_env(t.cwd).GIT_SSH_COMMAND, "ssh -i mykey", "push env: the user's own ssh command is kept")
     uv.os_unsetenv("GIT_SSH_COMMAND")
 
-    local function alive() return select(2, sh("pgrep -f " .. q(tag))) == 0 end
+    local function alive() return select(2, sh("pgrep -f " .. q("[h]" .. tag:sub(2)))) == 0 end   -- [h]: not the shell running pgrep
     -- Turn the loop and the scheduler the way serve does.
     local function drive(limit_ms, until_fn)
       uv.update_time()
