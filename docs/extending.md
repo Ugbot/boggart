@@ -165,7 +165,7 @@ that names it:
 
 | Source | Where | Shown as |
 |---|---|---|
-| build default | `cmake -DBOGGART_DEFAULT_EXTENSIONS="a,b"` (baked into the binary) | `default` |
+| build default | `cmake -DBOGGART_DEFAULT_EXTENSIONS="a,b"` (baked into the binary and the app) | `default` |
 | user config | `"extensions": ["a", "/path/b.lua"]` in `<BOGGART_HOME>/config.json` | `config` |
 | environment | `BOGGART_EXTENSIONS=a,b,/path/c.lua` (`,` or `;` between names) | `env` |
 | extension dir | every `<BOGGART_HOME>/lua/ext/<name>.lua`, sorted, required as `ext.<name>` | `dir` |

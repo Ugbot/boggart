@@ -65,7 +65,7 @@ ok(not has_preset(body, "live-edit"), "no live-edit preset yet")
 -- this process's presets.save
 local f
 raw_at = nil
-for _ = 1, 8 do
+for _ = 1, 60 do -- ends a hang; a busy fseventsd has taken more than 16 s
   f = assert(io.open(presets.path(), "w"))
   f:write(json.encode({ ["live-edit"] = { url = "http://127.0.0.1:9", wire = "openai", model = "m-live" } }))
   f:close()
@@ -73,7 +73,7 @@ for _ = 1, 8 do
   if raw_at then break end
 end
 ok(raw_at, "the kernel reports the edit")
-spin(2000, function() return changed > 0 end)
+spin(30000, function() return changed > 0 end)
 ok(changed >= 1, "the edit reaches attached clients as models:changed (" .. changed .. ")")
 body, raw = models(url)
 ok(has_preset(body, "live-edit"), "GET /models shows the new preset without a restart: " .. tostring(raw))
