@@ -112,7 +112,9 @@ for i = 1, %d do
   local okp, err = pcall(bb.add_work, nil, { i = i }, { queue = "post" .. %d })
   if okp then posted = posted + 1 else why = err end
 end
-local f = assert(io.open(out, "w")); f:write(posted, " ", tostring(why)); f:close()
+-- renamed into place: the parent reads it as soon as it exists
+local f = assert(io.open(out .. ".tmp", "w")); f:write(posted, " ", tostring(why)); f:close()
+assert(os.rename(out .. ".tmp", out))
 ]], go2, dir .. "/poster" .. k .. ".out", dir .. "/poster" .. k .. ".ready", POSTS, k))
 end
 for k = 1, POSTERS do wait_for(dir .. "/poster" .. k .. ".ready", "poster " .. k .. " to start") end
