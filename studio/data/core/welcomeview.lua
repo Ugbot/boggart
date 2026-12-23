@@ -831,11 +831,16 @@ function WelcomeView:draw()
     local gap = style.padding.x * widgets.GAP
     local cx, cy = x0, y0
     for _, it in ipairs(items) do
-      local bw = widgets.width(font, it.label)
+      -- one wider than the whole column gets the column, and an elided label
+      local label, bw = it.label, widgets.width(font, it.label)
+      if bw > limit - x0 then
+        label = elide(font, label, limit - x0 - (bw - font:get_width(label)))
+        bw = limit - x0
+      end
       if cx > x0 and cx + bw > limit then cx, cy = x0, cy + bh + gap end
       local hovered = self.mouse and widgets.inside(
         { x = cx, y = cy, w = bw, h = bh }, self.mouse.x, self.mouse.y)
-      add(widgets.button(font, it.label, cx, cy,
+      add(widgets.button(font, label, cx, cy,
         { w = bw, active = it.active, dim = it.dim, hover = hovered }),
         it.label, it.action)
       cx = cx + bw + gap

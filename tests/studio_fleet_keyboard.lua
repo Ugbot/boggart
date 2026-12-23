@@ -5,6 +5,9 @@ local ok,err=xpcall(function()
   local shell=require 'shell';local registry=require('core.fleetagents').registry
   local launcher=require 'core.agentlauncher';local modal=require 'shell.modal'
   core.project_dir=system.absolute_path('.')
+  -- this fixture tests local agents. The managed project server is detached and
+  -- would outlive the suite, and the next run in this build tree would join it.
+  require('core.config').bmux_server=false
   local function frame(n)for _=1,n or 1 do core.redraw=true;registry:poll();coroutine.yield(0)end end
   local function await(check)
     local deadline=system.get_time()+10

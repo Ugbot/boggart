@@ -120,10 +120,23 @@ function Proc:_finished()
   return true
 end
 
+-- An exit can be reported before the output that preceded it: libuv reaps every
+-- dead child on any SIGCHLD, so one child's exit also reports another that
+-- finished since the loop last looked at its pipes, and the reader came away
+-- with exit 0 and no output. Whatever a dead child wrote is in the pipe
+-- already, so one whole turn after the exit delivers it. Not a wait for EOF:
+-- a descendant left in the background holds the pipe open for as long as it
+-- lives. (Spooled children wait DRAIN_MS instead, in _finished.)
+function Proc:_drain()
+  if self.done and not self.drained and not self.out_cap and self.eofs < 2 then uv.run("nowait") end
+  if self.done then self.drained = true end
+end
+
 -- Has the child finished? Never blocks. One non-blocking turn of the loop is
 -- enough to deliver whatever is ready.
 function Proc:poll()
   if not self:_finished() then uv.run("nowait") end
+  self:_drain()
   return self:_finished() and "done" or "running"
 end
 
@@ -150,6 +163,7 @@ function Proc:wait()
     if self.done and (not self.timed_out or self.hard_done) then uv.sleep(10); uv.run("nowait")
     else uv.run("once") end
   end
+  self:_drain()
   self:_cleanup()
   uv.run("nowait") -- let the close callbacks retire
   return self:result()

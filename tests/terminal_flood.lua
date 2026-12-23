@@ -64,7 +64,8 @@ assert(bytes>=800000,'the flood really ran: '..bytes..' bytes')
 -- the trailing frame and timer slop. Unpaced, this is one frame per loop turn.
 local bound=math.ceil(elapsed*FPS)+3
 assert(frames<=bound,('flood sent %d frames in %.2fs, pacing allows %d'):format(frames,elapsed,bound))
-assert(frames>=2,'the flood still produces frames while it runs')
+-- a fast host (Linux) can deliver the whole flood inside two intervals
+assert(frames>=math.min(2,math.floor(elapsed*FPS)),('the flood still produces frames while it runs: %d in %.3fs'):format(frames,elapsed))
 assert(entry.push_pacer and entry.push_pacer:stats().coalesced>0,'bursts were coalesced')
 assert(max_busy<250e6,('loop stalled for %.1fms under flood (busy, not descheduled)'):format(max_busy/1e6))
 assert(client.view.cursor>start_cursor and not client.closed,'the stream survives the flood')

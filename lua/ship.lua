@@ -300,6 +300,17 @@ function M.worktree_remove_any(dir, path)
   return true
 end
 
+-- as_boggart(args) -> args under boggart's own git identity. A checkpoint or
+-- an archive is boggart's commit on a hidden ref, so it must not need the user
+-- to have told git who they are: where git has no identity and cannot guess
+-- one (a container, a CI runner), commit-tree is run again with this. A
+-- configured identity is never overridden, so it is only for the second try.
+function M.as_boggart(args)
+  local out = { "-c", "user.name=boggart", "-c", "user.email=boggart@localhost" }
+  for _, a in ipairs(args) do out[#out + 1] = a end
+  return out
+end
+
 -- checkpoint_any(dir, ref) -> commit sha | nil, why: git.checkpoint (the
 -- worktree, untracked included, as a commit on HEAD at a refs/boggart/ ref)
 function M.checkpoint_any(dir, ref)
@@ -314,6 +325,7 @@ function M.checkpoint_any(dir, ref)
   local args = { "commit-tree", tree, "-m", "boggart checkpoint" }
   if head and head ~= "" then args[#args + 1] = "-p"; args[#args + 1] = head end
   local sha, sc = M.run_git(dir, args)
+  if sha ~= nil and sc ~= 0 then sha, sc = M.run_git(dir, M.as_boggart(args)) end
   if sha == nil or sc ~= 0 then return nil, "checkpoint commit-tree failed: " .. tostring(sha or sc) end
   sha = trim(sha)
   local out, uc = M.run_git(dir, { "update-ref", ref, sha })

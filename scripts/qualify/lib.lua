@@ -96,6 +96,12 @@ function M.render(record)
     "",
     "## Environment",
     "",
+  }
+  if record.note then
+    lines[#lines + 1] = tostring(record.note)
+    lines[#lines + 1] = ""
+  end
+  for _, l in ipairs({
     "| Item | Value |", "|---|---|",
     "| OS | " .. cell(record.os) .. " |",
     "| Architecture | " .. cell(record.arch) .. " |",
@@ -106,7 +112,7 @@ function M.render(record)
     "## Steps",
     "",
     "| Step | Result | Seconds | Detail |", "|---|---|---|---|",
-  }
+  }) do lines[#lines + 1] = l end
   local function row(name, status, seconds, detail)
     lines[#lines + 1] = string.format("| %s | %s | %s | %s |", cell(name), cell(status),
       seconds and tostring(seconds) or "", cell(detail))

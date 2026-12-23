@@ -14,6 +14,8 @@
 --   QUALIFY_JOBS           ctest parallelism (default 1: the record must not
 --                          depend on scheduling)
 --   QUALIFY_STUDIO         "off" skips the Studio step
+--   QUALIFY_NOTE           what the record must say about the machine, such as
+--                          a container or a virtual display
 --
 -- Steps: full ctest with a JUnit report; one scripted agent session (the
 -- thread loop of tests/t3_loop_e2e.lua against the stand-in Messages API, in
@@ -60,6 +62,7 @@ local record = {
   sha = first_line({ "git", "-C", source, "rev-parse", "HEAD" }),
   cmake = first_line({ "cmake", "--version" }),
   build_dir = build_dir,
+  note = env("QUALIFY_NOTE"),
   steps = {},
 }
 record.dirty = (first_line({ "git", "-C", source, "status", "--porcelain", "--untracked-files=no" }) or "") ~= ""

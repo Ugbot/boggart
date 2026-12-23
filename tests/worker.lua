@@ -279,6 +279,35 @@ do
   ok(ms < 5000, string.format("the kill's join returns at once, not after the spin (%.0f ms)", ms))
 end
 
+-- A worker asleep in the loop runs a handful of instructions per wake, far
+-- short of the count hook. The kill's wakeup returned uv.run and the source
+-- went back to sleep, so a cancelled turn held the main loop in join() until
+-- the model server closed the connection. On the main thread's coroutine too.
+for _, wrap in ipairs({ "", "coroutine.wrap" }) do
+  local w = worker.spawn(string.format([[
+    local uv = require("uv")
+    local body = function()
+      local over = false
+      local t = uv.new_timer()
+      t:start(20000, 0, function() over = true end)
+      worker.post("asleep")
+      while not over do uv.run("once") end
+      return "slept it out"
+    end
+    return (%s(body))()
+  ]], wrap))
+  ok(worker.recv(w, 30000) == "asleep", "the sleeping worker started" .. wrap)
+  local uv = require("uv")
+  uv.sleep(100)
+  local t0 = uv.hrtime()
+  worker.kill(w)
+  local okc, res = worker.join(w)
+  local ms = (uv.hrtime() - t0) / 1e6
+  ok(okc == false and tostring(res):find("killed", 1, true) ~= nil, "a kill reaches a source asleep in uv.run " .. wrap
+    .. " (got: " .. tostring(res):sub(1, 60) .. ")")
+  ok(ms < 5000, string.format("and its join returns at once (%.0f ms) %s", ms, wrap))
+end
+
 -- A worker that finishes on its own is unaffected by a late kill().
 do
   local w = worker.spawn([[ return 21 * 2 ]])

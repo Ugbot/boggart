@@ -11,7 +11,8 @@
 #
 # Run it from a developer prompt where cmake, ctest, git and a C compiler are
 # on PATH. Environment: QUALIFY_CMAKE_ARGS (extra configure arguments,
-# space-separated), QUALIFY_JOBS, QUALIFY_STUDIO=off, QUALIFY_OUT_DIR.
+# space-separated), QUALIFY_JOBS, QUALIFY_STUDIO=off, QUALIFY_OUT_DIR,
+# QUALIFY_NOTE (printed under "Environment").
 param([string]$BuildDir)
 $ErrorActionPreference = 'Stop'
 $here = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path

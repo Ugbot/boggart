@@ -15,7 +15,9 @@
 # verdict is "pass".
 #
 # Environment: QUALIFY_CMAKE_ARGS (extra configure arguments, word-split),
-# QUALIFY_JOBS (ctest -j, default 1), QUALIFY_STUDIO=off, QUALIFY_OUT_DIR.
+# QUALIFY_JOBS (ctest -j, default 1), QUALIFY_STUDIO=off, QUALIFY_OUT_DIR,
+# QUALIFY_NOTE (printed under "Environment": say so when the machine is a
+# container, a VM or has no real display).
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here" || exit 2
@@ -54,6 +56,7 @@ if [ $status -ne 0 ] || [ ! -x "$bin" ]; then
     echo
     echo "Verdict: **fail**. Source \`$(git rev-parse HEAD)\`."
     echo
+    [ -n "${QUALIFY_NOTE:-}" ] && { printf '%s\n' "$QUALIFY_NOTE"; echo; }
     echo "## Failures to ticket"
     echo
     echo "- fresh build: exit $status after ${seconds}s; log $log -- ticket: "

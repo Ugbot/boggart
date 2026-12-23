@@ -450,7 +450,10 @@ named there too and dies with it). In gate mode a step that left anything runnin
 `error` whatever it exited with (a timeout stays `timeout`): a suite that leaves a daemon behind has not finished. A process started outside the run
 is never touched. `sys.marked_procs(marker, dir)` (src/lsys.c) does the finding:
 
-- Linux reads `/proc/<pid>/environ`, `/proc/<pid>/cwd` and `/proc/<pid>/fd`.
+- Linux reads `/proc/<pid>/environ`, `/proc/<pid>/cwd` and `/proc/<pid>/fd`. Run on Linux arm64 and x86_64
+  (Ubuntu 24.04 containers, December 2026): `testrun_exec` passes, sweep included. The `fd` check needs the
+  runner itself to leak nothing: a suite that inherited another step's open log was taken for that step's stray
+  and killed, so `io.open`, `io.popen` and `io.tmpfile` now open their files close-on-exec (`lua_patches`).
 - macOS uses `proc_listallpids`, `sysctl(KERN_PROCARGS2)` for the environment, `PROC_PIDVNODEPATHINFO` for the
   cwd and `PROC_PIDLISTFDS` + `PROC_PIDFDVNODEPATHINFO` for open files. Spike result (macOS 26.6, Apple
   silicon): all of these answer for the caller's own processes without root, but `KERN_PROCARGS2` leaves the

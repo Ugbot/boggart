@@ -51,6 +51,28 @@ static int l_checkmode (const char *mode) {
 ** =======================================================
 */
 
+/*
+** boggart patch: files Lua opens are close-on-exec. libuv closes every
+** descriptor at spawn on macOS and not on Linux, where each child inherited
+** whatever Lua had open: the test runner's log of one step stayed open in the
+** next, and the stray sweep then killed that innocent step.
+*/
+#if defined(LUA_USE_POSIX)
+#include <fcntl.h>
+static FILE *l_cloexec (FILE *f) {
+  if (f != NULL) {
+    int fd = fileno(f), saved = errno;
+    int flags = fcntl(fd, F_GETFD);
+    if (flags >= 0) fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+    errno = saved;
+  }
+  return f;
+}
+#else
+#define l_cloexec(f)	(f)
+#endif
+
+
 #if !defined(l_popen)		/* { */
 
 #if defined(LUA_USE_POSIX)	/* { */
@@ -259,7 +281,7 @@ static LStream *newfile (lua_State *L) {
 
 static void opencheck (lua_State *L, const char *fname, const char *mode) {
   LStream *p = newfile(L);
-  p->f = fopen(fname, mode);
+  p->f = l_cloexec(fopen(fname, mode));
   if (l_unlikely(p->f == NULL))
     luaL_error(L, "cannot open file '%s' (%s)", fname, strerror(errno));
 }
@@ -272,7 +294,7 @@ static int io_open (lua_State *L) {
   const char *md = mode;  /* to traverse/check mode */
   luaL_argcheck(L, l_checkmode(md), 2, "invalid mode");
   errno = 0;
-  p->f = fopen(filename, mode);
+  p->f = l_cloexec(fopen(filename, mode));
   return (p->f == NULL) ? luaL_fileresult(L, 0, filename) : 1;
 }
 
@@ -293,7 +315,7 @@ static int io_popen (lua_State *L) {
   LStream *p = newprefile(L);
   luaL_argcheck(L, l_checkmodep(mode), 2, "invalid mode");
   errno = 0;
-  p->f = l_popen(L, filename, mode);
+  p->f = l_cloexec(l_popen(L, filename, mode));
   p->closef = &io_pclose;
   return (p->f == NULL) ? luaL_fileresult(L, 0, filename) : 1;
 }
@@ -302,7 +324,7 @@ static int io_popen (lua_State *L) {
 static int io_tmpfile (lua_State *L) {
   LStream *p = newfile(L);
   errno = 0;
-  p->f = tmpfile();
+  p->f = l_cloexec(tmpfile());
   return (p->f == NULL) ? luaL_fileresult(L, 0, NULL) : 1;
 }
 

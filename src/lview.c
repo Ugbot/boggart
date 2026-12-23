@@ -179,7 +179,7 @@ static vstate *vstate_open(const char *path, char *err, size_t errn) {
     st->mapped = 1;
   } else { CloseHandle(st->hfile); }
 #else
-  int fd = open(path, O_RDONLY);
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
   if (fd < 0) { snprintf(err, errn, "cannot open %s", path); uv_mutex_destroy(&st->mu); free(st); return NULL; }
   struct stat sb;
   if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode)) {

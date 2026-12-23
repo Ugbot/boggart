@@ -933,6 +933,7 @@ local function checkpoint_async(cwd, ref)
   local args = { "commit-tree", tree, "-m", "boggart checkpoint" }
   if head then args[#args + 1] = "-p"; args[#args + 1] = head end
   local sha, cerr = rgit(cwd, args)
+  if not sha then sha, cerr = rgit(cwd, require("ship").as_boggart(args)) end
   if not sha then return nil, "commit-tree failed: " .. tostring(cerr) end
   local okr, uerr = rgit(cwd, { "update-ref", ref, sha })
   if not okr then return nil, "update-ref failed: " .. tostring(uerr) end
@@ -985,6 +986,7 @@ local function archive_pre_revert(cwd, id, sha)
   args[#args + 1] = "-p"; args[#args + 1] = sha
   args[#args + 1] = "-m"; args[#args + 1] = "boggart pre-revert archive " .. id
   local c, cerr = git1(cwd, args)
+  if not c then c, cerr = git1(cwd, require("ship").as_boggart(args)) end
   if not c or not c:match("^%x+$") then return nil, cerr end
   local uargs = { "update-ref", aref, c }
   if prev then uargs[#uargs + 1] = prev end

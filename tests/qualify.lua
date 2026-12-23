@@ -73,6 +73,9 @@ has(text, "- Studio window interaction: ui-check exit 1 -- ticket: ", "failed st
 has(lib.render(base), "## Failures to ticket\n\nNone.", "a clean run lists nothing")
 has(lib.render(with({ dirty = true })), "uncommitted changes", "a dirty tree is called out")
 has(lib.render(skipped_studio), "| Studio window interaction | skip |", "skip shown with its reason")
+has(lib.render(with({ note = "An arm64 container, virtual display." })),
+  "## Environment\n\nAn arm64 container, virtual display.\n\n| Item | Value |", "the note about the machine leads its section")
+has(lib.render(base), "## Environment\n\n| Item | Value |", "no note, no gap")
 eq(lib.filename(base), "2026-12-22-linux-6-1-0123456789.md", "record file name")
 
 eq(lib.quote("plain/path_1.lua", false), "plain/path_1.lua", "sh plain word")

@@ -3119,11 +3119,15 @@ if(NOT WIN32)
   target_include_directories(crash_handler_test PRIVATE src)
   target_link_libraries(crash_handler_test PRIVATE lua_vendor)
   add_test(NAME crash_handler COMMAND crash_handler_test)
+  # The patches to the vendored Lua C library (liolib.c, lauxlib.c).
+  add_executable(lua_patches_test tests/c/lua_patches.c)
+  target_link_libraries(lua_patches_test PRIVATE lua_vendor)
+  add_test(NAME lua_patches COMMAND lua_patches_test)
 endif()
 
 # Sanitizers on boggart's own code and the C tests (BOG-10); the vendored
 # interpreter and JSON lib too, so a misuse inside them is attributed.
-boggart_apply_sanitizer(boggart_core boggart boggart-extra-test boggart-studio auth_threads_test assert_trap_test crash_handler_test
+boggart_apply_sanitizer(boggart_core boggart boggart-extra-test boggart-studio auth_threads_test assert_trap_test crash_handler_test lua_patches_test
                         termctl_smoke lua_vendor cjson_vendor luv_lua boggart_vt boggart_pty pty_transport_test studio_uvbridge_test termgrid_test termcache_test renderer_fonts_test renderer_clusters_test renderer_atlas_test font_colr_test freetype png_static zlibstatic vt_parser_test page_storage_test page_resize_test page_marks_test page_layout_test bitmap_test idmap_test idmap_scalar_test resize_failure_test
                         terminal_dispatch_test osc_commands_test terminal_events_test terminal_links_test mouse_encode_test terminal_mouse_test key_encode_test terminal_key_test paste_encode_test terminal_input_test boggart_unicode unicode_test wide_cells_test grapheme_cells_test terminal_unicode_test terminal_text_width_test terminal_image_media_test)
 

@@ -66,9 +66,15 @@ core.add_thread(function()
   -- complaint: widgets.hit answers with whichever was registered first, so the
   -- one underneath is unclickable and looks merely mis-drawn.
   -- `view` defaults to the conversation, which is what every caller below
-  -- meant before there was a second view with buttons in it.
-  local function check_hits(where, view)
+  -- meant before there was a second view with buttons in it. `scrolls` is for a
+  -- form longer than its view: its rects are held to the content, since what is
+  -- below the fold is reached by scrolling.
+  local function check_hits(where, view, scrolls)
     view = view or v
+    local top, height = view.position.y, view.size.y
+    if scrolls then
+      top, height = top - view.scroll.y, math.max(height, view.content_height or 0)
+    end
     local hits = view.hits or {}
     check(#hits > 0, where .. ": the panel registered no clickable rects at all")
     for i = 1, #hits do
@@ -82,9 +88,9 @@ core.add_thread(function()
       end
     end
     for _, r in ipairs(hits) do
-      check(r.y >= view.position.y and r.y + r.h <= view.position.y + view.size.y + 1,
+      check(r.y >= top and r.y + r.h <= top + height + 1,
         string.format("%s: '%s' is outside the panel vertically (y %.0f h %.0f)",
-          where, tostring(r.item and r.item.label), r.y, r.h))
+          where, tostring(r.item and (r.item.label or r.item.id)), r.y, r.h))
       local cmd = r.item and r.item.command
       -- A button naming a command nobody registered is a button that does
       -- nothing, and clicking it is the only way to find out.
@@ -312,11 +318,11 @@ core.add_thread(function()
     frame(3)
     local prompts
     for _, r in ipairs(studio.sidebar.hits or {}) do
-      if r.item and r.item.label == "Prompts" then prompts = r end
+      if r.item and r.item.label == "Automations" then prompts = r end
     end
-    check(prompts ~= nil, "the session list has no Prompts button")
+    check(prompts ~= nil, "the session list has no Automations button")
     check(not prompts or prompts.item.command == "agent:run-recipe",
-      "Prompts is not wired to agent:run-recipe")
+      "Automations is not wired to agent:run-recipe")
     if studio.rail then
       local has_set, has_more
       for _, r in ipairs(studio.rail.hits or {}) do
@@ -506,7 +512,7 @@ core.add_thread(function()
     end
 
     -- Both routes must offer a key or an endpoint, and a model.
-    wclick("Use an Anthropic API key")
+    wclick("Use a provider's API key")
     check(#wv:fields() == 2, "welcome: the key route has "
       .. #wv:fields() .. " fields, not 2")
     shot("welcome")
@@ -1066,7 +1072,7 @@ end]])
     core.root_view:get_primary_node():add_view(sv)
     core.set_active_view(sv)
     frame(4)
-    check_hits("settings", sv)
+    check_hits("settings", sv, true)
     sv:edit(1)
     core.on_event("textinput", "a")
     core.on_event("textinput", "\u{00e9}")

@@ -137,7 +137,8 @@ eq(captured.url, "https://api.elevenlabs.io/v1/voices", "voices url")
 local real_say_find = sp.find_exe
 local spoke_with
 fake(500, "boom")
-sp.find_exe = function(names) for _, n in ipairs(names) do if n == "say" or n == "spd-say" then return "/bin/true" end end end
+local true_bin = sys.stat("/bin/true") and "/bin/true" or "/usr/bin/true" -- macOS has only the latter
+sp.find_exe = function(names) for _, n in ipairs(names) do if n == "say" or n == "spd-say" then return true_bin end end end
 local okf, how = sp.speak_now("Fallback please.", { engine = "elevenlabs", voice = "V", model = "m" })
 eq(how, "say", "elevenlabs failure falls back to the system voice")
 ok(okf, "fallback spoke")

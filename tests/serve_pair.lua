@@ -149,7 +149,7 @@ local function body()
   -- hashes only, and nowhere a secret
   local store = F.read(F.root .. "/bh/serve/tokens.json") or ""
   F.ck(store:find('"hash"', 1, true) ~= nil, "the store holds hashes")
-  local perms = F.sh("stat -f %Lp " .. q(F.root .. "/bh/serve/tokens.json") .. " 2>/dev/null || stat -c %a "
+  local perms = F.sh("stat -c %a " .. q(F.root .. "/bh/serve/tokens.json") .. " 2>/dev/null || stat -f %Lp "
     .. q(F.root .. "/bh/serve/tokens.json"))
   F.eq(perms:gsub("%s+", ""), "600", "tokens.json is 0600")
   local listing = serve_cmd("tokens list")

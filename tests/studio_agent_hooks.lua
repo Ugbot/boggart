@@ -19,7 +19,9 @@ local ok,err=xpcall(function()
     view:sync(true)
     for y=1,view.history_rows+view.rows do
       local text={};for _,cell in ipairs(view:visible_row(y).cells)do text[#text+1]=cell.text end
-      if table.concat(text):gsub('%s+$','')==wanted then return true end
+      -- the commands are typed ahead, so sh may print its prompt just before
+      -- the output it is about to run
+      if table.concat(text):gsub('%s+$',''):gsub('^%$ ','')==wanted then return true end
     end
   end
   local function latest(provider)
