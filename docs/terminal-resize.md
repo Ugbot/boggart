@@ -8,6 +8,15 @@ gate (`terminal_resize_large`) now matches all 79 snapshots with no
 mismatches, and BMUX-20 has closed. The dated checkpoints below record how it
 got there; their open items were true on their day and are not current.
 
+Where a page ends depends on the target's page size (16 KiB on arm64 macOS,
+4 KiB on x86_64), so the extended gate has one capture per machine:
+`ghostty-resize-large.json` for arm64 macOS and
+`ghostty-resize-large-darwin-x86_64.json` for x86_64 macOS. Seven of the 79
+digests differ between them, and native matches each on its own target. On a
+machine without a capture the suite exits 77 (skipped) unless
+`BMUX_RESIZE_FIXTURE` names one. The x86_64 capture and its check ran under
+Rosetta, not on an Intel Mac.
+
 The [SDK page diagnostic](benchmarks/2026-10-13-sdk-page-topology.md) records
 actual page boundaries and managed-capacity growth. Its 59 frames agree with
 the independent C ABI oracle for row count/order and wrap/head flags. The
@@ -35,7 +44,8 @@ The optional `ghostty-oracle` target builds the public libghostty-vt C SDK at
 `05dcf887ef51ea27821f20979493306ec3a19149`. Product targets do not depend on it.
 It needs Zig **0.16.0**, Python 3 with `jsonschema`, a C compiler, and network
 access on a cold cache. The builder supports native macOS and Linux; the
-recorded validation is on arm64 macOS. Linux execution remains unverified.
+recorded validation is on arm64 macOS and, through Rosetta, x86_64 macOS. Linux
+execution remains unverified.
 
 ```sh
 cmake -S . -B build \
@@ -61,7 +71,19 @@ python3 tests/ghostty_oracle_cli_test.py --binary /path/to/resize-oracle
 python3 tools/ghostty/capture_resize.py --binary /path/to/resize-oracle --check
 ```
 
-The CMake target runs both commands. It checks the existing fixture rather than
+An arm64 Mac can build and run the x86_64 oracle. Captures are labelled with the
+CPU of the Python that runs them, so use an x86_64 Python; a mismatch is an
+error. The SDK's ABI schema check is skipped for a cross build, and `oracle.json`
+says so (`abi_schema_verified`).
+
+```sh
+python3 tools/ghostty/build_oracle.py --work-root /path/to/x86 --machine x86_64
+arch -x86_64 /usr/bin/python3 tools/ghostty/resize_digest.py \
+  --binary /path/to/x86/resize-oracle \
+  --output tests/fixtures/ghostty-resize-large-darwin-x86_64.json --check
+```
+
+The CMake target runs the first two commands. It checks the existing fixture rather than
 overwriting it. Deliberate recapture requires omitting `--check`; review the
 resulting fixture diff with changes to the inputs, adapter, or upstream pin.
 

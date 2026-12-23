@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import platform
 import subprocess
 from resize_cases import CASES
 
@@ -26,6 +27,10 @@ def validate_metadata(binary, manifest):
     for key, expected in checks.items():
         if metadata.get(key) != expected:
             raise ValueError('oracle provenance mismatch: ' + key)
+    # Captures label themselves with this interpreter's CPU, and Rosetta runs
+    # either kind of binary, so a mismatch would be recorded as the wrong target.
+    if metadata.get('machine', platform.machine()) != platform.machine():
+        raise ValueError('oracle is built for ' + metadata['machine'] + '; run this under arch -' + metadata['machine'])
     return metadata
 
 def capture(binary):

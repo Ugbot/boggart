@@ -1,12 +1,24 @@
 local terminal = require 'terminal'
 local json = require 'json'
 local hash = require 'hash_c'
-local f = assert(io.open(os.getenv('BMUX_RESIZE_FIXTURE') or 'tests/fixtures/ghostty-resize-large.json', 'rb'))
-local fixtures = json.decode(f:read('a')); f:close()
 local target = require('uv').os_uname()
 local system = target.sysname == 'Windows_NT' and 'Windows' or target.sysname
+-- The SDK rounds its pages up to the target's page size, so where a page ends,
+-- and with it these digests, differs by machine: each one needs its own capture.
+local captures = {
+  ['Darwin arm64'] = 'tests/fixtures/ghostty-resize-large.json',
+  ['Darwin x86_64'] = 'tests/fixtures/ghostty-resize-large-darwin-x86_64.json',
+}
+local name = system .. ' ' .. target.machine
+local path = os.getenv('BMUX_RESIZE_FIXTURE') or captures[name]
+if not path then
+  print('terminal_resize_large: skipped (no SDK capture for ' .. name .. '; set BMUX_RESIZE_FIXTURE to one)')
+  os.exit(77)
+end
+local f = assert(io.open(path, 'rb'))
+local fixtures = json.decode(f:read('a')); f:close()
 assert(system == fixtures.profile.system and target.machine == fixtures.profile.machine,
-  'large resize boundary expectations require a verified SDK capture on this target; set BMUX_RESIZE_FIXTURE to its path')
+  path .. ' was captured on ' .. fixtures.profile.system .. ' ' .. fixtures.profile.machine .. ', not ' .. name)
 local function digest(s)
   local parts = {'BMUX-RESIZE-1\0', string.pack('<I4I4I4I4BB', s.cols, s.rows,
     s.state.col - 1, s.state.row - 1, s.state.pending_wrap and 1 or 0, s.state.alternate and 1 or 0)}

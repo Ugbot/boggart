@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path, PurePosixPath
+import platform
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,10 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 PIN_PATH = Path(__file__).with_name('oracle-pin.json')
+
+# uname's machine name -> Zig's architecture name. The SDK sizes its pages from
+# the target's page size, so an oracle speaks only for the CPU it was built for.
+ZIG_ARCH = {'arm64': 'aarch64', 'aarch64': 'aarch64', 'x86_64': 'x86_64'}
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -63,6 +68,14 @@ def native_library(prefix, platform):
         raise ValueError('missing native VT library for ABI schema verification')
     return library
 
+def target_flags(machine, host, system):
+    """(zig flags, C compiler flags) for machine; none for the host itself."""
+    if machine == host:
+        return [], []
+    if system != 'darwin':
+        raise ValueError('an oracle for another CPU needs macOS, where Rosetta can run it')
+    return ['-Dtarget=' + ZIG_ARCH[machine] + '-macos'], ['-arch', machine]
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work-root', type=Path, required=True)
@@ -71,6 +84,8 @@ def main():
     parser.add_argument('--prefix', type=Path)
     parser.add_argument('--cache-dir', type=Path)
     parser.add_argument('--global-cache-dir', type=Path)
+    parser.add_argument('--machine', choices=sorted(ZIG_ARCH), default=platform.machine(),
+                        help='CPU to build for; another one than this host is macOS only (Rosetta)')
     args = parser.parse_args()
     work = args.work_root.resolve(); work.mkdir(parents=True, exist_ok=True)
     pin = json.loads(PIN_PATH.read_text())
@@ -97,17 +112,20 @@ def main():
         raise ValueError('this optional oracle builder supports macOS and Linux')
     if importlib.util.find_spec('jsonschema') is None:
         raise ValueError('the upstream ABI verifier requires the Python jsonschema package')
+    zig_flags, cc_flags = target_flags(args.machine, platform.machine(), sys.platform)
     prefix = args.prefix.resolve() if args.prefix else work / 'install'
     run([zig, 'build', '-Demit-lib-vt=true', '-Demit-xcframework=false',
-         '-Doptimize=' + pin['optimize'], '-Dsimd=' + str(pin['simd']).lower(), '--prefix', prefix,
+         '-Doptimize=' + pin['optimize'], '-Dsimd=' + str(pin['simd']).lower(), *zig_flags, '--prefix', prefix,
          '--cache-dir', args.cache_dir.resolve() if args.cache_dir else work / 'cache',
          '--global-cache-dir', args.global_cache_dir.resolve() if args.global_cache_dir else work / 'global-cache'], source)
     library = prefix / 'lib/libghostty-vt.a'
     if not library.is_file():
         raise ValueError('missing native static VT library')
     dynamic = native_library(prefix, sys.platform)
-    run([sys.executable, source / 'src/terminal/c/types-schema-verify.py',
-         source / 'src/terminal/c/types.schema.json', dynamic])
+    # The verifier loads the library, so it needs a Python of the same CPU.
+    if not zig_flags:
+        run([sys.executable, source / 'src/terminal/c/types-schema-verify.py',
+             source / 'src/terminal/c/types.schema.json', dynamic])
     # Recheck source after build before recording provenance.
     materialize(archive_path, source)
     compiler = shutil.which('clang') or shutil.which('cc')
@@ -115,11 +133,11 @@ def main():
         raise ValueError('C compiler missing')
     binary = work / 'resize-oracle'
     adapter = ROOT / 'tools/ghostty/resize_oracle.c'
-    run([compiler, '-std=c99', '-Wall', '-Wextra', '-Werror', '-I' + str(source / 'include'),
+    run([compiler, *cc_flags, '-std=c99', '-Wall', '-Wextra', '-Werror', '-I' + str(source / 'include'),
          adapter, library, '-o', binary])
     metadata = {'schema':1, 'revision':pin['revision'], 'archive_sha256':pin['archive_sha256'],
                 'source_files_verified':count, 'zig_version':zig_version,
-                'library_sha256':sha(library), 'binary_sha256':sha(binary),
+                'machine':args.machine, 'abi_schema_verified':not zig_flags, 'library_sha256':sha(library), 'binary_sha256':sha(binary),
                 'adapter_sha256':sha(adapter), 'compiler':subprocess.check_output([compiler, '--version'], text=True).splitlines()[0]}
     manifest = work / 'oracle.json'; manifest.write_text(json.dumps(metadata, indent=2) + '\n')
     print('Oracle binary: ' + str(binary)); print('Oracle manifest: ' + str(manifest))

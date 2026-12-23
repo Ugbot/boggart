@@ -14,7 +14,15 @@ from resize_large_cases import CASES
 
 class DigestTests(unittest.TestCase):
     def test_fixture_identity_and_complete_inputs(self):
-        r = json.loads((ROOT / 'tests/fixtures/ghostty-resize-large.json').read_text())
+        for name, machine in (('ghostty-resize-large.json', 'arm64'),
+                              ('ghostty-resize-large-darwin-x86_64.json', 'x86_64')):
+            with self.subTest(name):
+                r = json.loads((ROOT / 'tests/fixtures' / name).read_text())
+                self.assertEqual((r['profile']['system'], r['profile']['machine']), ('Darwin', machine))
+                self.assertEqual(r['oracle'].get('machine', machine), machine)
+                self.check_fixture(r)
+
+    def check_fixture(self, r):
         pin = json.loads((ROOT / 'tools/ghostty/oracle-pin.json').read_text())
         self.assertEqual(r['oracle']['revision'], pin['revision'])
         self.assertEqual(r['oracle']['archive_sha256'], pin['archive_sha256'])
