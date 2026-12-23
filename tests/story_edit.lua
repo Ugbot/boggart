@@ -49,12 +49,22 @@ has(A{ noun = "fact", action = "add", body = "The brass key opens the red door."
   "F1", "a secret Vera does not know yet")
 
 -- the model: a queue of replies for rewrites, and an answer for event checks
+-- (CANON answers the canon check of new prose; LOGPROBS is what the wire
+-- returned with a rewrite)
 local REWRITES, CHECK = {}, nil
-local prompts = {}
-sd.model_impl = function(_, user)
+local CANON, LOGPROBS = function() return "NO" end, nil
+local prompts, canon_asked, calls = {}, {}, {}
+local real_model = sd.model_impl
+sd.model_impl = function(system, user, opts)
+  calls[#calls + 1] = { system = system, user = user, opts = opts }
+  if user:find("## Canon check", 1, true) then
+    canon_asked[#canon_asked + 1] = user
+    return CANON(user), "end_turn"
+  end
   prompts[#prompts + 1] = user
   if user:find("## Event check", 1, true) then return CHECK(user), "end_turn" end
-  return table.remove(REWRITES, 1) or "", "end_turn"
+  local text = table.remove(REWRITES, 1) or ""
+  return text, "end_turn", LOGPROBS and LOGPROBS(text)
 end
 local function quote_check(q) return function() return 'YES: "' .. q .. '"' end end
 
@@ -334,6 +344,162 @@ has(pr, "\"as you know\"", "and the as-you-know speech")
 local ck2 = pr:match("(cliche:A%d+:dead%-of%-night)")
 A{ noun = "exemption", action = "add", target = ck2, reason = "the narrator's phrase, on purpose" }
 hasnt(A{ noun = "detect", action = "run", kind = "cliche" }, "dead-of-night", "an exemption on the key silences a prose finding")
+
+-- ---- the canon check: new prose against the facts about whoever it names --------------------------------
+do
+  A{ noun = "entity", action = "add", kind = "character", name = "Tomas" }
+  local function fact(a) a.noun, a.action = "fact", "add"; return assert(A(a):match("fact added: (F%d+)")) end
+  local HAND = fact{ body = "Tomas has one hand.", subject = "tomas" }
+  local CLAIM = fact{ body = "Tomas claims he was a king.", subject = "tomas", modality = "claimed", holder = "tomas" }
+  put(B .. "/chapters/02.md", "# Two\n\nTomas opened the crate.\n\nThe lamps were lit.\n\nTomas clapped both hands.\n")
+  has(A{ noun = "anchor", action = "list", n = 2 }, "Tomas opened the crate.", "a second chapter")
+  local ids = {}
+  for id in A{ noun = "anchor", action = "list", n = 2 }:gmatch("\n(A%d+)") do ids[#ids + 1] = id end
+
+  local function run_edit(span, extra)
+    canon_asked, prompts, calls = {}, {}, {}
+    local a = { noun = "edit", action = "run", op = "expand", n = 2, span = span }
+    for k, v in pairs(extra or {}) do a[k] = v end
+    return Mdl(a)
+  end
+  local BAD = "Tomas took the lid in both hands and opened the crate."
+  local GOOD = "Tomas hooked the lid with his one hand and opened the crate."
+  local function canon(u)
+    if u:find("in both hands", 1, true) then return 'CONTRADICTS ' .. HAND .. ': "in both hands"' end
+    return "NO"
+  end
+
+  CANON = canon
+  REWRITES = { BAD, GOOD }
+  local r = run_edit(ids[1])
+  has(r, 'try 1 rejected: contradicts canon ' .. HAND .. ' (Tomas has one hand.): "in both hands"', "prose that contradicts canon is rejected")
+  has(prompts[2], "contradicts canon " .. HAND .. " (Tomas has one hand.)", "and the contradiction goes back as critique")
+  has(r, "+ " .. GOOD, "the next try, which keeps canon, is kept")
+  has(r, "canon: checked against 1 fact(s)", "the report says what was checked")
+  has(canon_asked[1], HAND .. " (tomas): Tomas has one hand.", "the check carries the facts about whom the prose names")
+  hasnt(canon_asked[1], "F1 ", "and no others")
+  hasnt(canon_asked[1], CLAIM, "nor what a character only claims")
+  ok(calls[2].system == require("story.extract").CHECK_SYSTEM and calls[1].system == sd.SYSTEM,
+    "the check is a call of its own, with the checker's instructions")
+
+  -- a contradiction it cannot quote from the new prose is a hunch, not a rejection
+  CANON = function() return 'CONTRADICTS ' .. HAND .. ': "he waved with his left and his right"' end
+  REWRITES = { GOOD }
+  r = run_edit(ids[1])
+  has(r, "Pending as", "an unproven contradiction does not reject")
+  has(r, "named " .. HAND .. " without a quote from the new prose: not counted", "but the author is told")
+  -- a check that fails is reported, never counted as a pass
+  CANON = function() error("the server is away") end
+  REWRITES = { GOOD }
+  r = run_edit(ids[1])
+  has(r, "Pending as", "a check that could not run does not lose the edit")
+  has(r, "note: canon check did not run:", "and says so")
+  has(A{ noun = "edit", action = "show", id = r:match("Pending as (ED%d+)") }, "note: canon check did not run:", "and so does the record")
+  has(A{ noun = "edit", action = "list" }, "pending", "listed as pending")
+
+  -- words the span already had are not this edit's doing ...
+  CANON = function(u) return u:find("both hands", 1, true) and 'CONTRADICTS ' .. HAND .. ': "both hands"' or "NO" end
+  REWRITES = { "Tomas clapped both hands, once, and then again, louder." }
+  r = run_edit(ids[3])
+  has(r, "Pending as", "a standing contradiction does not block an unrelated edit")
+  has(r, 'the original already contradicts ' .. HAND .. ' ("both hands")', "it is pointed out")
+  -- ... unless the edit was run to fix exactly that
+  REWRITES = { "Tomas clapped both hands hard.", "Tomas slapped the crate with his palm." }
+  r = run_edit(ids[3], { op = "fix", finding = 'A: "both hands" contradicts ' .. HAND .. ' (Tomas has one hand.)' })
+  has(r, "try 1 rejected: contradicts canon " .. HAND .. "", "a fix that leaves its contradiction in is rejected")
+  has(r, "+ Tomas slapped the crate", "and one that removes it passes")
+
+  -- prose that names nobody canon knows costs no call
+  CANON = canon
+  REWRITES = { "The lamps were lit, all of them, down to the end of the hall." }
+  r = run_edit(ids[2])
+  ok(#canon_asked == 0, "no named entity with facts, no call")
+  hasnt(r, "canon: checked", "and no claim to have checked")
+
+  -- a fact true for part of the story only counts at a time inside it
+  local cc, book = require("story.canoncheck"), sb.load(B).name
+  A{ noun = "fact", action = "add", body = "Tomas wears a sling.", subject = "tomas", valid_from = 5, valid_to = 9 }
+  local function n_facts(t) return #(cc.facts_for(book, "Tomas\u{2014}always Tomas", t)) end
+  ok(n_facts(6) == 2 and n_facts(4) == 1 and n_facts(9) == 1, "facts are taken as of the story time")
+  ok(n_facts(nil) == 1, "with no story time, only what is always true")
+
+  -- ---- uncertain sentences are checked again, where the wire gives token log-probabilities ----
+  local CRATES = fact{ body = "Crates in the hold are never nailed shut." }   -- about no one in particular
+  local SURE, UNSURE = "Tomas opened the crate with his one hand.", "It had been nailed shut."
+  -- one token a word, the second sentence at a low probability
+  LOGPROBS = function(text)
+    local out, cut = {}, text:find(UNSURE, 1, true) or #text + 1
+    for at, w in text:gmatch("()(%s*%S+)") do out[#out + 1] = { token = w, logprob = at >= cut - 1 and -2.5 or -0.1 } end
+    return out
+  end
+  CANON = function(u)
+    if u:find("## Canon check: one sentence", 1, true) and u:find("nailed", 1, true) then
+      return 'CONTRADICTS ' .. CRATES .. ': "had been nailed shut"'
+    end
+    return "NO"
+  end
+  REWRITES = { SURE .. " " .. UNSURE, SURE .. " It had only been latched." }
+  r = run_edit(ids[1])
+  has(r, "try 1 rejected: contradicts canon " .. CRATES .. "", "the second look at the uncertain sentence catches what the first missed")
+  has(canon_asked[2], "The writer was unsure of this sentence:\n" .. UNSURE .. "\n", "it asks about that sentence alone")
+  has(canon_asked[2], CRATES .. ": Crates in the hold are never nailed shut.", "with the facts its own words match")
+  ok(#canon_asked == 3, "the sure sentence, and a sure draft, get one check only -- got " .. #canon_asked)
+  has(r, "Pending as", "the corrected draft is kept")
+  ok(calls[1].opts.logprobs == "auto" and calls[2].opts.logprobs == nil, "only the writing call asks for log-probabilities")
+  run_edit(ids[1], { logprobs = false })
+  ok(calls[1].opts.logprobs == nil, "logprobs=false never asks")
+
+  -- without them the check is the one above and no more
+  LOGPROBS = nil
+  REWRITES = { SURE .. " " .. UNSURE }
+  r = run_edit(ids[1])
+  ok(#canon_asked == 1, "no log-probabilities, one check")
+  has(r, "Pending as", "and today's behaviour")
+
+  -- reading spans: tokens that do not spell the reply say nothing about it
+  ok(#cc.uncertain("One. Two.", { { token = "Three.", logprob = -9 } }) == 0, "tokens of another text are ignored")
+  local u = cc.uncertain("\u{201c}Go.\u{201d} She went.\nCaf\u{e9} noir.", {
+    { token = "\u{201c}Go", logprob = -0.1 }, { token = ".\u{201d}", logprob = -9 }, { token = " She went", logprob = -3 },
+    { token = ".", logprob = 0 }, { token = "\n", logprob = -9 }, { token = "Caf?", bytes = { 67, 97, 102, 195 }, logprob = -2 },
+    { token = "?", bytes = { 169 }, logprob = -2 }, { token = " noir.", logprob = -2 }, { token = "<|end|>", logprob = 0 } })
+  ok(#u == 2 and u[1].text == "She went." and u[2].text == "Caf\u{e9} noir.",
+    "sentences are cut at closing quotes and line breaks, split characters joined, least certain first")
+end
+
+-- ---- the wire: token log-probabilities from a (stand-in) local OpenAI-compatible server ----------------
+do
+  local json = require("json")
+  local dir = fresh_dir("wire")
+  local log = dir .. "/requests.jsonl"
+  put(dir .. "/script.json", json.encode{ routes = {
+    { match = "PLAIN", top = { { "Yes", 0.9 } }, nologprobs = true },
+    { match = "REFUSE", top = { { "Yes", 0.9 } }, refuse_logprobs = true },
+  }, default = { top = { { "Yes", 0.25 }, { "No", 0.2 } } } })
+  local function q(s) return "'" .. s .. "'" end
+  local srv = assert(io.popen(string.format("python3 %s %s 30 %s", q(sys.cwd() .. "/tests/fixtures/http/logprobs_server.py"),
+    q(log), q(dir .. "/script.json")), "r"))
+  local port = assert(tonumber(srv:read("l")), "stand-in server started")
+  local route = { model = "m", url = "http://127.0.0.1:" .. port, wire = "openai" }
+  local function ask(user, lp) return real_model("s", user, { model = route, max_tokens = 5, logprobs = lp }) end
+  local function sent()
+    local out = {}
+    for l in io.lines(log) do out[#out + 1] = json.decode(l).body.logprobs == true end
+    return out
+  end
+  local text, _, lp = ask("hello", "auto")
+  ok(text == "Yes" and lp and #lp == 1 and lp[1].token == "Yes" and math.abs(lp[1].logprob - math.log(0.25)) < 1e-6,
+    "a local server is asked for log-probabilities and they come back with the text")
+  text, _, lp = ask("PLAIN", "auto")
+  ok(text == "Yes" and lp == nil, "a server that ignores the field gives the text alone")
+  text, _, lp = ask("REFUSE", "auto")
+  ok(text == "Yes" and lp == nil, "a server that refuses the field is asked again without it")
+  text, _, lp = ask("hello")
+  ok(text == "Yes" and lp == nil, "a caller that did not ask gets none, though the server sent them")
+  local s = sent()
+  ok(#s == 5 and s[1] and s[2] and s[3] and not s[4] and not s[5], "the field goes out only when asked for")
+  os.execute("curl -s http://127.0.0.1:" .. port .. "/quit >/dev/null")
+  srv:close()
+end
 
 io.write(string.format("story_edit: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

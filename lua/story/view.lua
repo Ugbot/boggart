@@ -332,7 +332,7 @@ function M.edits_model(spec)
       insert = r.mode == "insert" or nil, before = r.before or {}, after = r.after or {},
       before_words = sb.word_count(table.concat(r.before or {}, "\n\n")),
       after_words = sb.word_count(table.concat(r.after or {}, "\n\n")),
-      events = r.events or {}, why = r.why, ids = r.ids }
+      events = r.events or {}, why = r.why, notes = r.notes, ids = r.ids }
   end
   table.sort(rows, function(x, y)
     local ox, oy = M.EDIT_ORDER[x.status] or 9, M.EDIT_ORDER[y.status] or 9
@@ -492,6 +492,7 @@ function M.render_edits(m, width)
       r.path, r.span, size)
     if #r.events > 0 then out[#out + 1] = "    keeps " .. table.concat(r.events, ", ") end
     for _, w in ipairs(r.why or {}) do out[#out + 1] = "    why: " .. w end
+    for _, w in ipairs(r.notes or {}) do out[#out + 1] = "    note: " .. w end
     -- the diff only where there is still a decision to make
     if r.status == "pending" or r.status == "stale" then
       if not r.insert then for _, p in ipairs(r.before) do out[#out + 1] = "    - " .. p end end

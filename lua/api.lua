@@ -867,8 +867,13 @@ end
 -- there. delta.tool_calls -> tool_use blocks (name + JSON args arrive in
 -- fragments, accumulated by index). A server that ignores stream=true and
 -- answers with one chat.completion object is decoded the same way.
-local function new_openai_decoder(on_text, on_think)
+-- want_logprobs keeps the content tokens' log-probabilities on the message as
+-- `logprobs` = { {token, logprob, bytes} }. Only for a caller that asked: some
+-- servers send them unasked, and the turn loop must not carry them into the
+-- transcript.
+local function new_openai_decoder(on_text, on_think, want_logprobs)
   local text, thinking, tool_acc = "", "", {}
+  local logprobs = nil
   local reasoning_field, details = nil, {}
   local stop_reason, stream_err, buf = nil, nil, ""
   local saw_data, whole = false, {}
@@ -916,6 +921,16 @@ local function new_openai_decoder(on_text, on_think)
     if type(d.content) == "string" and d.content ~= "" then
       text = text .. d.content
       if on_text then on_text(d.content) end
+    end
+    local lp = want_logprobs and type(ch.logprobs) == "table" and ch.logprobs.content
+    if type(lp) == "table" then
+      logprobs = logprobs or {}
+      for _, t in ipairs(lp) do
+        if type(t) == "table" and type(t.token) == "string" and type(t.logprob) == "number" then
+          logprobs[#logprobs + 1] = { token = t.token, logprob = t.logprob,
+                                      bytes = type(t.bytes) == "table" and t.bytes or nil }
+        end
+      end
     end
     -- One delta's reasoning text, from whichever field this server uses. Some
     -- servers send both names with the same text; take one, never both.
@@ -1014,7 +1029,8 @@ local function new_openai_decoder(on_text, on_think)
     local cut = stop_reason == "max_tokens" or nil
     if had_tool then stop_reason = "tool_use" end
     if not stop_reason then stop_reason = "end_turn" end
-    return { role = "assistant", content = content, usage = reported and usage or nil, cut = cut },
+    return { role = "assistant", content = content, usage = reported and usage or nil, cut = cut,
+             logprobs = logprobs },
            stop_reason, stream_err
   end
 
@@ -1506,12 +1522,12 @@ local function provider_credential(rt, w, url, model)
   return cred
 end
 
-local function stream_async_once(body, on_text, w, on_think, rt, model)
+local function stream_async_once(body, on_text, w, on_think, rt, model, want_logprobs)
   local flush_text, flush_think
   on_text, flush_text = utf8_carry(on_text)
   on_think, flush_think = utf8_carry(on_think)
   local dec = (w == "responses" and new_responses_decoder(on_text, on_think))
-    or (w == "openai" and new_openai_decoder(on_text, on_think))
+    or (w == "openai" and new_openai_decoder(on_text, on_think, want_logprobs))
     or new_decoder(on_text, on_think)
   local raw = {}
   local url = endpoint(rt and rt.url, w)
@@ -1602,7 +1618,8 @@ local function stream_async(body_tbl, on_text, on_think, rt)
     end
   end
   for attempt = 1, M.RETRY.attempts do
-    local msg, stop, serr, status, terr, raw, retry_after = stream_async_once(body, on_text, w, on_think, rt, model)
+    local msg, stop, serr, status, terr, raw, retry_after = stream_async_once(body, on_text, w, on_think, rt, model,
+      type(tbl) == "table" and tbl.logprobs == true)
     if status == 200 and not serr then
       -- model:usage: one per response that came back, retries included, so a
       -- ledger sees exactly what the provider will bill. Fields are nil (not 0)

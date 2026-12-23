@@ -30,6 +30,8 @@
 -- event's people and things are still named; no new run of words from an
 -- unknown secret; no forbidden word) and by asking the model, in a fresh call,
 -- whether each event still happens -- with a quote that must be in the text.
+-- Another fresh call checks the new prose against the canon facts about
+-- whatever it names (story/canoncheck.lua), again only on quoted evidence.
 -- A revision that drops a confirmed event is rejected automatically. Failures
 -- go back to the model as critique, at most three tries in all; then the
 -- edit is recorded as rejected and the original kept.
@@ -166,7 +168,9 @@ local function secrets(b, a, plan, events)
   return sm.unknown(b.name, ent.id, t), ent, t
 end
 
--- -> list of problems (strings); empty = the new text keeps the constraints
+-- -> list of problems (strings), notes (strings), canon-check stats; no
+-- problems = the new text keeps the constraints. c.raw and c.logprobs are the
+-- writer's reply, for the canon check's second look at uncertain sentences.
 function M.check(b, c, before, after, call)
   local probs = {}
   if not after:match("%S") then return { "the rewrite is empty" } end
@@ -218,7 +222,13 @@ function M.check(b, c, before, after, call)
       end
     end
   end
-  return probs
+  -- last, because it costs a call or more: does it contradict canon?
+  local notes, stats
+  if #probs == 0 and call then
+    probs, notes, stats = require("story.canoncheck").check(b.name, { text = after, before = before, t = c.t,
+      finding = c.finding, raw = c.raw, logprobs = c.logprobs }, call)
+  end
+  return probs, notes or {}, stats
 end
 
 -- ---- the operations ----------------------------------------------------------------------------------------
@@ -318,7 +328,10 @@ function M.run(b, a, call)
   local plan = a.n and require("story.draft").load_plan(b, tonumber(a.n)) or nil
   local events = covered(b, st, ids)
   local sec, pov, t = secrets(b, a, plan, events)
-  local c = { op = op, events = events, secrets = sec, pov_name = pov and pov.name }
+  local at = tonumber(a.as_of)
+  if not at then for _, ev in ipairs(events) do at = math.max(at or ev.t, ev.t) end end
+  local c = { op = op, events = events, secrets = sec, pov_name = pov and pov.name, t = at,
+              finding = op == "fix" and a.finding or nil }
 
   -- the brief the model works from
   local S = ss.load(b)
@@ -343,15 +356,17 @@ function M.run(b, a, call)
 
   if not call then return nil, "edit run needs a model" end
   local after_paras, probs, tries, notes = nil, nil, 0, {}
+  local checked, cstats
   local critique = ""
   while tries < M.MAX_TRIES do
     tries = tries + 1
-    local okc, out = pcall(call, base .. critique)
+    local okc, out, _, lp = pcall(call, base .. critique, true)
     local cand = split_paras(okc and require("story.draft").clean_prose(out or "") or "")
     if op == "lengthen" and #cand ~= #brief then
       probs = { string.format("lengthen asked for %d paragraph(s), got %d", #brief, #cand) }
     else
-      probs = M.check(b, c, before, table.concat(cand, "\n\n"), call)
+      c.raw, c.logprobs = okc and out or nil, okc and lp or nil
+      probs, checked, cstats = M.check(b, c, before, table.concat(cand, "\n\n"), call)
     end
     if #probs == 0 then after_paras = cand; break end
     notes[#notes + 1] = string.format("try %d rejected: %s", tries, table.concat(probs, "; "))
@@ -367,6 +382,7 @@ function M.run(b, a, call)
                 n = tonumber(a.n), beat = a.beat and tostring(a.beat) or nil, brief = op == "lengthen" and brief or nil }
   for _, ev in ipairs(events) do rec.events[#rec.events + 1] = ev.id end
   if not after_paras then rec.why = probs end
+  if after_paras and checked and #checked > 0 then rec.notes = checked end
   pend.edits[#pend.edits + 1] = rec
   save_pending(b, pend)
 
@@ -377,6 +393,11 @@ function M.run(b, a, call)
     out[#out + 1] = string.format("%s REJECTED after %d tries; the original is kept.", id, tries)
     return table.concat(out, "\n")
   end
+  if cstats and cstats.calls > 0 then
+    out[#out + 1] = string.format("canon: checked against %d fact(s)%s", cstats.facts,
+      cstats.spans > 0 and string.format("; %d uncertain sentence(s) checked again", cstats.spans) or "")
+  end
+  for _, n in ipairs(rec.notes or {}) do out[#out + 1] = "note: " .. n end
   local aw = words(table.concat(after_paras, "\n\n"))
   if op == "lengthen" then
     out[#out + 1] = string.format("@@ after %s: +%d paragraph(s), +%d words", ids[#ids], #after_paras, aw)
@@ -595,9 +616,16 @@ local function book_of(a)
 end
 
 local function caller(a)
-  return function(user)
+  -- writing: this call writes the prose, so its token log-probabilities are
+  -- worth having; the checks' are not, and they get the checker's instructions
+  return function(user, writing)
     local sd = require("story.draft")
-    return sd.model_impl(sd.SYSTEM, user, { model = a.model, max_tokens = 3000 })
+    local lp
+    if writing and a.logprobs ~= false and a.logprobs ~= "false" then
+      lp = (a.logprobs == true or a.logprobs == "true") and true or "auto"
+    end
+    return sd.model_impl(writing and sd.SYSTEM or require("story.extract").CHECK_SYSTEM, user,
+      { model = a.model, max_tokens = 3000, logprobs = lp })
   end
 end
 
@@ -693,6 +721,7 @@ local function edit_show(a)
     if r.id == tostring(a.id or ""):upper() then
       local out = { string.format("%s %s %s (%s)", r.id, r.op, r.path, r.status) }
       for _, w in ipairs(r.why or {}) do out[#out + 1] = "rejected: " .. w end
+      for _, w in ipairs(r.notes or {}) do out[#out + 1] = "note: " .. w end
       for _, p in ipairs(r.before) do out[#out + 1] = "- " .. p end
       for _, p in ipairs(r.after) do out[#out + 1] = "+ " .. p end
       return table.concat(out, "\n")
@@ -724,12 +753,15 @@ M.DESCRIPTION = "EDIT AND LENGTHEN as span operations: anchor list n= (paragraph
   .. "| anchor link id=A3 event=E2 (the event happens in that paragraph); "
   .. "edit run op=expand|tighten|voice|style|fix|lengthen n= span=A3[-A5] (fix: finding=; lengthen: brief= one line "
   .. "per new paragraph, beat= to record them in the plan) -> a diff that keeps the span's linked events and the POV's "
-  .. "knowledge as of then (a revision that drops an event is rejected; 3 tries), pending until the author's "
+  .. "knowledge as of then (a revision that drops an event or contradicts a canon fact about what it names is "
+  .. "rejected; 3 tries), pending until the author's "
   .. "edit apply id= (or edit discard id=); edit list|show|log."
 M.PROPS = {
   brief = { type = "string", description = "edit run op=lengthen: one line per new paragraph" },
   finding = { type = "string", description = "edit run op=fix: the finding to fix" },
   event = { type = "string", description = "anchor link/unlink: the event id" },
+  logprobs = { type = "boolean", description = "edit run: ask the wire for token log-probabilities, to check uncertain "
+    .. "sentences again (default: only a local OpenAI-wire server; true: any OpenAI-wire route; false: never)" },
   beat = { type = "string", description = "edit run op=lengthen: the plan beat the new lines belong to" },
 }
 

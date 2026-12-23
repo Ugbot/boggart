@@ -9,7 +9,8 @@
 #    "default": {"top": [...]} }
 # A request goes to the first route whose match appears in its user message.
 # A reply entry may instead be {"status": 500} (an HTTP error) or
-# {"nologprobs": true} (a server that ignores logprobs).
+# {"nologprobs": true} (a server that ignores logprobs) or
+# {"refuse_logprobs": true} (one that answers 400 to a request asking for them).
 # Prints the bound port on stdout. GET /quit stops it.
 import http.server, socketserver, sys, threading, json, math
 
@@ -50,6 +51,10 @@ class H(http.server.BaseHTTPRequestHandler):
         r = pick(user)
         if "status" in r:
             self.send_response(r["status"]); self.end_headers(); self.wfile.write(b'{"error":"scripted"}')
+            return
+        if r.get("refuse_logprobs") and req.get("logprobs"):
+            self.send_response(400); self.end_headers()
+            self.wfile.write(b'{"error":{"message":"logprobs is not supported"}}')
             return
         top = r.get("top", [["A", 1.0]])
         msg = {"role": "assistant", "content": top[0][0]}

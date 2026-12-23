@@ -953,8 +953,13 @@ function M.user_content(user, cuts, cache)
   return out
 end
 
--- Overridable (tests): (system, user, opts) -> text, stop_reason
+-- Overridable (tests): (system, user, opts) -> text, stop_reason, logprobs
 -- opts.cuts: the packet's cache points (M.packet's layout.cuts).
+-- opts.logprobs: "auto" asks a local OpenAI-wire server for the reply's token
+-- log-probabilities (llama.cpp gives them); true asks any OpenAI-wire route.
+-- A hosted route is not asked by default because reasoning models there reject
+-- the whole request over the field. The third result is
+-- { {token, logprob, bytes} } or nil: a caller must do without.
 function M.model_impl(system, user, opts)
   local api = require("api")
   local rt = opts.model and require("route").resolve(opts.model) or nil
@@ -967,13 +972,34 @@ function M.model_impl(system, user, opts)
   end
   -- sched.drive: inside a turn (the tool) this calls straight through; from
   -- `boggart story draft run` it becomes a one-shot actor on the loop.
+  local sampler, want = opts.sampler, false
+  if opts.logprobs then
+    local okr, cur = pcall(function() return rt or require("route").current() end)
+    want = okr and type(cur) == "table" and cur.wire == "openai" and (opts.logprobs == true or sd_decode.is_local(cur))
+    if want then
+      sampler = { logprobs = true }
+      for k, v in pairs(opts.sampler or {}) do sampler[k] = v end
+    end
+  end
   return require("sched").drive(function()
-    local msg, stop = api.stream_async({
-      model = model,
-      max_tokens = opts.max_tokens, system = system, sampler = opts.sampler,
-      messages = { { role = "user", content = content } }, stream = true,
-    }, nil, nil, rt)
-    return api.msg_text(msg), stop
+    local function ask(smp)
+      return api.stream_async({
+        model = model,
+        max_tokens = opts.max_tokens, system = system, sampler = smp,
+        messages = { { role = "user", content = content } }, stream = true,
+      }, nil, nil, rt)
+    end
+    local msg, stop
+    if want then
+      -- a server that refuses the field must not cost the author the edit
+      local ok, m, s = pcall(ask, sampler)
+      if ok then msg, stop = m, s
+      elseif tostring(m):lower():find("logprob", 1, true) then msg, stop = ask(opts.sampler)
+      else error(m, 0) end
+    else
+      msg, stop = ask(sampler)
+    end
+    return api.msg_text(msg), stop, msg.logprobs
   end)
 end
 
