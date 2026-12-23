@@ -31,7 +31,7 @@ typedef struct { size_t count, used; bterm_event events[EVENT_CAPACITY]; uint8_t
 typedef struct terminal_watch terminal_watch;
 typedef struct {
   bterm *term; bpty *process; size_t reply_length; uint8_t replies[REPLY_CAPACITY];
-  event_queue *events; size_t dropped; lua_Integer clipboard_generation; bool clipboard_read, clipboard_write;
+  event_queue *events; size_t dropped; lua_Integer clipboard_generation; bool clipboard_read, clipboard_write, checksums;
   terminal_watch *watch; uint64_t notifications; char watch_error[256];
 } terminal;
 static void dropped(terminal *t) { if (t->dropped < (size_t)LLONG_MAX) t->dropped++; }
@@ -736,6 +736,18 @@ static int l_usage(lua_State *L) {
 static void string(lua_State *L, const char *key, bosc_slice s) {
   lua_pushlstring(L, (const char *)s.data, s.length); lua_setfield(L,-2,key);
 }
+/* t:checksum_policy([allow [, flags]]): DECRQCRA lets the program read the
+ * screen back, so it answers only when the host says so. flags is the default
+ * XTCHECKSUM variant, 0..31. Returns whether it is allowed. */
+static int l_checksum_policy(lua_State *L) {
+  terminal *t=check(L);
+  if (lua_gettop(L)>1) {
+    luaL_checktype(L,2,LUA_TBOOLEAN); lua_Integer flags=luaL_optinteger(L,3,0);
+    luaL_argcheck(L,flags>=0 && flags<=31,3,"checksum flags must be in 0..31");
+    t->checksums=lua_toboolean(L,2); bterm_checksum_policy(t->term,t->checksums,(unsigned)flags);
+  }
+  lua_pushboolean(L,t->checksums); return 1;
+}
 static int l_clipboard_policy(lua_State *L) {
   terminal *t = check(L);
   if (lua_gettop(L) == 1) {
@@ -914,7 +926,7 @@ static int l_source(lua_State *L) {
 int luaopen_boggart_terminal(lua_State *L) {
   const luaL_Reg methods[] = { {"feed", l_feed}, {"finish", l_finish}, {"reset", l_reset}, {"resize", l_resize}, {"state", l_state},
     {"row", l_row}, {"plain_tail",l_plain_tail}, {"find",l_find}, {"prompts",l_prompts}, {"clear_history",l_clear_history}, {"row_versions",l_row_versions}, {"snapshot", l_snapshot}, {"damage", l_damage}, {"ack_damage", l_ack},
-    {"replies", l_replies}, {"events", l_events}, {"clipboard_policy", l_clipboard_policy},
+    {"replies", l_replies}, {"events", l_events}, {"clipboard_policy", l_clipboard_policy}, {"checksum_policy", l_checksum_policy},
     {"write",l_write}, {"process_state",l_process_state}, {"working_directory",l_working_directory}, {"foreground_group",l_foreground_group}, {"foreground_process",l_foreground_process}, {"channel",l_channel},
     {"geometry",l_geometry}, {"process_revision",l_process_revision},
     {"watch",l_watch},{"watch_state",l_watch_state},
@@ -932,6 +944,7 @@ int luaopen_boggart_terminal(lua_State *L) {
   integer(L, "GRAPHEME", BT_GRAPHEME); integer(L, "AUTOWRAP", BT_AUTOWRAP); integer(L, "ORIGIN", BT_ORIGIN); integer(L, "CURSOR_VISIBLE", BT_CURSOR_VISIBLE);
   integer(L, "BRACKETED_PASTE", BT_BRACKETED_PASTE); integer(L, "FOCUS", BT_FOCUS);
   integer(L, "SYNC", BT_SYNC); integer(L, "LR_MARGINS", BT_LR_MARGINS);
+  integer(L, "REVERSE_WRAP", BT_REVERSE_WRAP); integer(L, "REVERSE_WRAP_EXTENDED", BT_REVERSE_WRAP_EXTENDED);
   integer(L, "SHIFT", BI_SHIFT); integer(L, "ALT", BI_ALT); integer(L, "CTRL", BI_CTRL);
   integer(L, "SUPER", BI_SUPER); integer(L, "HYPER", BI_HYPER); integer(L, "META", BI_META);
   integer(L, "CAPS_LOCK", BI_CAPS_LOCK); integer(L, "NUM_LOCK", BI_NUM_LOCK);

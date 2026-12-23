@@ -251,6 +251,14 @@
       ]
     },
     {
+      "upstream_path": "src/terminal/xt_checksum.zig",
+      "sha256": "39ef6892b763039ca2d593825a7d0d4df51cbb0efe58f7e6656aff0672c12f3a",
+      "status": "ported",
+      "ported_files": [
+        "src/bterm_checksum.c"
+      ]
+    },
+    {
       "upstream_path": "src/terminal/charsets.zig",
       "sha256": "5ae56a5d195a833b23a0cec4377d2ecd06024a578d003c93ffc5901095126539",
       "status": "ported",

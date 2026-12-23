@@ -179,6 +179,10 @@ anything else with 0. DECLRMM (mode 69) enables DECSLRM (`CSI Pl ; Pr s`):
 printing wraps, CR returns, IND/RI/SU/SD/IL/DL scroll and ICH/DCH shift within
 the left/right margins, cursor movement stops at them from the inside, and
 origin mode is relative to them. A wrap at a side margin does not join rows.
+Reverse wrap (`terminal.REVERSE_WRAP`, mode 45) takes CUB and BS from the left
+edge back to the row above when that row wrapped into this one; mode 1045
+(`terminal.REVERSE_WRAP_EXTENDED`) goes to any row above, and from the top to
+the bottom. Both need DECAWM.
 XTWINOPS answers size reports only: 18/19 in cells, 14/16 in pixels once the
 host has called `bterm_set_cell_size`. Window manipulation and the title report
 (21) are deliberately ignored, as are title push/pop (22/23).
@@ -188,7 +192,7 @@ ASCII (`B`), UK (`A`) or DEC Special Graphics (`0`) into G0-G3; SI/SO, LS2/LS3
 and the one-character SS2/SS3 invoke them into GL. Only 0x00-0xff is remapped.
 DECSC/DECRC save the designations and RIS restores UTF-8. DECSTR (`CSI ! p`)
 resets cursor visibility, IRM, DECOM, DECAWM (to on, as Ghostty and xterm do),
-DECCKM, DECKPAM, DECLRMM, all margins, the pen, protection, charsets, cursor
+DECCKM, DECKPAM, DECLRMM, reverse wrap, all margins, the pen, protection, charsets, cursor
 style and modifyOtherKeys, and forgets the saved cursor; the screen, cursor
 position and other modes stay. DECSCA (`CSI 1 " q`) and SPA/EPA (`ESC V`/`ESC
 W`) write protected cells. DECSED/DECSEL (`CSI ? J`/`CSI ? K`) skip them, and
@@ -196,7 +200,13 @@ after SPA so do ED, EL and ECH until a DECSCA or reset. DCS answers DECRQSS
 (`m`, ` q`, `r`, and `s` with DECLRMM; anything else gets `ESC P 0 $ r`) and
 XTGETTCAP for `TN`, `Co`, `colors` and `RGB`; DCS `q` is sixel (below); other
 DCS strings, and APC strings other than kitty graphics, are consumed without a
-reply. DA1 answers `CSI ? 62 ; 4 ; 22 c`: the 4 announces sixel. The pinned
+reply. DA1 and DECID (`ESC Z`) answer `CSI ? 62 ; 4 ; 22 c`: the 4 announces
+sixel. DECRQCRA (`CSI Pi ; Pg ; Pt ; Pl ; Pb ; Pr * y`) reports a checksum of a
+rectangle, which lets a program read the screen a cell at a time, so it is
+silent until the host allows it with `terminal:checksum_policy(true, flags)`
+(`bterm_checksum_policy`); no shipped host does. flags are the XTCHECKSUM
+(`CSI Ps # y`) bits in force at the start and after RIS or DECSTR, 0 for the DEC
+checksum. The pinned
 Ghostty differential suite (BMUX-23) is described in
 [terminal-differential.md](terminal-differential.md). These C tests cover
 dispatch; they are not by themselves evidence that a given application renders

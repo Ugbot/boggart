@@ -54,12 +54,14 @@ static void vectors(void) {
   t=bterm_create(1,1,1,NULL,NULL); CHECK(t);feed(t,"日");glyph(t,0,0,1,NULL,0);CHECK(bterm_state(t).pending_wrap);
   feed(t,"\033[b");CHECK(lpage_history_count(bterm_screen(t))==1);glyph(t,0,0,1,NULL,0);bterm_destroy(t);
   /* The widened cluster must survive recycling its original row, including
-   * its existing suffix, style and hyperlink references. */
+   * its existing suffix. Both halves are then printed anew, in the pen of the
+   * scalar that widened it (oracle: widen_at_edge_moves_with_pen, BMUX-23). */
   t=bterm_create(3,1,0,NULL,NULL);CHECK(t);
   feed(t,"ab\033[31m\033]8;id=wide;https://example.com\a❤‍\033[32m👩");
   GLYPH(t,0,0,2,0x2764,0x200d,0x1f469);
   const lpage_cell *c=lpage_get(bterm_screen(t),0,0);
-  CHECK(bterm_style(t,c->style)->fg==(LP_COLOR_INDEXED|1) && bterm_link(t,c->hyperlink));
+  CHECK(bterm_style(t,c->style)->fg==(LP_COLOR_INDEXED|2) && bterm_link(t,c->hyperlink));
+  CHECK(c[1].style==c->style && c[1].hyperlink==c->hyperlink);
   CHECK(lpage_usage(bterm_screen(t)).graphemes==1);bterm_destroy(t);
 }
 static void fragmentation(void) {

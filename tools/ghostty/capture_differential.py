@@ -83,7 +83,7 @@ def main():
     binary = args.binary.resolve()
     metadata = validate_metadata(binary, args.manifest or binary.parent / 'oracle.json')
     if args.fuzz is not None:
-        data = build(binary, differential_cases.fuzz(args.fuzz, args.count), metadata)
+        data = build(binary, differential_cases.fuzz(args.fuzz, args.count, differential_cases.live_token), metadata)
         with tempfile.TemporaryDirectory(prefix='bmux-differential-') as scratch:
             path = Path(scratch) / 'fuzz.json'
             path.write_text(json.dumps(data, ensure_ascii=False, separators=(',', ':')))

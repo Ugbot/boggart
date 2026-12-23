@@ -106,11 +106,28 @@ static void heads(void) {
        * scrollback alone, as Ghostty's printCell does (BMUX-23). */
       CHECK(lpage_history(s,0)->cells[3].flags&LP_CELL_WIDE_HEAD);
     } else if (op==5) CHECK(lpage_append_grapheme(s,1,0,0xfe0e,1));
-    /* ICH breaks the pair in its own row only; Ghostty's insertBlanks never
-     * reaches the previous row's spacer head (BMUX-23). */
-    if (op==2) CHECK(lpage_get(s,0,3)->flags&LP_CELL_WIDE_HEAD);
+    /* ICH and a cluster that narrows change their own row only; neither
+     * insertBlanks nor printing VS15 reaches the previous row's spacer head in
+     * Ghostty (BMUX-23). */
+    if (op==2 || op==5) CHECK(lpage_get(s,0,3)->flags&LP_CELL_WIDE_HEAD);
     else if (op!=4) CHECK(!(lpage_get(s,0,3)->flags&LP_CELL_WIDE_HEAD));
     lpage_destroy(s);
+  }
+}
+/* The halves of a widened cluster can carry different pens (BMUX-23); reflow
+ * and cropping move each with its own. */
+static void halves(void) {
+  for (unsigned reflow=0;reflow<2;reflow++) {
+    lpage_screen *s=lpage_create(6,2,4); CHECK(s);
+    lpage_style one={LP_COLOR_RGB|1,0,0,0}, two={LP_COLOR_RGB|2,0,0,0}; uint32_t a,b;
+    CHECK(lstyle_acquire(lpage_styles(s),&one,&a) && lstyle_acquire(lpage_styles(s),&two,&b));
+    CHECK(lpage_put_pair(s,0,2,(lpage_cell){0x65e5,a,0,2,0,0},(lpage_cell){0,b,0,0,0,0},0));
+    lpage_resize *r=lpage_resize_prepare(s,(lpage_resize_options){4,2,reflow!=0,false,{0,0,false},{0,0,false},false}); CHECK(r);
+    lpage_resize_commit(r);
+    CHECK(lpage_get(s,0,2)->codepoint==0x65e5 && lpage_get(s,0,2)->style==a);
+    CHECK(lpage_get(s,0,3)->flags&LP_CELL_WIDE_TAIL && lpage_get(s,0,3)->style==b);
+    CHECK(lstyle_refs(lpage_styles(s),a)==2 && lstyle_refs(lpage_styles(s),b)==2);
+    lstyle_release(lpage_styles(s),a); lstyle_release(lpage_styles(s),b); lpage_destroy(s);
   }
 }
 static uint32_t seed=0x8a220b61;
@@ -260,4 +277,4 @@ static void managed_graphemes(void) {
   CHECK(lpage_put(s,0,0,(lpage_cell){'z',0,0,1,0,0}));
   CHECK(lpage_append_grapheme(s,0,0,0x301,1)); lpage_destroy(s);
 }
-int main(void) { ownership(); cached_capacity(); height_transfer(); heads(); bounded(); group_boundaries(); managed_styles(); managed_graphemes(); puts("resize ownership, live style/grapheme capacities, logical boundaries and 9000 mixed resizes passed"); return 0; }
+int main(void) { ownership(); cached_capacity(); height_transfer(); heads(); halves(); bounded(); group_boundaries(); managed_styles(); managed_graphemes(); puts("resize ownership, live style/grapheme capacities, logical boundaries and 9000 mixed resizes passed"); return 0; }

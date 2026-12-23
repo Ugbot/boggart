@@ -181,6 +181,44 @@ CONFORMANCE = [
     ('cha_hpr_vpr_origin_offset', CSI + '2;5r' + CSI + '?6h' + CSI + '3GX' + CSI + '2aY' + CSI + '9eZ'),
     ('insert_mode_wide_at_edge', 'x' * 20 + 'abc' + CSI + '2;1Hdefg' + CSI + '1;24H' + CSI + '4h' + '日' + CSI + '4l'),
     ('pending_wrap_off_edge_no_row_wrap', 'x' * 24 + CSI + 'Z' + 'Y'),
+    # A cluster that widens is a print of its own: the cells it writes take the
+    # pen, link and protection of now, not those of the glyph it widens.
+    ('widen_tail_takes_pen', CSI + '31m' + '\u2764' + CSI + '1;44m' + '\ufe0f' + 'x'),
+    ('widen_tail_takes_link', OSC + '8;;https://example.com/d\x07' + '\u2764' + OSC + '8;;\x07' + '\ufe0f'
+     + '\u2764' + OSC + '8;;https://example.com/e\x07' + '\ufe0f' + OSC + '8;;\x07'),
+    ('widen_tail_takes_protection', '\u2764' + CSI + '1"q' + '\ufe0f' + CSI + '0"q'),
+    ('widen_at_edge_moves_with_pen', 'x' * 23 + CSI + '31m' + '\u2764' + CSI + '44m' + '\ufe0f' + CSI + '0m' + 'y'),
+    ('widen_regional_indicator', CSI + '31m' + '\U0001f1ec' + CSI + '42m' + '\U0001f1e7' + 'x'),
+    ('widen_then_mark_keeps_tail', '\u2764' + CSI + '44m' + '\ufe0f' + CSI + '0m' + '\u0301' + 'x'),
+    ('widen_then_ich_in_margins', '\u2764' + CSI + '44m' + '\ufe0f' + CSI + '0m' + CSI + '?69h' + CSI + '1;10s' + CSI + '2@'),
+    ('widen_over_wide', 'a日' + CSI + '1;1H' + '\u2764' + CSI + '44m' + '\ufe0f'),
+    ('narrow_tail_keeps_pen_and_link', CSI + '44m' + OSC + '8;;https://example.com/f\x07' + '\u231a'
+     + OSC + '8;;\x07' + CSI + '0m' + '\ufe0e' + CSI + '1;6HX'),
+    ('narrow_keeps_previous_spacer_head', 'x' * 23 + '\u231a' + '\ufe0e' + 'y'),
+    # Reverse wrap: modes 45 (soft wraps only) and 1045 (any row).
+    ('reverse_wrap_soft', CSI + '?45h' + 'x' * 26 + CSI + '4DY'),
+    ('reverse_wrap_bs', CSI + '?45h' + 'x' * 25 + '\b\bY'),
+    ('reverse_wrap_hard_row_stops', CSI + '?45h' + 'ab\r\ncd' + CSI + '9DY'),
+    ('reverse_wrap_pending_wrap', CSI + '?45h' + 'x' * 24 + '\bY' + CSI + '2;1H' + 'x' * 24 + CSI + '3DZ'),
+    ('reverse_wrap_top_stops', CSI + '?45h' + CSI + '3;6r' + CSI + '2;1H' + CSI + 'DY' + CSI + '3;1H' + '\bZ'),
+    ('reverse_wrap_needs_decawm', CSI + '?45h' + 'x' * 26 + CSI + '?7l' + CSI + '9DY'),
+    ('reverse_wrap_reset', CSI + '?45h' + CSI + '?1045h' + CSI + '?45l' + CSI + '?1045l' + 'x' * 26 + CSI + '9DY'),
+    ('reverse_wrap_decstr', CSI + '?45h' + CSI + '?1045h' + CSI + '!p' + 'x' * 26 + CSI + '9DY'),
+    ('reverse_wrap_extended_hard_row', CSI + '?1045h' + 'ab\r\ncd' + CSI + '4DY'),
+    ('reverse_wrap_extended_top_to_bottom', CSI + '?1045h' + CSI + '3;6r' + CSI + '3;1H' + '\bY'),
+    ('reverse_wrap_extended_many_laps', CSI + '?1045h' + CSI + '3;6r' + CSI + '4;5H' + CSI + '65535DY'),
+    ('reverse_wrap_extended_above_region', CSI + '?1045h' + CSI + '4;6r' + CSI + '2;3H' + CSI + '99DY'),
+    ('reverse_wrap_extended_beats_45', CSI + '?45h' + CSI + '?1045h' + 'ab\r\ncd' + CSI + '4DY'),
+    ('reverse_wrap_margins', CSI + '?1045h' + CSI + '?69h' + CSI + '3;10s' + CSI + '4;4H' + CSI + '4DY'
+     + CSI + '6;2H' + CSI + '3DZ'),
+    ('el_left_clears_pending_wrap', 'x' * 24 + CSI + '1KY'),
+    ('ed_above_clears_pending_wrap', 'x' * 24 + CSI + '1JY'),
+    ('el_left_full_row_keeps_wrap', 'x' * 26 + CSI + '1;24H' + CSI + '1K'),
+    ('ed_above_full_row_keeps_wrap', 'x' * 50 + CSI + '2;24H' + CSI + '1J'),
+    ('cnl_cpl_left_margin', CSI + '?69h' + CSI + '3;10s' + CSI + '2;5H' + CSI + 'EA' + CSI + '2;5H' + CSI + 'FB'
+     + CSI + '4;2H' + CSI + 'EC'),
+    ('cbt_to_column_0_joins_nothing', 'ab' + CSI + '1;24H' + 'x' + CSI + '9Z' + '\u200d' + 'y'),
+    ('ed_all_clears_pending_wrap', 'x' * 24 + CSI + '2JY'),
 ]
 
 
@@ -194,6 +232,26 @@ TEXT = ['a', 'b', 'Z', ' ', '0', '~', 'é', 'ß', 'Ω', 'Ж', '日', '語', '한
         '\U0001f469\u200d\U0001f4bb', '\U0001f1ec\U0001f1e7', '\u2764\ufe0f', '\u0301', '\u200d', '\ufe0f']
 C0 = ['\r', '\n', '\b', '\t', '\x0b', '\x0c', '\x07', '\x00', '\x7f', '\x0e', '\x0f']
 CSI_FINALS = 'ABCDEFGHJKLMPSTXZ@`abdefghlmnrsu'
+
+
+# What a live search adds. The committed streams predate it and must not change
+# under their recorded results. DEL (an open product decision) and ED 22 (not
+# implemented) are left out, or every search would end on one of them; see
+# docs/terminal-differential.md.
+LIVE = ['\ufe0f', '\ufe0e', '\u2764', '\u231a', '\U0001f1ec', '\U0001f1e7', CSI + '1"q', CSI + '0"q']
+LIVE_MODES = ['?45', '?1045']
+
+
+def live_token(rng, columns, rows):
+    roll = rng.random()
+    if roll < 0.12:
+        return ''.join(rng.choice(LIVE) for _ in range(rng.randint(1, 3)))
+    if roll < 0.18:
+        return CSI + rng.choice(LIVE_MODES) + rng.choice('hhhl')
+    if roll < 0.24:
+        return rng.choice(['\b' * rng.randint(1, 4), CSI + str(rng.randint(1, columns * 3)) + 'D'])
+    token = fuzz_token(rng, columns, rows).replace('\x7f', '')
+    return '' if token.startswith(CSI + '22') and token.endswith('J') else token
 
 
 def fuzz_token(rng, columns, rows):
@@ -227,12 +285,12 @@ def fuzz_token(rng, columns, rows):
     return rng.choice([ESC, CSI, CSI + '3', OSC + '0;x', ESC + 'P', '\x18', '\x1a'])
 
 
-def fuzz(seed=FUZZ_SEED, count=FUZZ_CASES):
+def fuzz(seed=FUZZ_SEED, count=FUZZ_CASES, token=fuzz_token):
     rng = random.Random(seed)
     out = []
     for index in range(count):
         columns, rows = rng.choice([(12, 4), (16, 5), (20, 6), (8, 3)])
-        tokens = [fuzz_token(rng, columns, rows) for _ in range(rng.randint(15, 70))]
+        tokens = [token(rng, columns, rows) for _ in range(rng.randint(15, 70))]
         # Leaving the alternate screen keeps history comparable across cases.
         data = ''.join(tokens).encode('utf-8')
         if rng.random() < 0.08:

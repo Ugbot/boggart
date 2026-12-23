@@ -18,7 +18,10 @@ enum {
    * clock). */
   BT_SYNC = 1u << 11,
   /* DEC 69 (DECLRMM): CSI Pl;Pr s sets left/right margins, not save cursor. */
-  BT_LR_MARGINS = 1u << 12
+  BT_LR_MARGINS = 1u << 12,
+  /* DEC 45 (XTREVWRAP) and 1045 (XTREVWRAP2): CUB and BS carry on from the left
+   * margin to the row above, over soft wraps only or over any row. */
+  BT_REVERSE_WRAP = 1u << 13, BT_REVERSE_WRAP_EXTENDED = 1u << 14
 };
 typedef struct {
   size_t x, y, top, bottom;
@@ -88,6 +91,11 @@ void bterm_set_event_sink(bterm *terminal, bterm_event_sink sink, void *context)
  * default) leaves pixel queries unanswered rather than inventing a size.
  * Host state: survives reset/RIS. */
 void bterm_set_cell_size(bterm *terminal, uint32_t width, uint32_t height);
+/* DECRQCRA reports a checksum of any rectangle, which reads the screen back one
+ * cell at a time. Default deny; host state, survives reset/RIS. flags are the
+ * XTCHECKSUM bits (0..31) in force now and after RIS or DECSTR, like xterm's
+ * checksumExtension resource; 0 is the DEC checksum. */
+void bterm_checksum_policy(bterm *terminal, bool allow, unsigned flags);
 /* Host policy defaults to deny and survives reset/RIS. */
 void bterm_clipboard_policy(bterm *terminal, bool read, bool write);
 /* Respond to an allowed OSC 52 query. Denial/invalid text returns false without

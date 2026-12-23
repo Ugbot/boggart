@@ -72,18 +72,23 @@ void bt_wipe_row(bterm *t, size_t y) {
 bool bt_erase_protects(bterm *t, bool selective) {
   return selective || bt_active(t)->protect_mode == BT_PROTECT_ISO;
 }
+static bool cell_protected(const lpage_screen *s, size_t y, size_t x) {
+  const lpage_cell *c = lpage_get(s, y, x);
+  return ((c->flags & LP_CELL_WIDE_TAIL ? c - 1 : c)->flags & LP_CELL_PROTECTED) != 0;
+}
 /* reach: ECH, which also drops the previous row's spacer head when it breaks
  * a wide glyph at column 0; EL and ED stay in their rows (see lpage_clear). */
 static void erase_cells(bterm *t, size_t y, size_t x, size_t n, bool selective, bool reach) {
   if (!bt_erase_protects(t, selective)) { erase(t, y, x, n, reach); return; }
   lpage_screen *s = bt_active(t)->screen;
   size_t end = n > t->columns - x ? t->columns : x + n;
-  /* Erase each run of unprotected cells. A wide pair carries the flag on both
-   * halves, so a run never splits one. */
+  /* Erase each run of unprotected cells. The halves of a cluster that widened
+   * may disagree about protection; the glyph's own half decides for both, so a
+   * run never splits a pair. */
   while (x < end && !t->failed) {
-    while (x < end && lpage_get(s, y, x)->flags & LP_CELL_PROTECTED) x++;
+    while (x < end && cell_protected(s, y, x)) x++;
     size_t start = x;
-    while (x < end && !(lpage_get(s, y, x)->flags & LP_CELL_PROTECTED)) x++;
+    while (x < end && !cell_protected(s, y, x)) x++;
     if (x > start) erase(t, y, start, x - start, reach);
   }
 }
@@ -106,12 +111,20 @@ static void rect_shift(bterm *t, size_t top, size_t bottom, size_t left, size_t 
     if (ny < 0 || ny >= (int64_t)h || nx < 0 || nx + c.width > (int64_t)w) continue;
     if (!lpage_retain_cell(s, c)) { t->failed = true; break; }
     held[y * w + x] = c;
+    if (c.width == 2) {
+      /* The tail may have its own pen and link; hold it beside its glyph. */
+      lpage_cell tail = *lpage_get(s, top + y, left + x + 1);
+      if (!lpage_retain_cell(s, tail)) { t->failed = true; break; }
+      held[y * w + x + 1] = tail;
+    }
   }
   for (size_t y = 0; y < h && !t->failed; y++) bt_erase(t, top + y, left, w);
   for (size_t y = 0; y < h; y++) for (size_t x = 0; x < w; x++) {
     lpage_cell c = held[y * w + x];
-    if (!c.width) continue;
-    if (!t->failed) require(t, lpage_put(s, (size_t)((int64_t)(top + y) + dy), (size_t)((int64_t)(left + x) + dx), c));
+    if (c.width && !t->failed) {
+      size_t ny = (size_t)((int64_t)(top + y) + dy), nx = (size_t)((int64_t)(left + x) + dx);
+      require(t, c.width == 2 ? lpage_put_pair(s, ny, nx, c, held[y * w + x + 1], c.style) : lpage_put(s, ny, nx, c));
+    }
     lpage_release_cell(s, c);
   }
   free(held);
@@ -165,8 +178,8 @@ void bt_position(bterm *t, size_t y, size_t x) {
 /* Ghostty's cursorUp/Down/Right/Left: a margin stops the cursor only when it
  * starts on the margin's side (CUU from below the top margin stops there,
  * CUD from above the bottom one stops there, whatever origin mode says), and
- * with reverse wrap unsupported CUB and BS stop only at column 0, even inside
- * a left margin. */
+ * without reverse wrap CUB and BS stop only at column 0, even inside a left
+ * margin. bt_left adds reverse wrap. */
 void bt_move(bterm *t, int dy, int dx) {
   bt_cursor *c = &bt_active(t)->cursor;
   int64_t y = (int64_t)c->y + dy, x = (int64_t)c->x + dx;
@@ -176,6 +189,40 @@ void bt_move(bterm *t, int dy, int dx) {
   if (x < 0) x = 0;
   c->y = (size_t)y; c->x = (size_t)x;
   c->pending_wrap = false;
+}
+/* CUB and BS. With DECAWM and a reverse-wrap mode set the cursor goes on from
+ * the left margin to the right margin of the row above: mode 45 (XTREVWRAP)
+ * only while that row soft-wraps onto this one and never above the top margin,
+ * mode 1045 (XTREVWRAP2) over any row and from the top margin round to the
+ * bottom one. Ported from Ghostty's cursorLeft. */
+void bt_left(bterm *t, size_t n) {
+  bt_cursor *c = &bt_active(t)->cursor;
+  bool extended = t->modes & BT_REVERSE_WRAP_EXTENDED;
+  if (!(t->modes & BT_AUTOWRAP) || !(t->modes & (BT_REVERSE_WRAP | BT_REVERSE_WRAP_EXTENDED))) {
+    bt_move(t, 0, -(int)n); return;
+  }
+  /* A pending wrap is the column past the edge, so leaving it is one step. */
+  if (c->pending_wrap) { c->pending_wrap = false; if (!--n) return; }
+  size_t left = c->x < t->left ? 0 : t->left;
+  if (c->x == left && !extended && c->y <= t->top) { c->y = t->top; return; }
+  /* Every lap of the region is the same walk, and a parameter can ask for far
+   * more columns than a lap has, so whole laps are dropped. */
+  while (true) {
+    size_t step = c->x - left < n ? c->x - left : n;
+    c->x -= step; n -= step;
+    if (!n) return;
+    if (c->y == t->top) {
+      if (!extended) return;
+      c->y = t->bottom;
+      size_t lap = (t->bottom - t->top + 1) * (t->right - left + 1);
+      n = (n - 1) % lap + 1;
+    } else {
+      /* Above the region there is no margin to turn at: stop at the top. */
+      if (!c->y || (!extended && !lpage_visible(bt_active(t)->screen, c->y - 1)->wrapped)) return;
+      c->y--;
+    }
+    c->x = t->right; n--;
+  }
 }
 void bt_carriage_return(bterm *t) {
   bt_cursor *c = &bt_active(t)->cursor;
@@ -215,9 +262,8 @@ static const lpage_cell *previous_cell(bterm *t, size_t *x, bool legacy) {
   }
   return lpage_codepoint(b->screen,cell) ? cell : NULL;
 }
-static void after_glyph(bterm *t, size_t x, unsigned width) {
+static void after_glyph(bterm *t, size_t x, unsigned width, size_t limit) {
   bt_cursor *c = &bt_active(t)->cursor;
-  size_t limit = edge(t, x);
   c->x = x + width < limit ? x + width : limit - 1;
   /* Pending wrap records the last printed cell even in nowrap mode. The next
    * print consults AUTOWRAP before deciding whether to advance a row. */
@@ -246,6 +292,9 @@ static lpage_cell spacer(const bterm *t, size_t x, uint32_t style, uint32_t link
     (uint8_t)((x + 1 == t->columns ? LP_CELL_WIDE_HEAD : 0) | (t->protect ? LP_CELL_PROTECTED : 0)), 0};
 }
 static bool append_cluster(bterm *t, uint32_t cp) {
+  /* At column 0 there is nothing to join, not even with a pending wrap that a
+   * CBT carried there from the edge (Ghostty). */
+  if (!bt_active(t)->cursor.x) return false;
   size_t x; const lpage_cell *previous = previous_cell(t,&x,false);
   if (!previous) return false;
   bt_buffer *b = bt_active(t); bt_cursor *c = &b->cursor;
@@ -258,22 +307,42 @@ static bool append_cluster(bterm *t, uint32_t cp) {
   unsigned old_width=previous->width, width=old_width;
   if (effect == BU_WIDTH_WIDE) width=2;
   else if (effect == BU_WIDTH_NARROW) width=1;
-  if (width == 2 && x + 1 == edge(t, x)) {
-    if (t->columns == 1 || !(t->modes & BT_AUTOWRAP)) return true;
-    /* Keep every referenced object alive even if scrolling evicts the source
-     * row. Preserve its style/link rather than applying the current pen. */
-    lpage_cell held=*previous;
-    if (!lpage_retain_cell(b->screen,held)) { t->failed=true; return true; }
-    wrap_row(t);
-    require(t,lpage_put(b->screen,c->y,x,spacer(t,x,held.style,b->hyperlink_id)));
-    if (!t->failed) {
-      wrap_down(t); x=c->x; held.width=2;
-      if (!t->failed) require(t,lpage_put(b->screen,c->y,x,held));
-    }
-    lpage_release_cell(b->screen,held);
+  /* Where the cursor is decides the edge, not where the glyph is: a cursor past
+   * the right margin has the rest of the screen. */
+  size_t limit = edge(t, c->x);
+  if (width != 2 || old_width == 2) {
+    require(t,lpage_append_grapheme(b->screen,c->y,x,cp,width));
+    /* A narrowed glyph always leaves room for the next one. */
+    if (width != old_width) { after_glyph(t,x,width,limit); c->pending_wrap=false; }
+    return true;
   }
-  if (!t->failed) require(t,lpage_append_grapheme(b->screen,c->y,x,cp,width));
-  if (width != old_width) after_glyph(t,x,width);
+  /* Widening is a print of its own (Ghostty): whatever it writes, the new
+   * second half and, after a wrap, the glyph it moves and the spacer it leaves,
+   * takes the pen, link and protection of now. A glyph that widens where it
+   * stands keeps the ones it was printed with. */
+  bool wraps = x + 1 == limit;
+  if (wraps && (t->columns == 1 || !(t->modes & BT_AUTOWRAP))) return true;
+  uint32_t id, blank;
+  if (!pen_id(t,&id) || !blank_id(t,&blank)) return true;
+  lpage_cell tail={0,id,b->hyperlink_id,0,t->protect ? LP_CELL_PROTECTED : 0,0};
+  if (wraps) {
+    /* Keep the text alive even if scrolling evicts the source row. */
+    lpage_cell held={previous->codepoint,id,b->hyperlink_id,2,
+      (uint8_t)((previous->flags & LP_CELL_GRAPHEME) | (t->protect ? LP_CELL_PROTECTED : 0)),0};
+    if (!lpage_retain_cell(b->screen,held)) t->failed=true;
+    else {
+      wrap_row(t);
+      require(t,lpage_put_over(b->screen,c->y,x,spacer(t,x,id,b->hyperlink_id),blank));
+      if (!t->failed) {
+        wrap_down(t); x=c->x;
+        if (!t->failed) require(t,lpage_put_over(b->screen,c->y,x,held,blank));
+      }
+      lpage_release_cell(b->screen,held);
+    }
+  }
+  if (!t->failed) require(t,lpage_widen_grapheme(b->screen,c->y,x,cp,tail,blank));
+  lstyle_release(lpage_styles(b->screen),blank);
+  after_glyph(t,x,2,limit);
   return true;
 }
 void bt_print(bterm *t, uint32_t cp) {
@@ -318,7 +387,7 @@ void bt_print(bterm *t, uint32_t cp) {
   if (!t->failed) require(t, lpage_put_over(b->screen, c->y, c->x, (lpage_cell){charset_map(set, cp), id, b->hyperlink_id, (uint8_t)width,
     t->protect ? LP_CELL_PROTECTED : 0, 0}, blank));
   lstyle_release(lpage_styles(b->screen), blank);
-  after_glyph(t,c->x,width);
+  after_glyph(t,c->x,width,edge(t,c->x));
 }
 /* Tabs move the cursor and nothing else: a pending wrap survives, even CBT's
  * jump back from the right edge (Ghostty's horizontalTab/horizontalTabBack).
@@ -456,6 +525,7 @@ static void escape(bterm *t, const lvt_event *e) {
     case '8': bt_restore(t); break;
     case '=': t->modes |= BT_APP_KEYPAD; break;
     case '>': t->modes &= ~BT_APP_KEYPAD; break;
+    case 'Z': bt_primary_attributes(t); break; /* DECID */
     case 'c': require(t, bterm_reset(t)); break;
     default: break;
   }
@@ -471,7 +541,7 @@ static void event(void *context, const lvt_event *e) {
     case LVT_EXECUTE:
       switch (e->codepoint) {
         case 0x07: { bosc_command c = {0}; c.type = BOSC_BELL; bt_emit(t, &c); break; }
-        case 0x08: bt_move(t, 0, -1); break;
+        case 0x08: bt_left(t, 1); break;
         case 0x09: bt_tab(t, 1, false); break;
         case 0x0a: case 0x0b: case 0x0c:
           bt_index(t, false); if (t->modes & BT_NEWLINE) bt_carriage_return(t); break;
@@ -550,7 +620,7 @@ bool bterm_reset(bterm *t) {
   t->mouse_motion.valid = false; t->mouse_cell_width = t->mouse_cell_height = 0;
   t->backarrow = t->modify_other_keys_2 = false;
   t->ignore_keypad_numlock = t->alt_prefix = true;
-  bt_charset_default(&t->charset); t->protect = false; t->dcs = BT_DCS_NONE; t->dcs_length = 0;
+  bt_charset_default(&t->charset); t->protect = false; t->checksum_flags = t->checksum_default; t->dcs = BT_DCS_NONE; t->dcs_length = 0;
   memset(t->tabs, 0, sizeof t->tabs);
   for (size_t x = 8; x < t->columns; x += 8) t->tabs[x] = true;
   bt_images_reset(t);

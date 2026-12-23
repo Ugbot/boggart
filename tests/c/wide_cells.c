@@ -63,7 +63,6 @@ static void inspect(lpage_screen *s, const lpage_row *r, size_t *styles, size_t 
     }
     if (c->flags & LP_CELL_WIDE_TAIL) {
       CHECK(x && !c->codepoint && !c->width && r->cells[x-1].width == 2);
-      CHECK(c->style == r->cells[x-1].style && c->hyperlink == r->cells[x-1].hyperlink);
     } else if (c->width == 2) CHECK(x + 1 < r->columns && r->cells[x+1].flags & LP_CELL_WIDE_TAIL);
     else CHECK(c->width == 1);
     if (c->flags & LP_CELL_WIDE_HEAD) CHECK(x+1 == r->columns && r->wrapped && !c->codepoint);
@@ -81,7 +80,7 @@ static void lifetime(void) {
   for (unsigned i = 0; i < 30000; i++) {
     size_t y = random_value()%3, x = random_value()%9, n = random_value()%12;
     uint32_t style = styles[random_value()%4];
-    switch (random_value()%6) {
+    switch (random_value()%8) {
       case 0: { unsigned w = 1 + random_value()%2; if (w==2 && x==8) w=1;
         CHECK(lpage_put(s,y,x,(lpage_cell){0x65e5,style,links[random_value()%4],(uint8_t)w,0,0}));
         if (random_value()&1) CHECK(lpage_append_grapheme(s,y,x,0x301,w)); break; }
@@ -90,6 +89,17 @@ static void lifetime(void) {
       case 3: CHECK(lpage_delete_cells(s,y,x,n,style)); break;
       case 4: CHECK(lpage_scroll(s,0,2,random_value()&1 ? 1 : -1,true,style)); break;
       case 5: lpage_clear_history(s); break;
+      /* The halves of a pair may differ: a widened cluster's tail has the pen
+       * of the scalar that widened it (BMUX-23). */
+      case 6: case 7: { if (x==8) x=7;
+        lpage_cell tail={0,styles[random_value()%4],links[random_value()%4],0,0,0};
+        lpage_cell head={0x65e5,style,links[random_value()%4],2,0,0};
+        if (random_value()&1) CHECK(lpage_put_pair(s,y,x,head,tail,0));
+        else { head.width=1;
+          CHECK(lpage_put(s,y,x,head) && lpage_widen_grapheme(s,y,x,0x301,tail,0)); }
+        const lpage_cell *half=lpage_get(s,y,x+1);
+        CHECK(half->flags&LP_CELL_WIDE_TAIL && half->style==tail.style && half->hyperlink==tail.hyperlink);
+        CHECK(lpage_get(s,y,x)->style==head.style && lpage_get(s,y,x)->hyperlink==head.hyperlink); break; }
     }
     size_t style_refs[4]={0}, link_refs[4]={0}, grapheme_refs[256]={0}, count=0;
     for (size_t row=0;row<3;row++) inspect(s,lpage_visible(s,row),style_refs,link_refs,grapheme_refs);

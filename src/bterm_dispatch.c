@@ -35,6 +35,8 @@ static void mode(bterm *t, unsigned p, bool private_mode, bool enabled) {
      * wrap off still wraps on the next glyph once it is back on (Ghostty,
      * xterm; BMUX-23 decawm_off). */
     case 7: bit = BT_AUTOWRAP; break;
+    case 45: bit = BT_REVERSE_WRAP; break;
+    case 1045: bit = BT_REVERSE_WRAP_EXTENDED; break;
     case 25: bit = BT_CURSOR_VISIBLE; break;
     case 47: case 1047: case 1049: bt_alternate(t, enabled, p); return;
     case 1048: if (enabled) bt_save(t); else bt_restore(t); return;
@@ -74,6 +76,14 @@ static void end_line(bterm *t, size_t y) {
   lpage_wrap(bt_active(t)->screen, y, false);
   bt_active(t)->cursor.pending_wrap = false;
 }
+/* EL 1, and ED 1's cursor row: up to and including the cursor. From the last
+ * column that is the whole row, but the row still runs on (see end_line). */
+static void erase_left(bterm *t, const bt_cursor *c, bool selective) {
+  lpage_screen *s = bt_active(t)->screen;
+  bool wrapped = lpage_visible(s, c->y)->wrapped;
+  bt_erase_cells(t, c->y, 0, c->x + 1, selective);
+  if (wrapped) lpage_wrap(s, c->y, true);
+}
 /* selective: DECSED (CSI ? J), which leaves DECSCA-protected cells alone. */
 static void display_erase(bterm *t, unsigned p, bool selective) {
   bt_cursor c = bt_active(t)->cursor;
@@ -90,10 +100,13 @@ static void display_erase(bterm *t, unsigned p, bool selective) {
     if (c.y + 1 >= t->rows && c.x + 1 >= t->columns) p = 2;
     else {
       for (size_t y = 0; y < c.y; y++) wipe(t, y, selective);
-      bt_erase_cells(t, c.y, 0, c.x + 1, selective);
+      erase_left(t, &c, selective);
     }
   }
   if (p == 2) for (size_t y = 0; y < t->rows; y++) wipe(t, y, selective);
+  /* Every ED and EL ends a pending wrap, the ones that leave the text at the
+   * edge included: what comes next prints there. */
+  bt_active(t)->cursor.pending_wrap = false;
 }
 /* selective: DECSEL (CSI ? K). */
 static void line_erase(bterm *t, unsigned p, bool selective) {
@@ -101,22 +114,24 @@ static void line_erase(bterm *t, unsigned p, bool selective) {
   if (p > 2) return;
   if (p != 1) end_line(t, c->y);
   if (p == 0) bt_erase_cells(t, c->y, c->x, t->columns - c->x, selective);
-  else if (p == 1) bt_erase_cells(t, c->y, 0, c->x + 1, selective);
+  else if (p == 1) erase_left(t, c, selective);
   else bt_erase_cells(t, c->y, 0, t->columns, selective);
+  c->pending_wrap = false;
 }
 /* DECSTR: undo the modes and state a program may have left behind without
  * touching the screen, the cursor position or host-owned settings. Ghostty
  * (like xterm) resets autowrap to its default, on, rather than VT510's off,
  * and also clears side margins, cursor style and modifyOtherKeys. */
 void bt_soft_reset(bterm *t) {
-  uint32_t reset = BT_CURSOR_VISIBLE | BT_INSERT | BT_ORIGIN | BT_AUTOWRAP | BT_APP_CURSOR | BT_APP_KEYPAD | BT_LR_MARGINS;
+  uint32_t reset = BT_CURSOR_VISIBLE | BT_INSERT | BT_ORIGIN | BT_AUTOWRAP | BT_APP_CURSOR | BT_APP_KEYPAD | BT_LR_MARGINS
+    | BT_REVERSE_WRAP | BT_REVERSE_WRAP_EXTENDED;
   t->modes = (t->modes & ~reset) | BT_CURSOR_VISIBLE | BT_AUTOWRAP;
   t->top = 0; t->bottom = t->rows - 1; t->left = 0; t->right = t->columns - 1;
   bt_set_pen(t, (lpage_style){0, 0, 0, 0});
   t->protect = false; bt_active(t)->protect_mode = BT_PROTECT_OFF;
   bt_charset_default(&t->charset);
   bt_active(t)->saved.valid = false;
-  t->modify_other_keys_2 = false; t->cursor_style = 0;
+  t->modify_other_keys_2 = false; t->cursor_style = 0; t->checksum_flags = t->checksum_default;
 }
 /* DECRPSS body for SGR: "0" then each set attribute and color, the form
  * Ghostty's printAttributes writes. */
@@ -221,12 +236,13 @@ void bt_dcs_unhook(bterm *t) {
   }
   t->dcs = BT_DCS_NONE; t->dcs_length = 0;
 }
+/* DA1. VT220 with sixel (4) and ANSI colour (22): image tools look for the 4. */
+void bt_primary_attributes(bterm *t) { bt_reply(t, "\033[?62;4;22c", 11); }
 static void device_reply(bterm *t, const lvt_event *e, uint8_t prefix) {
   unsigned p = e->nparams ? e->params[0] : 0;
   if (e->final == 'c') {
     if (p) return;
-    /* VT220 with sixel (4) and ANSI colour (22): image tools look for the 4. */
-    if (!prefix) bt_reply(t, "\033[?62;4;22c", 11);
+    if (!prefix) bt_primary_attributes(t);
     else if (prefix == '>') bt_reply(t, "\033[>0;1;0c", 9);
   } else if (p == 5 && !prefix) bt_reply(t, "\033[0n", 4);
   else if (p == 6 && (!prefix || prefix == '?')) {
@@ -260,6 +276,8 @@ static unsigned mode_state(const bterm *t, unsigned p, bool private_mode) {
     case 5: bit = BT_REVERSE_VIDEO; break;
     case 6: bit = BT_ORIGIN; break;
     case 7: bit = BT_AUTOWRAP; break;
+    case 45: bit = BT_REVERSE_WRAP; break;
+    case 1045: bit = BT_REVERSE_WRAP_EXTENDED; break;
     case 25: bit = BT_CURSOR_VISIBLE; break;
     case 66: bit = BT_APP_KEYPAD; break;
     case 69: bit = BT_LR_MARGINS; break;
@@ -380,6 +398,7 @@ void bt_csi(bterm *t, const lvt_event *e) {
     return;
   }
   if (e->final == 'S' && prefix == '?' && !e->separators) { graphics_attributes(t, e); return; }
+  if (e->final == 'y' && (prefix == '*' || prefix == '#')) { bt_checksum(t, e); return; }
   if (e->nintermediates) return;
   if (e->final == 't') { if (!e->separators) window_op(t, e); return; }
   /* SCORC ignores its parameters, however many: Ghostty restores for any
@@ -399,9 +418,10 @@ void bt_csi(bterm *t, const lvt_event *e) {
     case 'A': case 'k': bt_move(t, -n, 0); break;
     case 'B': bt_move(t, n, 0); break;
     case 'C': bt_move(t, 0, n); break;
-    case 'D': case 'j': bt_move(t, 0, -n); break;
-    case 'E': bt_move(t, n, 0); c->x = 0; break;
-    case 'F': bt_move(t, -n, 0); c->x = 0; break;
+    case 'D': case 'j': bt_left(t, (size_t)n); break;
+    /* CNL and CPL end with a CR, which knows the left margin. */
+    case 'E': bt_move(t, n, 0); bt_carriage_return(t); break;
+    case 'F': bt_move(t, -n, 0); bt_carriage_return(t); break;
     /* CHA, HPA, HPR, VPR and VPA all go through Ghostty's setCursorPos with
      * the cursor's absolute row or column as the other coordinate, so in
      * origin mode that coordinate is offset by the margin again, and VPR/HPR

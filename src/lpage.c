@@ -625,9 +625,32 @@ static bool put_cell(lpage_screen *s, size_t y, size_t x, lpage_cell cell,bool r
   }
   return true;
 }
+/* Give the tail at x its own style, link and protection. A wide print writes
+ * both halves alike, so this only follows a pair whose halves were written at
+ * different times (a cluster that widened under another pen). */
+static bool set_tail(lpage_screen *s,size_t y,size_t x,lpage_cell from) {
+  row *r=at(s,y); lpage_cell *c=&r->cells[x];
+  lpage_cell tail={0,from.style,from.hyperlink,0,LP_CELL_WIDE_TAIL | (from.flags & LP_CELL_PROTECTED),0};
+  if (c->style==tail.style && c->hyperlink==tail.hyperlink && c->flags==tail.flags) return true;
+  if (!lpage_retain_cell(s,tail)) return false;
+  if (!s->defer_managed && tail.style!=c->style) {
+    size_t first; uint32_t *refs=NULL;
+    logical_page *g=style_group(s,s->history_count+y,&first);
+    bool ok=g && style_prepare(s,g,first,tail.style,&refs);
+    if (ok && refs) { ok=*refs<UINT32_MAX; if (ok) (*refs)++; }
+    else if (ok) ok=style_map_add(&g->style_refs,tail.style);
+    if (!ok) { lpage_release_cell(s,tail); return false; }
+    style_remove(&g->style_refs,c->style);
+  }
+  lpage_release_cell(s,*c); *c=tail; row_changed(r); return true;
+}
 bool lpage_put(lpage_screen *s,size_t y,size_t x,lpage_cell cell) { return put_cell(s,y,x,cell,true,cell.style); }
 bool lpage_put_over(lpage_screen *s,size_t y,size_t x,lpage_cell cell,uint32_t blank) { return put_cell(s,y,x,cell,true,blank); }
-bool lpage_append_grapheme(lpage_screen *s,size_t y,size_t x,uint32_t cp,unsigned width) {
+bool lpage_put_pair(lpage_screen *s,size_t y,size_t x,lpage_cell head,lpage_cell tail,uint32_t blank) {
+  return head.width==2 && put_cell(s,y,x,head,true,blank) && set_tail(s,y,x+1,tail);
+}
+/* tail is what a width-2 result's second half keeps; NULL takes the base's. */
+static bool append(lpage_screen *s,size_t y,size_t x,uint32_t cp,unsigned width,const lpage_cell *tail,uint32_t blank) {
   const lpage_cell *old=lpage_get(s,y,x);
   if (!old || !lpage_codepoint(s,old) || (old->flags & LP_CELL_WIDE_TAIL) || width<1 || width>2
       || (width==2 && x+1==s->columns)) return false;
@@ -643,9 +666,34 @@ bool lpage_append_grapheme(lpage_screen *s,size_t y,size_t x,uint32_t cp,unsigne
     if (!lgrapheme_acquire(s->graphemes,cps,2,&id)) { grapheme_finish(&reserved,false); return false; }
   }
   cell.codepoint=id; cell.flags|=LP_CELL_GRAPHEME; cell.width=(uint8_t)width;
+  /* Rewriting the base rewrites its tail, which may not look like it: hold the
+   * tail so an attached mark does not restyle it. */
+  lpage_cell held; bool hold=false;
+  if (width==2) {
+    if (!tail && old->width==2) tail=old+1;
+    if (tail) {
+      held=*tail; held.codepoint=0; held.flags&=LP_CELL_PROTECTED; hold=true;
+      if (!lpage_retain_cell(s,held)) { grapheme_finish(&reserved,false); lgrapheme_release(s->graphemes,id); return false; }
+    }
+  } else if (old->width==2) {
+    /* A narrowed glyph only gives up its second column: that cell stays as a
+     * blank with its own pen, link and protection, and a spacer head on the
+     * previous row is left alone (Ghostty's print). */
+    row *r=at(s,y);
+    r->cells[x].width=1; r->cells[x+1].width=1; r->cells[x+1].flags&=(uint8_t)~LP_CELL_WIDE_TAIL;
+  }
   s->grapheme_pending=old;
-  bool ok=put_cell(s,y,x,cell,width!=old->width,cell.style); s->grapheme_pending=NULL;
+  bool ok=put_cell(s,y,x,cell,width!=old->width,blank); s->grapheme_pending=NULL;
+  if (ok && hold) ok=set_tail(s,y,x+1,held);
+  if (hold) lpage_release_cell(s,held);
   grapheme_finish(&reserved,ok); lgrapheme_release(s->graphemes,id); return ok;
+}
+bool lpage_append_grapheme(lpage_screen *s,size_t y,size_t x,uint32_t cp,unsigned width) {
+  const lpage_cell *base=lpage_get(s,y,x);
+  return append(s,y,x,cp,width,NULL,base ? base->style : 0);
+}
+bool lpage_widen_grapheme(lpage_screen *s,size_t y,size_t x,uint32_t cp,lpage_cell tail,uint32_t blank) {
+  return append(s,y,x,cp,2,&tail,blank);
 }
 static bool fill(lpage_screen *s, row *r, size_t x, size_t n, uint32_t style, bool release_old) {
   if (s->style_tracking && release_old) {

@@ -69,6 +69,11 @@ bool lpage_retain_cell(lpage_screen *screen, lpage_cell cell);
 void lpage_release_cell(lpage_screen *screen, lpage_cell cell);
 /* Attach one scalar and update the glyph's width; only bases own graphemes. */
 bool lpage_append_grapheme(lpage_screen *screen, size_t row, size_t column, uint32_t cp, unsigned width);
+/* lpage_append_grapheme for a scalar that makes the glyph two columns wide.
+ * The new second half takes tail's style, hyperlink and protection: a terminal
+ * writes it as a fresh print, with the pen of now and not of the base glyph.
+ * Half of another wide glyph it breaks takes blank_style. */
+bool lpage_widen_grapheme(lpage_screen *screen, size_t row, size_t column, uint32_t cp, lpage_cell tail, uint32_t blank_style);
 const llink_value *lpage_link(const lpage_screen *screen, uint32_t id);
 /* All rows/cells are borrowed, and may move/recycle on the next mutation. */
 const lpage_row *lpage_visible(const lpage_screen *screen, size_t row);
@@ -83,6 +88,10 @@ bool lpage_put(lpage_screen *screen, size_t row, size_t column, lpage_cell cell)
  * rather than the new cell's: a terminal print clears it the way an erase
  * would, with the pen's background only. */
 bool lpage_put_over(lpage_screen *screen, size_t row, size_t column, lpage_cell cell, uint32_t blank_style);
+/* lpage_put_over for a wide glyph whose halves differ: tail supplies the second
+ * half's style, hyperlink and protection. Copying a pair needs this, since a
+ * cluster that widened keeps each half's own. */
+bool lpage_put_pair(lpage_screen *screen, size_t row, size_t column, lpage_cell head, lpage_cell tail, uint32_t blank_style);
 bool lpage_erase(lpage_screen *screen, size_t row, size_t column, size_t count, uint32_t blank_style);
 /* lpage_erase confined to its row: a wide glyph wrapped onto column 0 loses
  * its pair but the previous row keeps its spacer head. Ghostty's EL, ED and

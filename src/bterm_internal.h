@@ -62,6 +62,8 @@ struct bterm {
   uint8_t dcs, dcs_data[BT_DCS_CAPACITY];
   size_t dcs_length;
   bool dcs_overflow;
+  bool checksum_report; /* DECRQCRA, off until the host allows it */
+  uint8_t checksum_flags, checksum_default; /* XTCHECKSUM bits; default after a reset */
   bt_images *images; /* allocated by the first image sequence */
 };
 static inline bt_buffer *bt_active(bterm *t) { return &t->buffers[t->active]; }
@@ -72,6 +74,7 @@ void bt_print(bterm *t, uint32_t codepoint);
 void bt_index(bterm *t, bool reverse);
 void bt_home(bterm *t);
 void bt_move(bterm *t, int dy, int dx);
+void bt_left(bterm *t, size_t count);
 void bt_position(bterm *t, size_t y, size_t x);
 void bt_save(bterm *t);
 void bt_restore(bterm *t);
@@ -97,7 +100,9 @@ void bt_carriage_return(bterm *t);
 /* True when DECSLRM margins are narrower than the screen. */
 static inline bool bt_side_margins(const bterm *t) { return t->left || t->right + 1 != t->columns; }
 void bt_reply(bterm *t, const char *bytes, size_t length);
+void bt_primary_attributes(bterm *t);
 void bt_csi(bterm *t, const lvt_event *event);
+void bt_checksum(bterm *t, const lvt_event *event);
 void bt_sgr(bterm *t, const lvt_event *event);
 void bt_osc(bterm *t, const lvt_event *event);
 void bt_emit(bterm *t, const bosc_command *command);

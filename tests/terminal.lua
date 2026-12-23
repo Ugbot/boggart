@@ -180,4 +180,29 @@ rejects(function() p:paste(1) end); rejects(function() p:paste_safe({}) end)
 local bulk=string.rep("x",65536).."\0\n"
 check(p:paste(bulk) == string.rep("x",65536).." \r", "bulk paste exceeds key-event bound without truncation")
 p:close(); rejects(function() p:paste("x") end); rejects(function() p:paste_safe("x") end); rejects(function() p:focus(false) end)
+-- Checksum reports and modes 45/1045.
+do
+  local t <close> = terminal.new(8, 3, 2)
+  local function ask(bytes) t:feed(bytes); return t:replies() end
+  local request = "\27[3;1;1;1;1;5*y"
+  t:feed("hello")
+  check(ask(request) == "", "DECRQCRA reads the screen: silent until the host allows it")
+  check(not t:checksum_policy(), "checksum policy starts denied")
+  check(t:checksum_policy(true) and ask(request) == "\27P3!~FDEC\27\\", "DEC checksum, negated")
+  check(ask("\27[1#y" .. request) == "\27P3!~0214\27\\", "XTCHECKSUM 1 leaves the sum positive")
+  check(ask("\27c" .. "hello" .. request) == "\27P3!~FDEC\27\\", "RIS restores the default checksum")
+  t:checksum_policy(true, 1)
+  check(ask("\27[0#y\27[!p" .. request) == "\27P3!~0214\27\\", "DECSTR restores the host's default flags")
+  rejects(function() t:checksum_policy(true, 32) end)
+  t:checksum_policy(false); check(ask(request) == "", "denied again")
+  t:feed("\27c")
+  check(ask("\27[?45$p\27[?1045$p") == "\27[?45;2$y\27[?1045;2$y", "reverse wrap starts off")
+  t:feed("\27[?45h")
+  check(t:state().modes & terminal.REVERSE_WRAP ~= 0 and t:state().modes & terminal.REVERSE_WRAP_EXTENDED == 0, "mode 45")
+  t:feed("\27[?45l\27[?1045h")
+  check(t:state().modes & terminal.REVERSE_WRAP == 0 and t:state().modes & terminal.REVERSE_WRAP_EXTENDED ~= 0, "mode 1045")
+  t:feed("\27[?45h\27[!p")
+  check(ask("\27[?45$p\27[?1045$p") == "\27[?45;2$y\27[?1045;2$y", "DECSTR resets both")
+  check(ask("\27Z") == ask("\27[c"), "DECID answers as DA1")
+end
 io.write(string.format("terminal: %d passed\n", passed))

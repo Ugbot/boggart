@@ -43,6 +43,10 @@ static bool empty_cell(const lpage_screen *s,const lpage_cell *c) {
   return !lpage_codepoint(s,c) && c->width==1 && !(c->flags&LP_CELL_WIDE_HEAD)
     && !lstyle_get(lpage_styles((lpage_screen *)s),c->style)->bg;
 }
+/* A wide pair's halves may differ in style, link and protection. */
+static bool copy_cell(lpage_screen *dst,size_t y,size_t x,const lpage_cell *c) {
+  return c->width==2 ? lpage_put_pair(dst,y,x,c[0],c[1],c->style) : lpage_put(dst,y,x,*c);
+}
 static bool row_text(const lpage_screen *s,const lpage_row *row,size_t columns) {
   size_t n=columns<row->columns ? columns : row->columns;
   for (size_t x=0;x<n;x++) {
@@ -79,7 +83,7 @@ static lpage_screen *crop(const lpage_screen *s,size_t columns,size_t rows,
       lpage_cell c=row->cells[x];
       if (c.flags&LP_CELL_WIDE_TAIL) continue;
       if ((c.width==2 && x+1==n) || ((c.flags&LP_CELL_WIDE_HEAD) && x+1!=columns)) continue;
-      if (!lpage_put(dst,out.y,x,c)) goto fail;
+      if (!copy_cell(dst,out.y,x,&row->cells[x])) goto fail;
     }
   }
   if (rows>old_rows && (!pull || cursor_y<old_rows-1))
@@ -174,7 +178,7 @@ static lpage_screen *reflow(const lpage_screen *s,size_t columns,pin pins[3],
         forward(&x,&pending,columns);
         map_pin(mapped,source,y,sx+1,&out,x); sx+=2; continue;
       }
-      if (!lpage_put(dst,out.y,x,c)) goto fail;
+      if (!copy_cell(dst,out.y,x,&row->cells[sx])) goto fail;
       forward(&x,&pending,columns);
       if (c.width==2) {
         map_pin(mapped,source,y,sx+1,&out,x);
