@@ -120,9 +120,12 @@ well-known paths; then RFC 8414. A server with neither gets the 2025-03-26
 `clientId` the entry names; a client ID metadata document (CIMD) where the
 authorization server says it accepts one and a document URL is configured
 (the entry's `"clientMetadataUrl"`, or `BOGGART_OAUTH_CLIENT_METADATA_URL`);
-else a public client registered on the spot (RFC 7591). The document to host
-at that https URL is what `mcpoauth.client_metadata_document(url)` returns: the
-URL as `client_id`, and a loopback redirect with no port. Sign-in is the
+else a public client registered on the spot (RFC 7591). `boggart mcp
+auth --client-metadata URL` prints the document to host at that https URL: the
+URL as `client_id`, and a loopback redirect with no port. With `--check` it
+fetches the URL and lists what is wrong. boggart has no document of its own
+hosted, so there is no default URL (`DEFAULT_CLIENT_METADATA_URL` in
+lua/mcpoauth.lua is unset). Sign-in is the
 authorization code grant with PKCE S256, or the device grant. Every request
 names the server as `resource` (RFC 8707). An entry can carry Claude's
 settings: `"oauth": {"clientId": "...", "callbackPort": 8765, "scope": "...",

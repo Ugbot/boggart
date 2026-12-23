@@ -24,7 +24,10 @@
 --   * WWW-Authenticate: with metadata only where the 401's resource_metadata
 --     points, sign-in still finds the authorization server
 --   * CIMD: with no registration endpoint and a server that takes client ID
---     metadata documents, the configured document URL is the client id
+--     metadata documents, the configured document URL is the client id; the
+--     document hosted there is the one `mcp auth --client-metadata` printed,
+--     --check passes it and names each fault of a wrong one, and there is no
+--     default URL until one is published
 --   * --logout revokes the tokens at the server (RFC 7009) and forgets them
 --   * 6000-byte access and refresh tokens are stored, sent and refreshed
 --   * serve's POST /mcp/servers/NAME/auth and .../logout over real HTTP: the
@@ -69,6 +72,43 @@ do
   local d = O.client_metadata_document("https://example.com/boggart.json")
   ck(d.client_id == "https://example.com/boggart.json" and d.token_endpoint_auth_method == "none"
     and d.redirect_uris[1] == "http://127.0.0.1/callback", "the CIMD document names itself and a portless loopback redirect")
+  local U = "https://example.com/boggart.json"
+  ck(O.check_client_metadata(d, U) == true, "the document boggart makes passes its own check")
+  local function bad(change, url, want)
+    local doc = O.client_metadata_document(U)
+    for k, v in pairs(change) do doc[k] = v end
+    local good, why = O.check_client_metadata(doc, url)
+    why = table.concat(why or {}, "; ")
+    ck(good == nil and why:find(want, 1, true), "refused: " .. want .. " [" .. why .. "]")
+  end
+  bad({}, "https://example.com/other.json", "not the document's own URL")
+  bad({}, U .. "/", "not the document's own URL")
+  bad({ redirect_uris = { "http://127.0.0.1:8080/callback" } }, U, "does not list http://127.0.0.1/callback")
+  bad({ redirect_uris = { "http://127.0.0.1/callback", "https://evil.example/cb" } }, U, "not loopback http")
+  bad({ redirect_uris = { "http://127.0.0.1/callback", "http://127.0.0.1@evil.example/callback" } }, U, "not loopback http")
+  bad({ redirect_uris = "http://127.0.0.1/callback" }, U, "does not list http://127.0.0.1/callback")
+  bad({ grant_types = { "authorization_code" } }, U, "grant_types does not list refresh_token")
+  bad({ response_types = {} }, U, "response_types does not list code")
+  bad({ token_endpoint_auth_method = "client_secret_post" }, U, "token_endpoint_auth_method is not none")
+  bad({ client_secret = "x" }, U, "client_secret")
+  ck(O.check_client_metadata("nope", U) == nil, "a document that is no object is refused")
+  for _, x in ipairs({ "http://example.com/c.json", "https://example.com", "https://example.com/",
+    "https://u:p@example.com/c.json", "https://example.com/c.json#x", "https://example.com?x=/c.json",
+    "https://example.com/a/../c.json", "https://example.com/%2E%2e/c.json", "https:///c.json",
+    "http://127.0.0.1:x@example.com/c.json", "https://example.com/a b" }) do
+    ck(O.client_metadata_url_problem(x) ~= nil, "not a client id URL: " .. x)
+    ck(O.client_metadata_url({ client_metadata_url = x }) == nil, "and never sent as one: " .. x)
+  end
+  ck(O.client_metadata_url({ client_metadata_url = U }) == U, "a configured document URL is used")
+  ck(O.client_metadata_url_problem(U .. "?v=1") == nil, "a query is discouraged, not forbidden: it is taken")
+  if not os.getenv("BOGGART_OAUTH_CLIENT_METADATA_URL") then
+    ck(O.DEFAULT_CLIENT_METADATA_URL == false and O.client_metadata_url({}) == nil,
+      "no default document is hosted, so none is assumed")
+    O.DEFAULT_CLIENT_METADATA_URL = "https://example.com/default.json"
+    ck(O.client_metadata_url({}) == "https://example.com/default.json", "a default, once set, is used")
+    ck(O.client_metadata_url({ client_metadata_url = U }) == U, "and a configured URL wins over it")
+    O.DEFAULT_CLIENT_METADATA_URL = false
+  end
 end
 
 math.randomseed(os.time() + math.floor(os.clock() * 1e6))
@@ -257,6 +297,27 @@ local function body()
     f:write(json.encode({ mcpServers = { remote = { type = "http", url = URL,
       oauth = { clientMetadataUrl = base .. "/client.json" } } } }))
     f:close()
+  end
+  do
+    local cu = base .. "/client.json"
+    local doc, dc = boggart("mcp auth --client-metadata " .. cu)
+    ck(dc == 0 and pcall(json.decode, doc), "--client-metadata prints JSON [" .. oneline(doc) .. "]")
+    out, code = boggart("mcp auth --client-metadata " .. cu .. " --check")
+    ck(code == 1 and out:find("HTTP 404", 1, true), "--check before it is hosted says so [" .. oneline(out) .. "]")
+    local function host(b)
+      http.request({ url = cu, method = "POST", timeout = 10, body = b, headers = { "Content-Type: application/json" } })
+    end
+    host((doc:gsub("client%.json", "elsewhere.json")))
+    out, code = boggart("mcp auth --client-metadata " .. cu .. " --check")
+    ck(code == 1 and out:find("not the document's own URL", 1, true),
+      "--check refuses a document that names another URL [" .. oneline(out) .. "]")
+    host(doc)
+    out, code = boggart("mcp auth --client-metadata " .. cu .. " --check")
+    ck(code == 0 and out:find(": ok", 1, true), "--check passes the document as printed [" .. oneline(out) .. "]")
+    out, code = boggart("mcp auth --client-metadata " .. base .. "/moved.json --check")
+    ck(code == 1 and out:find("HTTP 302", 1, true), "--check does not follow a redirect [" .. oneline(out) .. "]")
+    out, code = boggart("mcp auth --client-metadata http://example.com/c.json")
+    ck(code == 1 and out:find("not https", 1, true), "no document is made for a plain http URL [" .. oneline(out) .. "]")
   end
   get("/control?cimd=1&dcr=0")
   local reg0 = get("/stats").registrations

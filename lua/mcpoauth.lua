@@ -64,6 +64,12 @@ M.CLAIM_WAIT_S = 20       -- how long to wait for another process's refresh
 M.LOGIN_TIMEOUT_S = 300   -- how long a sign-in waits for the browser or device
 M.CLIENT_NAME = "boggart"
 M.PROTOCOL_VERSION = "2025-06-18"
+-- Where boggart's own client ID metadata document is hosted. Unset (false):
+-- no document is published, so CIMD is used only where a URL is configured.
+-- Once one is, this is the only line to change; check it with
+-- `boggart mcp auth --client-metadata URL --check`.
+M.DEFAULT_CLIENT_METADATA_URL = false
+M.CLIENT_METADATA_MAX = 5120   -- the size the CIMD draft says a server may stop at
 
 local function uv() return require("uv") end
 local function bog_log(m)
@@ -417,14 +423,103 @@ function M.client_metadata_document(url)
     token_endpoint_auth_method = "none" }
 end
 
--- The configured client metadata URL, if it is one a server could fetch.
-local function cimd_url(opts)
-  local u = opts.client_metadata_url
+-- client_metadata_url_problem(url) -> nil | why this URL cannot be a client id
+-- (draft-ietf-oauth-client-id-metadata-document, section 3): an authorization
+-- server compares it as a string and fetches it, so anything two parsers could
+-- read differently is refused. Plain http is taken for loopback only, so the
+-- flow can be tested against a local server.
+function M.client_metadata_url_problem(url)
+  if type(url) ~= "string" or url == "" then return "no URL" end
+  if url:find("[%s%c]") then return "the URL holds a space or control character" end
+  if not endpoint_ok(url) then return "the URL is not https" end
+  local authority, rest = url:match("^https?://([^/?#]*)(.*)$")
+  if authority == "" then return "the URL has no host" end
+  if authority:find("@", 1, true) then return "the URL holds a user name or password" end
+  if url:find("#", 1, true) then return "the URL has a fragment" end
+  if not rest:match("^/.") then return "the URL has no path" end
+  for seg in rest:gmatch("[^/]+") do
+    local plain = seg:gsub("%%2[eE]", ".")
+    if plain == "." or plain == ".." then return "the URL has a dot segment" end
+  end
+  return nil
+end
+
+-- A redirect that stays on this machine: http to a loopback host.
+local function loopback(u)
+  local host, rest = tostring(u):match("^http://([^/?#]*)(.*)$")
+  if not host then return nil end
+  local bare, port = host:gsub(":%d+$", ""), host:match(":(%d+)$")
+  if bare ~= "127.0.0.1" and bare ~= "localhost" and bare ~= "[::1]" then return nil end
+  return bare, port, rest
+end
+
+-- check_client_metadata(doc, url) -> true | nil, { problem, ... }: whether the
+-- document served at url would sign boggart in. Every problem is listed, since
+-- whoever hosts it fixes them by hand. Fields boggart does not use are left
+-- alone: the draft lets a server ignore them.
+function M.check_client_metadata(doc, url)
+  local bad = {}
+  local function say(s) bad[#bad + 1] = s end
+  local up = M.client_metadata_url_problem(url)
+  if up then say(up) end
+  if type(doc) ~= "table" then say("the document is not a JSON object"); return nil, bad end
+  if doc.client_id ~= url then
+    say("client_id is " .. (type(doc.client_id) == "string" and "'" .. doc.client_id .. "'" or "missing")
+      .. ", not the document's own URL")
+  end
+  if type(doc.client_name) ~= "string" or doc.client_name == "" then say("client_name is missing") end
+  local function has(field, want)
+    for _, v in ipairs(type(doc[field]) == "table" and doc[field] or {}) do if v == want then return true end end
+    say(field .. " does not list " .. want)
+  end
+  has("grant_types", "authorization_code")
+  has("grant_types", "refresh_token")
+  has("response_types", "code")
+  -- The document is public, so nothing in it can be a secret, and boggart
+  -- proves itself with PKCE alone. The RFC 7591 default for an absent method is
+  -- client_secret_basic, so it has to be said.
+  if doc.token_endpoint_auth_method ~= "none" then say("token_endpoint_auth_method is not none") end
+  if doc.client_secret ~= nil or doc.client_secret_expires_at ~= nil then say("it holds a client_secret") end
+  local uris, ours = type(doc.redirect_uris) == "table" and doc.redirect_uris or {}, false
+  for _, u in ipairs(uris) do
+    local host, port, path = loopback(u)
+    if not host then
+      -- anyone may start a sign-in as this client: a redirect off this
+      -- machine is somewhere a user's code could be sent
+      say("redirect_uris has '" .. tostring(u) .. "', which is not loopback http")
+    elseif host == "127.0.0.1" and not port and path == "/callback" then ours = true end
+  end
+  if not ours then say("redirect_uris does not list http://127.0.0.1/callback (no port)") end
+  if #bad > 0 then return nil, bad end
+  return true
+end
+
+-- fetch_client_metadata(url) -> true | nil, { problem, ... }: fetch the
+-- document as an authorization server would, and check it.
+function M.fetch_client_metadata(url)
+  local up = M.client_metadata_url_problem(url)
+  if up then return nil, { up } end
+  -- http.request follows no redirect, and nor may a server fetching this
+  local ok, status, resp = pcall(http.request, { url = url, method = "GET", timeout = M.TIMEOUT,
+    headers = { "Accept: application/json" } })
+  if not ok or status == nil then return nil, { "cannot fetch it: " .. tostring(ok and resp or status) } end
+  if status ~= 200 then return nil, { "it answered HTTP " .. tostring(status) .. ", not 200" } end
+  resp = resp or ""
+  if #resp > M.CLIENT_METADATA_MAX then
+    return nil, { "it is " .. #resp .. " bytes; servers may stop reading at " .. M.CLIENT_METADATA_MAX }
+  end
+  local okj, doc = pcall(json.decode, resp)
+  return M.check_client_metadata(okj and doc or nil, url)
+end
+
+-- The client metadata URL to sign in with: the server entry's, else the
+-- environment's (set but empty turns the default off), else the default. nil
+-- when none is set, or it could not be a client id.
+function M.client_metadata_url(opts)
+  local u = opts and opts.client_metadata_url
   if not u or u == "" then u = os.getenv("BOGGART_OAUTH_CLIENT_METADATA_URL") end
-  if type(u) ~= "string" or u == "" then return nil end
-  -- a CIMD client_id must be an https URL with a path; loopback http is
-  -- allowed only so the flow can be tested against a local server
-  if not endpoint_ok(u) or not u:match("^https?://[^/]+/.") then return nil end
+  if u == nil then u = M.DEFAULT_CLIENT_METADATA_URL end
+  if not u or M.client_metadata_url_problem(u) then return nil end
   return u
 end
 
@@ -434,7 +529,7 @@ end
 -- CIMD document (which names one) is not used there.
 local function client_for(meta, names, opts, redirect, device)
   if opts.client_id then return { client_id = opts.client_id, auth_method = "none" } end
-  local cu = not device and meta.cimd and cimd_url(opts)
+  local cu = not device and meta.cimd and M.client_metadata_url(opts)
   if cu then return { client_id = cu, auth_method = "none", cimd = true } end
   local c, rerr = M.register(meta, names, redirect, device)
   if not c then return nil, rerr end

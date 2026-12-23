@@ -36,6 +36,11 @@ usage: boggart mcp <command> [args]
   auth NAME --status      whether it is signed in, and until when
   auth NAME --logout      revoke its tokens at the server (RFC 7009) and
                           forget them
+  auth --client-metadata URL [--check]
+                          print the client ID metadata document (JSON) to
+                          host at that https URL, for authorization servers
+                          that take one instead of registration; --check
+                          fetches the URL and says what is wrong with it
   In a session the same sign-in is /mcp auth NAME [--device]; under serve it
   is POST /mcp/servers/NAME/auth.
 
@@ -55,6 +60,8 @@ local function parse(args)
     elseif a == "--status" then o.status = true
     elseif a == "--logout" then o.logout = true
     elseif a == "--client-id" then i = i + 1; o.client_id = args[i]
+    elseif a == "--client-metadata" then i = i + 1; o.client_metadata = args[i] or ""
+    elseif a == "--check" then o.check = true
     elseif a == "--scope" then i = i + 1; o.scope = args[i]
     elseif a == "--team" then
       -- `--team T` names the teams; a bare `--team` (on removal) only says
@@ -200,8 +207,20 @@ end
 
 -- `mcp auth NAME ...`
 local function oauth(o, name)
-  if not name then return M.USAGE, 2 end
   local O = require("mcpoauth")
+  if o.client_metadata then
+    local url = o.client_metadata
+    if name or url == "" then return M.USAGE, 2 end
+    if o.check then
+      local good, problems = O.fetch_client_metadata(url)
+      if good then return url .. ": ok", 0 end
+      return "mcp auth: " .. url .. ":\n  " .. table.concat(problems, "\n  "), 1
+    end
+    local why = O.client_metadata_url_problem(url)
+    if why then return "mcp auth: " .. why, 1 end
+    return json.encode(O.client_metadata_document(url)), 0
+  end
+  if not name then return M.USAGE, 2 end
   local spec, why = M.oauth_server(name, root_for(o))
   if not spec then return "mcp auth: " .. why, 1 end
   if o.status then return name .. ": " .. O.status(spec.url), 0 end

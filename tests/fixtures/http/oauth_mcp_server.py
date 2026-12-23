@@ -18,7 +18,9 @@
 #   /as/revoke     token revocation (RFC 7009): the token dies, 200 either way
 #   /client.json   a client ID metadata document (CIMD); with /control?cimd=1
 #                  the authorization server advertises CIMD support and takes
-#                  this URL as a client_id without any registration
+#                  this URL as a client_id without any registration. The test
+#                  publishes it: POST /client.json stores the body GET serves
+#                  (404 until then)
 #
 # Test controls: GET /stats (counters and every token, code and secret ever
 # issued, so the test can look for them where they must not be), GET
@@ -61,6 +63,7 @@ STATE = {
     "token_len": 0,
     "token_delay": 0,
     "authorize_clients": [],
+    "client_doc": None,
 }
 BASE = ""
 
@@ -116,10 +119,11 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, {"resource": BASE + "/mcp", "authorization_servers": [BASE + "/as"],
                                     "scopes_supported": ["mcp"]})
         if u.path == "/client.json":
-            return self._send(200, {"client_id": BASE + "/client.json", "client_name": "boggart",
-                                    "redirect_uris": ["http://127.0.0.1/callback"],
-                                    "grant_types": ["authorization_code", "refresh_token"],
-                                    "response_types": ["code"], "token_endpoint_auth_method": "none"})
+            if STATE["client_doc"] is None:
+                return self._send(404, {"error": "not found"})
+            return self._send(200, STATE["client_doc"])
+        if u.path == "/moved.json":
+            return self._send(302, None, {"Location": BASE + "/client.json"})
         if u.path == "/.well-known/oauth-authorization-server/as":
             meta = {
                 "issuer": BASE + "/as",
@@ -192,6 +196,9 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         raw = self._body()
+        if u.path == "/client.json":
+            STATE["client_doc"] = json.loads(raw)
+            return self._send(200, {})
         if u.path == "/as/revoke":
             f = {k: v[0] for k, v in parse_qs(raw).items()}
             tok = f.get("token", "")
