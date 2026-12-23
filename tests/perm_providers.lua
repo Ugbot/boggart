@@ -5,6 +5,8 @@
 --      let the ask expire. With no provider applying, the headless policy
 --      decides as before; explicit hooks always win. The ask names the
 --      model tool call (tool_use_id) it came from.
+--      The tool that then runs can ask who approved it: a person, a provider
+--      or the policy (invoke.approval, BBENCH-19 P4).
 --   2. perm.gate / perm.ungate mark an extension's tool as asking and put
 --      back exactly what was there.
 --      How a gate ranks against rules, tool policy, modes and an agent's
@@ -192,6 +194,52 @@ do
   do
     ck(tostring(out):find("agent-approver-reason", 1, true), "an agent approver's reason reaches the result: " .. tostring(out))
   end
+end
+
+-- who approved the call, as the running tool sees it (BBENCH-19 P4)
+do
+  local invoke = require("invoke")
+  local seen
+  bog.tools.register("who_approved", { description = "fixture", effect = "write",
+    input_schema = { type = "object" }, run = function(a)
+      if a.nested then bog.tools.run("who_nested", {}) end
+      seen = invoke.approval()
+      return "ran"
+    end })
+  local inner
+  bog.tools.register("who_nested", { description = "fixture", effect = "read",
+    input_schema = { type = "object" }, run = function() inner = invoke.approval(); return "ran" end })
+  local function by(st, hooks, input)
+    seen = nil
+    local r = drive(function() return perm.wrap_run(bog.tools.run, st, hooks or {})("who_approved", input or {}) end)
+    return seen or { kind = "did not run: " .. tostring(r) }
+  end
+  eq(invoke.approval(), nil, "outside a call there is no approval")
+  perm.add_provider("reviewer", { on_ask = function() return { decision = "approve", actor = "alice" } end })
+  local a = by(state())
+  ck(a.kind == "provider" and a.name == "reviewer" and a.actor == "alice" and a.asked,
+    "a provider's yes names the provider and its actor: " .. tostring(a.kind))
+  a = by(state(), { on_ask = function(rec) rec.decision = "approve" end })
+  ck(a.kind == "person" and a.name == nil and a.asked, "an interactive approver's yes is a person's: " .. tostring(a.kind))
+  perm.remove_provider("reviewer")
+  -- the process's own state is a floor under these two: it must not ask
+  local floor = perm.state().mode
+  perm.state().mode = "auto"
+  local headless = state(); headless.headless = "allow"
+  a = by(headless)
+  ck(a.kind == "policy" and a.asked == true, "the headless policy's yes is the policy's: " .. tostring(a.kind))
+  local auto = state(); auto.mode = "auto"
+  a = by(auto)
+  ck(a.kind == "policy" and a.asked == false, "a call nobody was asked about is the policy's: " .. tostring(a.kind))
+  perm.state().mode = floor
+  a = by(state(), { on_ask = function(rec) rec.decision, rec.approval = "approve", { kind = "root" } end })
+  eq(a.kind, "policy", "an unknown label never reads as a person")
+  a = by(state(), { on_ask = function(rec) rec.decision = "approve" end }, { nested = true })
+  ck(a.kind == "person" and inner and inner.kind == "policy",
+    "a nested call has its own approval and gives the outer one back")
+  a.kind = "changed"
+  eq(invoke.approval(), nil, "nothing is left behind after the call")
+  bog.tools.registry.who_approved, bog.tools.registry.who_nested = nil, nil
 end
 
 -- 2 ---------------------------------------------------------------------------

@@ -14,6 +14,8 @@ local resolver_depth=setmetatable({}, {__mode="k"})
 -- assuming that being run means being approved: auto mode runs a gated tool
 -- without asking anyone.
 local approved_calls=setmetatable({}, {__mode="k"})
+-- Who let the running call through, for M.approval(): see there.
+local approvals=setmetatable({}, {__mode="k"})
 local serial = 0
 local prefix = tostring({}):gsub('table: ', '') .. ':' .. tostring(os.time())
 local result_preview -- defined below M.call
@@ -38,6 +40,30 @@ local function intersect(a,b)
   local h={}; contexts[h]={parent=a,extra=b,state={mode="auto",guards=false,rules={}}}; return h
 end
 function M.approved() return approved_calls[key()]==true end
+-- approval() -> who let the call running on this coroutine through, or nil
+-- outside one. For a tool that records an authority (a promotion, a claim's
+-- state), where approved()'s yes/no cannot tell a person from a policy:
+--   kind   "person"    an interactive approver's answer
+--          "provider"  an approval provider's (perm.add_provider); `name` is it
+--          "policy"    nobody was asked: the mode or a rule allowed the call,
+--                      or (asked = true) the headless policy answered the ask
+--   asked  whether the call raised an ask at all
+--   actor  the answerer's own name for whoever decided, when it gave one
+-- An approver says more by returning such a table as its third value.
+function M.approval() return copy(approvals[key()]) end
+local APPROVAL_KINDS={person=true,provider=true,policy=true}
+-- The record for an ask answered yes. An answerer that labels itself badly is
+-- recorded as the policy: an unknown label must never read as a person.
+local function approval_record(by,default)
+  if by==nil then by={kind=default} end
+  local known=type(by)=="table" and APPROVAL_KINDS[by.kind]
+  local out={kind=known and by.kind or "policy",asked=true}
+  if known then
+    if type(by.name)=="string" then out.name=by.name end
+    if type(by.actor)=="string" then out.actor=by.actor end
+  end
+  return out
+end
 function M.current()
   local co=key()
   -- A suspended gate can restore a pre-yield local snapshot on return. Keep
@@ -272,7 +298,7 @@ function M.main_gated(context)
   end
   return held
 end
--- approver(context) -> fn(name, input, why) -> approved, reason | nil
+-- approver(context) -> fn(name, input, why) -> approved, reason, by | nil
 -- The interactive approver M.call would ask for a call under this context
 -- (the leaf-most one, unless a base link after it drops it), so an actor's
 -- asks (thread.actor_turn) reach the same person or bar they would on main.
@@ -455,7 +481,7 @@ function M.call(context, name, args, options)
     attrs={['gen_ai.operation.name']='execute_tool',['gen_ai.tool.name']=tostring(name),
       ['boggart.invocation.id']=id,['boggart.call_path']=call_path,['boggart.run_id']=tostring(span.run_id)}} or nil
   evidence_active[k]={run_id=span.run_id,scope=span.scope,invocation_id=id,path=call_path,otlp=ospan}
-  local prior_approved=approved_calls[k]
+  local prior_approved,prior_approval=approved_calls[k],approvals[k]
   local receipt={invocation_id=id,operation_id=options.operation_id or id,id=name,dispatched=false,status="failed",usage={}}
   local execution_meta, dispatched_descriptor
   local entry_hook=debug.gethook()
@@ -645,10 +671,12 @@ function M.call(context, name, args, options)
       return nil,failure('permission_error',type(veto)=='table' and veto.reason or 'authorization hook refused call')
     end
     local approved, interactive_approved, refusal
+    local approval={kind="policy",asked=#asks>0}
     if #asks>0 then
       if approver then
-        local verdict,reason=approver(name,copy(args),asks[1].why)
+        local verdict,reason,by=approver(name,copy(args),asks[1].why)
         approved=verdict==true;interactive_approved=approved
+        approval=approval_record(by,"person")
         if not approved and type(reason)=="string" then refusal=reason end
       else
         -- No explicit approver: a registered approval provider answers before
@@ -656,9 +684,10 @@ function M.call(context, name, args, options)
         -- counts as interactive, like a person's yes.
         local ask_state,ask_name
         for _,ask in ipairs(asks) do if ask.state then ask_state,ask_name=ask.state,ask.name;break end end
-        local verdict,reason=perm.ask_providers(ask_name or name,copy(args),asks[1].why,ask_state,{base=base_ask})
+        local verdict,reason,by=perm.ask_providers(ask_name or name,copy(args),asks[1].why,ask_state,{base=base_ask})
         if verdict~=perm.NO_PROVIDER then
           approved=verdict==true;interactive_approved=approved
+          approval=approval_record(by,"provider")
           if not approved and type(reason)=="string" then refusal=reason end
         else
           approved=true
@@ -781,9 +810,10 @@ function M.call(context, name, args, options)
     end
     receipt.dispatched=true
     approved_calls[k]=interactive_approved==true or nil
+    approvals[k]=approval
     local value,metadata = (options.runner or binding.dispatch)(name,args,
-      {invocation_id=id,operation_id=options.operation_id or id,ceilings=copy(ceilings),target=descriptor.target})
-    approved_calls[k]=prior_approved
+      {invocation_id=id,operation_id=options.operation_id or id,ceilings=copy(ceilings),target=descriptor.target,approval=copy(approval)})
+    approved_calls[k],approvals[k]=prior_approved,prior_approval
     if binding.execution_receipts then
       execution_meta=metadata or {status="succeeded"}
       receipt.usage=copy(execution_meta.usage or {})
@@ -894,7 +924,7 @@ function M.call(context, name, args, options)
       err and tostring(err.code or 'error') or nil)
   end
   evidence_active[k]=prior_evidence
-  approved_calls[k]=prior_approved
+  approved_calls[k],approvals[k]=prior_approved,prior_approval
   -- Terminal observers keep the call's authority. A failed/budget-exhausted
   -- invocation cannot launch fresh effects while delivering its terminal record.
   local terminal={}; contexts[terminal]={parent=active[k] or context,state={mode="auto",guards=false,rules={}},blocked=err~=nil}

@@ -518,7 +518,7 @@ end
 --               rebuilt on the actor as one chain of contexts, so the
 --               strictest verdict wins as on main; policy scopes ride in a
 --               state's policy_scopes
---   approve     fn(name, input, why) -> approved, reason: the agent's
+--   approve     fn(name, input, why) -> approved, reason, by: the agent's
 --               interactive approver (invoke.approver). A chain link marked
 --               ask sends each ask the actor's gate raises back here as a
 --               message; this runs it (in a scheduler coroutine, or from
@@ -893,6 +893,7 @@ if bog.perm and bog.perm.add_provider then
     end,
     on_ask = function(rec)
       local r = answers[rec] or {}
+      rec.approval = type(r.by) == "table" and r.by or nil
       return { decision = r.approved == true and "approve" or "reject",
         reason = type(r.reason) == "string" and r.reason or nil }
     end,
@@ -910,7 +911,8 @@ if not run_tool and bog.perm and type(cfg.perm_chain) == "table" and cfg.perm_ch
   local approve = function(name, input, why)
     local r = ask_main("approve", { name = name, input = input, why = why })
     if type(r) ~= "table" then return false, "no answer from the main thread" end
-    return r.approved == true, type(r.reason) == "string" and r.reason or nil
+    return r.approved == true, type(r.reason) == "string" and r.reason or nil,
+      type(r.by) == "table" and r.by or nil
   end
   local ctx
   for _, link in ipairs(cfg.perm_chain) do
@@ -1188,12 +1190,13 @@ local function run_call(self, ev)
     -- on main. It may park (the TUI bar yields "approve" until a key), which
     -- is why it runs here, in a scheduler coroutine, and not in on_message.
     -- No approver, or one that raises, is a refusal: an ask fails closed.
-    local yes, why = false, "no approver on the main thread for this agent"
+    local yes, why, by = false, "no approver on the main thread for this agent"
     if self.approve then
-      local ok, v, r = pcall(self.approve, ev.name, input, ev.why)
-      if ok then yes, why = v == true, r else why = "approver failed: " .. tostring(v) end
+      local ok, v, r, b = pcall(self.approve, ev.name, input, ev.why)
+      if ok then yes, why, by = v == true, r, b else why = "approver failed: " .. tostring(v) end
     end
-    return reply(self, ev.cid, { approved = yes, reason = type(why) == "string" and why or nil })
+    return reply(self, ev.cid, { approved = yes, reason = type(why) == "string" and why or nil,
+      by = type(by) == "table" and by or nil })
   end
   if ev.kind == "checkpoint" then
     -- the owner's checkpoint (live_checkpoint), the transcript it saves
@@ -1215,13 +1218,14 @@ local function run_call(self, ev)
     -- scheduler coroutine). { none = true } when no provider took it, so the
     -- actor's headless policy decides, as main's would. A raise refuses.
     local P = require("perm")
-    local okp, v, why = pcall(P.ask_providers, ev.name, input, ev.why, nil,
+    local okp, v, why, by = pcall(P.ask_providers, ev.name, input, ev.why, nil,
       { base = ev.base == true, tool_use_id = ev.tool_use_id })
     if not okp then
       return reply(self, ev.cid, { approved = false, reason = "approval provider failed: " .. tostring(v) })
     end
     if v == P.NO_PROVIDER then return reply(self, ev.cid, { none = true }) end
-    return reply(self, ev.cid, { approved = v == true, reason = type(why) == "string" and why or nil })
+    return reply(self, ev.cid, { approved = v == true, reason = type(why) == "string" and why or nil,
+      by = type(by) == "table" and by or nil })
   end
   local ok, res = pcall(self.main_run or bog.tools.run, ev.name, input)
   if not ok then res = "Tool error: " .. tostring(res) end

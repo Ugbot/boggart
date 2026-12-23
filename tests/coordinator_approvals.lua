@@ -37,7 +37,13 @@ perm.state().mode = "auto"
 local TOOLS = [=[
 bog.tools.register("probe", { description = "fixture", effect = "read",
   input_schema = { type = "object", properties = { tag = { type = "string" } } },
-  run = function(input) return "PROBE-RAN " .. tostring(input and input.tag) end })
+  run = function(input)
+    if input and input.tag == "who" then
+      local a = require("invoke").approval()
+      return "APPROVED-BY " .. tostring(a and a.kind) .. "/" .. tostring(a and a.actor)
+    end
+    return "PROBE-RAN " .. tostring(input and input.tag)
+  end })
 bog.tools.register("forbidden", { description = "fixture", effect = "read",
   input_schema = { type = "object" },
   run = function() return "FORBIDDEN-RAN" end })
@@ -92,6 +98,7 @@ bog.approve = function(name, input, agent_id)
   if coroutine.isyieldable() then
     for _ = 1, 3 do coroutine.yield("approve"); a.parked = a.parked + 1 end
   end
+  if a.tag == "who" then return true, nil, { kind = "person", actor = "alice" } end
   if a.tag == "no" then return false, "the reviewer said no to " .. name end
   return true
 end
@@ -125,6 +132,9 @@ ok(out:find("[PROBE-RAN yes]", 1, true), "the approved call ran on the actor")
 ok(not out:find("PROBE-RAN no", 1, true), "the refused call did not run")
 ok(out:find("the reviewer said no to probe", 1, true), "the refusal's reason reached the child")
 ok(bog.api.main_turns == main0, "no agent turn started on the main thread")
+-- who said yes on main reaches the tool on the actor (BBENCH-19 P4)
+local _, wout = run_child({ task = 'call:probe:{"tag":"who"}' })
+ok(wout:find("[APPROVED-BY person/alice]", 1, true), "the tool on the actor sees who approved it (" .. wout .. ")")
 perm.state().tool_policy = {}
 
 -- ---- a child under policy scopes ----------------------------------------------

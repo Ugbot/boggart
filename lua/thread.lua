@@ -157,11 +157,12 @@ function M.agent_opts(rec)
     -- result; a {decision, reason} answer (an approval provider's shape) is
     -- accepted as well as a bare boolean.
     approve = bog.approve and function(name,input)
-      local v, why = bog.approve(name,input,rec.id)
+      local v, why, by = bog.approve(name,input,rec.id)
       if type(v) == "table" then
-        return v.decision == "approve" or v.decision == "allow", v.reason
+        return v.decision == "approve" or v.decision == "allow", v.reason,
+          v.by or { kind = "person", actor = v.actor }
       end
-      return v == true, why
+      return v == true, why, by
     end or nil
   end
   -- A pack profile's policy (new_agent{ pack = }) is one more state in the

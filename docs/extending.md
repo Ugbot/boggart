@@ -418,7 +418,22 @@ Generic places an extension can attach without patching core files:
   inside a model tool call (`effects.call()` is that call), so a provider
   can key its own record of the ask by the call. Profile
   agents (`perm_base`) are reached only by a provider with `base = true`.
+  The approved tool sees the provider's name and `actor` through
+  `invoke.approval()` (below).
   `perm.remove_provider(name)` undoes it. See [approvals.md](approvals.md).
+- **Who approved a call**: inside a tool's `run`,
+  `require("invoke").approval()` returns `{kind, asked, name, actor}` for the
+  call being run: `kind` is `person` (an interactive approver said yes),
+  `provider` (an approval provider did, `name` says which) or `policy` (the
+  mode or a rule allowed it unasked, or, with `asked = true`, the headless
+  policy answered the ask). It also holds when an agent runs on a worker and
+  the ask was answered on the main thread. Use it to record an authority;
+  `invoke.approved()` stays the yes/no for an effect that needs an explicit
+  confirmation. An approval hook (`bog.approve`, or a context's `approve`)
+  that answers without asking anyone returns `true, nil, {kind = "policy"}`;
+  without that third value a yes counts as a person's. A capability runner
+  gets the same table as `execution.approval`. Generated tools cannot reach
+  it.
 - **Gated tools**: `perm.gate(tool[, {when = function(input, st)}])` makes a
   tool ask before it runs under smart mode (with `when`, only for the inputs
   it returns true for); `perm.ungate(tool)` puts back exactly what was there

@@ -2180,7 +2180,9 @@ end
 -- approve|allow|reject|deny. A provider that raises refuses the call (fails
 -- closed). The record names its provider (rec.provider) and actor, and the
 -- model tool call it came from (rec.tool_use_id, rec.thread_id) when the ask
--- was raised inside one.
+-- was raised inside one. The tool learns who answered from invoke.approval():
+-- kind "provider", this provider's name and the actor it gave. A provider that
+-- only relays another answerer's yes sets rec.approval to that record instead.
 --
 -- Profile agents (perm_base) are hermetic by design: their own headless
 -- policy answers their asks. A provider reaches them only with base = true.
@@ -2266,8 +2268,8 @@ function M.tool_call(rec, opts)
   return rec
 end
 
--- ask_providers(name, input, why, st, opts) -> true | false, reason |
--- M.NO_PROVIDER. opts.base: the ask comes from a profile agent;
+-- ask_providers(name, input, why, st, opts) -> true, nil, by | false, reason |
+-- M.NO_PROVIDER. by: who said yes (invoke.approval). opts.base: the ask comes from a profile agent;
 -- opts.tool_use_id: the model call it belongs to, when not this coroutine's.
 function M.ask_providers(name, input, why, st, opts)
   if next(M.providers) == nil then return M.NO_PROVIDER end
@@ -2313,14 +2315,19 @@ function M.ask_providers(name, input, why, st, opts)
   if not approved then
     if chosen.on_deny then pcall(chosen.on_deny, rec) end
     if not reason then reason = "refused by approval provider " .. chosen.name end
+    return false, reason
   end
-  return approved, reason
+  return true, nil, rec.approval or { kind = "provider", name = chosen.name, actor = rec.actor }
 end
 
 function M.wrap_run(run, st, hooks)
   hooks=hooks or {}; st=st or M.state()
   local invoke=require("invoke")
-  local function landed(rec) return M.landed(rec,st) end
+  local function landed(rec)
+    local yes,why=M.landed(rec,st)
+    if not yes then return false,why end
+    return true,nil,rec.approval or {kind="person",actor=rec.actor}
+  end
   local function approve(name,input,why)
     if not hooks.on_ask then return false end
     local rec=M.request(name,input,st) or {tool=name,input=input}

@@ -39,6 +39,10 @@ bog.tools.register("probe", { description = "fixture", effect = "read",
   run = function(input)
     local w = rawget(_G, "worker")
     local where = (type(w) == "table" and w.stopped ~= nil) and "actor" or "main"
+    if input and input.tag == "who" then
+      local a = require("invoke").approval()
+      return "APPROVED-BY " .. tostring(a and a.kind) .. "/" .. tostring(a and a.name)
+    end
     return "PROBE-RAN " .. tostring(input and input.tag) .. " " .. where
   end })
 ]=]
@@ -154,6 +158,9 @@ ok(pasks[1] and pasks[1].on_main, "the provider ran on the main thread")
 ok(aout:find("[PROBE-RAN yes actor]", 1, true), "the approved call ran on the actor")
 ok(not aout:find("PROBE-RAN no", 1, true), "the refused one did not run")
 ok(aout:find("reviewer said no", 1, true), "and its reason reached the child")
+local _, wout = run_child({ task = 'call:probe:{"tag":"who"}' })
+ok(wout:find("[APPROVED-BY provider/test-reviewer]", 1, true),
+  "the tool on the actor sees main's provider, not the relay (" .. wout .. ")")
 perm.remove_provider("test-reviewer")
 
 -- with no provider the headless policy decides on the actor, as before

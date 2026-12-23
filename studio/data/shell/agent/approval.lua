@@ -89,20 +89,22 @@ function M.install()
     end,
   }
 
+  -- a yes nobody was asked for says so: invoke.approval() must not report a person
+  local UNASKED = { kind = "policy" }
   bog.approve = function(name, input, agent_id)
     local studio = package.loaded["core.studio"]
     local v = studio and (studio.view or (studio.agent_view and studio.agent_view()))
-    if not v then return true end -- no coordinator UI: don't block the swarm
+    if not v then return true, nil, UNASKED end -- no coordinator UI: don't block the swarm
 
     -- The coordinator's own turn is already gated by AgentView:run_tool; this
     -- hook is for OTHER actors.
-    if v.turn_id and agent_id == v.turn_id then return true end
+    if v.turn_id and agent_id == v.turn_id then return true, nil, UNASKED end
 
     -- with the input: define_tool and worktree ask only for some arguments
     local policy = v.policy_for and v:policy_for(name, input) or perm.policy_for(name, v, input)
-    if policy == "allow" or v.approve_all then return true end
+    if policy == "allow" or v.approve_all then return true, nil, UNASKED end
     -- Blanket allow the user granted this specific sub-agent from FLEET.
-    if allow_all[agent_id] then return true end
+    if allow_all[agent_id] then return true, nil, UNASKED end
 
     -- The refuse the gate has always returned, reused verbatim for deny, for a
     -- rejected request, and for a request nobody answered in time -- so the

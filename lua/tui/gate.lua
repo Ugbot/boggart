@@ -44,11 +44,13 @@ end
 
 -- Sub-agents honour the same mode. Park on the same approval bar, one at a time.
 function M.install_approve(st)
+  -- a yes nobody was asked for says so: invoke.approval() must not report a person
+  local UNASKED = { kind = "policy" }
   bog.approve = function(name, input, agent_id)
-    if st.coord and agent_id == st.coord.id then return true end
+    if st.coord and agent_id == st.coord.id then return true, nil, UNASKED end
     -- with the input: define_tool and worktree ask only for some arguments
     local policy = perm.policy_for(name, st, input)
-    if policy == "allow" or st.approve_all then return true end
+    if policy == "allow" or st.approve_all then return true, nil, UNASKED end
     local why = string.format("sub-agent #%s: '%s' needs approval (mode: %s)",
       tostring(agent_id), name, tostring(st.mode or "?"))
     if policy == "deny" then return false, why end
