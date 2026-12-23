@@ -58,49 +58,48 @@ ok(wt ~= nil, "a watcher opens -- " .. tostring(err))
 ok(watch.count() == 1, "one watcher open")
 -- some kernels deliver the event for the creation above late; let it pass
 settle(150)
-calls, last, raw_at = 0, nil, nil
+
+-- FSEvents opens its stream in the background, and a write before it is live is
+-- never reported to anyone; a busy one drops later writes too, about one in
+-- eight. So change(i) is made again, but only while the bare watcher has heard
+-- nothing either: a change the kernel did report and sys.watch missed still fails.
+local function reported(change)
+  for i = 1, HANG_MS / 1000 do
+    calls, last, raw_at = 0, nil, nil
+    change(i)
+    wait_for(function() return calls > 0 and raw_at end, 1000)
+    if calls > 0 or raw_at then break end
+  end
+  wait_for(function() return calls > 0 and raw_at end, HANG_MS)
+end
 
 -- an in-place write
-w(target, '{"a":1}')
--- FSEvents opens its stream in the background, and a write before it is live is
--- never reported to anyone. Write again only while the bare watcher has heard
--- nothing either: a change the kernel did report and sys.watch missed still
--- fails here.
-for i = 1, HANG_MS / 1000 do
-  wait_for(function() return calls > 0 and raw_at end, 1000)
-  if raw_at then break end
-  w(target, '{"a":' .. (i + 1) .. '}')
-end
-wait_for(function() return calls > 0 and raw_at end, HANG_MS)
+reported(function(i) w(target, '{"a":' .. i .. '}') end)
 ok(calls >= 1, "a write calls fn")
 local ms = last and raw_at and (last.at - raw_at) / 1e6
 ok(ms and ms <= 500, string.format("within 500 ms of the kernel's event (%s ms)", ms and string.format("%.0f", ms) or "no event"))
-uv.close(raw)
 ok(last and last.p == target, "fn gets the watched path")
 ok(last and type(last.ev) == "table", "and the merged events")
 
 -- a burst of writes is debounced, not one call per kernel event
 settle(200)
-calls = 0
-for i = 1, 5 do w(target, '{"b":' .. i .. '}') end
-wait_for(function() return calls > 0 end, HANG_MS)
+reported(function() for i = 1, 5 do w(target, '{"b":' .. i .. '}') end end)
 settle(300)
 -- (fewer calls than writes; a slow machine may split the burst in two)
 ok(calls >= 1 and calls < 5, "a burst of five writes is coalesced -- got " .. calls)
 
 -- a save by rename (temp file, then rename over): the inode changes
 settle(200)
-calls = 0
-w(target .. ".tmp", '{"c":1}')
-os.rename(target .. ".tmp", target)
-wait_for(function() return calls > 0 end, HANG_MS)
+reported(function(i)
+  w(target .. ".tmp", '{"c":' .. i .. '}')
+  os.rename(target .. ".tmp", target)
+end)
 ok(calls >= 1, "a save by rename calls fn")
 -- and the watch survives it
 settle(200)
-calls = 0
-w(target, '{"d":1}')
-wait_for(function() return calls > 0 end, HANG_MS)
+reported(function(i) w(target, '{"d":' .. i .. '}') end)
 ok(calls >= 1, "a write after the rename still calls fn")
+uv.close(raw)
 
 -- a sibling in the same directory does not
 settle(200)
