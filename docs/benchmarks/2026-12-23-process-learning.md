@@ -2,8 +2,8 @@
 
 All costs are **fixture numbers** (`fixture-credit`): stub services, stub models, invented token counts.
 
-- boggart 0.2.0+a3fcf32, source a3fcf32ea2ff973567ded1365028e8dad05eccc2
-- executable sha256 b1a57fc8ef62503ab561ca2d3289682747d844c0fc141b284218371ca121804f
+- boggart 0.2.0+15c9d40, source 15c9d4008f75e2beb239072438ff178e0473734d
+- executable sha256 a7013bccab69a3c6a3ab85727a8e8d77a757fcc0c3620dd289b0f9bda8041b4f
 - Darwin 25.6.0 arm64, seed 20261223, fixture version 1
 
 ## Gates
