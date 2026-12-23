@@ -28,5 +28,31 @@ skip makes it `partial`, and any failure makes it `fail`. Every failure is
 listed under "Failures to ticket". File a ticket for each one and add its key
 before committing the record.
 
+`QUALIFY_NOTE` is printed at the top of the record's Environment section. Set
+it whenever the machine is not a plain host with its own screen.
+
+## Linux in a container
+
+`scripts/qualify/linux.Dockerfile` holds what a Linux run needs, with Xvfb and
+Mesa's software GL standing in for a display. Run it as the image's ordinary
+user and with `--init` (some suites need orphans reaped), on a clone rather
+than your checkout:
+
+```sh
+docker build -t boggart-qualify - < scripts/qualify/linux.Dockerfile
+git bundle create /tmp/boggart.bundle HEAD
+docker run --init --name boggart-qualify \
+  -v /tmp/boggart.bundle:/boggart.bundle:ro \
+  -e LIBGL_ALWAYS_SOFTWARE=1 \
+  -e QUALIFY_NOTE="A container with a virtual display (Xvfb, software GL), not a physical host." \
+  boggart-qualify sh -c 'git clone -q /boggart.bundle src && cd src &&
+    xvfb-run -a -s "-screen 0 1920x1200x24" scripts/qualify.sh'
+docker cp boggart-qualify:/home/q/src/docs/research/qualification/. docs/research/qualification/
+docker rm boggart-qualify
+```
+
+This qualifies the build, the suites and the drawing code. It says nothing
+about a real GPU, window manager, compositor or input device.
+
 The September 2026 Linux run predates the scripts; see
 [linux-runtime-qualification.md](../linux-runtime-qualification.md).
