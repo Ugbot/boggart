@@ -41,6 +41,8 @@ local inflight -- { req, n, started }
 local flush_timer, poll_timer
 local stats = { exported = 0, dropped = 0, failed = 0, batches = 0 }
 local last_error
+local remote -- { trace_id, span_id } of the process that started this one, or nil
+local relay -- fn(span): where a worker state's closed spans go instead of the queue
 local current = setmetatable({}, { __mode = "k" }) -- coroutine -> span
 
 local function uvmod()
@@ -108,9 +110,11 @@ function M.reset()
   config, queue, qhead, qtail = {}, {}, 1, 0
   stats = { exported = 0, dropped = 0, failed = 0, batches = 0 }
   last_error = nil
+  remote, relay = nil, nil
 end
 
 function M.enabled()
+  if relay then return true end
   if not config.env_loaded then load_env() end
   return config.endpoint ~= nil and config.endpoint ~= false and config.endpoint ~= ""
 end
@@ -118,7 +122,7 @@ end
 local function queued() return qtail - qhead + 1 end
 
 function M.status()
-  local url = M.enabled() and traces_url(config.endpoint) or nil
+  local url = M.enabled() and not relay and traces_url(config.endpoint) or nil
   -- userinfo in a URL is a credential; the status line never carries it
   if url then url = url:gsub("^(%a[%w+.-]*://)[^/@]*@", "%1") end
   return { enabled = M.enabled(), endpoint = url, queued = queued(),
@@ -149,7 +153,8 @@ M.span_id = function() return random_hex(8) end
 
 -- One trace per boggart run: the id is derived from the run id, so every
 -- agent of a fan-out (they share run_id) lands in the same trace without
--- passing a context between them.
+-- passing a context between them. A remote parent (set_remote_parent) replaces
+-- it: the trace is then the caller's.
 function M.trace_id(key)
   if key == nil then return random_hex(16) end
   return require("hash_c").sha256("boggart-trace\0" .. tostring(key)):sub(1, 32)
@@ -172,12 +177,54 @@ local function scrub(s)
   return ok and r or "[unavailable]"
 end
 
+-- ---- trace context across processes (W3C Trace Context) ------------------------
+-- A process started to do part of a larger piece of work (a coding run's
+-- child, lua/runjob.lua) has no span of its caller's to nest under: its run id
+-- is new, so its trace would be too. The caller hands it a traceparent, and
+-- every span that would have been a root here becomes a child of that one.
+
+-- "00-<trace id>-<span id>-<flags>" -> { trace_id, span_id } | nil. Malformed
+-- is nil and not an error, as the spec asks: a bad header costs the link to
+-- the caller, never the work. A version above 00 may carry more fields after
+-- the flags; version 00 may not.
+function M.parse_traceparent(s)
+  if type(s) ~= "string" then return nil end
+  local ver, tid, sid, flags, rest = s:match("^(%x%x)%-(%x+)%-(%x+)%-(%x%x)(.*)$")
+  if not ver or s:find("%u") or ver == "ff" or #tid ~= 32 or #sid ~= 16 then return nil end
+  if tid:find("^0+$") or sid:find("^0+$") then return nil end
+  if rest ~= "" and (ver == "00" or rest:sub(1, 1) ~= "-") then return nil end
+  return { trace_id = tid, span_id = sid }
+end
+
+-- The traceparent naming a span as parent. Always "sampled": boggart keeps
+-- every span it starts.
+function M.traceparent(span)
+  if not span then return nil end
+  return "00-" .. span.trace_id .. "-" .. span.span_id .. "-01"
+end
+
+-- What to hand a process started from here: the current span on this
+-- coroutine, else the context this process was itself given (so a chain does
+-- not break at a link that exports nothing), else nil.
+function M.context()
+  return M.traceparent(M.current() or remote)
+end
+
+-- Adopt a caller's traceparent for the whole process, not one coroutine: the
+-- sub-agents a run spawns turn on coroutines of their own, and they belong to
+-- the caller's trace too. nil or a malformed value clears it.
+-- -> whether one is now set
+function M.set_remote_parent(tp)
+  remote = M.parse_traceparent(tp)
+  return remote ~= nil
+end
+
 -- spec: { name, parent = span | nil, trace_key = any (no parent),
 --         kind = "internal"|"client"|"server", attrs = {}, start_ns }
 -- -> span, or nil when export is off.
 function M.start(spec)
   if not M.enabled() then return nil end
-  local parent = spec.parent
+  local parent = spec.parent or remote
   return {
     name = tostring(spec.name or "span"),
     trace_id = parent and parent.trace_id or M.trace_id(spec.trace_key),
@@ -204,6 +251,7 @@ function M.add(span, attrs)
 end
 
 local function enqueue(s)
+  if relay then return relay(s) end
   local max = opt("max_queue")
   while queued() >= max do
     queue[qhead] = nil
@@ -243,6 +291,39 @@ function M.push(span)
   return prev
 end
 function M.restore(prev) current[coroutine.running()] = prev end
+
+-- ---- turns on worker actors ------------------------------------------------------
+-- An agent's turn usually runs in another Lua state on another thread
+-- (workers.coordinator), with its own copy of this module. That state lives
+-- for one turn and its loop stops with it, so a queue there would be lost, and
+-- it cannot see a span or an endpoint set on the main thread. So it keeps no
+-- queue: the main thread tells it whether export is on and what to nest under
+-- (carry), it adopts that (join), and each span it closes is posted back and
+-- queued on the main thread (accept).
+function M.carry()
+  if not M.enabled() then return nil end
+  return { parent = M.context() }
+end
+
+-- carried: what carry() returned over there, or nil when export is off, which
+-- must hold here even if the environment names an endpoint.
+function M.join(carried, post)
+  if type(carried) ~= "table" then return M.configure{ endpoint = false } end
+  M.set_remote_parent(carried.parent)
+  relay = function(s)
+    -- Nanoseconds as text: past 2^53 a JSON number may come back rounded.
+    post({ name = s.name, trace_id = s.trace_id, span_id = s.span_id, parent_span_id = s.parent_span_id,
+      kind = s.kind, start_ns = string.format("%d", s.start_ns), end_ns = string.format("%d", s.end_ns),
+      attrs = s.attrs, status = s.status })
+  end
+end
+
+function M.accept(s)
+  if not M.enabled() or type(s) ~= "table" then return end
+  s.start_ns, s.end_ns = math.tointeger(tonumber(s.start_ns)), math.tointeger(tonumber(s.end_ns))
+  if not (s.start_ns and s.end_ns and s.trace_id and s.span_id) then return end
+  enqueue(s)
+end
 
 -- ---- encoding -------------------------------------------------------------------
 

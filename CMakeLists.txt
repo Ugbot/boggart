@@ -2332,6 +2332,18 @@ add_test(NAME runjob
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(runjob PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360)
 
+# runjob trace context: the coding-run child's spans hang under the caller's
+# span, against a stub collector (lua/otlp.lua, BBONE-96).
+set(_rjt_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/runjob_trace)
+set(_rjt_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/runjob_trace)
+file(MAKE_DIRECTORY ${_rjt_home} ${_rjt_tmp})
+add_test(NAME runjob_trace
+  COMMAND ${CMAKE_COMMAND} -E env HOME=${_rjt_home} TMPDIR=${_rjt_tmp} GIT_CONFIG_NOSYSTEM=1
+    BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+    $<TARGET_FILE:boggart> --eval tests/runjob_trace.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(runjob_trace PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+
 # runjob idempotency: a repeated idempotency_key / task_id is replayed or
 # joined, never run twice (the e2e "e2e-1" case); retention (BBONE-29).
 set(_rji_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/runjob_idempotent)

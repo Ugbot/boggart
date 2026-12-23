@@ -315,6 +315,8 @@ end
 --   o.on_event  fn(ev) for each progress record from the child
 --   o.bin       the boggart executable (default: this one)
 --   o.env       extra environment for the child (tests)
+--   o.traceparent  the W3C trace context the child's spans hang under
+--               (default: the caller's current OTLP span, when it has one)
 function M.start(o)
   o = o or {}
   if type(o.prompt) ~= "string" or o.prompt == "" then return nil, "runjob: prompt is required" end
@@ -380,6 +382,10 @@ function M.start(o)
     prompt = o.prompt, title = title, thread_id = row.id, task_id = o.task_id,
     worktree = row.cwd, agent = agent, setup = o.setup,
     result_path = dir .. "/result.json",
+    -- In the spec, not a TRACEPARENT variable: the environment would reach
+    -- every tool the agent runs, and an instrumented one would hang its spans
+    -- under the job instead of under the tool call that started it.
+    traceparent = o.traceparent or require("otlp").context(),
   }
   local spec_path = dir .. "/spec.json"
   assert(write_file(spec_path, json.encode(spec)))
@@ -784,7 +790,8 @@ function M.dedup_key(o)
 end
 
 -- What a key was first used for: the repo, the base and the prompt. Nothing
--- that differs between two deliveries of one job (task_id, callbacks, env).
+-- that differs between two deliveries of one job (task_id, callbacks, env,
+-- traceparent).
 local function fingerprint(o)
   local s = table.concat({ tostring(o.repo or ""), tostring(o.base or "HEAD"), tostring(o.prompt or "") }, "\0")
   return sha256(s) or s
@@ -1019,6 +1026,9 @@ function M.child_main(spec_path)
       sigs[#sigs + 1] = h
     end
   end
+  -- before the setup module, whose own spans belong to the caller's trace too
+  local otlp = require("otlp")
+  otlp.set_remote_parent(spec.traceparent)
   local hooks = {}
   if type(spec.setup) == "table" and type(spec.setup.module) == "string" then
     local okm, mod = pcall(require, spec.setup.module)
@@ -1088,6 +1098,10 @@ function M.child_main(spec_path)
   else ok, text, why = false, "", "agent crashed: " .. tostring(r[2]) end
   result({ ok = ok == true, text = text or "", why = why, stop = stop, session_id = rec.id })
   emit({ kind = "end", ok = ok == true, why = why })
+  -- The loop stops with this process, and the turn's span closed only now:
+  -- without this the span the rest hang under never leaves. After the result
+  -- is written, and bounded, so a dead collector cannot lose the work.
+  pcall(otlp.drain, 2000)
   for _, h in ipairs(sigs) do pcall(h.close, h) end
   return 0
 end

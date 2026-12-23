@@ -672,6 +672,8 @@ if bog.perm and type(cfg.floor) == "table" then
 end
 local run_opts = {}
 local function emit(ev) worker.post(json.encode(ev)) end
+-- this turn's OTLP spans leave through the main thread's exporter
+require("otlp").join(cfg.otlp, function(s) emit({ kind = "span", span = s }) end)
 local function take(msg)
   if type(msg) == "table" and type(msg.steer) == "string" then
     sess.inbox[#sess.inbox + 1] = msg.steer
@@ -710,7 +712,11 @@ local function ask_main(kind, fields)
     end
   end
 end
-local function call_main(name, input) return ask_main("call", { name = name, input = input }) end
+-- trace: the tool span open here, so what the main thread records for the call
+-- nests under it.
+local function call_main(name, input)
+  return ask_main("call", { name = name, input = input, trace = require("otlp").context() })
+end
 for name, d in pairs(cfg.main_tools or {}) do
   local own = bog.tools.registry[name]
   local def = {
@@ -1054,6 +1060,7 @@ function M.coordinator(prompt, opts)
     floor = perm_floor(),
     child_roots = opts.workdir and package.loaded.perm and package.loaded.perm.child_roots or nil,
     session = opts.session, run_id = opts.run_id, parent_id = opts.parent_id,
+    otlp = require("otlp").carry(),
     images = opts.images, handoff = opts.handoff, model_gate = opts.model_gate ~= false or nil })
   self.h = raw.spawn(COORD_SRC, {
     arg = cfg, kind = "coordinator", label = opts.label or id,
@@ -1078,6 +1085,7 @@ function M.coordinator(prompt, opts)
         or ev.kind == "gate" or ev.kind == "checkpoint" then
         return self:serve(ev)
       end
+      if ev.kind == "span" then return require("otlp").accept(ev.span) end
       -- relayed events and transcript tails are the owner's to keep, not a
       -- log to hold for the life of the turn
       if ev.kind ~= "event" and ev.kind ~= "transcript" and ev.kind ~= "think" and ev.kind ~= "compact" then
@@ -1227,7 +1235,10 @@ local function run_call(self, ev)
     return reply(self, ev.cid, { approved = v == true, reason = type(why) == "string" and why or nil,
       by = type(by) == "table" and by or nil })
   end
+  local otlp = require("otlp")
+  local prev = otlp.push(otlp.parse_traceparent(ev.trace) or otlp.current())
   local ok, res = pcall(self.main_run or bog.tools.run, ev.name, input)
+  otlp.restore(prev)
   if not ok then res = "Tool error: " .. tostring(res) end
   if type(res) ~= "string" then res = require("json").encode(res) end
   -- an image the tool put (read of a png) is claimed for the owner's session
