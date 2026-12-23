@@ -736,7 +736,7 @@ do
   eq(comp and comp.session, bog.session.id, "...against the session it compacted")
 end
 
--- ---- graph memory: graph:compacted / expand / recall / note -----------------
+-- ---- graph memory: graph:compacted / expand / recall / note / note_state -----------------
 -- Through the real paths: a compaction on the `local` tier, then the model's
 -- three tools against what it collapsed.
 do
@@ -759,6 +759,11 @@ do
   ok(got["graph:recall"] and got["graph:recall"].hits >= 1, "graph:recall reports hits")
   bog.tools.run("note", { text = "main.c is generated" })
   ok(got["graph:note"] ~= nil, "graph:note fires")
+  -- (the approval gate has its own tests: this calls the tool's own code)
+  local claim = got["graph:note"] and got["graph:note"].id
+  require("ctxgraph.tools").note_state(s, { id = claim, state = "unverified" })
+  ok(got["graph:note_state"] and got["graph:note_state"].id == claim
+    and got["graph:note_state"].actor == "model", "graph:note_state says who moved the claim")
   bog.session = saved
 end
 
@@ -890,7 +895,7 @@ do
   end
   ok(#missing == 0, "every documented event is emitted by a real code path"
     .. (#missing > 0 and (" -- never saw: " .. table.concat(missing, ", ")) or ""))
-  eq(#names, 42, "the documented event list is the one this suite drove")
+  eq(#names, 43, "the documented event list is the one this suite drove")
 end
 
 -- ---- the fabric bridge (events -> src/lbus.c `bus`) ------------------------

@@ -55,7 +55,9 @@
 -- none itself: an extension or a backend puts them.
 -- Entities (file, package, command, test, error, procedure) are replaced in place as new
 -- versions or observations arrive; their history is in version records and
--- links. Claims only add; set_claim_state is the one mutation they allow.
+-- links. Claims only add; set_claim_state is the one mutation they allow. Core
+-- follows it with a put_nodes of the same claim (id, seq, state unchanged),
+-- because its stub names the state.
 -- Once a graph has been forked, a record core replaces in place also carries
 -- two frontmatter fields, opaque to a backend: `useq` (the seq of the batch
 -- that last changed it) and `asof` (a JSON string: the earlier states a fork

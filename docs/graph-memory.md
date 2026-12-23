@@ -97,10 +97,12 @@ transcript has it.
 | `expand{id}` | a record in full: a span's steps, a step's messages and saved output, a file's versions and the steps that touched it |
 | `graph_recall{query, limit?, mode?}` | text search over the records, then earlier conversations of the same project (`mode`: `session` for this conversation only, `project`, the default, or `open` for everything the backend shares; a mode the backend or the settings do not allow reads what they do and says so); stub lines with ids, best first by the backend's ranking (the SQLite one ranks newest first), plus one `coverage:` line per distinct report when the backend attaches `coverage` to its hits (what ran, what was missing, why) |
 | `note{text, about?}` | an unverified claim, linked to a record or file path when given |
+| `note_state{id, state, evidence?}` | moves a note's claim to `reproduced`, `refuted` or back to `unverified`, with the step that showed it as evidence (required except for `unverified`; a claim is not evidence). The claim records who did it: `person`, `provider:<name>` or `policy` when the call was asked about, with the answerer's own name after it when it gave one, else `model`. What the harness itself observed cannot be changed |
 
 Offered only on a graph tier, after the base tool list (and in the `coding`
-profile when it is on). None needs approval: they read or add to the
-conversation's own graph. (`recall` is taken by durable memory.)
+profile when it is on). `expand`, `graph_recall` and `note` need no approval:
+they read or add to the conversation's own graph. `note_state` is a `write`, so
+smart mode asks. (`recall` is taken by durable memory.)
 
 After each tool round the harness expands up to two collapsed records the
 newest step names (an exact repeated error first, then a file path, then a
@@ -186,5 +188,5 @@ JSON line `{ session, dir, files, links, ok, errors }`.
 | where | what |
 |---|---|
 | `sess.usage.graph` | `{ compactions, outline_bytes = {...per compaction}, expands_model, expands_harness, recalls, notes }` |
-| events | `graph:compacted { session, compaction, steps, spans, records, outline_bytes, outline_lines, dropped }`, `graph:expand { session, id, by, bytes }`, `graph:recall { session, query_bytes, hits, foreign, mode }`, `graph:note { session, id, about }`; `context:compacted` gains `mode` and `outline_bytes` |
+| events | `graph:compacted { session, compaction, steps, spans, records, outline_bytes, outline_lines, dropped }`, `graph:expand { session, id, by, bytes }`, `graph:recall { session, query_bytes, hits, foreign, mode }`, `graph:note { session, id, about }`, `graph:note_state { session, id, state, actor, evidence }`; `context:compacted` gains `mode` and `outline_bytes` |
 | store `records` table | one row of kind `graph` per event above, payload `{ event, ... }`, stamped with run/agent ids like the turn spans (`lua/telemetry.lua`) |

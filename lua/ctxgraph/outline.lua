@@ -144,6 +144,7 @@ function M.as_of(r, max_seq)
   local out = {}
   for k, v in pairs(r) do out[k] = v end
   out.title, out.stub, out.body = pick.title or r.title, pick.stub or "", pick.body
+  out.state = pick.state or r.state
   out.frontmatter = type(pick.fm) == "table" and pick.fm or {}
   return out
 end
@@ -157,6 +158,10 @@ M.SPAN_STEP_BYTES = 400 -- of each step's body, in a span's expansion
 local function header(r)
   local s = "[" .. r.type .. "] " .. r.id .. "  " .. (r.stub ~= "" and r.stub or r.title)
   if r.state then s = s .. "\nstate: " .. r.state end
+  local f = r.frontmatter or {}
+  if f.state_actor then
+    s = s .. " (by " .. f.state_actor .. (f.state_evidence and (", evidence " .. f.state_evidence) or "") .. ")"
+  end
   return s
 end
 

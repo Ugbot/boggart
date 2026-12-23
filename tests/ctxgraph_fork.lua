@@ -8,7 +8,7 @@
 -- outline lines, and nothing the parent records after the fork shows through.
 -- Run: boggart --eval tests/ctxgraph_fork.lua
 bog.store.open()
-dofile("tests/ctxgraph_fresh.lua")({ 501, 502, 503 })
+dofile("tests/ctxgraph_fresh.lua")({ 501, 502, 503, 504, 505 })
 local fork = require("fork")
 local cg = require("ctxgraph")
 local gtools = require("ctxgraph.tools")
@@ -163,6 +163,24 @@ do
   local text = outline.render(be, "502", "t", { cap_tokens = 100000, inherit = inherit, live = srcs[1].live })
   ck(text:find("- file/src/parser.py  " .. bstub, 1, true) and not text:find(now.stub, 1, true),
     "the child's outline lists the parent's file as of the fork")
+end
+
+-- ---- a parent claim moved after the fork reads as it was (BBENCH-19) -----------------------
+do
+  local p2 = { id = 504, model = "mock", memory = "local", messages = {} }
+  local pcid = gtools.note(p2, { text = "okapi builds need clang" }):match("Noted (claim/%x+)")
+  be.put_nodes("504", { { id = "s/504/step/1", type = "step", title = "t", stub = "t", seq = 1, frontmatter = { n = 1 },
+    digest = require("ctxgraph.extract").sha("t"), links = {} } })
+  local kid = { id = 505, model = "mock", memory = "local", messages = {} }
+  ck(cg.on_fork(p2, kid), "a child forks after the note")
+  local moved = gtools.note_state(p2, { id = pcid, state = "refuted", evidence = "s/504/step/1" })
+  ck(moved:find("[refuted]", 1, true), "the parent refutes it afterwards: " .. moved)
+  eq(cg.locate(p2, pcid).state, "refuted", "the parent sees the new state")
+  local r = cg.locate(kid, pcid)
+  ck(r and r.state == "unverified" and r.frontmatter.state_actor == nil, "the child sees the state at the fork")
+  ck(gtools.recall(kid, { query = "okapi" }):find("[unverified] okapi", 1, true), "...in recall too")
+  ck(gtools.note_state(kid, { id = pcid, state = "reproduced", evidence = "s/504/step/1" }):find("^Tool error"),
+    "and cannot change its parent's claim")
 end
 
 -- ---- a fresh child of an unforked session has no parent view --------------------------

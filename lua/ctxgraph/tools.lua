@@ -1,10 +1,11 @@
--- ctxgraph/tools.lua -- the model's three graph tools, and the harness's own
+-- ctxgraph/tools.lua -- the model's graph tools, and the harness's own
 -- expansion after each tool round (assumptions 15 and 16).
 --
--- All three are offered only on a graph-memory tier (lua/tools.lua decides
--- that), and none needs approval: expand and graph_recall read the conversation's
--- own graph, and note adds an unverified claim to it, which changes nothing
--- outside the conversation.
+-- All are offered only on a graph-memory tier (lua/tools.lua decides that).
+-- expand, graph_recall and note need no approval: the first two read the
+-- conversation's own graph, and note adds an unverified claim to it, which
+-- changes nothing outside the conversation. note_state is gated like a write:
+-- a claim marked reproduced is one that later readers trust.
 local cg = require("ctxgraph")
 local outline = require("ctxgraph.outline")
 local ex = require("ctxgraph.extract")
@@ -201,6 +202,67 @@ function M.note(sess, a)
     .. (about and not subject and ("; '" .. about .. "' is not a record, so it is kept as text") or "")
 end
 
+-- Who moved a claim, in the words set_claim_state stores: whoever approved the
+-- call, or the model itself when nobody was asked. A state the model gave
+-- itself must not read as anyone's review.
+local function claim_actor()
+  local a = require("invoke").approval()
+  if not (a and a.asked) then return "model" end
+  local who = a.kind
+  if a.name then who = who .. ":" .. a.name end
+  if a.actor then who = who .. ":" .. a.actor end
+  return stubs.line(who, 200)
+end
+
+function M.note_state(sess, a)
+  local be, err = need_graph(sess)
+  if not be then return err end
+  a = type(a) == "table" and a or {}
+  if type(a.id) ~= "string" or a.id == "" then return "Tool error: note_state requires 'id' (a claim id)" end
+  if not port.CLAIM_STATES[a.state or ""] then
+    return "Tool error: note_state requires 'state': reproduced, refuted or unverified"
+  end
+  local sid = cg.sid(sess)
+  local rec = be.get(sid, a.id)
+  if not rec or rec.type ~= "claim" then
+    return "Tool error: no claim " .. a.id .. " in this conversation's own graph"
+  end
+  if (rec.frontmatter or {}).by == "harness" then
+    return "Tool error: " .. a.id .. " is what the harness observed; only a note's state can be changed"
+  end
+  -- The evidence must be a record of something that happened, that a reader can
+  -- open: another claim, or text the model wrote, would prove nothing.
+  local evidence
+  if a.state ~= "unverified" or a.evidence ~= nil then
+    if type(a.evidence) ~= "string" or a.evidence == "" then
+      return "Tool error: note_state requires 'evidence' (the id of the step that showed it) for " .. a.state
+    end
+    local ev = cg.locate(sess, a.evidence)
+    if not ev then return "Tool error: no record " .. a.evidence .. " to serve as evidence. graph_recall{query} finds ids." end
+    if ev.type == "claim" or ev.type == "procedure" then
+      return "Tool error: a " .. ev.type .. " is not evidence; name the step that showed it"
+    end
+    evidence = a.evidence
+  end
+  local actor = claim_actor()
+  local prior = ingest.snapshot(rec)
+  local ok, why = be.set_claim_state(sid, a.id, a.state, { actor = actor, evidence = evidence })
+  if not ok then return "Tool error: " .. tostring(why) end
+  -- The stub names the state, and outlines and recall show only the stub; and
+  -- a fork taken before this keeps the claim as it saw it.
+  rec = be.get(sid, a.id)
+  rec.stub = stubs.claim(rec)
+  local gs = cg.gstate(sess)
+  if gs.forks and #gs.forks > 0 then
+    gs.seq = gs.seq + 1
+    ingest.keep_for_forks(gs, prior, rec, gs.seq)
+    cg.save_state(sess)
+  end
+  be.put_nodes(sid, { rec })
+  cg.count(sess, "note_state", { id = a.id, state = a.state, actor = actor, evidence = evidence })
+  return a.id .. " [" .. a.state .. "] by " .. actor .. (evidence and (", evidence " .. evidence) or "")
+end
+
 M.defs = {
   expand = { effect = "read",
     description = "Show a collapsed record from the conversation outline in full: a span's steps, a step's "
@@ -225,10 +287,19 @@ M.defs = {
     input_schema = { type = "object", properties = {
       text = { type = "string" }, about = { type = "string", description = "record id or file path" } },
       required = { "text" } } },
+  note_state = { effect = "write",
+    description = "Change the state of a note's claim once something showed it true (reproduced) or false "
+      .. "(refuted), or back to unverified. Pass as `evidence` the id of the step that showed it. Recorded "
+      .. "with who approved the change.",
+    input_schema = { type = "object", properties = {
+      id = { type = "string", description = "claim id, as note or graph_recall shows it" },
+      state = { type = "string", enum = { "reproduced", "refuted", "unverified" } },
+      evidence = { type = "string", description = "record id, e.g. s/7/step/3 (not needed for unverified)" } },
+      required = { "id", "state" } } },
 }
 -- `graph_recall`, not `recall`: core memory already has a `recall` tool
 -- (lua/memory.lua) that searches durable memory, a different store.
-M.NAMES = { "expand", "graph_recall", "note" }
+M.NAMES = { "expand", "graph_recall", "note", "note_state" }
 M.graph_recall = function(sess, a) return M.recall(sess, a) end
 
 -- Tool definitions bound to a session getter (lua/tools.lua's calling_session).

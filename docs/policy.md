@@ -192,7 +192,7 @@ The built-ins, as `tools.EFFECTS` and their own registrations declare them
 | read | allow | `await`, `bb_changes`, `bb_facts`, `bb_get`, `choose`, `claims`, `code_search`, `expand`, `find_references`, `find_skill`, `fleet_status`, `gestalt_lineage`, `gestalt_schema`, `git_diff`, `graph_recall`, `history`, `inbox`, `judge`, `list`, `mcp`, `mcp_resource`, `note`, `plan_audit`, `plan_report`, `plan_status`, `pr_comments`, `read`, `recall`, `skills`, `swarm_report`, `symbol_search`, `tasks`, `threads`, `tool_search`, `tools`, `web_fetch`, `web_search`, `work_items` |
 | mediated | allow | `goap`, `htn`, `loop`, `lua`, `plan_wave`, `run_plan`, `spawn` |
 | record | allow | `bb_put`, `blackboard`, `claim`, `define_action`, `define_htn`, `define_task`, `forget`, `handoff`, `load_tools`, `plan_assign`, `plan_finish`, `plan_new`, `plan_step`, `publish`, `release`, `remember`, `send`, `subscribe`, `take_work`, `tracker`, `wait_for`, `work_done`, `work_failed` |
-| write | ask | `apply_patch`, `checkpoint`, `code_index`, `commit`, `define_skill`, `define_tool`, `edit`, `generate_image`, `gestalt_graph`, `gestalt_query`, `import_skill`, `integrate`, `kv`, `multi_edit`, `on_event`, `panel_refresh`, `pr_reply`, `publish_tool`, `push`, `sql`, `story`, `worktree`, `write` |
+| write | ask | `apply_patch`, `checkpoint`, `code_index`, `commit`, `define_skill`, `define_tool`, `edit`, `generate_image`, `gestalt_graph`, `gestalt_query`, `import_skill`, `integrate`, `kv`, `multi_edit`, `note_state`, `on_event`, `panel_refresh`, `pr_reply`, `publish_tool`, `push`, `sql`, `story`, `worktree`, `write` |
 | exec | ask | `bash`, `browser`, `mcp_add`, `reload`, `reload_tools`, `test_run` |
 | destructive | ask | `remove_tool`, `restore` |
 <!-- tool-effects:end -->

@@ -1969,7 +1969,7 @@ end
 -- The tool list an agent with no skill allow set is offered on this turn.
 -- `sess` holds what load_tools has added (sess.loaded_tools, in load order).
 --
--- The graph-memory tools (expand/graph_recall/note) are offered only when the
+-- The graph-memory tools (expand/graph_recall/note/note_state) are offered only when the
 -- session's memory tier is a graph (lua/ctxgraph.lua), and come straight after
 -- the base list -- the profile's tools, or every tool -- so they sit in the
 -- fixed part of the prompt from the first request on, and tools loaded later
@@ -3232,7 +3232,7 @@ M.register("tools", {
   run = tool_tools,
 })
 
--- Graph memory (lua/ctxgraph/tools.lua): expand / recall / note. Registered
+-- Graph memory (lua/ctxgraph/tools.lua): expand / recall / note / note_state. Registered
 -- always, offered only on a graph tier (graph_only; see M.offered).
 require("ctxgraph.tools").register_into(M.register, calling_session)
 

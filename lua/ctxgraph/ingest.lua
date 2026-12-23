@@ -288,7 +288,7 @@ end
 -- parent's later changes. Once a graph has been forked (state.forks holds the
 -- seq at each fork), a record changed in place carries, in frontmatter:
 --   useq   the seq of the batch that last changed it (after every fork so far)
---   asof   JSON [{v, title, stub, fm, body}...], oldest first: earlier states
+--   asof   JSON [{v, title, stub, fm, body, state}...], oldest first: earlier states
 --          some fork saw, each valid from seq v (its useq, else its seq)
 -- A reader with a fork's max_seq takes the latest state with v <= max_seq
 -- (lua/ctxgraph/outline.lua as_of). A state is kept only while a fork falls
@@ -297,7 +297,8 @@ function M.snapshot(r)
   local f = r.frontmatter or {}
   local fm = {}
   for k, v in pairs(f) do if k ~= "asof" and k ~= "useq" then fm[k] = v end end
-  return { v = tonumber(f.useq) or tonumber(r.seq) or 0, title = r.title, stub = r.stub, body = r.body, fm = fm }
+  return { v = tonumber(f.useq) or tonumber(r.seq) or 0, title = r.title, stub = r.stub, body = r.body,
+           state = r.state, fm = fm }
 end
 
 -- keep_for_forks(state, prior, r, useq): r was `prior` (M.snapshot) before

@@ -204,7 +204,7 @@ do
   local names = {}
   for _, t in ipairs(bog.tools.offered({ id = 304, memory = "local", messages = {} })) do names[#names + 1] = t.name end
   local list = table.concat(names, ",")
-  ck(list:find("load_tools", 1, true) and list:sub(-#",expand,graph_recall,note") == ",expand,graph_recall,note",
+  ck(list:find("load_tools", 1, true) and list:sub(-#",expand,graph_recall,note,note_state") == ",expand,graph_recall,note,note_state",
     "coding profile + graph tier: graph tools follow the profile's: " .. list)
   names = {}
   for _, t in ipairs(bog.tools.offered({ id = 305, messages = {} })) do names[t.name] = true end

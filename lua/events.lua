@@ -154,6 +154,7 @@ M.EVENTS = {
   ["graph:compacted"]  = "{ session, compaction, steps, spans, records, outline_bytes, outline_lines, dropped }  graph memory collapsed a stretch",
   ["graph:expand"]     = "{ session, id, by, bytes }  a collapsed record was expanded; by = model|harness",
   ["graph:recall"]     = "{ session, query_bytes, hits, foreign, mode }  the model searched the graph; foreign = hits from outside the conversation, mode = session|project|open",
+  ["graph:note_state"] = "{ session, id, state, actor, evidence }  a note's claim changed state; actor = model when nobody was asked, else who approved it",
   ["graph:note"]       = "{ session, id, about }  the model recorded an unverified claim",
   ["file:write"]       = "{ path, bytes, lines }  the write tool created/overwrote a file",
   ["file:edit"]        = "{ path, bytes }  the edit tool replaced a span; bytes = the new file size",

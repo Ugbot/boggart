@@ -89,6 +89,56 @@ ck(run("note", { text = "the tests need PYTHONPATH=src", about = "src/parser.py"
   "claims only add: the same note twice is one claim")
 eq(sess.messages[1].content, outline_text, "a note does not change the outline before the next compaction")
 
+-- ---- note_state: a claim moves on evidence, and says who moved it (BBENCH-19 P5) ----------
+do
+  local perm = require("perm")
+  local function as(st, hooks, input)
+    st.rules, st.tool_policy, st.guards = {}, {}, false
+    return perm.wrap_run(bog.tools.run, st, hooks)("note_state", input)
+  end
+  local floor = perm.state().mode
+  perm.state().mode = "auto"
+  local step = "s/401/step/9"
+  local move = { id = cid, state = "reproduced", evidence = step }
+  out = as({ mode = "smart", headless = "deny" }, {}, move)
+  ck(out:find("permission_error", 1, true) and be.get("401", cid).state == "unverified",
+    "smart mode asks before a claim is marked reproduced: " .. out)
+  out = as({ mode = "smart" }, { on_ask = function(rec) rec.decision, rec.actor = "approve", "alice" end }, move)
+  c = be.get("401", cid)
+  ck(c.state == "reproduced" and c.frontmatter.state_actor == "person:alice" and c.frontmatter.state_evidence == step,
+    "a person's yes is recorded with the evidence: " .. out)
+  eq(c.title, "the tests need PYTHONPATH=src", "...on the same claim")
+  ck(run("graph_recall", { query = "PYTHONPATH", limit = 50 }):find("[reproduced] the tests need", 1, true),
+    "recall shows the new state, not the one the stub was made with")
+  ck(run("expand", { id = cid }):find("state: reproduced (by person:alice, evidence " .. step .. ")", 1, true),
+    "expand shows who and on what")
+  perm.add_provider("reviewer", { on_ask = function() return "approve" end })
+  as({ mode = "smart" }, {}, { id = cid, state = "refuted", evidence = step })
+  perm.remove_provider("reviewer")
+  eq(be.get("401", cid).frontmatter.state_actor, "provider:reviewer", "a provider's yes names the provider")
+  as({ mode = "smart", headless = "allow" }, {}, move)
+  eq(be.get("401", cid).frontmatter.state_actor, "policy", "the headless policy's yes is the policy's")
+  as({ mode = "auto" }, {}, { id = cid, state = "unverified" })
+  c = be.get("401", cid)
+  ck(c.state == "unverified" and c.frontmatter.state_actor == "model" and c.frontmatter.state_evidence == nil,
+    "with nobody asked it is the model's own doing: " .. tostring(c.frontmatter.state_actor))
+  -- what is refused, leaving the claim alone
+  local function refused(input, why, what)
+    local r = as({ mode = "auto" }, {}, input)
+    ck(r:find("Tool error", 1, true) and r:find(why, 1, true), what .. ": " .. r)
+  end
+  refused({ id = cid, state = "reproduced" }, "requires 'evidence'", "no evidence")
+  refused({ id = cid, state = "reproduced", evidence = "s/401/step/999" }, "no record", "evidence that does not exist")
+  refused({ id = cid, state = "reproduced", evidence = cid }, "not evidence", "a claim as its own evidence")
+  refused({ id = cid, state = "certain", evidence = step }, "requires 'state'", "an unknown state")
+  refused({ id = "file/src/parser.py", state = "refuted", evidence = step }, "no claim", "a record that is not a claim")
+  local seen
+  for _, r in ipairs(be.scan("401", { "claim" })) do if r.frontmatter.by == "harness" then seen = r.id end end
+  refused({ id = seen, state = "refuted", evidence = step }, "harness observed", "what the harness saw")
+  eq(be.get("401", cid).state, "unverified", "a refused change leaves the state alone")
+  perm.state().mode = floor
+end
+
 -- ---- a procedure an extension put (BBENCH-19 P3) --------------------------------------
 be.put_nodes("401", { { id = "procedure/release", type = "procedure", title = "cut a release", stub = "cut a release",
   body = "1. tag it\n2. push the tag", digest = ex_sha("release"), seq = 9000, frontmatter = {},

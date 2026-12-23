@@ -203,7 +203,8 @@ prose summary of everything but the recent tail. `local` makes no model call:
 the old part is collapsed into a graph in the local store (steps, spans,
 files with their versions, packages, commands, tests, errors, claims) and
 replaced by an outline of one-line stubs with ids; the model gets `expand`,
-`graph_recall` and `note` to bring records back, search them and add facts,
+`graph_recall` and `note` to bring records back, search them and add facts
+(and `note_state` to say a fact was shown true or false, which asks),
 and the harness expands a collapsed file, package or error itself when a new
 step names it (`BOGGART_GRAPH_AUTOEXPAND=0` turns that off). Any other value
 names a graph backend an extension registered at runtime; asking for one that
