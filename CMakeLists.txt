@@ -3311,3 +3311,8 @@ foreach(_t IN LISTS _boggart_all_tests)
     set_tests_properties(${_t} PROPERTIES TIMEOUT 300)
   endif()
 endforeach()
+# It waits up to 120 s for each of its slow passes; 300 s ended a run that was
+# still moving at load 100.
+if(TEST thread_lifehard)
+  set_tests_properties(thread_lifehard PROPERTIES TIMEOUT 600)
+endif()

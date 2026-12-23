@@ -31,12 +31,24 @@ local function polls(secs)
  local stop=require('uv').hrtime()+(secs or 60)*1e9
  return function()if require('uv').hrtime()<stop then return true end end
 end
+-- A run that overran its 1 s budget (the host, not the engine: see the
+-- fairness check below) leaves the job budget_exhausted for good, so step
+-- queues that same job again, at most three times. Any other stop is an error
+-- at once, not a minute of polling a job that has ended.
 local function step(id)
  local cursor=assert(engine:status(id)).cursor
+ local overruns=0
  for _ in polls() do
   local r,e=engine:tick(id);assert(r,e and require('json').encode(e))
   local status=assert(engine:status(id))
   if status.cursor>cursor then return status end
+  if status.status=='budget_exhausted' and status.deadline_overrun and overruns<3 then
+   overruns=overruns+1
+   print(('mining_jobs: a step overran its 1 s budget on this host (%.0f ms)'):format(status.last_elapsed_ms or -1))
+   assert(db:run("UPDATE mining_jobs SET body=json_set(body,'$.status','queued') WHERE id=?",{id}))
+  elseif status.status~='queued' then
+   error('mining stopped: '..tostring(status.status)..' '..tostring(status.error))
+  end
   require('uv').sleep(1)
  end
  error('mining did not progress')

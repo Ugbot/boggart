@@ -199,7 +199,9 @@ local result_ok, result_err = xpcall(function()
   eq(s, 202, "POST /threads/gc is accepted")
   local op = type(b) == "table" and b.op and b.op.id
   local rep
-  drive(20000, function()
+  -- a gc pass is dozens of git children; at load 100 one took over 30 s, so
+  -- the wait only bounds a failure (it ends as soon as the op does)
+  drive(120000, function()
     local s2, b2 = http("GET", "/threads/gc/" .. tostring(op))
     if s2 == 200 and type(b2) == "table" and b2.op and b2.op.state ~= "running" then rep = b2.op.result; return true end
     return false
@@ -447,7 +449,7 @@ local result_ok, result_err = xpcall(function()
   eq(s, 202, "POST /threads/gc for the mid-cleanup check")
   local kop = type(b) == "table" and b.op and b.op.id
   local krep
-  drive(30000, function()
+  drive(120000, function()
     local s2, b2 = http("GET", "/threads/gc/" .. tostring(kop))
     if s2 == 200 and type(b2) == "table" and b2.op and b2.op.state ~= "running" then krep = b2.op.result; return true end
     return false

@@ -53,7 +53,7 @@ local started=uv.hrtime()
 await(function()
   client.events={} -- the fixture bounds history; frames are counted by cursor
   return screen_text():find('FLOOD_DONE',1,true)~=nil
-end,30)
+end,120) -- only bounds a failure: at load 100 a healthy flood took over 30 s
 local elapsed=(uv.hrtime()-started)/1e9
 ticker:stop();ticker:close()
 
