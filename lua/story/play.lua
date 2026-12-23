@@ -173,6 +173,7 @@ end
 local function learn_text(l)
   return l.who .. " learns " .. l.fact .. (l.from and (" from " .. l.from) or "")
 end
+M.learn_text = learn_text
 
 -- ---- the model ----------------------------------------------------------------------------------------
 M.SYSTEM = "You run an interactive scene from a novel. The player plays ONE character; you play every other "
@@ -247,6 +248,7 @@ end
 
 -- One model turn, checked and kept. -> turn
 local function take_turn(book, s, action, opts)
+  if s.voices == "each" then return require("story.actors").take_turn(M, book, s, action, opts) end
   local okc, text = pcall(M.model_impl, M.SYSTEM, packet(book, s, action),
     { model = opts and opts.model or s.model, max_tokens = 1200 })
   if not okc then error("the model call failed: " .. tostring(text)) end
@@ -303,6 +305,7 @@ local function render_turn_text(book, s, t)
   for _, l in ipairs(t.learns or {}) do out[#out + 1] = "  [learns] " .. l end
   for _, r in ipairs(t.refused) do out[#out + 1] = "  [refused] " .. r.change .. " -- " .. r.why end
   for _, d in ipairs(t.dropped) do out[#out + 1] = "  [dropped] " .. d end
+  for _, x in ipairs(t.failed or {}) do out[#out + 1] = "  [no answer] " .. name_of(book, x.who) .. " -- " .. x.why end
   return table.concat(out, "\n")
 end
 
@@ -381,14 +384,18 @@ local function play_start(a)
     return E(me.id .. " is not in scene " .. sc.id .. " (present: " .. table.concat(people, ", ") .. ")")
   end
   if #people < 2 then return E("scene " .. sc.id .. " has nobody else in it to play opposite " .. me.id) end
+  local voices = a.voices or "one"
+  if voices ~= "one" and voices ~= "each" then return E("voices must be one (a single call plays the cast) or each") end
   local t0 = (tonumber(sc.t) or 0) - 1e-6
   local s = { id = next_id(b), scene = sc.id, as = me.id, people = people, place = sc.place, t0 = t0,
-              model = a.model, status = "open", turns = {}, changes = {}, learns = {}, created = os.time() }
+              model = a.model, status = "open", turns = {}, changes = {}, learns = {}, created = os.time(),
+              voices = voices == "each" and "each" or nil, pos = sc.pos }
   s.world = seed_world(b.name, people, t0)
   take_turn(b.name, s, nil, a)
   M.save(b, s)
-  return string.format("Play %s: scene %s%s, you are %s.\n\n", s.id, sc.id,
-    sc.title ~= "" and (" \"" .. sc.title .. "\"") or "", name_of(b.name, me.id)) .. after_turn(b.name, s, s.turns[1])
+  return string.format("Play %s: scene %s%s, you are %s.%s\n\n", s.id, sc.id,
+    sc.title ~= "" and (" \"" .. sc.title .. "\"") or "", name_of(b.name, me.id),
+    s.voices == "each" and " Each character answers for themselves, a model call each per turn." or "") .. after_turn(b.name, s, s.turns[1])
 end
 
 local function play_turn(a)
@@ -426,7 +433,8 @@ local function play_list(a)
     if s then
       out[#out + 1] = string.format("%s  scene %s as %s  %d turns  %d changes%s  [%s]%s%s", s.id, s.scene, s.as,
         #s.turns, #s.changes, #(s.learns or {}) > 0 and string.format("  %d learned", #s.learns) or "", s.status,
-        s.parent and string.format("  branch of %s@%d", s.parent, s.branch_turn) or "",
+        (s.voices == "each" and "  a voice each" or "")
+          .. (s.parent and string.format("  branch of %s@%d", s.parent, s.branch_turn) or ""),
         s.proposal and ("  -> " .. s.proposal) or "")
     end
   end
@@ -462,6 +470,7 @@ local function play_review(a)
   for _, t in ipairs(s.turns) do
     for _, r in ipairs(t.refused) do refused[#refused + 1] = string.format("  turn %d: %s -- %s", t.n, r.change, r.why) end
     for _, d in ipairs(t.dropped) do refused[#refused + 1] = string.format("  turn %d: dropped %s", t.n, d) end
+    for _, x in ipairs(t.failed or {}) do refused[#refused + 1] = string.format("  turn %d: no answer from %s -- %s", t.n, x.who, x.why) end
   end
   if #refused > 0 then out[#out + 1] = "Refused or dropped:"; for _, r in ipairs(refused) do out[#out + 1] = r end end
   if s.proposal then
@@ -533,12 +542,13 @@ local function play_branch(a)
   end
   local s = { id = next_id(b), scene = p.scene, as = p.as, people = p.people, place = p.place, t0 = p.t0,
               model = a.model or p.model, status = "open", turns = {}, changes = {}, learns = {},
-              created = os.time(), parent = p.id, branch_turn = n }
+              created = os.time(), parent = p.id, branch_turn = n, voices = p.voices, pos = p.pos }
   s.world = seed_world(b.name, s.people, s.t0)
   for i = 1, n do
     local pt = p.turns[i]
     local t = { n = i, player = pt.player, narration = pt.narration, lines = pt.lines, choices = pt.choices,
-                changes = {}, learns = {}, refused = {}, dropped = pt.dropped or {} }
+                changes = {}, learns = {}, refused = {}, dropped = pt.dropped or {},
+                acts = pt.acts, failed = pt.failed }
     for _, r in ipairs(pt.refused or {}) do t.refused[#t.refused + 1] = r end
     for _, c in ipairs(pt.changes or {}) do
       local norm, why = M.apply_change(b.name, s, c)
@@ -632,14 +642,17 @@ M.ACTIONS = { play = { start = play_start, turn = play_turn, show = play_show, l
                        review = play_review, propose = play_propose, branch = play_branch,
                        draft = play_draft } }
 M.DEFAULT = { play = "list" }
-M.DESCRIPTION = "PLAY a planned scene (docs/story-play.md): play start scene=S1 as=<character> (the model plays the "
-  .. "rest of the cast and offers choices); play turn id=P1 choice=N | say=\"...\"; play show id= mode=text|vn "
+M.DESCRIPTION = "PLAY a planned scene (docs/story-play.md): play start scene=S1 as=<character> [voices=each] (the model "
+  .. "plays the rest of the cast and offers choices; voices=each gives every character present a call of their own, told "
+  .. "only what that character knows); play turn id=P1 choice=N | say=\"...\"; play show id= mode=text|vn "
   .. "(prose transcript or a visual-novel script); play list|review|end id=; play branch id= turn=N (a new session "
   .. "keeping turns 1..N, replayed, to play another future); play draft id= [model=] (the transcript told once as "
   .. "manuscript prose from the POV, saved beside the session, not into the manuscript); play propose id= (the session's world changes as ONE "
   .. "event proposal plus a knowledge proposal per thing learned -- play never writes canon itself)."
 M.PROPS = {
   as = { type = "string", description = "play start: the character you play (default the scene's POV)" },
+  voices = { type = "string", description = "play start: one (default: a single call plays the cast) or each (a call per "
+    .. "character present, given only what they know)" },
   say = { type = "string", description = "play turn: what your character says or does" },
   choice = { type = "integer", description = "play turn: take choice N from the last turn" },
   turn = { type = "integer", description = "play branch: the last turn of id= to keep" },

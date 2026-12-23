@@ -205,5 +205,130 @@ iserr(A{ noun = "play", action = "draft", id = "P9" }, "an unknown session canno
 sp.model_impl = function() return "  ", "end_turn" end
 iserr(A{ noun = "play", action = "draft", id = "P1" }, "an empty reply is not a draft")
 
+-- ---- voices=each: a call per character present, told only what that character knows --------------------------
+A{ noun = "entity", action = "add", kind = "character", name = "Ines", body = "The station's bookkeeper." }
+A{ noun = "entity", action = "add", kind = "character", name = "Rook", body = "A smuggler." }
+A{ noun = "entity", action = "add", kind = "item", name = "Ledger" }
+A{ noun = "event", action = "add", t = 10, summary = "Ines has the ledger", deltas = "ines acquires ledger" }
+local function fact(a) a.noun, a.action = "fact", "add"; return assert(A(a):match("fact added: (F%d+)")) end
+local INES = fact{ body = "Ines forged the harbour accounts.", subject = "ines", visibility = "secret" }
+local ROOK = fact{ body = "Rook sank the Marigold.", subject = "rook", visibility = "secret" }
+local NOBODY = fact{ body = "The harbour master is dead.", visibility = "secret" }
+local OPEN = fact{ body = "The harbour freezes in winter." }
+A{ noun = "knows", action = "add", holder = "ines", fact = INES, t = 5 }
+A{ noun = "knows", action = "add", holder = "rook", fact = ROOK, t = 5 }
+local added = A{ noun = "scene", action = "add", chapter = 2, title = "The Count", summary = "Rook will betray them both.",
+  goal = "Expose the forgery.", pov = "vera", place = "titan-station", cast = "ines,rook", t = 20 }
+local SC = assert(added:match("scene added: (S%d+)"), added)
+
+-- by_name[who] answers for that character; calls records who was asked, in order, and what they were told
+local by_name, calls = {}, {}
+local function scripted(system, user, opts)
+  local who = user:match("^## You are ([^\n]+)")
+  calls[#calls + 1] = { who = who, user = user, system = system, model = opts.model }
+  local r = by_name[who]
+  if type(r) == "function" then r = r() end
+  return type(r) == "table" and json.encode(r) or r or "{}", "end_turn"
+end
+sp.model_impl = scripted
+iserr(A{ noun = "play", action = "start", scene = SC, as = "vera", voices = "many" }, "voices is one or each")
+by_name = {
+  Ines = { action = "Ines shuts the ledger.", say = "We are closed.", choices = { "Ask to see the book" } },
+  Rook = { action = "Rook laughs.", say = "Since when?", choices = { "Look at Rook" },
+           changes = { "rook acquires ledger", "ines loses ledger", "vera-lind loses brass-key", "end vera-lind" },
+           lines = { { speaker = "Ines", text = "I confess." } }, tells = { INES .. " to vera" } },
+}
+local e1 = A{ noun = "play", action = "start", scene = SC, as = "vera", voices = "each" }
+local PE = assert(e1:match("Play (P%d+)"), e1)
+has(e1, "Each character answers for themselves", "voices=each starts a session with a voice per character")
+ok(#calls == 2 and calls[1].who == "Ines" and calls[2].who == "Rook", "one call per character present, none for the player's")
+local toI, toR = calls[1].user, calls[2].user
+has(toI, "The station's bookkeeper.", "an actor gets their own profile")
+has(toI, INES .. ": Ines forged the harbour accounts.", "and what they know")
+has(toI, "You hold: Ledger (ledger).", "and what they hold")
+has(toI, "Vera Lind (vera-lind, the player's character)", "and who is with them")
+hasnt(toI, "Marigold", "but not another character's secret")
+hasnt(toI, "smuggler", "nor another's profile")
+has(toR, ROOK .. ": Rook sank the Marigold.", "each knows their own")
+hasnt(toR, "forged", "and not the other's")
+for _, c in ipairs(calls) do
+  has(c.user, OPEN .. ": The harbour freezes in winter. (common knowledge)", "public facts are known to all")
+  hasnt(c.user, "harbour master is dead", "a secret nobody holds is in no packet, not even as something to keep quiet")
+  hasnt(c.user, "betray", "the scene's plan is not told to its cast")
+  hasnt(c.user, "Expose", "nor its goal")
+end
+has(toR, "Ines: \"We are closed.\"", "a later actor hears the earlier one this turn")
+hasnt(toI, "Since when?", "and not the other way round")
+has(e1, "Ines shuts the ledger. Rook laughs.", "what each did reads as the narration")
+has(e1, "1. Ask to see the book\n  2. Look at Rook", "choices come from every voice")
+has(e1, "[refused] ines loses ledger -- rook cannot act for ines", "an actor cannot act for another")
+has(e1, "[refused] rook acquires ledger", "nor take what another holds")
+has(e1, "[refused] end vera-lind", "nor end the player's character")
+has(e1, "[dropped] rook spoke for Ines", "nor speak for another")
+has(e1, "[refused] " .. INES .. " to vera -- rook does not know " .. INES, "nor tell what they do not know")
+
+-- telling: the listener, and only the listener, has the fact in their next call
+by_name = { Ines = { say = "I changed the figures.", tells = { INES .. " to rook", INES .. " to rook" } }, Rook = {} }
+calls = {}
+local e2 = A{ noun = "play", action = "turn", id = PE, choice = 1 }
+has(calls[1].user, "## Just now\nVera Lind: Ask to see the book", "an actor sees what the player just did")
+has(calls[1].user, "## What you have seen and heard\nInes shuts the ledger.", "and the session so far")
+has(e2, "[learns] rook learns " .. INES .. " from ines", "a fact told is learned")
+hasnt(e2, "[refused]", "saying it twice is only talk")
+has(calls[2].user, INES .. ": Ines forged the harbour accounts.", "the listener knows it from then on")
+
+-- one actor failing: the others play on, and the turn says who was silent
+by_name = { Ines = function() error("overloaded") end, Rook = { say = "Cat got your tongue?", ["end"] = true } }
+calls = {}
+local e3 = A{ noun = "play", action = "turn", id = PE, say = "Well?" }
+has(e3, "Rook: \"Cat got your tongue?\"", "the others answer when one fails")
+has(e3, "[no answer] Ines -- ", "and the failure is on the turn")
+has(e3, "Next: story play turn", "one voice cannot end the scene for all")
+has(A{ noun = "play", action = "review", id = PE }, "turn 3: no answer from ines", "the review lists it too")
+-- nobody answering is a failed turn, not an empty one
+by_name = { Ines = function() error("overloaded") end, Rook = "  " }
+iserr(A{ noun = "play", action = "turn", id = PE, say = "Hello?" }, "no answer from anyone fails the turn")
+ok(#sp2.load(sbk.load(B), PE).turns == 3, "and leaves the session as it was")
+
+-- resume: every turn plays from the saved file alone, so what the file holds is
+-- what a new process would go on from
+ok(sp2.load(sbk.load(B), PE).voices == "each", "the saved session records its mode")
+by_name = { Ines = { say = "I am leaving.", changes = { "move ines to archive" } }, Rook = { say = "Good." } }
+calls = {}
+local e4 = A{ noun = "play", action = "turn", id = PE, say = "Go on." }
+ok(#calls == 2, "a resumed session still asks each character")
+hasnt(calls[1].user, "Marigold", "isolation holds after a resume")
+has(calls[2].user, INES .. ": Ines forged", "and what was learned in play is kept")
+has(calls[2].user, "Rook: \"Cat got your tongue?\"", "with what was heard")
+has(e4, "[world] move ines to archive", "a character can leave")
+-- someone who left neither answers nor hears
+by_name = { Rook = { say = "Now we can talk.", tells = { ROOK .. " to ines" } } }
+calls = {}
+local e5 = A{ noun = "play", action = "turn", id = PE, say = "She is gone." }
+ok(#calls == 1 and calls[1].who == "Rook", "a character who left is not asked")
+hasnt(calls[1].user, "With you: Ines", "nor listed as present")
+has(e5, "ines is not there to hear it", "nor told anything")
+by_name = { Rook = { say = "Follow her?", changes = { "move vera-lind to archive" } } }
+A{ noun = "play", action = "turn", id = PE, say = "I go after her." }
+by_name, calls = { Ines = { say = "You again." } }, {}
+A{ noun = "play", action = "turn", id = PE, say = "Wait." }
+ok(#calls == 1 and calls[1].who == "Ines", "the player's move changes who answers")
+hasnt(calls[1].user, "Now we can talk.", "and what was said while she was away is not told to her")
+has(calls[1].user, "Rook: \"Good.\"", "though what she was there for is")
+
+-- a branch keeps the mode; one call for the cast stays the default
+local eb = A{ noun = "play", action = "branch", id = PE, turn = 3 }
+local PB = assert(eb:match("Play (P%d+)"), eb)
+has(eb, "[no answer] Ines", "a branch keeps who was silent")
+by_name, calls = { Ines = { say = "Still here." }, Rook = {} }, {}
+A{ noun = "play", action = "turn", id = PB, say = "And?" }
+ok(#calls == 2, "a branch keeps a voice each")
+has(calls[1].user, "Ines shuts the ledger.", "with each character's own past")
+has(A{ noun = "play", action = "list" }, "a voice each", "the list says which sessions have it")
+local n1 = 0
+sp.model_impl = function(system) n1 = n1 + 1; ok(system == sp.SYSTEM, "the default is one call for the whole cast"); return "{}", "end_turn" end
+A{ noun = "play", action = "start", scene = SC, as = "vera" }
+ok(n1 == 1, "and one call only")
+
 io.write(string.format("story_play: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end
