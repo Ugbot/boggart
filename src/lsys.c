@@ -56,6 +56,7 @@
 #include "ljail.h"
 
 int bog_sys_proc_tree(lua_State *L); /* src/lproctree.c */
+extern uv_loop_t *luv_loop(lua_State *L);
 
 /* MSVC's <sys/stat.h> defines S_IFDIR/S_IFREG but not the S_IS* predicates,
  * so test the format bits directly. uv_stat_t fills st_mode portably. */
@@ -922,9 +923,14 @@ static int l_home(lua_State *L) {
  * background work (live agents, a status line), the fix is to run the editor on
  * its own thread and hand the finished line back via uv_async_send -- the same
  * ownership-transfer pattern as src/jwriter.c. */
+/* The read blocks this thread for as long as the person takes, and libuv arms a
+ * timer from the clock it cached on its last turn. Without the refresh, every
+ * timeout begun after the read is short by the time spent at the prompt. */
 static int l_readline(lua_State *L) {
   const char *prompt = luaL_optstring(L, 1, "");
   char *line = ic_readline(prompt);
+  uv_loop_t *loop = luv_loop(L);
+  if (loop) uv_update_time(loop);
   if (line == NULL) {
     lua_pushnil(L);
     return 1;
