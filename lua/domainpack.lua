@@ -9,7 +9,8 @@
 --     actions   = { rollout_status = { description, input_schema?, body }, ... },
 --     verifiers = { rollout_healthy = { description, input_schema?, body }, ... },
 --     skills    = { deploy = { description, instructions, uses = { "rollout_status" },
---                              verify = "rollout_healthy" }, ... } }
+--                              verify = "rollout_healthy" }, ... },
+--     capabilities = { tools = { "read" }, exec = true, ... } }
 --
 -- install(manifest, { project }) registers all four in the project:
 --   * vocabulary -> one project memory per term, so recall in that project
@@ -28,7 +29,11 @@
 -- bad body installs nothing. Installing a pack again replaces it.
 --
 -- export() gives back the manifest as installed, which is what moves a domain
--- between machines or into a shared team area.
+-- between machines. share_body() signs it as a moot artifact and
+-- install_shared() installs one: such a pack keeps its origin (who signed which
+-- bytes), and until a person here blesses it its bodies may use only what
+-- `capabilities` declares (lua/packtrust.lua). A pack made here has no origin
+-- and is held to nothing but the user's rules, like any define_tool tool.
 local json = require("json")
 
 local M = {}
@@ -109,8 +114,60 @@ function M.validate(m)
       return "skills." .. sname .. ".verify must name one of this pack's verifiers"
     end
   end
+  local cwhy = require("extensions.loader").validate_capabilities(m.capabilities)
+  if cwhy then return cwhy end
   return nil
 end
+
+-- ---- origin: what a shared pack is known by --------------------------------------
+
+local ORIGIN = "domainpack_origin:"
+-- A pack id cannot hold ':', so a domain-pack's signature and blessing are never
+-- taken for a pack directory's of the same name.
+function M.trust_id(name) return "domain:" .. name end
+
+-- Encoded twice over, so the signer and every reader hash the same text
+-- whichever of them decoded it (as moot.sig_message).
+function M.hash(m)
+  return require("workflow").hash("boggart-domainpack/1\n" .. json.encode(json.decode(json.encode(m))))
+end
+
+-- The manifest as the files a reviewer reads: each body and each skill's
+-- instructions on its own, and everything else in manifest.lua.
+function M.files(m)
+  local rest = json.decode(json.encode(m))
+  local files = {}
+  for _, kind in ipairs({ "actions", "verifiers" }) do
+    for tname, d in pairs(rest[kind] or {}) do
+      files[kind .. "/" .. tname .. ".lua"] = d.body
+      d.body = nil
+    end
+  end
+  for sname, s in pairs(rest.skills or {}) do
+    files["skills/" .. sname .. ".md"] = s.instructions
+    s.instructions = nil
+  end
+  files["manifest.lua"] = require("util").serialize(rest) .. "\n"
+  return files
+end
+
+-- check_shared(body, name) -> manifest, origin | nil, why. Everything a body
+-- from someone else must be before any of it is used: a manifest of that name
+-- that validates, signed, over exactly these bytes.
+function M.check_shared(body, name)
+  if type(body) ~= "table" or type(body.manifest) ~= "table" then return nil, "it holds no manifest" end
+  local m = body.manifest
+  if type(body.sig) ~= "table" then return nil, "it is not signed" end
+  if m.name ~= name then return nil, "it is shared as '" .. tostring(name) .. "' but names itself '" .. tostring(m.name) .. "'" end
+  local why = M.validate(m)
+  if why then return nil, why end
+  local h = M.hash(m)
+  local sig, serr = require("skillpack").check(json.encode(body.sig), { id = M.trust_id(name), version = M.SHARE_VERSION }, h)
+  if not sig then return nil, serr end
+  return m, { id = M.trust_id(name), version = h:sub(1, 12), hash = h, capabilities = m.capabilities or {},
+              signature = { principal = sig.principal, key = sig.key }, sig = body.sig }
+end
+M.SHARE_VERSION = "1"
 
 local function need_store()
   if not (rawget(_G, "bog") and bog.db and bog.store and bog.store.kv_set) then
@@ -157,7 +214,8 @@ local function index_set(project, name, present)
   bog.store.kv_set(index_key(project), json.encode(out))
 end
 
--- list(project?) -> { { name, description, terms, tools, skills }, ... }
+-- list(project?) -> { { name, description, terms, tools, skills, trust? }, ... }
+-- trust (packtrust.status, and the signer) only for a pack that was shared.
 function M.list(project)
   project = project or require("project").current()
   local out = {}
@@ -166,7 +224,9 @@ function M.list(project)
     local rec = M.get(project, name)
     if rec then
       out[#out + 1] = { name = name, description = rec.manifest.description,
-        terms = #rec.terms, tools = #rec.tools, skills = #rec.skills }
+        terms = #rec.terms, tools = #rec.tools, skills = #rec.skills,
+        signer = rec.origin and rec.origin.signature.principal or nil,
+        trust = rec.origin and require("packtrust").status(rec.origin) or nil }
     end
   end
   return out
@@ -220,9 +280,20 @@ function M.uninstall(name, opts)
   return true
 end
 
+-- Another project holding a different pack of this name, where either came from
+-- someone else. Skill names are global, so installing would change what that
+-- project runs, and whose code it is, from here.
+local function clash(name, origin, project)
+  for _, p in ipairs(require("project").list()) do
+    local rec = p.name ~= project and M.get(p.name, name)
+    if rec and (rec.origin and rec.origin.hash) ~= (origin and origin.hash) then return p.name end
+  end
+end
+
 -- install(manifest | json, { project }) -> report | nil, why
---   report = { name, project, skills = {...}, tools = {...}, terms = n, replaced }
-function M.install(m, opts)
+--   report = { name, project, skills = {...}, tools = {...}, terms = n, replaced,
+--              trust? }
+local function install(m, opts, origin)
   local why = need_store(); if why then return nil, why end
   if type(m) == "string" then
     local ok, d = pcall(json.decode, m)
@@ -231,7 +302,25 @@ function M.install(m, opts)
   end
   why = M.validate(m); if why then return nil, why end
   local project, perr = project_of(opts); if not project then return nil, perr end
+  if not origin then
+    -- Exporting a shared pack and installing the manifest is still that pack:
+    -- it does not become this machine's own by the round trip.
+    local ok, known = pcall(json.decode, bog.store.kv_get(ORIGIN .. M.hash(m)) or "")
+    if ok and type(known) == "table" and known.hash == M.hash(m) then origin = known end
+  end
+  local other = clash(m.name, origin, project)
+  if other then
+    return nil, "project " .. other .. " has a different domain-pack '" .. m.name
+      .. "', and one of the two is shared; uninstall that one first"
+  end
   local skills = require("skills")
+  -- a schema or name the skill writer cannot take is a refusal, not a raise
+  -- half way through
+  local function save(...)
+    local ok, r, err = pcall(skills.save, ...)
+    if not ok then return nil, r end
+    return r, err
+  end
   local carrier = M.carrier(m.name)
   -- a pack does not take over a skill it did not create
   local prev = M.get(project, m.name)
@@ -246,7 +335,7 @@ function M.install(m, opts)
   end
   if prev then remove(project, prev) end
 
-  local rec = { manifest = m, skills = {}, tools = {}, terms = {} }
+  local rec = { manifest = m, skills = {}, tools = {}, terms = {}, origin = origin }
   local function rollback(err)
     pcall(remove, project, rec)
     return nil, err
@@ -264,12 +353,14 @@ function M.install(m, opts)
   end
   table.sort(rec.tools)
   local voc = glossary(m)
-  local ok, err = skills.save(carrier, {
+  local ok, err = save(carrier, {
     description = "The " .. m.name .. " domain" .. (m.description and (": " .. m.description) or "")
       .. " Its actions and verifiers as tools, and its vocabulary.",
     instructions = "You are working in the " .. m.name .. " domain."
       .. (voc ~= "" and ("\n\nVocabulary:\n" .. voc) or ""),
     tools = {}, provides = provides, invocation = "model",
+    origin = origin and { id = origin.id, version = origin.version, hash = origin.hash,
+      capabilities = origin.capabilities, signature = origin.signature } or nil,
   }, "domainpack:" .. m.name, "db")
   if not ok then return rollback("carrier skill: " .. tostring(err)) end
   rec.skills[#rec.skills + 1] = carrier
@@ -285,7 +376,7 @@ function M.install(m, opts)
       for _, t in ipairs(tools) do if t == vt then have = true end end
       if not have then tools[#tools + 1] = vt end
     end
-    local oks, serr = skills.save(qual, {
+    local oks, serr = save(qual, {
       description = s.description or (m.name .. ": " .. sn),
       instructions = s.instructions .. (voc ~= "" and ("\n\nVocabulary of the " .. m.name .. " domain:\n" .. voc) or ""),
       -- code = true: on a unit run of the skill (spawn{skills=}) the verifier
@@ -311,7 +402,65 @@ function M.install(m, opts)
     pcall(bog.events.emit, "domainpack:installed", { name = m.name, project = project })
   end
   return { name = m.name, project = project, skills = rec.skills, tools = rec.tools,
-           terms = #rec.terms, replaced = prev ~= nil }
+           terms = #rec.terms, replaced = prev ~= nil,
+           signer = origin and origin.signature.principal or nil,
+           trust = origin and require("packtrust").status(origin) or nil }
+end
+function M.install(m, opts) return install(m, opts) end
+
+-- share_body(name, { project }) -> moot body { manifest, sig } | nil, why. A pack
+-- that came from someone else goes on with their signature, not a new one.
+function M.share_body(name, opts)
+  local m, why = M.export(name, opts)
+  if not m then return nil, why end
+  local rec = M.get(project_of(opts), name)
+  if rec.origin then return { manifest = m, sig = rec.origin.sig } end
+  local SP = require("skillpack")
+  local me = require("principals").acting()
+  local key, kerr = SP.my_key(me)
+  if not key then return nil, kerr end
+  local h = M.hash(m)
+  local sig, serr = auth.sign(me, SP.message(M.trust_id(name), M.SHARE_VERSION, h))
+  if not sig then return nil, serr end
+  return { manifest = m, sig = { format = SP.FORMAT, alg = SP.ALG, principal = me, key = key, hash = h, sig = sig } }
+end
+
+-- install_shared(name, { project, principal?, root? }) -> report | nil, why: the
+-- domain-pack of that name in the team binding, if the acting principal may see
+-- it. The report also has `conflicts`, how many concurrent versions lost to it.
+function M.install_shared(name, opts)
+  local why = need_store(); if why then return nil, why end
+  local art = require("moot").get("domainpack", tostring(name), opts)
+  if not art then return nil, "no shared domain-pack '" .. tostring(name) .. "' you can see" end
+  local m, origin = M.check_shared(art.body, name)
+  if not m then return nil, "domain-pack '" .. tostring(name) .. "' refused: " .. tostring(origin) end
+  local r, err = install(m, opts, origin)
+  if not r then return nil, err end
+  bog.store.kv_set(ORIGIN .. origin.hash, json.encode(origin))
+  r.conflicts = #art.conflicts
+  return r
+end
+
+-- subject(name, { project }?) -> what to review or bless (lua/packtrust.lua) for
+-- an installed shared pack. Without a project, the one every project agrees on.
+function M.subject(name, opts)
+  local why = need_store(); if why then return nil, why end
+  local rec
+  if opts and opts.project then
+    local project, perr = project_of(opts); if not project then return nil, perr end
+    rec = M.get(project, name)
+  else
+    for _, p in ipairs(require("project").list()) do rec = rec or M.get(p.name, name) end
+  end
+  if not rec then return nil, "no domain-pack '" .. tostring(name) .. "' is installed" end
+  if not rec.origin then return nil, "domain-pack '" .. tostring(name) .. "' was made here; it needs no blessing" end
+  if M.hash(rec.manifest) ~= rec.origin.hash then
+    return nil, "the installed domain-pack '" .. tostring(name) .. "' is not what was signed; install it again"
+  end
+  local s = {}
+  for k, v in pairs(rec.origin) do s[k] = v end
+  s.files = M.files(rec.manifest)
+  return s
 end
 
 -- export(name, { project }) -> manifest | nil, why: what was installed, to

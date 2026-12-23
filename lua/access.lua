@@ -254,7 +254,7 @@ usage: boggart team list [--json]
        boggart team leave TEAM [PRINCIPAL]
        boggart team mine [PRINCIPAL] [--json]
        boggart team artifacts [--json] [--principal P]
-       boggart team share KIND ID [--team TEAM] [--file PATH]
+       boggart team share KIND ID [--team TEAM] [--file PATH] [--project P]
        boggart team move KIND ID --team TEAM | --private
        boggart team handoff [inbox | list | show ID | to P TITLE --team T | accept ID | decline ID REASON]
 
@@ -270,7 +270,7 @@ function M.main(args)
     local a = args[i]
     if a == "--json" or a == "--private" or a == "--once" or a == "--from-now" then flags[a:sub(3)] = true
     elseif a == "--team" or a == "--principal" or a == "--file" or a == "--ttl" or a == "--url"
-      or a == "--label" or a == "--timeout" or a == "--body" then
+      or a == "--label" or a == "--project" or a == "--timeout" or a == "--body" then
       i = i + 1
       if args[i] == nil then return M.USAGE, 2 end
       flags[a:sub(3)] = args[i]

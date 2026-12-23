@@ -28,7 +28,9 @@ carries all of it between machines over HTTP. Team artifacts and the
 | handoffs, and handoffs between machines | `lua/handoff.lua` | `tests/handoff.lua`, `tests/team_handoffs.lua` | BTEAM-20 done, BTEAM-78 |
 | the hub: `/team` routes, invitations, watermark sync | `lua/teamhub.lua` | `tests/teamhub.lua` | BTEAM-22 done |
 | session shares and followers | `lua/teamhub.lua` | `tests/teamhub.lua` | BTEAM-31 done, BTEAM-32 open |
-| signed skill packs | `lua/skillpack.lua`, `lua/packcli.lua` | `tests/skillpack.lua` | BTEAM-18 done, BTEAM-19 open (trust tiers) |
+| signed skill packs | `lua/skillpack.lua`, `lua/packcli.lua` | `tests/skillpack.lua` | BTEAM-18 done |
+| pack trust tiers, blessings | `lua/packtrust.lua`, [extensions.md](extensions.md#trust-what-a-pack-may-do) | `tests/packtrust.lua` | BTEAM-19 |
+| domain-packs shared through moot | `lua/domainpack.lua`, [moot.md](moot.md#domain-packs) | `tests/domainpack_share.lua` | BCALL-4 |
 | recall scoring by tier, recency and importance | `lua/recall.lua`, [memory.md](memory.md) | `tests/recall_scoring.lua` | BTEAM-28 in progress |
 | Slack | `lua/slack.lua`, [slack.md](slack.md) | `tests/slack.lua` | BTEAM-33 done, BTEAM-85 open (Telegram, DingTalk) |
 | `boggart review <pr>` | `lua/prreview.lua`, [review.md](review.md) | `tests/review_cmd.lua` | BTEAM-13 in progress |
@@ -46,8 +48,6 @@ Still open, each with its own ticket:
   a hub killed mid-sync (BTEAM-25), team folders beyond one repository
   (BTEAM-73), and invitations that merge without clobbering local work
   (BTEAM-74).
-- **Trust tiers** for skill packs: crew packs sandboxed until blessed
-  (BTEAM-19).
 - **Memory**: tiers and scopes in the schema (BTEAM-27), the consolidation
   job (BTEAM-29), and memory as moot artifacts (BTEAM-30).
 - **Presence**: a live, token-by-token shared transcript (BTEAM-32) and chat

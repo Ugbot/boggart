@@ -130,10 +130,9 @@ Every skill is keyed to the project, so other projects do not list it.
 Installing again replaces the pack. `export` returns the manifest, and
 installing that manifest in another project shares the skills: each project
 keys them, and they are deleted only when the last project uninstalls the
-pack. Still open: packs are not published through moot (docs/team.md). Moot
-bodies are data only until signed skill-packs with trust tiers exist, and a
-pack carries tool bodies; `export` and `install` of the manifest are the hook
-that sharing will use.
+pack. A pack is shared through moot as a signed artifact
+([moot](moot.md#domain-packs)): on someone else's machine its bodies are held to
+the manifest's `capabilities` until a person there blesses it.
 
 Once a domain is modeled, the three loops turn inside it: its skills compile
 their slices to code (deepen), its memory accrues and decays (know), its

@@ -29,9 +29,13 @@ current project; nothing is installed for other projects.
 4. Skills: the domain's ways of working over those actions. Each has
    instructions, `uses` (the actions and verifiers it needs) and `verify` (the
    verifier that decides whether it worked).
-5. Install. A rejected manifest names the part that failed; fix that part and
+5. Capabilities: what the bodies reach, for when the pack is shared. On a
+   colleague's machine it may use only this until they bless it: `tools` lists
+   the tools the bodies call (sys.read needs "read", sys.listdir and sys.glob
+   "list"), and `exec`, `write` and `network` are true only if a body does that.
+6. Install. A rejected manifest names the part that failed; fix that part and
    install again. Installing a pack again replaces it.
-6. Check it: action "list" shows what is installed. Call one action and one
+7. Check it: action "list" shows what is installed. Call one action and one
    verifier on a real input before saying the domain is modeled.
 
 Manifest shape:
@@ -40,7 +44,8 @@ Manifest shape:
     "actions":   { "<tool>": { "description": "...", "input_schema": {...}, "body": "..." } },
     "verifiers": { "<tool>": { "description": "...", "body": "..." } },
     "skills":    { "<skill>": { "description": "...", "instructions": "...",
-                                "uses": ["<tool>"], "verify": "<verifier>" } } }
+                                "uses": ["<tool>"], "verify": "<verifier>" } },
+    "capabilities": { "tools": ["read"], "exec": false, "write": false } }
 Installed names: skills are <name>_<skill>, tools skill__domain_<name>__<tool>.
 ]],
   provides = {

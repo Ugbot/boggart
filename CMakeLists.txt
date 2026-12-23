@@ -2150,6 +2150,9 @@ list(APPEND BOGGART_LUA_SUITES skillpack)
 # packtrust: a pack signed by someone else runs held to its capability manifest
 # until a person blesses it (BTEAM-19)
 list(APPEND BOGGART_LUA_SUITES packtrust)
+# domainpack_share: signed domain-packs through moot between two principals
+# (BCALL-4)
+list(APPEND BOGGART_LUA_SUITES domainpack_share)
 foreach(suite IN LISTS BOGGART_LUA_SUITES)
   set(_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite})
   if(WIN32)

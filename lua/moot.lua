@@ -36,8 +36,9 @@
 -- Who sees what is lua/access.lua's rule; read() and everything built on it
 -- (the skill loader, `boggart team artifacts`) serve only what the principal
 -- may see. Bodies are data (JSON), never code: a team skill carries
--- instructions and tool names, not tool bodies, until signed skill-packs
--- with trust tiers exist (BTEAM-18, BTEAM-19).
+-- instructions and tool names, not tool bodies. The one kind that carries tool
+-- bodies is domainpack, and nothing here loads it: it is installed by name
+-- (lua/domainpack.lua) and runs at its signer's trust tier (lua/packtrust.lua).
 local json = require("json")
 local A = require("access")
 local M = {}
@@ -45,7 +46,7 @@ local M = {}
 M.VERSION = 1
 M.PRIVATE = "_private"
 M.KINDS = { skill = true, role = true, agent = true, mcp = true, handoff = true, memory = true, note = true,
-            project = true, review = true }
+            project = true, review = true, domainpack = true }
 M.MAX_BYTES = 1024 * 1024
 M.CACHE_S = 2
 
@@ -472,7 +473,7 @@ function M.skill_body(name)
   if not s then return nil, "no skill named '" .. tostring(name) .. "'" end
   if type(s.instructions) == "function" then return nil, "its instructions are a function" end
   if type(s.provides) == "table" and next(s.provides) then
-    return nil, "it provides tools (code); share those once skill-packs are signed"
+    return nil, "it provides tools (code); export it as a signed pack instead: boggart pack export " .. tostring(name)
   end
   if s.verify ~= nil and type(s.verify) ~= "string" then return nil, "its verify is code" end
   local body = { description = s.description, instructions = s.instructions, verify = s.verify }
@@ -552,6 +553,8 @@ function M.cli(verb, rest, flags)
       if ok and type(b) == "table" then body = b else err = "--file is not a JSON object" end
     elseif kind == "skill" then
       body, err = M.skill_body(id)
+    elseif kind == "domainpack" then
+      body, err = require("domainpack").share_body(id, { project = flags.project })
     elseif kind == "role" then
       body, err = require("roles").share_body(id)
     else

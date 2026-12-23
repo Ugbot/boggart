@@ -33,7 +33,7 @@ One JSON object per version:
 | field | |
 |---|---|
 | `v` | format version, `1` |
-| `kind` | `skill`, `role`, `agent`, `mcp`, `handoff`, `memory`, `note`, `project` (a team project, [projects](projects.md#sync-and-team-projects)) or `review` (a `boggart review` result, [review](review.md)) |
+| `kind` | `skill`, `role`, `agent`, `mcp`, `handoff`, `memory`, `note`, `project` (a team project, [projects](projects.md#sync-and-team-projects)), `domainpack` (a [domain-pack](#domain-packs)) or `review` (a `boggart review` result, [review](review.md)) |
 | `id` | the artifact's name within its kind: letters, digits, `_ . -`, at most 128. Versions with the same kind and id are one artifact |
 | `from` | the principal that wrote this version (`human:<name>`, `agent:<name>`; see [principals](team.md#principals)) |
 | `to` | who it is addressed to: a principal, `"*"` for anyone, or absent when it is not addressed (a skill) |
@@ -81,7 +81,8 @@ two machines' clocks disagree.
 A body is JSON and is read as data, never run. A `skill` body has
 `description`, `instructions` (a string), `tools` (names the skill grants) and
 `verify` (a tool name). A skill whose instructions are a function, which
-provides tools with code, or whose verify is code cannot be shared this way:
+provides tools with code, or whose verify is code cannot be shared this way
+(a [domain-pack](#domain-packs) can carry tools):
 `boggart team share` refuses it rather than dropping the parts that are code.
 
 | kind | body | loaded by |
@@ -90,10 +91,39 @@ provides tools with code, or whose verify is code cannot be shared this way:
 | `role` | `members` (`kind:name` strings), `model`, `agent` | `boggart role`, `--role`, `/role`, after stored roles ([roles](roles.md#roles-from-the-team-binding)) |
 | `agent` | `system`, `model`, `description`, `skills` | agent specs by name, after the built-in ones |
 | `review` | the `boggart.review` artifact | read with `boggart team artifacts`; written by `boggart review --team` |
+| `domainpack` | `manifest`, `sig` | nothing; installed by name with `boggart pack install domain:NAME` ([below](#domain-packs)) |
 | `project` | see [projects](projects.md#sync-and-team-projects) | team projects |
 
 Each is read through the same access rule: a loader only ever sees what the
 acting principal may see.
+
+### Domain-packs
+
+A `domainpack` body is the one kind that carries tool bodies: a domain-pack's
+manifest ([compounding](compounding.md#modeling-a-new-domain)) and its author's
+signature over it. It is never loaded by being there. A person installs it:
+
+```sh
+boggart team share domainpack orders --team eng --project shop   # ana
+boggart pack install domain:orders --project shop                # bo
+boggart pack review domain:orders
+boggart pack bless domain:orders [--reviewed TOKEN]
+boggart pack uninstall domain:orders --project shop
+```
+
+Install refuses a pack that is unsigned, that changed after it was signed, that
+is shared under another name than its own, or that claims an author whose
+recorded key is a different one. The signature is the pack's own, beside the
+version's: someone who moves or shares it on signs a new version, and the pack
+is still its author's.
+
+Installed, its actions and verifiers run at its author's trust tier, held to the
+manifest's `capabilities` until blessed, exactly as a pack's tools are
+([trust](extensions.md#trust-what-a-pack-may-do)). That stays with the pack
+through a restart, `BOGGART_SKILL_TRUST=full`, and exporting and reinstalling
+the same manifest. A shared pack and a different one of the same name cannot be
+installed in two projects at once, since skill names are global. A new version in
+the folder changes nothing until it is installed, and starts unblessed.
 
 ## The file/git binding
 
@@ -170,8 +200,8 @@ and agent specs.
   signed artifacts. Handoffs do load: a handoff created with a team is
   written here and read back into each machine's handoff table
   ([between machines](team.md#between-machines)).
-- Tool bodies cannot travel: what a signed version may run is the trust
-  tiers' decision (BTEAM-19).
+- A shared `skill` still cannot carry tool bodies; export it as a signed pack
+  ([packs](extensions.md)) or put it in a domain-pack.
 - A serve can be a hub for these artifacts over HTTP: push and pull by
   watermark, with the same files and the same rule
   ([the hub](team.md#the-hub)).
