@@ -147,10 +147,23 @@ end
 -- path and outside the sandbox and the pack's floor, and could rewrite the
 -- tables it closed over after they had been checked (a skill that named one
 -- tool at activation and another when it was resolved).
+--
+-- The copy is a tree, so a table or string the file names twice is held twice
+-- from then on, and a few dozen bytes that nest one table in the next would
+-- become gigabytes. It is counted as it is copied. The allocation cap is for a
+-- string doubled in place, which takes almost no instructions.
 local DATA_INSTRUCTIONS = 1000000
 local DATA_DEPTH = 32
-local function plain_data(v, where, depth)
+local DATA_NODES = 50000
+local DATA_BYTES = 8 * 1024 * 1024
+local DATA_MEMORY = 64 * 1024 * 1024
+local function plain_data(v, where, depth, seen)
   local t = type(v)
+  seen.nodes = seen.nodes + 1
+  if t == "string" then seen.bytes = seen.bytes + #v end
+  if seen.nodes > DATA_NODES or seen.bytes > DATA_BYTES then
+    error("it holds too much data (at most " .. DATA_NODES .. " values and " .. DATA_BYTES .. " bytes of text)", 0)
+  end
   if t == "string" or t == "number" or t == "boolean" or t == "nil" then return v end
   if t ~= "table" then error(where .. " is a " .. t .. "; a pack's files hold plain data only", 0) end
   -- also what ends a table that contains itself
@@ -160,8 +173,9 @@ local function plain_data(v, where, depth)
     if type(k) ~= "string" and type(k) ~= "number" then
       error(where .. " has a " .. type(k) .. " for a key; a pack's files hold plain data only", 0)
     end
+    if type(k) == "string" then seen.bytes = seen.bytes + #k end
     -- the path is for the reader of the refusal; past a few levels it is noise
-    out[k] = plain_data(x, depth < 6 and (where .. "." .. tostring(k)) or where, depth + 1)
+    out[k] = plain_data(x, depth < 6 and (where .. "." .. tostring(k):sub(1, 80)) or where, depth + 1, seen)
   end
   return out
 end
@@ -170,10 +184,17 @@ local function data_chunk(text, chunkname)
   if not chunk then return nil, err end
   local co = coroutine.create(chunk)
   debug.sethook(co, function() error("data file runs too long", 0) end, "", DATA_INSTRUCTIONS)
-  local ok, res = coroutine.resume(co)
+  local ok, res
+  if sys.memcapable and sys.memcapable() then
+    local limit = sys.memlimit(DATA_MEMORY)
+    ok, res = sys.memresume(limit, co)
+    if not ok and sys.memfailed(limit) then return nil, "data file uses too much memory" end
+  else
+    ok, res = coroutine.resume(co)
+  end
   if not ok then return nil, tostring(res) end
   if coroutine.status(co) ~= "dead" then return nil, "data file yielded" end
-  local okp, plain = pcall(plain_data, res, "it", 0)
+  local okp, plain = pcall(plain_data, res, "it", 0, { nodes = 0, bytes = 0 })
   if not okp then return nil, tostring(plain) end
   return plain
 end

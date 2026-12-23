@@ -59,6 +59,9 @@ bare version (exact), `*`. The host API is `loader.HOST_API` (now `1.0.0`);
 its major changes when the manifest, the tool file format, the hook payload or
 the workflow contract changes shape.
 
+`pack.lua`, skill and tool files are plain data, at most 50,000 values and 8 MB of
+text once every reference is written out in full, built in at most 64 MB.
+
 ## Capabilities and signatures
 
 `capabilities` says what the pack's skills may reach: the tools they name
@@ -146,7 +149,13 @@ the manifest covers it:
   (`define_tool`, `on_event`, `spawn` and the like), `sql` and `kv`, any
   file path inside boggart's own home, and writing to the shared tools directory
   or a `BOGGART_PACK_PATH` directory.
-- Writing inside a `.git` directory needs `exec` as well as `write`.
+- Writing where git takes commands from needs `exec` as well as `write`: inside a
+  `.git` directory, under `core.hooksPath` or to a script a hook links to, and to
+  your git config (`~/.gitconfig`, `~/.config/git/`, `GIT_CONFIG_GLOBAL` and every
+  file they include). Git is asked where these are for the repository written to
+  and the one boggart runs in (`lua/gitpaths.lua`); if it cannot read its config,
+  the write is refused. `write` is otherwise not confined to the workspace:
+  your permission rules decide where.
 - Its skills may grant only what the manifest lists, with no wildcards and no
   `fallback` outside the pack, or the pack does not activate. A skill is
   instructions to an agent, though: the agent's other tools are held by your
@@ -166,7 +175,10 @@ too, even one whose key is recorded here. A crew pack blessed without
 `--reviewed` was blessed on its signer's word: if that signer's key is removed or
 replaced, the pack is registry and sandboxed again until it is reviewed. A review
 of a registry pack is a diff only from a version that was itself reviewed.
-`unbless` adds a second record. Both take effect on the pack's next call, and
+`unbless` adds a second record. Which record stands is also kept, signed, outside
+the store, in `<BOGGART_HOME>/pack-blessings/`, so writing an old row back does not
+restore a withdrawn blessing. Copy that directory with the store: a blessing whose
+file is missing does not count, and is given again with `pack bless`. Both take effect on the pack's next call, and
 are emitted as `pack:bless` and `pack:revoke` events.
 
 The review token is a hash of the diff that was printed, so a registry pack

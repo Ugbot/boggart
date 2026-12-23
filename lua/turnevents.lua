@@ -102,10 +102,12 @@ M.shq = shq
 
 -- git's status lines under `cwd` as { [path] = "XY" }, or nil when it is not a
 -- work tree. Bounded: a 10 s deadline, porcelain only, at most 500 paths.
+-- fsmonitor is off: it is a command that git's config names, and reporting what
+-- a turn changed must not run one.
 local function git_status(cwd)
   if not (sys and sys.exec) or cwd == nil then return nil end
   local ok, r = pcall(sys.exec,
-    "git -C " .. shq(cwd) .. " status --porcelain=v1 --untracked-files=all 2>/dev/null", 10)
+    "git -C " .. shq(cwd) .. " -c core.fsmonitor=false status --porcelain=v1 --untracked-files=all 2>/dev/null", 10)
   if not ok or type(r) ~= "table" or r.code ~= 0 or type(r.out) ~= "string" then return nil end
   local st, n = {}, 0
   for line in r.out:gmatch("[^\n]+") do

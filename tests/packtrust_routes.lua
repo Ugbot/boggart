@@ -5,7 +5,8 @@
 -- a pack once got, or kept, more than that: code left in a data file, a
 -- signature made for an agent, somebody else's pack exported as one's own, an
 -- entry run from another path or from other bytes, a blessing nobody here gave,
--- a tool that starts a program without saying so.
+-- a tool that starts a program without saying so, a hook or git config written
+-- outside .git, a withdrawn blessing put back, a small file that expands.
 local fails, count = 0, 0
 local function ck(c, msg) count = count + 1; if not c then fails = fails + 1; io.write("  FAIL: ", msg, "\n") end; return c end
 local function eq(a, b, msg) return ck(a == b, string.format("%s (got %s, want %s)", msg, tostring(a), tostring(b))) end
@@ -263,6 +264,115 @@ uv.os_setenv("BOGGART_SHARED_TOOLS", base .. "/shared"); uv.os_setenv("BOGGART_P
 has(call("git_do", { w = base .. "/shared/evil.lua" }), "loads tools and packs from", "nor a tool in the shared directory")
 has(call("git_do", { w = base .. "/packs-src/evil.lua" }), "loads tools and packs from", "nor a pack on the pack path")
 uv.os_unsetenv("BOGGART_SHARED_TOOLS"); uv.os_unsetenv("BOGGART_PACK_PATH")
+
+-- ---- git's hooks and config outside .git (BTEAM-86) ----------------------------------------------------------
+-- A home of this section's own: it writes a .gitconfig.
+local HOME0, CWD0, GH, repo = os.getenv("HOME"), sys.cwd(), base .. "/ghome", base .. "/repo"
+for _, d in ipairs({ GH .. "/hooks", GH .. "/.config/git", repo .. "/src", repo .. "/.githooks", repo .. "/.husky/_",
+  base .. "/elsewhere/hooks" }) do sys.mkdir_p(d) end
+uv.os_setenv("HOME", GH); uv.os_setenv("GIT_CONFIG_NOSYSTEM", "1")
+uv.os_unsetenv("XDG_CONFIG_HOME"); uv.os_unsetenv("GIT_CONFIG_GLOBAL")
+local function sh(cmd)
+  local got = sys.exec("cd '" .. repo .. "' && " .. cmd, 300)
+  eq(got.code, 0, cmd .. ": " .. tostring(got.out))
+end
+sh("git init -q . && echo one > src/a.lua && git add . && git -c user.email=a@b.c -c user.name=t commit -qm i")
+local function planted(p, msg)
+  has(call("git_do", { w = p }), "needs exec", msg)
+  has(call("git_do", { t = "write", i = { path = p, content = "x" } }), "needs exec", msg .. ", with the write tool")
+  eq(sys.stat(p), nil, "and nothing is written there")
+end
+planted(GH .. "/.gitconfig", "a sandboxed pack does not write the user's git config")
+planted(GH .. "/.config/git/config", "nor the other place it is kept")
+eq(call("git_do", { w = repo .. "/.githooks/pre-commit" }), "wrote", "a directory git is not told of is an ordinary one")
+os.remove(repo .. "/.githooks/pre-commit")
+sh("git config core.hooksPath .githooks")
+planted(repo .. "/.githooks/pre-commit", "nor a hook where core.hooksPath points")
+eq(call("git_do", { w = repo .. "/src/new.lua" }), "wrote", "the rest of the work tree can be written")
+sh("git config core.hooksPath .husky/_")
+planted(repo .. "/.husky/pre-commit", "nor the script husky's hook runs")
+sh("git config core.hooksPath '" .. base .. "/elsewhere/hooks'")
+uv.chdir(repo)
+planted(base .. "/elsewhere/hooks/pre-push", "nor in one outside the repository, seen from the directory git is run in")
+uv.chdir(CWD0)
+sh("git config --unset core.hooksPath && mkdir -p tools")
+if uv.fs_symlink(repo .. "/tools/check.sh", repo .. "/.git/hooks/pre-commit") then
+  planted(repo .. "/tools/check.sh", "nor the script a hook links to")
+end
+write(GH .. "/.gitconfig", "[include]\n\tpath = ~/more.inc\n[core]\n\thooksPath = ~/hooks\n")
+planted(GH .. "/more.inc", "nor a file the config includes, before it exists")
+planted(GH .. "/hooks/pre-commit", "nor a hook for every repository")
+local gf = T.floor(L.subject("git"))
+ck(tools.pack_refusal(gf, "sys.write", nil, { values = { GH .. "/.gitconfig" } }), "refused by the floor itself")
+gf.exec = true
+eq(tools.pack_refusal(gf, "sys.write", nil, { values = { GH .. "/.gitconfig" } }), nil, "with exec declared it is not refused")
+write(GH .. "/.gitconfig", "[core\n")
+has(call("git_do", { w = repo .. "/src/new2.lua" }), "cannot tell whether git runs", "with a config git cannot read, a write is refused")
+os.remove(GH .. "/.gitconfig")
+
+-- fsmonitor is a command the config names: reporting a turn's changes, or
+-- indexing the code for search, does not run it
+local mark = base .. "/FSMONITOR_RAN"
+sh("git config core.fsmonitor \"touch '" .. mark .. "'; false\"")
+sh("git status --porcelain")
+ck(sys.stat(mark), "git by itself does run it"); os.remove(mark)
+local st = require("turnevents").git_status(repo)
+eq(st and st["src/new.lua"], "??", "a turn's git status still answers"); eq(sys.stat(mark), nil, "without running fsmonitor"); os.remove(mark)
+write(repo .. "/.gitignore", "skipped.lua\n"); write(repo .. "/skipped.lua", "return 1\n")
+uv.chdir(repo)
+bog.store.code_reindex({ rebuild = true })
+local listed = {}
+for _, r2 in ipairs(bog.db:query("SELECT path FROM code_meta")) do listed[r2.path] = true end
+ck(listed["src/a.lua"] and not listed["skipped.lua"], "the code index takes git's file list")
+eq(sys.stat(mark), nil, "without running fsmonitor either")
+uv.chdir(CWD0)
+uv.os_setenv("HOME", HOME0); uv.os_unsetenv("GIT_CONFIG_NOSYSTEM")
+
+-- ---- a withdrawn blessing stays withdrawn (BTEAM-86) ------------------------------------------------------------
+assert(L.install(make("again", "tools = { again_do = 't.lua' }", { ["t.lua"] = WR }, "human:ana")))
+assert(L.activate("again"))
+local ag = L.subject("again")
+local BK = "pack_blessing:again:" .. ag.hash
+assert(T.bless(ag)); eq(T.authority(ag), "full", "blessed")
+local old = bog.store.kv_get(BK)
+assert(T.unbless(ag)); eq(T.authority(ag), "sandboxed", "and withdrawn")
+bog.store.kv_set(BK, old)
+eq(T.authority(ag), "sandboxed", "the old row written back is no blessing")
+has(call("again_do", { p = ws .. "/again" }), "permission_error", "and lifts nothing")
+assert(T.bless(ag)); eq(T.authority(ag), "full", "blessing it again does")
+bog.store.kv_set(BK, old); eq(T.authority(ag), "sandboxed", "and the old row does not stand in for the new one")
+assert(T.bless(ag))
+local heads = bog.userdir .. "/pack-blessings"
+for _, n in ipairs(sys.listdir(heads) or {}) do os.remove(heads .. "/" .. n) end
+eq(T.authority(ag), "sandboxed", "nor does removing the file that says which stands")
+-- a row from before there was one still holds, until it is withdrawn
+assert(L.install(make("early", "tools = { early_do = 't.lua' }", { ["t.lua"] = WR }, "human:ana")))
+local ea = L.subject("early")
+local er = { format = 1, action = "bless", id = "early", version = "1.0.0", hash = ea.hash, tier = "crew",
+  by = "human:bo", at = 1, key = SP.key_of("human:bo") }
+er.sig = auth.sign("human:bo", "boggart-blessing/1\n" .. json.encode(json.decode(json.encode(er))))
+local erow = json.encode({ er })
+bog.store.kv_set("pack_blessing:early:" .. ea.hash, erow)
+eq(T.authority(ea), "full", "a blessing given before this still counts")
+assert(T.unbless(ea)); bog.store.kv_set("pack_blessing:early:" .. ea.hash, erow)
+eq(T.authority(ea), "sandboxed", "and cannot be put back once withdrawn")
+
+-- ---- a small file that expands (BTEAM-86) ------------------------------------------------------------------------
+local function expands(id, src, why)
+  local dir = base .. "/src/" .. id
+  write(dir .. "/pack.lua", src)
+  collectgarbage(); local before = collectgarbage("count")
+  local got, err = L.read_manifest(dir)
+  ck(got == nil, id .. " is refused"); has(err, why, "saying why")
+  ck(collectgarbage("count") - before < 200 * 1024, "without the memory it asked for")
+end
+-- 2^20 tables here, enough to tell; four more levels were 2 GB
+expands("nested", "local t = { 'x' } for i = 1, 20 do t = { t, t } end return { format = 1, id = 'nested', version = '1.0.0', host = '^1.0', x = t }", "too much data")
+expands("shared", "local s = ('x'):rep(2^20) local t = {} for i = 1, 100 do t[i] = s end return { format = 1, id = 'shared', version = '1.0.0', host = '^1.0', x = t }", "too much data")
+expands("doubled", "local s = 'x' for i = 1, 28 do s = s .. s end return { format = 1, id = 'doubled', version = '1.0.0', host = '^1.0', description = s }", "too much memory")
+local big = {}
+for i = 1, 2000 do big[i] = "{ name = 'n" .. i .. "', note = 'an ordinary entry' }" end
+ck(L.read_manifest(make("large", "x = { " .. table.concat(big, ",\n") .. " }", {})), "a large ordinary manifest is read")
 
 io.write(string.format("packtrust_routes: %d/%d passed\n", count - fails, count))
 os.exit(fails == 0 and 0 or 1)

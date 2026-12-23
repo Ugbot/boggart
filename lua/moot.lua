@@ -279,6 +279,30 @@ function M.scan(root)
   return versions, errors
 end
 
+-- files(kind, opts) -> { { art, path }, ... }, newest first: every version file of
+-- a kind in the folder, whoever may see it and whether or not scan() accepts it
+-- (superseded, deleted, or signed with a key its author has since replaced).
+-- Nothing here may be used as an artifact; it answers "is this text from the
+-- team folder", where leaving a file out would be the unsafe answer.
+function M.files(kind, opts)
+  local root, out = M.root(opts), {}
+  for _, scope in ipairs(list_dirs(root)) do
+    for _, id in ipairs(list_dirs(root .. "/" .. scope .. "/" .. kind)) do
+      local dir = table.concat({ root, scope, kind, id }, "/")
+      for _, f in ipairs(sys.listdir(dir) or {}) do
+        local path = dir .. "/" .. f
+        local st, _, size = sys.stat(path)
+        if f:match("%.json$") and st == "file" and (size or 0) <= M.MAX_BYTES then
+          local ok, a = pcall(json.decode, require("util").read_file(path) or "")
+          if ok and type(a) == "table" then out[#out + 1] = { art = a, path = path, name = f } end
+        end
+      end
+    end
+  end
+  table.sort(out, function(a, b) return a.name > b.name end)
+  return out
+end
+
 local function newer(a, b) return M.ref(a) > M.ref(b) end
 
 -- merge(versions) -> { [kind.."/"..id] = merged } (see the header).

@@ -176,6 +176,31 @@ bog.store.kv_set("domainpack_origin:" .. DP.hash(good.manifest), "")
 assert(moot.write({ kind = "domainpack", id = "orders", scope = "eng", body = stripped }))
 local none, nerr = DP.install(good.manifest, { project = "shop" })
 ck(none == nil, "with its signature taken off in the folder it is refused"); has(nerr, "not signed", "saying so")
+-- an older version of ana's is as much hers: superseded, or deleted since
+assert(moot.write({ kind = "domainpack", id = "orders", scope = "eng", body = good }))
+bog.store.kv_set("domainpack_origin:" .. DP.hash(manifest()), "")
+r = assert(DP.install(json.encode(manifest()), { project = "shop" }))
+eq(r.signer, "human:ana", "her first version, no longer the current one, keeps its signer")
+has(call(SHIP, { path = ws .. "/shipped.txt" }), "permission_error", "and its sandbox")
+-- what is exported says whose it is, to a machine that has not seen the folder
+local carried = json.encode(assert(DP.export("orders", { project = "shop" })))
+assert(DP.uninstall("orders", { project = "shop" }))
+bog.store.kv_set("domainpack_origin:" .. DP.hash(manifest()), "")
+assert(moot.write({ kind = "domainpack", id = "orders", scope = "eng", deleted = true })); moot.invalidate()
+r = assert(DP.install(json.encode(manifest()), { project = "shop" }))
+eq(r.signer, "human:ana", "deleted from the folder, it is still hers")
+assert(DP.uninstall("orders", { project = "shop" }))
+bog.store.kv_set("domainpack_origin:" .. DP.hash(manifest()), "")
+moot.root_override = base .. "/elsewhere/.boggart/team"; sys.mkdir_p(moot.root_override); moot.invalidate()
+r = assert(DP.install(carried, { project = "shop" }))
+eq(r.signer, "human:ana", "an exported pack carries its signer")
+has(call(SHIP, { path = ws .. "/shipped.txt" }), "permission_error", "and arrives sandboxed")
+eq(DP.hash(DP.get("shop", "orders").manifest), DP.hash(manifest()), "as the manifest she signed")
+local edited = json.decode(carried); edited.actions.ship.body = "return 'edited'"
+none, nerr = DP.install(edited, { project = "shop" })
+ck(none == nil, "an exported pack that was edited is refused"); has(nerr, "changed after it was signed", "saying why")
+assert(DP.uninstall("orders", { project = "shop" }))
+moot.root_override = base .. "/repo/.boggart/team"; moot.invalidate()
 -- sharing makes a signature, which an agent's shell may not
 local own = manifest(); own.name = "cyown"
 assert(DP.install(own, { project = "shop" }))
@@ -184,6 +209,9 @@ text, code = A.main({ "share", "domainpack", "cyown", "--team", "eng", "--projec
 require("uv").os_unsetenv("BOGGART_AGENT_SHELL")
 eq(code, 1, "an agent's shell cannot share a domain-pack as the person"); has(text, "person_required", "saying why")
 eq(moot.get("domainpack", "cyown"), nil, "and nothing is shared")
+be("ana")
+r = assert(DP.install(carried, { project = "blog" }))
+eq(r.trust, nil, "back with ana, who has it in another project too, it is her own")
 be("bo"); tools.materialize_skill("domain_orders")
 
 -- ---- uninstall --------------------------------------------------------------------------------

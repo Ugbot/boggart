@@ -19,7 +19,9 @@
 -- A blessing is a record, signed by the person who gave it, of the exact
 -- bytes blessed (the pack hash). A new version, or an edited one, is not
 -- covered. A registry pack can be blessed only with the token its review
--- prints, which is a hash of the diff that was shown.
+-- prints, which is a hash of the diff that was shown. Which record of a pack
+-- stands is kept outside the store as well (the head, below), so a withdrawn
+-- blessing does not come back with a copy of its row.
 --
 -- A subject is what all of this is about:
 --   { id, version, hash, signature = { principal, key }?, capabilities?, files? }
@@ -168,11 +170,60 @@ local function records(id, h)
   return out
 end
 
+-- The head: which record of a pack's bytes is the one that stands, in a signed
+-- file of its own beside the store. A withdrawn blessing's row is still well
+-- signed, and whoever can write to the store (the kv and sql tools can) could
+-- put it back; it is not the head's any more. Each blessing has a nonce for the
+-- head to name. A row without one was written before heads were, and holds as
+-- long as there is no head: blessing or withdrawing it makes one. A row with one
+-- and no head does not hold, so removing the file restores nothing.
+local function head_path(id, h)
+  return bog.userdir .. "/pack-blessings/" .. hash(id .. ":" .. h) .. ".json"
+end
+local function head_message(rec)
+  return "boggart-blessing-head/1\n" .. json.encode({ format = rec.format, id = rec.id, hash = rec.hash,
+    standing = rec.standing, by = rec.by, key = rec.key })
+end
+-- names_head(rec) -> does rec stand, as far as the head says?
+local function names_head(rec)
+  local path = head_path(rec.id, rec.hash)
+  if not sys.stat(path) then return rec.nonce == nil end
+  local ok, head = pcall(json.decode, util.read_file(path) or "")
+  if not ok or type(head) ~= "table" or head.format ~= M.FORMAT or head.id ~= rec.id or head.hash ~= rec.hash
+    or head.by ~= rec.by or type(head.standing) ~= "string" or head.standing ~= rec.nonce then
+    return false
+  end
+  if not require("skillpack").available() then return true end
+  return head.key == rec.key and type(head.sig) == "string"
+    and auth.verify(head.key, head_message(head), head.sig) == true
+end
+-- write_head(rec) -> true | nil, err: rec is the record that stands now, or a
+-- revocation, after which none does ("" is no nonce).
+local function write_head(rec)
+  local SP = require("skillpack")
+  local head = { format = M.FORMAT, id = rec.id, hash = rec.hash, standing = rec.nonce or "", by = rec.by }
+  if SP.available() then
+    local sig, serr = SP.person_sign(function(key) head.key = key; return head_message(head) end, rec.by)
+    if not sig then return nil, tostring(serr) end
+    head.sig = sig
+  end
+  local path = head_path(rec.id, rec.hash)
+  sys.mkdir_p((path:match("^(.*)/")))
+  local tmp = path .. ".tmp." .. sys.pid()
+  local ok, err = util.write_file(tmp, json.encode(head) .. "\n")
+  if not ok then return nil, tostring(err) end
+  local okr, rerr = os.rename(tmp, path)
+  if not okr then return nil, tostring(rerr) end
+  return true
+end
+
 -- blessing(subject) -> the standing blessing | nil.
 function M.blessing(s)
   local ok, list = pcall(records, s.id, s.hash)
   local last = ok and list[#list]
-  return last and last.action == "bless" and last or nil
+  if not (last and last.action == "bless") then return nil end
+  local okh, stands = pcall(names_head, last)
+  return okh and stands and last or nil
 end
 
 -- history(id) -> every sound blessing and revocation of the pack, oldest first.
@@ -320,6 +371,9 @@ local function append(s, rec, who)
   local list = {}
   for i, r in ipairs(records(s.id, s.hash)) do list[i] = r end
   list[#list + 1] = rec
+  -- Before the row: if only one of the two is written, the pack is sandboxed.
+  local okh, herr = write_head(rec)
+  if not okh then return E("bless_failed", "cannot record it outside the store: " .. herr) end
   local ok, err = pcall(function() bog.store.kv_set(blessing_key(s), json.encode(list)) end)
   if not ok then return E("bless_failed", tostring(err)) end
   if bog.events and bog.events.emit then
@@ -358,7 +412,8 @@ function M.bless(s, opts)
   local snap = json.encode(s.files)
   local ok, err = pcall(function() bog.store.kv_set(SNAPSHOT .. s.hash, snap) end)
   if not ok then return E("bless_failed", tostring(err)) end
-  return append(s, { format = M.FORMAT, action = "bless", id = s.id, version = s.version, hash = s.hash,
+  local nonce = hash(table.concat({ s.hash, sys.pid(), os.time(), require("uv").hrtime() }, ":")):sub(1, 32)
+  return append(s, { format = M.FORMAT, action = "bless", nonce = nonce, id = s.id, version = s.version, hash = s.hash,
     tier = review.tier, signer = s.signature and s.signature.principal or nil, by = who, at = os.time(),
     reviewed = opts.reviewed, whole = (opts.reviewed ~= nil and review.whole) or nil,
     base = review.base and review.base.hash or nil, snapshot = hash(snap) }, who)

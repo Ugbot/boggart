@@ -29,8 +29,9 @@
 -- bad body installs nothing. Installing a pack again replaces it.
 --
 -- export() gives back the manifest as installed, which is what moves a domain
--- between machines. share_body() signs it as a moot artifact and
--- install_shared() installs one: such a pack keeps its origin (who signed which
+-- between machines; one that came from someone else carries their signature as
+-- `sig`, and install() takes it as theirs. share_body() signs it as a moot
+-- artifact and install_shared() installs one: such a pack keeps its origin (who signed which
 -- bytes), and until a person here blesses it its bodies may use only what
 -- `capabilities` declares (lua/packtrust.lua). A pack made here has no origin
 -- and is held to nothing but the user's rules, like any define_tool tool.
@@ -294,13 +295,30 @@ end
 -- team folder: copying it out of there and installing it is installing theirs.
 -- Returns nil for one this person signed, or one not shared; nil, why when it is
 -- there but would be refused. Who the version says it is from is not asked:
--- anyone who can write to the folder can write that.
+-- anyone who can write to the folder can write that. An older version is as much
+-- theirs as the current one, so the whole history is looked through.
 local function shared_origin(m, opts)
+  local h = M.hash(m)
   local ok, art = pcall(function()
     return require("moot").get("domainpack", m.name, { principal = opts and opts.principal, root = opts and opts.root })
   end)
   local body = ok and art and art.body
-  if type(body) ~= "table" or type(body.manifest) ~= "table" or M.hash(body.manifest) ~= M.hash(m) then return nil end
+  if type(body) ~= "table" or type(body.manifest) ~= "table" or M.hash(body.manifest) ~= h then
+    local theirs, refused
+    for _, v in ipairs(require("moot").files("domainpack", opts)) do
+      local b = v.art.body
+      local okh, vh = pcall(function() return M.hash(b.manifest) end)
+      if okh and vh == h then
+        local good, o = M.check_shared(b, m.name)
+        if not good then refused = refused or { from = v.art.from, why = o }
+        elseif require("packtrust").status(o).tier == "own" then return nil
+        else theirs = theirs or o end
+      end
+    end
+    if theirs or not refused then return theirs end
+    return nil, "domain-pack '" .. m.name .. "' was shared by " .. tostring(refused.from) .. " and is refused: "
+      .. tostring(refused.why)
+  end
   local same, origin = M.check_shared(body, m.name)
   if not same then return nil, "domain-pack '" .. m.name .. "' is shared by " .. tostring(art.from) .. " and refused: " .. tostring(origin) end
   if require("packtrust").status(origin).tier == "own" then return nil end
@@ -316,6 +334,17 @@ local function install(m, opts, origin)
     local ok, d = pcall(json.decode, m)
     if not ok or type(d) ~= "table" then return nil, "the manifest is not JSON" end
     m = d
+  end
+  if type(m) == "table" and m.sig ~= nil then
+    -- What export() gave for somebody else's pack. The signature is over the
+    -- manifest without it.
+    local bare = {}
+    for k, v in pairs(m) do if k ~= "sig" then bare[k] = v end end
+    local good, from = M.check_shared({ manifest = bare, sig = m.sig }, m.name)
+    if not good then return nil, "domain-pack '" .. tostring(m.name) .. "' refused: " .. tostring(from) end
+    m = bare
+    -- one's own come home again is installed as it was made: with no origin
+    if require("packtrust").status(from).tier ~= "own" then origin = from end
   end
   why = M.validate(m); if why then return nil, why end
   local project, perr = project_of(opts); if not project then return nil, perr end
@@ -433,12 +462,20 @@ local function install(m, opts, origin)
 end
 function M.install(m, opts) return install(m, opts) end
 
+local function installed(name, opts)
+  local why = need_store(); if why then return nil, why end
+  local project, perr = project_of(opts); if not project then return nil, perr end
+  local rec = M.get(project, name)
+  if not rec then return nil, "no domain-pack '" .. tostring(name) .. "' in project " .. project end
+  return rec
+end
+
 -- share_body(name, { project }) -> moot body { manifest, sig } | nil, why. A pack
 -- that came from someone else goes on with their signature, not a new one.
 function M.share_body(name, opts)
-  local m, why = M.export(name, opts)
-  if not m then return nil, why end
-  local rec = M.get(project_of(opts), name)
+  local rec, why = installed(name, opts)
+  if not rec then return nil, why end
+  local m = rec.manifest
   if rec.origin then return { manifest = m, sig = rec.origin.sig } end
   local SP = require("skillpack")
   local h = M.hash(m)
@@ -485,13 +522,17 @@ function M.subject(name, opts)
 end
 
 -- export(name, { project }) -> manifest | nil, why: what was installed, to
--- install somewhere else.
+-- install somewhere else. A pack that came from someone else goes with their
+-- signature (`sig`), or on a machine that never saw it shared it would arrive as
+-- that machine's own.
 function M.export(name, opts)
-  local why = need_store(); if why then return nil, why end
-  local project, perr = project_of(opts); if not project then return nil, perr end
-  local rec = M.get(project, name)
-  if not rec then return nil, "no domain-pack '" .. tostring(name) .. "' in project " .. project end
-  return rec.manifest
+  local rec, why = installed(name, opts)
+  if not rec then return nil, why end
+  if not rec.origin then return rec.manifest end
+  local out = {}
+  for k, v in pairs(rec.manifest) do out[k] = v end
+  out.sig = rec.origin.sig
+  return out
 end
 
 -- The model-facing entry point: the domain_modeling skill provides it as a

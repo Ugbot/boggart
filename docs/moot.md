@@ -121,8 +121,10 @@ Installed, its actions and verifiers run at its author's trust tier, held to the
 manifest's `capabilities` until blessed, exactly as a pack's tools are
 ([trust](extensions.md#trust-what-a-pack-may-do)). That stays with the pack
 through a restart, `BOGGART_SKILL_TRUST=full`, and exporting and reinstalling
-the same manifest. Installing the manifest straight out of the team folder is
-installing the shared pack, with the same checks. A shared pack and a different one of the same name cannot be
+the same manifest: an export carries its author's signature (`sig`), and is
+refused if it was edited since. Installing the manifest straight out of the team
+folder, from any version still in it, superseded or deleted, is installing the
+shared pack, with the same checks. A shared pack and a different one of the same name cannot be
 installed in two projects at once, since skill names are global. A new version in
 the folder changes nothing until it is installed, and starts unblessed.
 

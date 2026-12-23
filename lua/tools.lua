@@ -2787,6 +2787,7 @@ function M.pack_refusal(floor, name, desc, args)
     return real == dir or real:sub(1, #dir + 1) == dir .. "/"
       or (downward and (real == "/" or dir:sub(1, #real + 1) == real .. "/"))
   end
+  local git_runs = {}   -- by directory: one call can name several files in it
   for _, p in ipairs(paths) do
     if type(p) == "string" then
       -- a glob names a directory up to its first pattern character
@@ -2806,6 +2807,25 @@ function M.pack_refusal(floor, name, desc, args)
       if writes and not floor.exec and (real .. "/"):find("/.git/", 1, true) then
         return "pack " .. floor.label .. " is not blessed and may not write inside .git: git runs what is there, "
           .. "which needs exec, and its manifest does not allow that"
+      end
+      -- And so is one written where git's own config points it.
+      if writes and not floor.exec then
+        local dir = canonical(p == "" and "/" or p, true):match("^(.*)/[^/]*$")
+        dir = (dir == nil or dir == "") and "/" or dir
+        if not git_runs[dir] then
+          local found, gwhy = require("gitpaths").runs_from({ dir, sys.cwd() })
+          if not found then
+            return "pack " .. floor.label .. ": cannot tell whether git runs what is at " .. p .. " (" .. gwhy .. ")"
+          end
+          for _, g in ipairs(found) do g.real = real_of(g.path) or g.path:lower() end
+          git_runs[dir] = found
+        end
+        for _, g in ipairs(git_runs[dir]) do
+          if reaches(real, g.real) then
+            return "pack " .. floor.label .. " is not blessed and may not write " .. g.what
+              .. ": git runs what it names or holds, which needs exec, and its manifest does not allow that"
+          end
+        end
       end
     end
   end
