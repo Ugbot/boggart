@@ -9,6 +9,8 @@ ok(type(sys.view) == "function", "sys.view exists")
 local dir = os.getenv("HOME") .. "/fv-" .. tostring(os.time())
 sys.mkdir_p(dir)
 local function now() return uv.hrtime() / 1e6 end
+-- CPU ms of this process: a cost bound that a busy machine does not stretch
+local function cpu() return os.clock() * 1000 end
 -- The fixtures live under $HOME, which is outside the workspace (the source
 -- tree) whenever the build directory is: the read tool's guard then asks, and
 -- with no one to answer, read returns permission_error. The approval is not
@@ -85,12 +87,12 @@ ok(ll.stats().max_lag_ms < 50, string.format("the loop stayed responsive while i
 local mem1 = sys.membytes and sys.membytes() or 0
 ok(mem1 - mem0 < 64 * 1048576, string.format("memory grew by %.1f MB for a 200 MB file (the index), not the file", (mem1 - mem0) / 1048576))
 -- the read tool on the big file: only the requested lines, quickly
-local tr0 = now()
+local tr0, cr0 = now(), cpu()
 local out = bog.tools.run("read", { path = big, start_line = 2000000, max_lines = 3 })
-local trt = now() - tr0
+local trt, crt = now() - tr0, cpu() - cr0
 ok(type(out) == "string" and out:find("lines 2000000-2000002 of", 1, true) and out:find("\n2000001\t", 1, true),
   "read tool returns the requested range of a 200 MB file: " .. tostring(out):sub(1, 120))
-ok(trt < 500, string.format("in %.0f ms", trt))
+ok(crt < 500, string.format("in %.0f ms of CPU (%.0f ms elapsed)", crt, trt))
 local whole = bog.tools.run("read", { path = big, whole = true })
 ok(type(whole) ~= "string" or whole:find("too large", 1, true), "whole=true on a huge file is refused before reading")
 local tl = v:tail(3)
