@@ -219,7 +219,8 @@ local function main()
   local retained=home_profile=='shared-existing'and mkdir(dir..'/initialized-home')or nil
   local report={schema=1,scope='separate-process startup, full-policy control RTT, idle per-PID CPU/RSS',
     environment={uname=uv.os_uname(),cpu=uv.cpu_info()[1].model,memory_bytes=uv.get_total_memory(),libuv=uv.version_string(),
-      lua=_VERSION,boggart=bog.version,utc=os.date('!%Y-%m-%dT%H:%M:%SZ'),video_driver=os.getenv('SDL_VIDEODRIVER')},
+      lua=_VERSION,boggart=bog.version,utc=os.date('!%Y-%m-%dT%H:%M:%SZ'),video_driver=os.getenv('SDL_VIDEODRIVER'),
+      cpu_count=#uv.cpu_info(),load_average={uv.loadavg()}},
     build_label=os.getenv('BMUX_BENCH_BUILD_LABEL')or 'unspecified; binary hashes authoritative',
     configuration={project_dir=root,home_profile=home_profile,startup_only=starts_only,
       startup_trace=startup_trace,startup_trace_cost='opt-in phase clocks and stderr writes perturb startup; keep uninstrumented latency alongside attribution',

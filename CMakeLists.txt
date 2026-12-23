@@ -1593,6 +1593,36 @@ if(UNIX)
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 
+# BMUX-11: the cmux/Ghostty baseline tools and the ledger they feed. The first
+# test runs them against stub apps only. The second opens a stub window on the
+# desktop to check the native probe, so it skips unless BOGGART_GUI_TESTS=1.
+if(UNIX)
+  find_program(BOGGART_TEST_PYTHON3 NAMES python3)
+  if(BOGGART_TEST_PYTHON3)
+    add_test(NAME termbench_baseline
+      COMMAND ${BOGGART_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/tests/termbench_baseline_test.py)
+    set_tests_properties(termbench_baseline PROPERTIES TIMEOUT 180)
+  endif()
+endif()
+if(APPLE)
+  enable_language(OBJC)
+  add_executable(screen_probe tools/termbench/screen_probe.m)
+  target_link_libraries(screen_probe PRIVATE "-framework Cocoa" "-framework ScreenCaptureKit"
+    "-framework CoreMedia" "-framework CoreVideo")
+  add_executable(termbench_stub_window tools/termbench/stub_window.m)
+  target_link_libraries(termbench_stub_window PRIVATE "-framework Cocoa")
+  foreach(_probe screen_probe termbench_stub_window)
+    target_compile_options(${_probe} PRIVATE -fobjc-arc)
+    target_link_libraries(${_probe} PRIVATE boggart_warnings)
+  endforeach()
+  if(BOGGART_TEST_PYTHON3)
+    add_test(NAME termbench_screen_probe
+      COMMAND ${BOGGART_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/tests/termbench_screen_probe_test.py
+        $<TARGET_FILE:screen_probe> $<TARGET_FILE:termbench_stub_window>)
+    set_tests_properties(termbench_screen_probe PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
+  endif()
+endif()
+
 if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(termbench_sample tools/termbench/process_sample.c)
   set_target_properties(termbench_sample PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES)

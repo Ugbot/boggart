@@ -12,9 +12,9 @@ panes and quits the app at the end. Measures, per run:
   so it is an upper bound and not the raw-socket RTT the boggart ledger
   reports; label it that way wherever it is quoted.
 
-Ghostty has no control socket or pane API to drive, so only its cold start to
-first window can be matched, which needs a screen-capture probe; see
-docs/termbench.md.
+Ghostty has no control socket or pane API to drive. gui_baseline.py measures
+what can be matched from outside either app: launch to first window, and
+keypress to pixel. ledger.py turns both reports into docs/termbench.md rows.
 """
 from __future__ import annotations
 import argparse
@@ -78,18 +78,21 @@ def quit_app():
 
 
 def main():
+    global APP
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--launch', action='store_true', help='required: allow launching and quitting the cmux app')
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--app', default=APP, help='cmux bundle to launch (default: %(default)s)')
     parser.add_argument('--starts', type=int, default=5)
     parser.add_argument('--panes', default='1,10,100')
     parser.add_argument('--settle', type=float, default=5.0)
     parser.add_argument('--pings', type=int, default=100)
     args = parser.parse_args()
+    APP = args.app
     if not args.launch:
         parser.error('this launches a GUI app on the current desktop; pass --launch to confirm')
     if platform.system() != 'Darwin' or not Path(APP).is_dir() or not shutil.which('cmux'):
-        raise SystemExit('needs macOS with cmux installed in /Applications')
+        raise SystemExit('needs macOS with the cmux app and its CLI installed')
     if app_pid() is not None:
         raise SystemExit('cmux is already running; quit it first so the start is cold')
     report = {'schema': 1, 'ticket': 'BMUX-11', 'created_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -128,6 +131,7 @@ def main():
                     raise SystemExit('ping failed')
                 pings.append((time.monotonic() - t0) * 1000)
             report['panes'].append({'panes': target, 'tree_rss_mib': statistics.median(samples) / 1024,
+                                    'pings': len(pings),
                                     'cli_ping_ms': {'p50': quantile(pings, .5), 'p95': quantile(pings, .95),
                                                     'p99': quantile(pings, .99), 'max': max(pings)}})
             print(json.dumps(report['panes'][-1]), flush=True)

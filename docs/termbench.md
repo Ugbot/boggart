@@ -6,7 +6,8 @@ core and the previous Lua reference. BMUX-9 supplies this harness. BMUX-101 adds
 validated server-to-Studio presentation timing below; BMUX-102 adds
 [separate-process startup, 1/10/100-pane resources and socket RTT](termbench-system.md).
 BMUX-11 adds the [same-machine Ghostty parse baseline](#same-machine-ghostty-parse-baseline-bmux-11)
-below; the application-level cmux/Ghostty rows are still pending. Startup
+below; the application-level cmux/Ghostty rows are still pending
+([how to measure them](#measuring-cmux-and-ghostty-bmux-11)). Startup
 profiles and measured boundaries must match before drawing comparative conclusions.
 
 ## Server-to-Studio presentation latency (BMUX-101)
@@ -339,20 +340,67 @@ the Ghostty or cmux apps.
 
 The parse target is final because both sides are measured through the same
 harness and boundary. The others stay provisional until cmux and Ghostty are
-measured on this machine at Boggart's boundaries. cmux 0.65.0 and Ghostty
-1.3.1 are installed here, but neither was launched for this capture: the
-application runs open windows and create panes on the operator's desktop, and
-the machine's load (about 60 to 160 during the session) would make start, RSS,
-RTT and latency figures meaningless. For cmux,
-`tools/termbench/cmux_baseline.py --launch --output FILE` measures spawn to
-first control-socket answer, app-tree RSS at 1/10/100 panes and `cmux ping`
-round trips. Run it uncontended, with cmux not already running. Its ping time
-includes CLI process start, so it is an upper bound and not the raw-socket RTT
-Boggart reports. Ghostty has no control socket or pane API; only cold start to
-first window can be matched, and that needs a screen-capture probe like the
-Studio latency script. Later phase gates must also prove features, terminal
-correctness ([differential suite](terminal-differential.md)) and
-detach/reattach behaviour.
+measured on this machine. cmux 0.65.0 and Ghostty 1.3.1 are installed here, but
+neither has been launched for a capture: the tools below open windows, take the
+focus and create panes on the operator's desktop, and need an idle machine.
+Later phase gates must also prove features, terminal correctness
+([differential suite](terminal-differential.md)) and detach/reattach behaviour.
+
+### Measuring cmux and Ghostty (BMUX-11)
+
+Run these on macOS, uncontended, with neither app open. Both refuse to start
+without `--launch`, and refuse when the app is already running.
+
+```sh
+python3 tools/termbench/cmux_baseline.py --launch --output docs/benchmarks/DATE-cmux.json
+python3 tools/termbench/gui_baseline.py cmux --launch --output docs/benchmarks/DATE-cmux-gui.json
+python3 tools/termbench/gui_baseline.py ghostty --launch --output docs/benchmarks/DATE-ghostty-gui.json
+python3 tools/termbench/ledger.py --write docs/benchmarks/DATE-*.json
+```
+
+`cmux_baseline.py` measures launch to first control-socket answer, app-tree RSS
+at 1/10/100 panes and `cmux ping` round trips. Its ping time includes CLI process
+start, so it is an upper bound and not the raw-socket RTT Boggart reports.
+
+`gui_baseline.py` measures from outside the app with `build/screen_probe`:
+
+- launch to the first window the window server lists, polled about every
+  millisecond. The window may not have terminal content yet, so this is not the
+  boundary of Boggart's first validated terminal present;
+- a posted key to the ScreenCaptureKit display time of the first captured frame
+  that shows it, with `termbench_pty` running in the terminal. Warmup keys find
+  the pixel to watch. This ends at display time, later than the present return
+  Studio's own reports use, so do not compare the two.
+
+Key timing needs the Screen Recording and Accessibility permissions for the
+terminal that runs it; without them the probe exits 77 and measures nothing. No
+Boggart figure has been taken at this boundary yet.
+
+CTest's `termbench_baseline` runs these tools against stub apps.
+`termbench_screen_probe` checks the probe on a stub window with known delays; it
+shows that window on the desktop, so it is skipped unless `BOGGART_GUI_TESTS=1`.
+
+## Saved captures
+
+`tools/termbench/ledger.py --write REPORT...` writes these rows from saved
+reports and links each to its evidence; do not edit them by hand. It refuses a
+dummy display, and a load average above a quarter of the CPUs unless
+`--allow-loaded` marks the row. The October reports predate the load field.
+Compare only rows with the same boundary.
+
+<!-- termbench-ledger:begin (written by tools/termbench/ledger.py) -->
+| Subject | Measure | Result | Samples | Boundary | Captured | Load | Report |
+| --- | --- | --- | ---: | --- | --- | --- | --- |
+| Boggart | Cold start | p50 1011.669 ms, p95 1352.467 ms, max 1405.999 ms | 20 | server spawn to first validated terminal present | 2026-10-16 | not recorded | [report](benchmarks/2026-10-16-bmux-system.json) |
+| Boggart | Control round trip, 1 pane | p50 0.654 ms, p99 11.570 ms | 1000 | `/health` on a new socket connection | 2026-10-16 | not recorded | [report](benchmarks/2026-10-16-bmux-system.json) |
+| Boggart | Control round trip, 10 panes | p50 0.656 ms, p99 16.328 ms | 1000 | `/health` on a new socket connection | 2026-10-16 | not recorded | [report](benchmarks/2026-10-16-bmux-system.json) |
+| Boggart | Control round trip, 100 panes | p50 0.644 ms, p99 10.068 ms | 1000 | `/health` on a new socket connection | 2026-10-16 | not recorded | [report](benchmarks/2026-10-16-bmux-system.json) |
+| Boggart | Idle RSS, 1 pane | 194.5 MiB | 3 | server, Studio and fixture processes | 2026-10-16 | not recorded | [report](benchmarks/2026-10-16-bmux-system.json) |
+| Boggart | Idle RSS, 10 panes | 238.4 MiB | 3 | server, Studio and fixture processes | 2026-10-16 | not recorded | [report](benchmarks/2026-10-16-bmux-system.json) |
+| Boggart | Idle RSS, 100 panes | 596.3 MiB | 3 | server, Studio and fixture processes | 2026-10-16 | not recorded | [report](benchmarks/2026-10-16-bmux-system.json) |
+| Boggart at 120 fps cap | Keypress to pixel, idle pane | p50 14.651 ms, p95 25.583 ms, p99 28.565 ms, max 36.840 ms | 200 | injected key to present return | 2026-10-17 | not recorded | [report](benchmarks/2026-10-17-studio-key-present-120.json) |
+| Boggart at 60 fps cap | Keypress to pixel, idle pane | p50 2.659 ms, p95 5.246 ms, p99 16.448 ms, max 17.959 ms | 200 | injected key to present return | 2026-10-16 | not recorded | [report](benchmarks/2026-10-16-studio-key-present.json) |
+<!-- termbench-ledger:end -->
 
 ## Native C development measurement
 
