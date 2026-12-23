@@ -62,6 +62,15 @@ calls, last, raw_at = 0, nil, nil
 
 -- an in-place write
 w(target, '{"a":1}')
+-- FSEvents opens its stream in the background, and a write before it is live is
+-- never reported to anyone. Write again only while the bare watcher has heard
+-- nothing either: a change the kernel did report and sys.watch missed still
+-- fails here.
+for i = 1, HANG_MS / 1000 do
+  wait_for(function() return calls > 0 and raw_at end, 1000)
+  if raw_at then break end
+  w(target, '{"a":' .. (i + 1) .. '}')
+end
 wait_for(function() return calls > 0 and raw_at end, HANG_MS)
 ok(calls >= 1, "a write calls fn")
 local ms = last and raw_at and (last.at - raw_at) / 1e6
