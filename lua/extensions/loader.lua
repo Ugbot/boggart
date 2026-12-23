@@ -141,7 +141,30 @@ end
 -- A manifest or skill file is data. It loads with an empty environment and a
 -- capped instruction count, so a file that has grown code can neither reach
 -- the host nor hang the loader.
+--
+-- What comes back is a copy holding strings, numbers, booleans and tables of
+-- them, and nothing else. A function left in it would run later, on the host's
+-- path and outside the sandbox and the pack's floor, and could rewrite the
+-- tables it closed over after they had been checked (a skill that named one
+-- tool at activation and another when it was resolved).
 local DATA_INSTRUCTIONS = 1000000
+local DATA_DEPTH = 32
+local function plain_data(v, where, depth)
+  local t = type(v)
+  if t == "string" or t == "number" or t == "boolean" or t == "nil" then return v end
+  if t ~= "table" then error(where .. " is a " .. t .. "; a pack's files hold plain data only", 0) end
+  -- also what ends a table that contains itself
+  if depth > DATA_DEPTH then error(where .. " is nested too deep", 0) end
+  local out = {}
+  for k, x in next, v do
+    if type(k) ~= "string" and type(k) ~= "number" then
+      error(where .. " has a " .. type(k) .. " for a key; a pack's files hold plain data only", 0)
+    end
+    -- the path is for the reader of the refusal; past a few levels it is noise
+    out[k] = plain_data(x, depth < 6 and (where .. "." .. tostring(k)) or where, depth + 1)
+  end
+  return out
+end
 local function data_chunk(text, chunkname)
   local chunk, err = load(text, chunkname, "t", {})
   if not chunk then return nil, err end
@@ -150,7 +173,9 @@ local function data_chunk(text, chunkname)
   local ok, res = coroutine.resume(co)
   if not ok then return nil, tostring(res) end
   if coroutine.status(co) ~= "dead" then return nil, "data file yielded" end
-  return res
+  local okp, plain = pcall(plain_data, res, "it", 0)
+  if not okp then return nil, tostring(plain) end
+  return plain
 end
 
 local function safe_rel(rel)
@@ -178,6 +203,11 @@ function M.validate(m)
     return "core must be the oldest boggart version the pack runs on, e.g. \"0.2.0\""
   end
   if m.description ~= nil and type(m.description) ~= "string" then return "description must be a string" end
+  -- Whose pack this is, in the bytes the signature covers: a pack that says it
+  -- is signed is never taken for one that simply is not (lua/ext.lua).
+  if m.signer ~= nil and require("principals").normalize(m.signer) ~= m.signer then
+    return "signer must be a principal, e.g. \"human:ana\""
+  end
   if m.entry ~= nil and (type(m.entry) ~= "string" or not m.entry:match("^[%w_%-/]+$") or m.entry:find("..", 1, true)) then
     return "entry must be a module name inside the pack, e.g. \"init\""
   end
@@ -276,9 +306,22 @@ end
 -- "mcp__srv__*"), or nil.
 local function mcp_server_of(name) return name:match("^mcp__(.-)__") end
 
+-- Tools whose declared effect does not say they start a program. Git runs what
+-- the repository tells it to: hooks on commit, push, merge and checkout, and
+-- the filters, textconv and fsmonitor commands of .git/config on nearly
+-- everything else. gh runs git. So a pack that could write files and call one of
+-- these would have a shell without ever declaring one.
+M.RUNS_PROGRAMS = { commit = true, push = true, integrate = true, worktree = true, checkpoint = true,
+  restore = true, history = true, git_diff = true, pr_comments = true, pr_reply = true, tracker = true }
+-- And those that reach a server without a name that says so.
+M.USES_NETWORK = { push = true, pr_comments = true, pr_reply = true, tracker = true, generate_image = true,
+  judge = true, gestalt_schema = true, gestalt_lineage = true, gestalt_query = true, gestalt_graph = true }
+
 -- What a tool name needs declared beyond its name: { exec, write, network }.
 function M.tool_needs(name)
   local need = {}
+  if M.RUNS_PROGRAMS[name] then need.exec = true end
+  if M.USES_NETWORK[name] then need.network = true end
   local srv = mcp_server_of(name)
   if srv then need.network = true; need.exec = true; return need end
   if name:match("^web_") or name:match("^http") then need.network = true end
@@ -419,7 +462,7 @@ end
 -- What lua/packtrust.lua judges: this version's bytes, who signed them, and
 -- what its manifest declares. A manifest with no capabilities declares none.
 local function subject_of(id, version, v, with_files)
-  local s = { id = id, version = version, hash = v.hash, signature = v.signature,
+  local s = { id = id, version = version, hash = v.hash, signature = v.signature, signer = v.manifest.signer,
               capabilities = copy(v.manifest.capabilities) or {} }
   if with_files then
     s.files = { ["pack.lua"] = v.text }
@@ -548,9 +591,10 @@ function M.subject(id, version)
   return subject_of(id, version, pack, true)
 end
 
--- subject_at(dir) -> subject | nil, err: the same for a pack directory as it
--- is on disk now, its signature checked if it has one.
-function M.subject_at(dir)
+-- snapshot(dir) -> { manifest, subject } | nil, err: a pack directory read once,
+-- its signature checked if it has one. subject.files holds the bytes that were
+-- hashed, so whoever judges the subject can run those and not the disk's.
+function M.snapshot(dir)
   local pack, err = read_pack(dir)
   if not pack then return nil, err end
   local m = pack.manifest
@@ -560,7 +604,14 @@ function M.subject_at(dir)
     if not v then return E("signature_invalid", m.id .. "@" .. m.version .. ": " .. tostring(verr)) end
     pack.signature = v
   end
-  return subject_of(m.id, m.version, pack, true)
+  return { manifest = copy(m), subject = subject_of(m.id, m.version, pack, true) }
+end
+
+-- subject_at(dir) -> subject | nil, err: what to review or bless in it.
+function M.subject_at(dir)
+  local snap, err = M.snapshot(dir)
+  if not snap then return nil, err end
+  return snap.subject
 end
 
 -- Installed versions of id, oldest first.
@@ -626,6 +677,11 @@ local function build(id, version, pack)
     -- refused activation could not take them back. A pack lists its tools in
     -- the manifest instead.
     if s.provides ~= nil then return E("stage_failed", tag .. " skill " .. name .. ": packs list tools in the manifest, not in provides") end
+    -- Components are lifecycle code, which a data file cannot hold; `origin`
+    -- says which shared pack a stored skill came from, and is not a pack's to say.
+    for _, f in ipairs({ "components", "origin" }) do
+      if s[f] ~= nil then return E("stage_failed", tag .. " skill " .. name .. ": a pack's skill cannot have '" .. f .. "'") end
+    end
     art.skills[name] = { skill = s, hash = pack.files[rel].hash }
   end
   do

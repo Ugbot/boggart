@@ -2763,22 +2763,49 @@ function M.pack_refusal(floor, name, desc, args)
   else
     for _, k in ipairs({ "path", "file", "dir", "cwd" }) do paths[#paths + 1] = args[k] end
   end
-  local okh, home = pcall(canonical, bog.userdir, true)
   -- Compared without case: on a case-insensitive disk another spelling is the
   -- same directory.
-  home = (okh and home or bog.userdir):lower()
+  local function real_of(p)
+    local ok, real = pcall(canonical, p, true)
+    return ok and real:lower() or nil
+  end
+  local home = real_of(bog.userdir) or bog.userdir:lower()
+  local prim = name:match("^sys%.(.+)$")
+  local writes = prim == "write" or (prim and not primitive_effects[prim])
+    or (not prim and M.declared_effect(name) ~= "read")
+  -- Code is loaded from these too, wherever they were pointed.
+  local loaded = {}
+  if writes then
+    local sep = package.config:sub(1, 1) == "\\" and "[^;]+" or "[^:;]+"
+    for d in tostring(os.getenv("BOGGART_PACK_PATH") or ""):gmatch(sep) do loaded[#loaded + 1] = real_of(d) or d:lower() end
+    local shared = M.tools_dir("shared")
+    loaded[#loaded + 1] = real_of(shared) or shared:lower()
+  end
+  -- removing or closing off a directory above one reaches it just as well
+  local downward = name == "sys.rmtree" or name == "sys.chmod"
+  local function reaches(real, dir)
+    return real == dir or real:sub(1, #dir + 1) == dir .. "/"
+      or (downward and (real == "/" or dir:sub(1, #real + 1) == real .. "/"))
+  end
   for _, p in ipairs(paths) do
     if type(p) == "string" then
       -- a glob names a directory up to its first pattern character
       if name == "sys.glob" then p = p:match("^[^%*%?%[{]*"):match("^(.*)/") or "." end
-      local ok, real = pcall(canonical, p == "" and "/" or p, true)
-      if not ok then return "pack " .. floor.label .. ": cannot resolve " .. p end
-      real = real:lower()
-      -- removing or closing off a directory above it reaches it just as well
-      local above = (name == "sys.rmtree" or name == "sys.chmod")
-        and (real == "/" or home:sub(1, #real + 1) == real .. "/")
-      if above or real == home or real:sub(1, #home + 1) == home .. "/" then
+      local real = real_of(p == "" and "/" or p)
+      if not real then return "pack " .. floor.label .. ": cannot resolve " .. p end
+      if reaches(real, home) then
         return "pack " .. floor.label .. " is not blessed and may not reach into boggart's own home"
+      end
+      for _, d in ipairs(loaded) do
+        if reaches(real, d) then
+          return "pack " .. floor.label .. " is not blessed and may not write where boggart loads tools and packs from"
+        end
+      end
+      -- A hook or a config line written into a repository is a command the next
+      -- git there runs, whoever runs it.
+      if writes and not floor.exec and (real .. "/"):find("/.git/", 1, true) then
+        return "pack " .. floor.label .. " is not blessed and may not write inside .git: git runs what is there, "
+          .. "which needs exec, and its manifest does not allow that"
       end
     end
   end

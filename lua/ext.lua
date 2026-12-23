@@ -370,7 +370,27 @@ M.pack_name = pack_name
 -- Kept for callers of the old name; the comparison is the loader's.
 function M.version_cmp(a, b) return packs().core_cmp(a, b) end
 
--- find_pack(name, opts) -> dir, manifest, installed | nil, err
+-- Does `path` lead into the installed packs, by whatever spelling? Compared by
+-- what the directories are, not by their names: a symlink, another case on a
+-- case-insensitive disk and an unnormalised name all reach the same place. A
+-- path that cannot be resolved is taken to be inside, which only asks more of it.
+local function in_home_packs(path, userdir)
+  local uv = require("uv")
+  local packs_dir = home_packs(userdir)
+  local root = packs_dir and uv.fs_stat(packs_dir)
+  if not root then return false end
+  local p = uv.fs_realpath(path)
+  if not p then return true end
+  while p and p ~= "" do
+    local st = uv.fs_stat(p)
+    if st and st.dev == root.dev and st.ino == root.ino then return true end
+    p = p:match("^(.*)[/\\][^/\\]+[/\\]?$")
+  end
+  return false
+end
+
+-- find_pack(name, opts) -> dir, manifest, installed, subject | nil, err. The
+-- manifest and the subject (lua/packtrust.lua) are one read of the directory.
 function M.find_pack(name, opts)
   opts = opts or {}
   local env = opts.env or os.getenv
@@ -400,14 +420,15 @@ function M.find_pack(name, opts)
   else
     dir = name:gsub("[/\\]+$", "")
   end
-  local m, err = packs().read_manifest(dir)
-  if not m then return nil, "pack manifest: " .. tostring(err) end
+  local snap, err = packs().snapshot(dir)
+  if not snap then return nil, "pack manifest: " .. tostring(err) end
+  local m = snap.manifest
   if short and m.id ~= short then
     return nil, dir .. "/pack.lua: id '" .. m.id .. "' does not match its directory"
   end
   local why = packs().core_refusal(m, opts.core)
   if why then return nil, why end
-  return dir, m, installed
+  return dir, m, installed, snap.subject
 end
 
 -- Install (from a source tree) and activate what a pack declares, owned by
@@ -435,18 +456,24 @@ end
 -- A pack's own modules: ctx.pack.require("util") loads <dir>/util.lua once per
 -- load of the pack, so a reload reads them again and two packs' "util" are
 -- not the same module.
--- `held`: the manifest of a pack that runs on its signature or blessing. Those
--- cover the files it names and no others, so no other file is run for it.
-local function pack_require(dir, held)
+-- `held`: the subject of a pack that runs on its signature or blessing. Those
+-- cover the files its manifest names and no others, so no other file is run for
+-- it, and what runs is the text that was judged: the file on disk may have
+-- changed since, and a module can be required long after the entry ran.
+local function held_chunk(held, dir, rel)
+  return load(held.files[rel], "@" .. dir .. "/" .. rel, "t")
+end
+local function pack_require(dir, m, held)
   local cache = {}
   local named = held and {}
-  for _, rel in ipairs(held and held.files or {}) do named[rel] = true end
+  for _, rel in ipairs(held and m.files or {}) do named[rel] = true end
   return function(mod)
     if cache[mod] ~= nil then return cache[mod] end
     if not tostring(mod):match("^[%w_%-%.]+$") then error("pack require: bad module name " .. tostring(mod), 2) end
     local rel = mod:gsub("%.", "/") .. ".lua"
     if named and not named[rel] then error("pack require: " .. rel .. " is not in the manifest's files", 2) end
-    local chunk, err = loadfile(dir .. "/" .. rel)
+    local chunk, err
+    if held then chunk, err = held_chunk(held, dir, rel) else chunk, err = loadfile(dir .. "/" .. rel) end
     if not chunk then error(err, 2) end
     local v = chunk(mod)
     if v == nil then v = true end
@@ -459,12 +486,16 @@ end
 -- installed pack, or a source tree somebody signed, needs full authority for it
 -- (lua/packtrust.lua). An unsigned source tree the user names by its path is
 -- the user's own working copy, the same as naming any extension file.
+--
+-- Installed is where the directory is, not how it was named, and a tree that was
+-- signed or installed once is not a working copy because pack.sig is gone: its
+-- manifest may name its signer, and an installed copy has its .pack-hash.
 -- Returns allowed, err, and whether the pack was held to its trust.
-local function entry_allowed(dir, m, installed)
+local function entry_allowed(dir, m, installed, s)
   if not m.entry then return true end
-  if not installed and sys.stat(dir .. "/" .. packs().SIG_FILE) == nil then return true end
-  local s, err = packs().subject_at(dir)
-  if not s then return false, err end
+  local copy_of_theirs = s.signature or m.signer or sys.stat(dir .. "/" .. packs().SIG_FILE) ~= nil
+    or sys.stat(dir .. "/.pack-hash") ~= nil
+  if not (installed or copy_of_theirs or in_home_packs(dir)) then return true end
   local authority, why = require("packtrust").authority(s)
   if authority == "full" then return true, nil, true end
   return false, string.format("pack %s@%s has an entry, which runs with boggart's own authority, and is %s; "
@@ -478,16 +509,20 @@ local function load_one(bog, e)
   local mod, pack
   local owned = {}
   if pack_name(e.name) then
-    local dir, m, installed = M.find_pack(e.name, { env = e.env })
+    local dir, m, installed, subject = M.find_pack(e.name, { env = e.env })
     if not dir then return false, m end
     e.path, e.version, e.pack = dir, m.version, m.id
-    local allowed, why, judged = entry_allowed(dir, m, installed)
+    local allowed, why, judged = entry_allowed(dir, m, installed, subject)
     if not allowed then return false, why end
-    pack = { dir = dir, manifest = m, require = pack_require(dir, judged and m), installed = installed }
+    local held = judged and subject or nil
+    e.held = held
+    pack = { dir = dir, manifest = m, require = pack_require(dir, m, held), installed = installed }
     local aok, aerr = activate_declared(dir, m, installed, owned)
     if not aok then return false, aerr end
     if m.entry then
-      local chunk, err = loadfile(dir .. "/" .. m.entry .. ".lua")
+      local rel = m.entry .. ".lua"
+      local chunk, err
+      if held then chunk, err = held_chunk(held, dir, rel) else chunk, err = loadfile(dir .. "/" .. rel) end
       if not chunk then dispose_all(owned); return false, err end
       local ok, res = xpcall(chunk, debug.traceback, m.id)
       if not ok then dispose_all(owned); return false, res end
@@ -495,6 +530,10 @@ local function load_one(bog, e)
     end
   elseif is_path(e.name) then
     e.path = e.path or e.name
+    -- One file of an installed pack is still that pack.
+    if sys.stat(e.name) ~= nil and in_home_packs(e.name) then
+      return false, e.name .. " is inside an installed pack; name the pack instead (pack:<id>)"
+    end
     local chunk, err = loadfile(e.name)
     if not chunk then return false, err end
     local ok, res = xpcall(chunk, debug.traceback, e.name)
@@ -649,6 +688,11 @@ function M.reload(name, bog)
   -- The old version's declared parts went with the unload. It was installed
   -- when it first loaded, so it activates again from the installed copy.
   local op = old.packctx
+  -- The old entry would run again now, so it needs its authority now: a blessing
+  -- taken back while it was loaded is not outlived by a reload that fails.
+  if old.held and require("packtrust").authority(old.held) ~= "full" then
+    return false, "reload failed, and the previous version is no longer trusted, so it was not kept: " .. first_line(err)
+  end
   if op and not activate_declared(op.dir, op.manifest, true, owned) then owned = nil end
   if owned and init then
     local before = snapshot()
@@ -659,7 +703,7 @@ function M.reload(name, bog)
     if not rok then dispose_all(owned); owned = nil end
   end
   if owned then
-    back.mod, back.owned, back.packctx, back.pack = old.mod, owned, old.packctx, old.pack
+    back.mod, back.owned, back.packctx, back.pack, back.held = old.mod, owned, old.packctx, old.pack, old.held
     M.live[name] = back
     if not is_path(name) and not pack_name(name) then package.loaded[name] = old.mod end
   end

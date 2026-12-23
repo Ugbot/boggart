@@ -96,7 +96,10 @@ end
 -- a key recorded or replaced since the pack was installed counts at once.
 function M.tier(s)
   local sig = s.signature
-  if not sig then return "registry", "unsigned" end
+  if not sig then
+    if s.signer then return "registry", "unsigned, though it names " .. s.signer .. " as its signer" end
+    return "registry", "unsigned"
+  end
   local ok, known = pcall(function() return require("skillpack").key_of(sig.principal) end)
   if not ok or not known or known ~= sig.key then
     return "registry", "signed by " .. tostring(sig.principal) .. ", whose key is not recorded here"
@@ -120,17 +123,25 @@ local function message(rec)
   return "boggart-blessing/1\n" .. json.encode(json.decode(json.encode(t)))
 end
 
--- Does a record hold: made by a person, over this id and hash, and signed by
--- the key recorded for them? A row written into the store by anything that
--- cannot sign as that person is no blessing. A build without ECDSA cannot
--- sign or check, and takes the row at its word.
+-- Does a record hold: made by this machine's own person, over this id and hash,
+-- and signed with the key this machine signs as them with? Only they can lift
+-- the sandbox here. Another recorded person's signature is not enough: whoever
+-- can write to the store can record a key and a row to go with it. A build
+-- without ECDSA cannot sign or check, and takes the row at its word.
+local function local_person()
+  local ok, me = pcall(function() return require("principals").local_id() end)
+  return ok and type(me) == "string" and me:match("^human:") and me or nil
+end
 local function sound(rec, id, h)
   if type(rec) ~= "table" or rec.format ~= M.FORMAT or rec.id ~= id or rec.hash ~= h then return false end
   if rec.action ~= "bless" and rec.action ~= "revoke" then return false end
-  if type(rec.by) ~= "string" or not rec.by:match("^human:") then return false end
+  if type(rec.by) ~= "string" or rec.by ~= local_person() then return false end
   local SP = require("skillpack")
   if not SP.available() then return true end
-  if type(rec.key) ~= "string" or type(rec.sig) ~= "string" or SP.key_of(rec.by) ~= rec.key then return false end
+  if type(rec.key) ~= "string" or type(rec.sig) ~= "string" or SP.key_of(rec.by) ~= rec.key
+    or not own_key(rec.by, rec.key) then
+    return false
+  end
   return auth.verify(rec.key, message(rec), rec.sig) == true
 end
 
@@ -141,9 +152,9 @@ local function records(id, h)
   if not raw then return {} end
   local ok, list = pcall(json.decode, raw)
   if not ok or type(list) ~= "table" then return {} end
-  -- the signer's recorded key is part of what makes a record sound, so it is
-  -- part of what the cache is keyed by
-  local stamp = raw
+  -- who the person here is and the signer's recorded key are part of what makes
+  -- a record sound, so they are part of what the cache is keyed by
+  local stamp = raw .. "\0" .. tostring(local_person())
   for _, r in ipairs(list) do
     if type(r) == "table" and type(r.by) == "string" then
       stamp = stamp .. "\0" .. tostring(require("skillpack").key_of(r.by))
@@ -189,6 +200,11 @@ local function authority(s)
   local tier, why = M.tier(s)
   if tier == "own" then return "full", why, tier end
   local b = M.blessing(s)
+  if b and tier == "registry" and not b.whole then
+    -- It was blessed on the signer's word. Nobody here vouches for the signer
+    -- any more (their key was removed or replaced), and nobody read the pack.
+    return "sandboxed", why .. ", blessed unread while its signer was known: review it", tier
+  end
   if b then return "full", why .. ", blessed by " .. b.by, tier end
   return "sandboxed", why .. ", not blessed", tier
 end
@@ -197,7 +213,7 @@ function M.authority(s) return reading(authority, s) end
 -- status(subject) -> plain record for listings.
 local function status(s)
   local granted, why, tier = authority(s)
-  local b = M.blessing(s)
+  local b = granted == "full" and M.blessing(s) or nil
   return { tier = tier, authority = granted, why = why,
            blessed_by = b and b.by or nil, blessed_at = b and b.at or nil }
 end
@@ -214,6 +230,11 @@ function M.person()
   local who = require("principals").acting()
   if type(who) ~= "string" or not who:match("^human:") then
     return E("person_required", tostring(who) .. " is not a person")
+  end
+  -- A session can belong to someone else (a remote user of this serve). This
+  -- machine's key and its trust are its own person's to use.
+  if who ~= local_person() then
+    return E("person_required", who .. " is not this machine's own person")
   end
   return who
 end
@@ -237,11 +258,14 @@ end
 -- The files of the last blessed version of this pack, to diff against. Taken
 -- from the snapshot kept with the blessing, and only if it is still what was
 -- signed for: a doctored base would hide the change it was doctored to match.
-local function base_of(s)
+-- For a pack nobody vouches for, the base must have been read itself, or the
+-- diff would leave out code no person here ever saw.
+local function base_of(s, tier)
   local list = M.history(s.id)
   for i = #list, 1, -1 do
     local r = list[i]
-    if r.action == "bless" and r.hash ~= s.hash and M.blessing({ id = s.id, hash = r.hash }) then
+    if r.action == "bless" and r.hash ~= s.hash and (tier ~= "registry" or r.whole)
+      and M.blessing({ id = s.id, hash = r.hash }) then
       local raw = kv_get(SNAPSHOT .. r.hash)
       if raw and hash(raw) == r.snapshot then
         local ok, files = pcall(json.decode, raw)
@@ -251,7 +275,8 @@ local function base_of(s)
   end
 end
 
--- review(subject) -> { text, token, tier, base? } | nil, err. text is the whole
+-- review(subject) -> { text, token, tier, base?, whole } | nil, err. whole: this
+-- text and the reviews it is a diff from show all of the pack. text is the whole
 -- pack when no version of it was blessed before, else the diff from the last
 -- one that was. token names this text for these bytes: bless takes it as the
 -- evidence that the diff was shown.
@@ -259,7 +284,7 @@ function M.review(s)
   if type(s.files) ~= "table" then return E("review_unavailable", "the pack's files are not here to review") end
   local D = require("diff")
   local tier, why = M.tier(s)
-  local base, old = base_of(s)
+  local base, old = base_of(s, tier)
   old = old or {}
   local names = {}
   for p in pairs(s.files) do names[p] = true end
@@ -281,16 +306,14 @@ function M.review(s)
     end
   end
   local text = table.concat(out, "\n")
-  return { text = text, token = hash("boggart-review/1\n" .. s.hash .. "\n" .. text):sub(1, 16), tier = tier, base = base }
+  return { text = text, token = hash("boggart-review/1\n" .. s.hash .. "\n" .. text):sub(1, 16), tier = tier, base = base,
+           whole = base == nil or base.whole == true }
 end
 
 local function append(s, rec, who)
   local SP = require("skillpack")
   if SP.available() then
-    local key, kerr = SP.my_key(who)
-    if not key then return E("bless_failed", tostring(kerr)) end
-    rec.key = key
-    local sig, serr = auth.sign(who, message(rec))
+    local sig, serr = SP.person_sign(function(key) rec.key = key; return message(rec) end, who)
     if not sig then return E("bless_failed", tostring(serr)) end
     rec.sig = sig
   end
@@ -337,7 +360,8 @@ function M.bless(s, opts)
   if not ok then return E("bless_failed", tostring(err)) end
   return append(s, { format = M.FORMAT, action = "bless", id = s.id, version = s.version, hash = s.hash,
     tier = review.tier, signer = s.signature and s.signature.principal or nil, by = who, at = os.time(),
-    reviewed = opts.reviewed, base = review.base and review.base.hash or nil, snapshot = hash(snap) }, who)
+    reviewed = opts.reviewed, whole = (opts.reviewed ~= nil and review.whole) or nil,
+    base = review.base and review.base.hash or nil, snapshot = hash(snap) }, who)
 end
 
 -- unbless(subject) -> record | nil, err. The blessing stays in the record,

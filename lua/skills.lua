@@ -51,16 +51,18 @@ function M.load(name, pin)
   local ps, prov = pack_skill(name, pin)
   if ps then return ps, prov end
   local refusal = prov
-  -- Fall back to a DB-stored skill (store="db"). Its source is the SAME pure-data
-  -- Lua as a file skill, so loading it is as safe as requiring a file. Positive-
-  -- cache the compiled table; M.save drops the entry on edit.
+  -- Fall back to a DB-stored skill (store="db"). M.to_lua wrote it as pure data, and
+  -- it is loaded as that, with nothing in reach: a row is not a file someone put
+  -- in the overlay, and what else can write rows (the kv and sql tools, a synced
+  -- store) must not get host code run by it. Positive-cache the compiled table;
+  -- M.save drops the entry on edit.
   M._dbcache = M._dbcache or {}
   if M._dbcache[name] then return M._dbcache[name], { source = "local" } end
   local okk, src = pcall(function()
     return bog.store and bog.store.kv_get and bog.store.kv_get("skill:" .. name)
   end)
   if okk and type(src) == "string" and src ~= "" then
-    local chunk = load(src, "@skill:" .. name)
+    local chunk = load(src, "@skill:" .. name, "t", {})
     if chunk then
       local sok, res = pcall(chunk)
       if sok and type(res) == "table" then M._dbcache[name] = res; return res, { source = "local" } end

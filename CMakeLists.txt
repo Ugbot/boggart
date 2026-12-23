@@ -2150,6 +2150,9 @@ list(APPEND BOGGART_LUA_SUITES skillpack)
 # packtrust: a pack signed by someone else runs held to its capability manifest
 # until a person blesses it (BTEAM-19)
 list(APPEND BOGGART_LUA_SUITES packtrust)
+# packtrust_routes: the ways round it: functions in data files, signatures made
+# for an agent, laundering by export, other paths and other bytes (BTEAM-19)
+list(APPEND BOGGART_LUA_SUITES packtrust_routes)
 # domainpack_share: signed domain-packs through moot between two principals
 # (BCALL-4)
 list(APPEND BOGGART_LUA_SUITES domainpack_share)

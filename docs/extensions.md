@@ -38,11 +38,14 @@ old code finish on it.
                        exec = false, write = false, network = true },
     }
 
-Every path is relative to the pack and ends in `.lua`; `..` is refused.
+Every path is relative to the pack and ends in `.lua`; `..` is refused. The
+manifest and the skill, tool and hook files are read once, as strings, numbers,
+booleans and tables of them; one that holds a function is refused. Code goes in
+a tool or hook `body`, a workflow or the `entry`.
 
 | Entry | File format | How it runs |
 |---|---|---|
-| `skills` | a skill table, as in `lua/skills/*.lua` (data; no `provides`) | resolved like any skill |
+| `skills` | a skill table, as in `lua/skills/*.lua` (data: no function anywhere in it, no `provides`, no `components`) | resolved like any skill |
 | `tools` | the `define_tool` file: `return { description, input_schema, body }` | the tool sandbox, the same as `define_tool` |
 | `workflows` | ordinary workflow source (`lua/workflow.lua`) | the workflow sandbox; registered at the pack's version |
 | `hooks` | `return { body = "..." }` | the tool sandbox, bounded, with `args = { event, data }`; an error is logged, never raised into the emitter |
@@ -61,7 +64,10 @@ the workflow contract changes shape.
 `capabilities` says what the pack's skills may reach: the tools they name
 (`tools`), the MCP servers whose tools they name (`mcp`), and whether any of
 those run programs (`exec`), write (`write`) or go to the network
-(`network`). Tools the pack brings itself are always within reach. A pack
+(`network`). The tools that run git (`commit`, `push`, `integrate`, `worktree`,
+`checkpoint`, `restore`, `history`, `git_diff`, `tracker`, and `pr_comments` and
+`pr_reply` through `gh`) need `exec`: git runs the hooks, filters and commands
+the repository names. Tools the pack brings itself are always within reach. A pack
 that declares capabilities is held to them when it activates: a skill naming
 a tool outside them, or a tool that needs a flag the manifest leaves false,
 refuses the whole pack (`capability_exceeded`). A pack without the field
@@ -89,7 +95,9 @@ From a shell (`lua/packcli.lua`):
 
 Export writes the skill as a data skill file, each tool it `provides` as a
 pack tool, and capabilities derived from its tool list. A skill with
-functions in it (a built-in) cannot be exported.
+functions in it (a built-in) cannot be exported, nor can one that came in
+somebody else's pack or domain-pack: share that pack. A signed export names its
+signer in the manifest.
 
 The signature (`pack.sig`, JSON) is ECDSA P-256 over the pack hash install
 records, which covers `pack.lua` (capabilities included) and every file it
@@ -101,7 +109,14 @@ principal whose recorded key is a different one. An unsigned pack, or one by
 a signer with no recorded key, installs; its record says so (`signature` is
 absent, or `trusted = false`), and it runs sandboxed. `sign` refuses a pack
 that carries someone else's signature and has not changed: vouching for it is a
-blessing, not a signature. Signing needs ECDSA from mbedTLS, so a Windows
+blessing, not a signature.
+
+`signer = "human:ana"` in `pack.lua` is optional and says whose signature the
+pack should have. `sign` and install refuse any other signer, and with
+`pack.sig` removed the pack is still not taken for an unsigned one. Name it in a
+pack that has an `entry`.
+
+Signing needs ECDSA from mbedTLS, so a Windows
 build cannot sign or check, and every pack there is unsigned.
 
 ## Trust: what a pack may do
@@ -128,8 +143,10 @@ the manifest covers it:
 - `tools.call(name)` needs `name` in `tools` (or its server in `mcp`), and the
   flags that tool's effect needs. The pack's own tools are within reach.
 - Never, whatever is declared: tools that register code or agents to act later
-  (`define_tool`, `on_event`, `spawn` and the like), `sql` and `kv`, and any
-  file path inside boggart's own home.
+  (`define_tool`, `on_event`, `spawn` and the like), `sql` and `kv`, any
+  file path inside boggart's own home, and writing to the shared tools directory
+  or a `BOGGART_PACK_PATH` directory.
+- Writing inside a `.git` directory needs `exec` as well as `write`.
 - Its skills may grant only what the manifest lists, with no wildcards and no
   `fallback` outside the pack, or the pack does not activate. A skill is
   instructions to an agent, though: the agent's other tools are held by your
@@ -144,19 +161,36 @@ A blessing is a record in the store: who, when, which pack hash, its tier and
 signer, and the review it followed, signed with the blesser's key. A row that
 person did not sign is ignored. It covers those exact bytes, so a new version
 starts sandboxed, and its review is the diff from the last version blessed.
+Only this machine's own person can bless, so a record by anyone else is ignored
+too, even one whose key is recorded here. A crew pack blessed without
+`--reviewed` was blessed on its signer's word: if that signer's key is removed or
+replaced, the pack is registry and sandboxed again until it is reviewed. A review
+of a registry pack is a diff only from a version that was itself reviewed.
 `unbless` adds a second record. Both take effect on the pack's next call, and
 are emitted as `pack:bless` and `pack:revoke` events.
 
 The review token is a hash of the diff that was printed, so a registry pack
 cannot be blessed without its review having been produced for those bytes.
 Control, bidirectional and invisible characters are spelled out in it. Blessing,
-`pack trust` and `pack sign` are refused to an agent, to a tool call, and to a
+`pack trust` and everything that makes a signature (`pack sign`, a signed
+`pack export`, `team share domainpack`) are refused to an agent, to a tool call, and to a
 shell an agent started; the last is told by an environment marker, which a
 program set on removing it can remove.
 
 An unsigned pack directory you name as an extension yourself (its path, or
-`BOGGART_PACK_PATH`) runs its `entry` like any extension file you name. A
-signed one, and any installed pack, needs full authority for it.
+`BOGGART_PACK_PATH`) runs its `entry` like any extension file you name: with no
+review and no blessing. These need full authority for it instead:
+
+- a pack with a `pack.sig`, whoever signed it;
+- a pack whose manifest names a `signer`, or that has the `.pack-hash` an
+  installed copy carries, even with `pack.sig` removed;
+- any directory that is really inside `<BOGGART_HOME>/packs`, whatever path or
+  symlink it is named by. A single file in there is refused as an extension.
+
+A signed source tree whose manifest names no signer cannot be told from an
+unsigned one once its `pack.sig` is removed, so its `entry` then runs. An entry
+that needed authority, and every module it requires, runs from the bytes that
+were checked, not from what is on disk by then.
 
 ## Lifecycle
 

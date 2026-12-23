@@ -278,8 +278,8 @@ Packs are never loaded just for being there.
   any pack's. Unloading the extension puts back the version that was active
   before, or disables the pack. A changed source tree under the same version
   is refused (`version_exists`): bump the version.
-- An installed pack, or a signed source tree, must have full authority for its
-  entry to run: signed by you, or blessed with `boggart pack bless`
+- An installed pack, by whatever path, or a source tree that is or was signed
+  must have full authority for its entry to run: signed by you, or blessed with `boggart pack bless`
   ([trust](extensions.md#trust-what-a-pack-may-do)). `ctx.pack.require` then
   loads only the modules the manifest's `files` names.
 - The entry gets `ctx.pack`: `dir`, `manifest`, and `require(mod)` for the

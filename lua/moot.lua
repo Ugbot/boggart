@@ -469,8 +469,11 @@ end
 -- The body to share a local skill as. A function, a provided tool or a
 -- code verify cannot travel as data and is refused rather than dropped.
 function M.skill_body(name)
-  local s = require("skills").load(name)
+  local s, prov = require("skills").load(name)
   if not s then return nil, "no skill named '" .. tostring(name) .. "'" end
+  -- a shared skill has no place for the pack it came from (lua/packtrust.lua)
+  local theirs = require("skillpack").foreign(name, s, prov)
+  if theirs then return nil, theirs end
   if type(s.instructions) == "function" then return nil, "its instructions are a function" end
   if type(s.provides) == "table" and next(s.provides) then
     return nil, "it provides tools (code); export it as a signed pack instead: boggart pack export " .. tostring(name)

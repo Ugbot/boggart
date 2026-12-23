@@ -129,13 +129,12 @@ function M.main(argv)
   elseif verb == "sign" then
     local dir = pos[2]
     if not dir then return M.USAGE, 2 end
-    -- Signing and trusting are how a pack gets authority here, so like a
-    -- blessing they are a person's to do.
-    local who, werr = require("packtrust").person()
-    if not who then return "pack sign: " .. werr, 1 end
     local rec, err = SP.sign(dir)
     if not rec then return "pack sign: " .. tostring(err), 1 end
-    return "signed " .. dir .. " as " .. rec.principal, 0
+    local m = L.read_manifest(dir)
+    return "signed " .. dir .. " as " .. rec.principal
+      .. ((m and m.entry and not m.signer) and ("\nits manifest names no signer, so without pack.sig it passes for an "
+        .. "unsigned pack: add signer = \"" .. rec.principal .. "\" to pack.lua and sign it again") or ""), 0
 
   elseif verb == "verify" then
     local dir = pos[2]
@@ -257,6 +256,8 @@ function M.main(argv)
 
   elseif verb == "trust" then
     if not (pos[2] and pos[3]) then return M.USAGE, 2 end
+    -- Trusting a key is how its owner's packs get authority here, so like a
+    -- signature or a blessing it is a person's to do.
     local who, werr = require("packtrust").person()
     if not who then return "pack trust: " .. werr, 1 end
     local ok, err = SP.trust(pos[2], pos[3])

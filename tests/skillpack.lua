@@ -135,6 +135,9 @@ ck(r4 == nil and tostring(e4):find("not human:ana's", 1, true), "a pack signed a
 local t5 = base .. "/out/t5"
 copy_dir(dir, t5)
 write(t5 .. "/pack.lua", read(t5 .. "/pack.lua"):gsub('version = "1.0.0"', 'version = "1.0.2"'))
+local _, named = SP.sign(t5, "human:bo")
+ck(tostring(named):find("names human:ana as its signer", 1, true), "a pack that names its signer is signed by nobody else: " .. tostring(named))
+write(t5 .. "/pack.lua", (read(t5 .. "/pack.lua"):gsub('signer = "human:ana"', 'signer = "human:bo"')))
 assert(SP.sign(t5, "human:bo"))
 bog.store.kv_set("signing_key:human:bo", "")
 local r5, e5 = L.install(t5)
@@ -226,7 +229,10 @@ text, code = CLI.main({ "verify", tl })
 ck(code == 1 and tostring(text):find("changed after it was signed", 1, true), "pack verify refuses a changed pack: " .. tostring(text))
 text, code = CLI.main({ "install", tl })
 ck(code == 1 and tostring(text):find("signature_invalid", 1, true), "pack install refuses it: " .. tostring(text))
--- re-signing it as bo makes it bo's
+-- re-signing it as bo makes it bo's, once its manifest stops saying ana
+text, code = CLI.main({ "sign", tl })
+eq(code, 1, "bo cannot sign a pack that names ana: " .. tostring(text))
+write(tl .. "/pack.lua", (read(tl .. "/pack.lua"):gsub('signer = "human:ana"', 'signer = "human:bo"')))
 text, code = CLI.main({ "sign", tl })
 eq(code, 0, "pack sign: " .. tostring(text))
 eq(SP.verify(tl).principal, "human:bo", "now signed by bo")

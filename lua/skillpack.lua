@@ -91,6 +91,24 @@ function M.my_key(principal)
   return key
 end
 
+-- person_sign(message, principal?) -> signature hex, key, principal | nil, err.
+-- The one place a pack signature, a domain-pack's or a blessing is made. A
+-- signature is how code gets authority (lua/packtrust.lua), so each is a person's
+-- act: refused to an agent, a tool call and a shell an agent drives, whichever
+-- command they came by. message may be a function of the key, for a record that
+-- names the key it is signed with.
+function M.person_sign(message, principal)
+  local who, werr = require("packtrust").person()
+  if not who then return nil, werr end
+  local id = principal_id(principal or who)
+  local key, kerr = M.my_key(id)
+  if not key then return nil, kerr end
+  if type(message) == "function" then message = message(key) end
+  local sig, serr = auth_c().sign(id, message)
+  if not sig then return nil, serr end
+  return sig, key, id
+end
+
 -- sign(dir, principal?) -> sig record | nil, err. Writes dir/pack.sig.
 function M.sign(dir, principal)
   local L = require("extensions.loader")
@@ -100,14 +118,16 @@ function M.sign(dir, principal)
   -- Signing says "this is mine". Someone else's pack, unchanged, is not; to
   -- vouch for it there is a blessing, which keeps their name on it and has its
   -- diff read first (lua/packtrust.lua).
-  local theirs = M.verify(dir)
+  local text = util.read_file(dir .. "/" .. L.SIG_FILE)
+  local theirs = text and M.check(text, m, hash)
   if theirs and theirs.principal ~= id then
     return nil, "it is signed by " .. theirs.principal .. " and unchanged; bless it instead of signing it"
   end
-  local key, kerr = M.my_key(id)
-  if not key then return nil, kerr end
-  local sig, serr = auth_c().sign(id, M.message(m.id, m.version, hash))
-  if not sig then return nil, serr end
+  if m.signer and m.signer ~= id then
+    return nil, "its manifest names " .. m.signer .. " as its signer, not " .. tostring(id)
+  end
+  local sig, key = M.person_sign(M.message(m.id, m.version, hash), id)
+  if not sig then return nil, key end
   local rec = { format = M.FORMAT, alg = M.ALG, principal = id, key = key, hash = hash, sig = sig }
   local ok, werr = util.write_file(dir .. "/" .. L.SIG_FILE, json.encode(rec) .. "\n")
   if not ok then return nil, werr or "could not write the signature" end
@@ -125,6 +145,7 @@ function M.check(sig_text, m, hash)
   if not id or id ~= rec.principal then return nil, "pack.sig names no principal" end
   if type(rec.key) ~= "string" or type(rec.sig) ~= "string" then return nil, "pack.sig needs key and sig" end
   if rec.hash ~= hash then return nil, "the pack changed after it was signed" end
+  if m.signer and m.signer ~= id then return nil, "signed by " .. id .. ", but its manifest names " .. m.signer end
   local a = auth_c()
   if not (a and a.verify) then return nil, "this build cannot check signatures" end
   local good, why = a.verify(rec.key, M.message(m.id, m.version, hash), rec.sig)
@@ -170,6 +191,21 @@ function M.capabilities_of(skill, provided)
   return caps
 end
 
+-- foreign(name, skill, provenance) -> why | nil: this skill came in a pack that is
+-- not the person's own. A copy of it made anywhere else would be free of the
+-- trust that pack is held to (lua/packtrust.lua), so it travels only as that pack.
+function M.foreign(name, skill, prov)
+  if type(skill.origin) == "table" then
+    return tostring(name) .. " belongs to the shared pack " .. tostring(skill.origin.id) .. "; share the pack"
+  end
+  if type(prov) == "table" and prov.source == "pack" then
+    local s = require("extensions.loader").subject(prov.pack, prov.version)
+    if not s or require("packtrust").status(s).tier ~= "own" then
+      return tostring(name) .. " belongs to the pack " .. prov.pack .. "@" .. prov.version .. "; share the pack"
+    end
+  end
+end
+
 local function slug_id(name) return (tostring(name):lower():gsub("[^%l%d_%-%.]", "-")) end
 
 -- export(name, opts) -> { dir, manifest, signature? } | nil, err
@@ -184,8 +220,15 @@ local function slug_id(name) return (tostring(name):lower():gsub("[^%l%d_%-%.]",
 function M.export(name, opts)
   opts = opts or {}
   local S = require("skills")
-  local skill = S.load(name)
+  local skill, prov = S.load(name)
   if type(skill) ~= "table" then return nil, "no skill named " .. tostring(name) end
+  local theirs = M.foreign(name, skill, prov)
+  if theirs then return nil, theirs end
+  -- Asked before anything is written, so a refusal leaves no unsigned pack.
+  if opts.sign ~= false then
+    local who, werr = require("packtrust").person()
+    if not who then return nil, werr end
+  end
   for k, v in pairs(skill) do
     if type(v) == "function" then
       return nil, "skill " .. name .. " has a function in " .. tostring(k) .. "; a pack carries data skills only"
@@ -212,6 +255,9 @@ function M.export(name, opts)
     description = skill.description,
     skills = { [name] = "skills/" .. name .. ".lua" },
     capabilities = M.capabilities_of(skill, provided),
+    -- in the bytes that are signed, so removing pack.sig does not make this
+    -- pass for a pack nobody signed
+    signer = opts.sign ~= false and principal_id(opts.principal) or nil,
   }
   local tool_names = {}
   for tname in pairs(tool_files) do tool_names[#tool_names + 1] = tname end
