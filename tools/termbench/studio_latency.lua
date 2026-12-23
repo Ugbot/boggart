@@ -4,7 +4,7 @@ package.path='tools/?.lua;'..package.path
 core.add_thread(function()
   local uv=require 'uv';local json=require 'json';local hash=require 'hash_c'
   local Proc=require 'proc';local Client=require 'terminal.client';local measure=require 'termbench.measure'
-  local config=require 'core.config';local daemon,admin,joined,view
+  local config=require 'core.config';local daemon,admin,joined,view,floods
   local function number(name,default,lo,hi)
     local v=tonumber(os.getenv(name)or default)
     assert(v and v%1==0 and v>=lo and v<=hi,'invalid '..name);return v
@@ -43,19 +43,29 @@ core.add_thread(function()
     local warmups=number('BMUX_LATENCY_WARMUPS',20,1,1000)
     -- Keep production frame pacing unless explicitly requested and recorded.
     config.fps=number('BMUX_LATENCY_FPS',config.fps,1,240)
+    -- BMUX_LATENCY_FLOOD=1 also measures under `yes` and a large cat (BMUX-28).
+    local flooding=number('BMUX_LATENCY_FLOOD',0,0,1)==1
+    local flood_ms=number('BMUX_FLOOD_MIN_MS',10000,1,600000)
+    local flood_mb=number('BMUX_FLOOD_CAT_MB',16,1,1024)
     assert(collectgarbage('isrunning'),'normal GC required')
     local dir=assert(uv.fs_mkdtemp('/tmp/bmux-latency-XXXXXX'))
     local socket=dir..'/sock';assert(uv.fs_mkdir(dir..'/home',448))
     local executable=require('core.agentlauncher').boggart_command()
     daemon=Proc.start('exec env HOME='..q(dir..'/home')..' BOGGART_HOME='..q(dir..'/home/.boggart')
-      ..' SHELL=/bin/sh '..q(executable)..' serve --socket '..q(socket),60+(samples+warmups)*math.max(.2,5/config.fps))
+      ..' SHELL=/bin/sh '..q(executable)..' serve --socket '..q(socket),
+      60+(samples+warmups)*math.max(.2,5/config.fps)*(flooding and 3 or 1)+(flooding and 2*flood_ms/1000 or 0))
     await(function()local st=uv.fs_lstat(socket);return st and st.type=='socket'and st.mode&63==0 end,'private socket')
     admin=Client.new{socket=socket,timeout_ms=30000}
     local health=request('GET','/health');assert(health.ok)
     local layout=request('GET','/layout')
     layout=request('POST','/layout/commands',{op='workspace_create',host_id=layout.host_id,revision=layout.revision,title='Latency benchmark'})
     local w=layout.workspaces[1];local surface=w.surfaces[1]
-    local record=request('POST','/terminals',{cmd=fixture,cols=80,rows=24,history=2000})
+    local args
+    if flooding then
+      floods=require('termbench.studio_flood').floods(dir,flood_mb)
+      args={};for i,f in ipairs(floods)do args[i]=f.command end
+    end
+    local record=request('POST','/terminals',{cmd=fixture,args=args,cols=80,rows=24,history=2000})
     layout=request('POST','/layout/commands',{op='view_add',host_id=layout.host_id,revision=layout.revision,
       workspace_id=w.id,surface_id=surface.id,pane_id=surface.tree.id,
       view={kind='terminal',terminal_id=record.id,generation=record.generation,title='Raw PTY fixture'}})
@@ -98,19 +108,20 @@ core.add_thread(function()
       build_label=os.getenv('BMUX_BENCH_BUILD_LABEL')or 'unspecified; see binary hashes',project_dir=core.project_dir,
       renderer=system._test_present_probe().backend,pixel={x=x,y=y},geometry={cols=view.cols,rows=view.rows,history_capacity=2000},
       environment={uname=uv.os_uname(),libuv=uv.version_string(),lua=_VERSION,boggart=bog.version,
-        cpu=uv.cpu_info()[1].model,total_memory=uv.get_total_memory(),video_driver=os.getenv('SDL_VIDEODRIVER'),
+        cpu=uv.cpu_info()[1].model,cpu_count=#uv.cpu_info(),load_average={uv.loadavg()},total_memory=uv.get_total_memory(),video_driver=os.getenv('SDL_VIDEODRIVER'),
         utc=os.date('!%Y-%m-%dT%H:%M:%SZ')},
       native_sources=require('terminal').source(),renderer_sources=renderer.terminal_sources(),files={},raw={}}
-    for _,path in ipairs{'tools/termbench/studio_latency.lua','tools/termbench/measure.lua','tools/termbench/pty_fixture.c',
+    for _,path in ipairs{'tools/termbench/studio_latency.lua','tools/termbench/studio_flood.lua','tools/termbench/measure.lua','tools/termbench/pty_fixture.c',
       'studio/src/renderer.c','studio/src/api/system_test.c','studio/data/core/terminalview.lua',
       'studio/data/fonts/monospace.ttf','studio/data/fonts/font.ttf',EXEFILE,executable,fixture}do report.files[path]=digest(path)end
     for _,file in ipairs(report.native_sources.files)do assert(digest(file.path)==file.sha256,'stale terminal binary: '..file.path)end
     for path,expected in pairs(report.renderer_sources)do assert(digest(path)==expected,'stale renderer binary: '..path)end
-    local latencies,readbacks,renders={},{},{}
-    for i=1,warmups+samples do
+    -- One key, from injection to the presented frame whose armed pixel shows it.
+    -- `origin` says where that pixel should be now.
+    local function sample(i,x,y,origin)
       assert(core.active_view==view and view.remote:can_control(),'benchmark lost terminal control/focus')
-      local ox,oy=view:get_content_offset()
-      assert(math.floor(ox+view.cw/2)==x and math.floor(oy+view:header_height()+view.lh/2)==y,'benchmark pixel moved')
+      local at_x,at_y=origin()
+      assert(at_x==x and at_y==y,'benchmark pixel moved')
       local red=65+(i%26);local text=string.char(red)
       local serial=system._test_present_probe().serial;local sent=uv.hrtime()
       system._test_event{type='keypressed',key=text}
@@ -124,20 +135,43 @@ core.add_thread(function()
       -- Injection runs between frames, so the matched frame's replay began
       -- after the key was sent; anything else means the probe is broken.
       assert(frame.render_ns>0 and frame.render_ns<=elapsed,'input '..i..' render_ns outside its latency')
+      return {input_byte=red,sent_ns=sent,presented_ns=frame.ns,latency_ns=elapsed,
+        render_ns=frame.render_ns,frame_serial=frame.serial,readback_ns=frame.readback_ns,rgba=frame.rgba}
+    end
+    local function first_cell()
+      local ox,oy=view:get_content_offset()
+      return math.floor(ox+view.cw/2),math.floor(oy+view:header_height()+view.lh/2)
+    end
+    local latencies,readbacks,renders={},{},{}
+    for i=1,warmups+samples do
+      local s=sample(i,x,y,first_cell)
       if i>warmups then
-        latencies[#latencies+1]=elapsed;readbacks[#readbacks+1]=frame.readback_ns;renders[#renders+1]=frame.render_ns
-        report.raw[#report.raw+1]={input_byte=red,sent_ns=sent,presented_ns=frame.ns,latency_ns=elapsed,
-          render_ns=frame.render_ns,frame_serial=frame.serial,readback_ns=frame.readback_ns,rgba=frame.rgba}
+        latencies[#latencies+1]=s.latency_ns;readbacks[#readbacks+1]=s.readback_ns;renders[#renders+1]=s.render_ns
+        report.raw[#report.raw+1]=s
       end
     end
     report.latency_ns=measure.summary(latencies);report.readback_ns=measure.summary(readbacks)
     report.render_ns=measure.summary(renders);report.metal_gate=measure.renderer_gate(report.raw)
+    if flooding then
+      local driver=os.getenv('SDL_VIDEODRIVER')
+      report.floods=require('termbench.studio_flood').run({core=core,measure=measure,view=view,await=await,sample=sample,
+        terminal=function()return request('GET','/terminals/'..record.id)end},floods,
+        {samples=samples,warmups=warmups,fps=config.fps,min_ns=flood_ms*1e6,real_display=driver~='dummy'and driver~='offscreen'})
+      local gates={};for i,f in ipairs(report.floods)do gates[i]=f.gate end
+      report.flood_verdict=measure.flood_verdict(gates)
+    end
     local f=assert(io.open(output,'wb'));assert(f:write(json.encode(report),'\n'));assert(f:close())
     print('Validated Studio key-to-present samples: '..samples..'; p50 '..(report.latency_ns.p50/1e6)..' ms; render p50 '
-      ..(report.render_ns.p50/1e6)..' ms; Metal gate '..report.metal_gate.verdict..'; report '..output)
+      ..(report.render_ns.p50/1e6)..' ms; Metal gate '..report.metal_gate.verdict
+      ..(report.flood_verdict and '; flood gate '..report.flood_verdict or '')..'; report '..output)
+    -- After the report is written, so a failed gate still leaves its evidence.
+    local required=os.getenv('BMUX_FLOOD_REQUIRE')
+    assert(not required or report.flood_verdict==required,
+      'flood gate '..tostring(report.flood_verdict)..', required '..tostring(required))
   end,debug.traceback)
   if not ok and os.getenv('BMUX_LATENCY_REPORT')then system.save_screenshot(os.getenv('BMUX_LATENCY_REPORT')..'.bmp')end
   system._test_present_probe(false)
+  if floods then for _,f in ipairs(floods)do if f.file then os.remove(f.file)end end end
   if joined then joined:disconnect()end
   if admin then admin:close()end
   if daemon then

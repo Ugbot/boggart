@@ -50,6 +50,52 @@ function M.renderer_gate(raw,target_ns)
   end
   return out
 end
+-- BMUX-28: does Studio keep its frame rate, its loop and its keys while a pane
+-- floods? `run` is one measured flood. The verdict is
+--   pass     every check held on a run that can count;
+--   fail     a check missed on a run that can count;
+--   invalid  the run cannot count either way (`invalid` says why): the checks
+--            are still listed, so a smoke run shows what it saw.
+-- A paced loop sleeps out each frame and so lands just under its cap, never on
+-- it: 5% under is still "120 fps". A gap of three frame periods is two frames
+-- missed in a row, which is where scrolling visibly hitches.
+M.FLOOD_FPS=120
+M.FLOOD_FPS_TOLERANCE=.95
+M.FLOOD_STALL_FRAMES=3
+M.FLOOD_MIN_BYTES_PER_SECOND=1e6
+function M.flood_gate(run)
+  for _,name in ipairs{'elapsed_ns','presents','bytes','longest_loop_gap_ns','fps_cap'}do
+    local v=run[name]
+    assert(type(v)=='number'and v>=0 and v<math.huge,'flood run lacks '..name)
+  end
+  assert(run.elapsed_ns>0,'flood run has no duration')
+  local seconds=run.elapsed_ns/1e9
+  local latency=M.summary(run.latencies)
+  local out={presented_fps=run.presents/seconds,bytes_per_second=run.bytes/seconds,
+    longest_loop_gap_ns=run.longest_loop_gap_ns,latency_ns=latency,invalid={},checks={}}
+  local function cannot(ok,why)if not ok then out.invalid[#out.invalid+1]=why end end
+  cannot(latency.p99,'fewer than 100 key samples, so no p99')
+  cannot(run.fps_cap>=M.FLOOD_FPS,'frame cap below '..M.FLOOD_FPS..' fps')
+  cannot(out.bytes_per_second>=M.FLOOD_MIN_BYTES_PER_SECOND,'the pane was not flooded')
+  cannot(run.real_display,'no real display')
+  local function check(name,value,limit,ok)out.checks[#out.checks+1]={name=name,value=value,limit=limit,ok=ok}end
+  local fps=M.FLOOD_FPS*M.FLOOD_FPS_TOLERANCE;local stall=M.FLOOD_STALL_FRAMES*1e9/M.FLOOD_FPS
+  check('presented_fps',out.presented_fps,fps,out.presented_fps>=fps)
+  check('longest_loop_gap_ns',run.longest_loop_gap_ns,stall,run.longest_loop_gap_ns<stall)
+  if latency.p99 then
+    check('key_to_present_p99_ns',latency.p99,M.KEY_TO_PIXEL_P99_TARGET_NS,latency.p99<M.KEY_TO_PIXEL_P99_TARGET_NS)
+  end
+  local held=true;for _,c in ipairs(out.checks)do held=held and c.ok end
+  out.verdict=#out.invalid>0 and 'invalid' or held and 'pass' or 'fail'
+  return out
+end
+-- One report holds several floods; it passes only if every one does.
+function M.flood_verdict(gates)
+  assert(#gates>0,'no floods measured')
+  local seen={}
+  for _,g in ipairs(gates)do seen[g.verdict]=true end
+  return seen.invalid and 'invalid' or seen.fail and 'fail' or 'pass'
+end
 function M.startup_phases(log,spawned,presented)
   local names={'main_enter','sdl_initialized','window_created','renderer_initialized',
     'libraries_opened','harness_booted','assets_registered','core_required','core_initialized','run_enter'}

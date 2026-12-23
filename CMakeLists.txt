@@ -2922,6 +2922,20 @@ if(TARGET boggart-studio)
         $<TARGET_FILE:boggart-studio> .
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     set_tests_properties(studio_termbench_latency PROPERTIES TIMEOUT 120)
+    # The flood mode end to end (BMUX-28). A dummy display cannot decide the
+    # gate, so this checks that a run measures and says so, never how fast.
+    set(_flood_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/studio_termbench_flood)
+    add_test(NAME studio_termbench_flood
+      COMMAND ${CMAKE_COMMAND} -E env HOME=${_flood_home}
+        BOGGART_HOME=${_flood_home}/.boggart SHELL=/bin/sh SDL_VIDEODRIVER=dummy
+        BMUX_BENCH_FIXTURE=$<TARGET_FILE:termbench_pty>
+        BMUX_LATENCY_SAMPLES=3 BMUX_LATENCY_WARMUPS=2 BMUX_LATENCY_FPS=120
+        BMUX_LATENCY_FLOOD=1 BMUX_FLOOD_MIN_MS=200 BMUX_FLOOD_CAT_MB=1 BMUX_FLOOD_REQUIRE=invalid
+        BMUX_LATENCY_REPORT=${CMAKE_CURRENT_BINARY_DIR}/termbench-flood-smoke.json
+        BOGGART_STUDIO_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tools/termbench/studio_latency.lua
+        $<TARGET_FILE:boggart-studio> .
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(studio_termbench_flood PROPERTIES TIMEOUT 180)
   endif()
   set(_process_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/terminal_process_studio)
   add_test(NAME terminal_process_studio

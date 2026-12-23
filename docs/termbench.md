@@ -80,6 +80,49 @@ used a different build and was taken on a different day, so these runs do not
 isolate the frame-cap effect. This remains a synthetic application-presentation
 measurement, not a physical scanout or comparison with cmux/Ghostty.
 
+### Flood gate (BMUX-28)
+
+`BMUX_LATENCY_FLOOD=1` adds two floods to the run above, after the idle samples:
+`yes`, and a repeated `cat` of a generated file. Each scrolls the attached pane
+as fast as its PTY accepts bytes while keys are still injected and timed. Add to
+the command above:
+
+```sh
+  BMUX_LATENCY_FPS=120 BMUX_LATENCY_FLOOD=1 BMUX_FLOOD_REQUIRE=pass \
+```
+
+`BMUX_LATENCY_FPS=120` sets the cap for this run only; Studio's own default
+stays 60, and a flood run at a lower cap is reported as `invalid`.
+
+| Environment option | Default | Meaning |
+| --- | --- | --- |
+| `BMUX_LATENCY_FLOOD` | `0` | `1` runs both floods |
+| `BMUX_FLOOD_MIN_MS` | 10000 | shortest measured flood, 1–600000; sampling continues until both this and the sample count are met |
+| `BMUX_FLOOD_CAT_MB` | 16 | size of the generated file, 1–1024, deleted afterwards; the `cat` restarts, so the pane sees as many bytes as the run lasts |
+| `BMUX_FLOOD_REQUIRE` | unset | `pass`: exit 1 unless the gate passes; the report is written either way |
+
+Both floods number their lines. Studio presents only frames that differ, and a
+screen of bare `yes` never changes, so it has no frame rate to measure. The
+fixture (`termbench_pty COMMAND...`) keeps the marker cell on the last row and
+scrolls the flood above it, into history. A key therefore waits for what is
+already queued in the PTY, as in a real shell.
+
+Per flood, the report's `floods` entry holds presented frames per second, the
+longest gap between two turns of the UI loop, key-to-present quantiles, bytes
+through the pane and every raw key sample. The verdict, `flood_verdict`, is:
+
+- `pass`: at least 114 presented fps (120 less 5%, since a paced loop lands just
+  under its cap), no loop gap of 25 ms or more (three frame periods), and
+  key-to-present p99 below 8 ms, for both floods;
+- `fail`: one of those missed in a run that counts;
+- `invalid`: the run cannot count: a dummy display, a cap below 120 fps, fewer
+  than 100 key samples, or under 1 MB/s through the pane.
+
+The one-pixel readback after each present is inside the loop gap and lowers the
+frame rate slightly. CTest's `studio_termbench_flood` is a short dummy-display
+run that checks the tool and must come out `invalid`. No flood has yet been
+recorded on a real, idle display, so the gate is open.
+
 ### Metal backend decision gate (BMUX-29)
 
 A native Metal backend is built only if the SDL_Renderer is what misses the

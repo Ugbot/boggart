@@ -61,4 +61,36 @@ for _,path in ipairs{'docs/benchmarks/2026-10-16-studio-key-present.json','docs/
   local verdict=m.renderer_gate(saved.raw)
   assert(verdict.verdict=='undetermined' and verdict.latency_ns.p99>=m.KEY_TO_PIXEL_P99_TARGET_NS,path)
 end
+-- BMUX-28 flood gate: a run that holds passes, each check fails on its own,
+-- and a run that proves nothing is neither.
+assert(loadfile('tools/termbench/studio_flood.lua'))
+local function flood(change)
+  local run={elapsed_ns=10e9,presents=1180,bytes=500e6,longest_loop_gap_ns=12e6,fps_cap=120,real_display=true,latencies={}}
+  for i=1,100 do run.latencies[i]=5e6 end
+  if change then change(run)end
+  return m.flood_gate(run)
+end
+local function missed(gate)
+  local out={};for _,c in ipairs(gate.checks)do if not c.ok then out[#out+1]=c.name end end;return table.concat(out,',')
+end
+g=flood()
+assert(g.verdict=='pass'and #g.invalid==0 and #g.checks==3 and missed(g)=='')
+assert(g.presented_fps==118 and g.bytes_per_second==50e6 and g.latency_ns.p99==5e6)
+g=flood(function(r)r.presents=1139 end);assert(g.verdict=='fail'and missed(g)=='presented_fps')
+g=flood(function(r)r.longest_loop_gap_ns=25e6 end);assert(g.verdict=='fail'and missed(g)=='longest_loop_gap_ns')
+g=flood(function(r)r.latencies[1]=9e6 end);assert(g.verdict=='pass','one slow key in a hundred is not the p99')
+g=flood(function(r)r.latencies[1],r.latencies[2]=9e6,9e6 end)
+assert(g.verdict=='fail'and missed(g)=='key_to_present_p99_ns')
+for _,change in ipairs{function(r)r.real_display=false end,function(r)r.fps_cap=60 end,
+  function(r)r.bytes=100 end,function(r)r.latencies[100]=nil end}do
+  g=flood(change);assert(g.verdict=='invalid'and #g.invalid==1 and missed(g)=='')
+  g=flood(function(r)change(r);r.longest_loop_gap_ns=1e9 end)
+  assert(g.verdict=='invalid'and missed(g)=='longest_loop_gap_ns','an uncountable run is not a fail, but shows the miss')
+end
+assert(not pcall(flood,function(r)r.presents=nil end),'a missing measurement is an error, not a pass')
+assert(not pcall(flood,function(r)r.elapsed_ns=0 end))
+assert(m.flood_verdict{{verdict='pass'},{verdict='pass'}}=='pass')
+assert(m.flood_verdict{{verdict='pass'},{verdict='fail'}}=='fail','both floods must hold')
+assert(m.flood_verdict{{verdict='fail'},{verdict='invalid'}}=='invalid')
+assert(not pcall(m.flood_verdict,{}))
 print('termbench measurement accounting: raw ordering, quantiles and stale/wrong/invalid frame rejection passed')
