@@ -105,7 +105,11 @@ build lowers to WebAssembly exception handling (`-mllvm -wasm-enable-sjlj`,
 `-lsetjmp`), and the configure probe checks exactly that.
 
 CI builds it on Linux with a pinned wasi-sdk and `BOGGART_WASM=ON`, and runs
-`wasm_core`. On the other runners the suite exits 77 (skipped).
+`wasm_core`. On the other runners the suite exits 77 (skipped). To repeat that
+job by hand, run the workflow's own "Install wasi-sdk" step (it checks the
+download against a pinned SHA-256) in a linux/amd64 container. Done in December
+2026 on Ubuntu 24.04: `stepcore` and `wasm_core` pass. The node host works with
+Node 18, which that release ships, and later.
 
 ## Running the node host
 

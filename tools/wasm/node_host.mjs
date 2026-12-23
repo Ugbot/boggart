@@ -54,7 +54,9 @@ fs.mkdirSync(args.bucket, { recursive: true });
 // No preopens: the module gets stdio and a clock from WASI and nothing else.
 const wasi = new WASI({ version: 'preview1', args: [], env: {}, returnOnExit: true });
 const mod = await WebAssembly.compile(fs.readFileSync(args.core));
-const inst = await WebAssembly.instantiate(mod, wasi.getImportObject());
+// Node 18 (Ubuntu 24.04's package) has no getImportObject.
+const imports = wasi.getImportObject?.() ?? { wasi_snapshot_preview1: wasi.wasiImport };
+const inst = await WebAssembly.instantiate(mod, imports);
 wasi.initialize(inst);
 const ex = inst.exports;
 
