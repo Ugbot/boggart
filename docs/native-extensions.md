@@ -112,9 +112,15 @@ trust is visible.
 ## Platforms
 
 Loading uses `dlopen` on Unix and `LoadLibrary` on Windows, and the host
-uses `_setmode` and binary pipes on Windows. **Only macOS (arm64) has been
-run** (`native_extensions` suite). Linux and Windows build paths exist but
-are unverified until the suite has run there.
+uses `_setmode` and binary pipes on Windows. The `native_extensions` suite
+has been run on:
+
+| Platform | Result |
+|---|---|
+| macOS arm64 | passes |
+| Linux arm64 (Ubuntu 24.04 container, GCC 13) | passes |
+| Linux x86_64 (the same, under emulation) | passes |
+| Windows | **not run**; the build path exists but is unverified |
 
 ## Tests
 
