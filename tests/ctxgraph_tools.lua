@@ -4,9 +4,10 @@
 -- error, within its cap of two records and its token budget, once each.
 -- Run: boggart --eval tests/ctxgraph_tools.lua
 bog.store.open()
-dofile("tests/ctxgraph_fresh.lua")({ 401, 402, 403, 404 })
+dofile("tests/ctxgraph_fresh.lua")({ 401, 402, 403, 404, 405, 406 })
 local util = require("util")
 local gtools = require("ctxgraph.tools")
+local ex_sha = require("ctxgraph.extract").sha
 local fails = 0
 local function ck(ok, msg) if not ok then fails = fails + 1; io.write("  FAIL: ", msg, "\n") end end
 local function eq(a, b, msg) ck(a == b, string.format("%s (got %s, want %s)", msg, tostring(a), tostring(b))) end
@@ -145,7 +146,18 @@ do
   out = run("expand", { id = "@401:pkg/pip/grammarkit" })
   ck(out:find("(from conversation 401)", 1, true) and out:find("grammarkit", 1, true), "...and expands it by that id: " .. out)
   ck(run("expand", { id = "@401:nope" }):find("^Tool error:"), "an unknown foreign id is an error")
+  -- the model picks how far to read (BBENCH-19 P1)
+  ck(run("graph_recall", { query = "grammarkit", mode = "session" }):find("^No records match"),
+    "mode=session keeps recall to this conversation")
+  ck(run("graph_recall", { query = "grammarkit", mode = "project" }):find("@401:pkg/pip/grammarkit", 1, true),
+    "mode=project reads the project")
+  out = run("graph_recall", { query = "grammarkit", mode = "open" })
+  ck(out:find("coverage: mode=project (open is not available here)", 1, true) and out:find("@401:", 1, true),
+    "a wider mode than the backend has says what was read: " .. out)
+  ck(run("graph_recall", { query = "x", mode = "everything" }):find("^Tool error:"), "an unknown mode is an error")
   b.graph_cross_session = false
+  ck(run("graph_recall", { query = "grammarkit", mode = "project" }):find("mode=session", 1, true),
+    "asking for more does not get round the switch")
   ck(run("graph_recall", { query = "grammarkit" }):find("^No records match"), "cross-session reads can be switched off")
   b.graph_cross_session = nil
 
@@ -155,6 +167,37 @@ do
   ck(run("graph_recall", { query = "grammarkit" }):find("^No records match"), "another project sees nothing of 401")
   ck(run("expand", { id = "@401:pkg/pip/grammarkit" }):find("not in this project", 1, true),
      "...and cannot expand its records")
+end
+
+-- ---- a backend with a wider scope than a project (BBENCH-19 P1) --------------------------
+do
+  local cg = require("ctxgraph")
+  local fake = dofile("tests/ctxgraph_fakebackend.lua")()
+  assert(cg.register_backend("wide", fake))
+  local w = { id = 405, model = "mock", memory = "wide", messages = {} }
+  cg.mark_project(w, "/wide")
+  bog.session = w
+  local function rec(id, title) return { id = id, type = "command", title = title, stub = title, seq = 1, digest = ex_sha(id) } end
+  fake.put_nodes("405", { rec("cmd/own", "own quagga") })
+  fake.set_project("406", "/wide")
+  fake.put_nodes("406", { rec("cmd/mate", "mate quagga") })
+  fake.share({ rec("@global/cmd", "shared quagga") })
+  out = run("graph_recall", { query = "quagga" })
+  eq(fake.last_mode, "project", "recall asks the backend for the project by default")
+  ck(out:find("- cmd/own", 1, true) and out:find("- @406:cmd/mate", 1, true) and not out:find("@global", 1, true),
+    "...and shows nothing wider: " .. out)
+  out = run("graph_recall", { query = "quagga", mode = "open" })
+  local a1, a2 = out:find("- @406:cmd/mate", 1, true), out:find("from outside this project:\n- @global/cmd", 1, true)
+  ck(a1 and a2 and a1 < a2, "mode=open adds what lies outside the project, under its own heading: " .. out)
+  ck(run("expand", { id = "@global/cmd" }):find("shared quagga", 1, true), "...by an id expand takes as it is")
+  out = run("graph_recall", { query = "quagga", mode = "open", limit = 2 })
+  ck(out:find("^2 records") and not out:find("@global", 1, true), "the limit covers every scope, own first: " .. out)
+  -- a backend that answers wider than it was asked is held to the request
+  local search = fake.search
+  fake.search = function(sid, q, o) local c = {}; for k, v in pairs(o) do c[k] = v end; c.mode = "open"; return search(sid, q, c) end
+  out = run("graph_recall", { query = "quagga", mode = "session" })
+  ck(out:find("^1 record ") and out:find("cmd/own", 1, true), "hits past the asked-for mode are dropped: " .. out)
+  cg.unregister_backend("wide")
 end
 
 -- ---- off the graph tier ------------------------------------------------------------

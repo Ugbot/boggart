@@ -5,7 +5,10 @@
 -- recency like the minimal backend.
 --   local fake = dofile("tests/ctxgraph_fakebackend.lua")()
 return function()
-  local B = { name = "fake", calls = {} }
+  -- every read mode: "project" is the other graphs set_project put under the
+  -- same project, "open" also the records of B.share (ids of their own)
+  local B = { name = "fake", calls = {}, read_modes = { session = true, project = true, open = true } }
+  local projects, shared = {}, "@shared"
   local graphs = {}
   local function g(sid)
     graphs[sid] = graphs[sid] or { nodes = {}, edges = {}, meta = {} }
@@ -61,7 +64,14 @@ return function()
     for _, e in ipairs(edges) do add_edge(gr, e.src, e.type, e.dst) end
     return true
   end
-  function B.get(sid, id) local gr = g(sid); return with_links(gr, gr.nodes[id]) end
+  function B.get(sid, id)
+    local gr = g(sid)
+    if not gr.nodes[id] and g(shared).nodes[id] then gr = g(shared) end
+    return with_links(gr, gr.nodes[id])
+  end
+  function B.set_project(sid, project) projects[sid] = project; return true end
+  function B.project_of(sid) return projects[sid] end
+  function B.share(records) return B.put_nodes(shared, records) end
   local function linked(sid, id, t, dir)
     local gr, seen, out = g(sid), {}, {}
     for _, e in ipairs(gr.edges) do
@@ -82,8 +92,7 @@ return function()
     for _, r in pairs(gr.nodes) do if not set or set[r.type] then out[#out + 1] = r end end
     return sorted(gr, out)
   end
-  function B.search(sid, query, opts)
-    opts = opts or {}
+  local function search_one(sid, query, opts, scope)
     local limit = tonumber(opts.limit) or 8
     local words = {}
     for w in tostring(query):lower():gmatch("[%w_]+") do words[#words + 1] = w end
@@ -104,8 +113,28 @@ return function()
     table.sort(hits, function(a, b) return (a.seq or 0) > (b.seq or 0) or ((a.seq or 0) == (b.seq or 0) and a.id < b.id) end)
     local out = {}
     for i = 1, math.min(limit, #hits) do
-      out[i] = { id = hits[i].id, type = hits[i].type, stub = hits[i].stub or "", seq = hits[i].seq }
+      out[i] = { id = hits[i].id, type = hits[i].type, stub = hits[i].stub or "", seq = hits[i].seq,
+                 scope = scope, sid = scope == "project" and sid or nil }
     end
+    return out
+  end
+  function B.search(sid, query, opts)
+    opts = opts or {}
+    local mode = assert(require("ctxgraph.backend").read_mode(B, opts.mode or "session"))
+    B.last_mode = mode
+    local out, limit = search_one(sid, query, opts, "session"), tonumber(opts.limit) or 8
+    local function more(from, scope)
+      for _, h in ipairs(search_one(from, query, opts, scope)) do if #out < limit then out[#out + 1] = h end end
+    end
+    if mode ~= "session" then
+      local project, others = opts.project or projects[sid], {}
+      for s, p in pairs(projects) do
+        if s ~= sid and p == project and not (opts.exclude and opts.exclude[s]) then others[#others + 1] = s end
+      end
+      table.sort(others)
+      for _, s in ipairs(others) do more(s, "project") end
+    end
+    if mode == "open" then more(shared, "global") end
     return out
   end
   function B.record_claim(sid, claim)

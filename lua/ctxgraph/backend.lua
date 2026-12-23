@@ -59,7 +59,8 @@
 --
 -- ---- operations ---------------------------------------------------------------
 -- `sid` is the conversation's key (a string). Every operation is scoped to it:
--- a backend must never return another session's records from these calls.
+-- a backend must never return another session's records from these calls,
+-- except from a search asked for a wider read mode.
 --
 --   put_nodes(sid, records)            insert or replace, as one batch; each
 --                                       record's links are stored as its edges.
@@ -78,9 +79,25 @@
 --   versions(sid, entity_id) -> {record}   version records of an entity, oldest
 --                                       first
 --   scan(sid, types?) -> {record}      every record (of these types), seq order
---   search(sid, query, opts) -> {hit}  text search; opts = { limit, types };
---                                       hit = { id, type, stub, seq, score? },
+--   search(sid, query, opts) -> {hit}  text search; opts = { limit, types,
+--                                       mode, project, exclude }; hit = { id,
+--                                       type, stub, seq, score?, scope?, sid? },
 --                                       best first. Ranking is the backend's.
+--                                       mode (M.READ_MODES) says how far to
+--                                       read: "session" (the default) this
+--                                       graph only, "project" also what the
+--                                       project shares, "open" everything the
+--                                       backend may show. Core passes only a
+--                                       mode the backend lists in `read_modes`
+--                                       (M.read_mode); `project` is the
+--                                       conversation's project and exclude =
+--                                       {[sid]=true} graphs to leave out.
+--                                       scope (M.HIT_SCOPES) says where a hit
+--                                       lives, "session" when absent. A hit
+--                                       from another conversation's graph
+--                                       carries its `sid`; any other hit
+--                                       outside the session has an id that
+--                                       get and children understand as it is.
 --   record_claim(sid, claim) -> id, created   add a claim record unless one with
 --                                       its id exists (claims only add)
 --   set_claim_state(sid, id, state, change?) -> true | nil, err
@@ -120,8 +137,13 @@
 -- substrate is missing; the tier is then refused rather than half-run; a
 -- third result "unconfigured" says it is installed but lacks configuration,
 -- such as an endpoint or key, and the refusal says so), and
---   search_project(sid, project, query, opts) -> {hit}   the one call that
---                                       reads OTHER sessions: text search over
+--   read_modes = { session = true, project = true, open = true }   which
+--                                       search modes it honours; without it,
+--                                       "session" only. Core asks for a wider
+--                                       one only of a backend with project_of
+--   search_project(sid, project, query, opts) -> {hit}   reads OTHER
+--                                       sessions, for a backend whose search
+--                                       has no "project" mode: text search over
 --                                       the graphs whose meta "project" equals
 --                                       `project`, `sid` itself excluded; each
 --                                       hit also carries its `sid`.
@@ -131,8 +153,8 @@
 --                                       core calls it when the root changes
 --                                       (once per conversation, in practice)
 --   project_of(sid) -> project | nil   what set_project recorded
--- Without search_project and project_of a conversation reads only its own
--- graph (and its fork chain).
+-- Without search_project (or a "project" read mode) and project_of a
+-- conversation reads only its own graph (and its fork chain).
 local M = {}
 
 M.OPS = { "put_nodes", "put_edges", "get", "children", "referrers", "versions",
@@ -140,7 +162,21 @@ M.OPS = { "put_nodes", "put_edges", "get", "children", "referrers", "versions",
 
 M.EVENT_TYPES = { step = true, reasoning = true, span = true, thread = true, compaction = true }
 M.ENTITY_TYPES = { file = true, version = true, package = true, command = true, test = true, error = true }
+-- How far a search reads, narrowest first, and where a hit can live.
+M.READ_MODES = { "session", "project", "open" }
+M.HIT_SCOPES = { session = true, project = true, ["global"] = true }
 M.CLAIM_STATES = { unverified = true, reproduced = true, refuted = true }
+
+-- read_mode(be, wanted) -> the widest mode `be` honours that is no wider than
+-- `wanted` | nil, why for a word that is not a mode.
+function M.read_mode(be, wanted)
+  local have, best = be.read_modes or {}, "session"
+  for _, m in ipairs(M.READ_MODES) do
+    if have[m] then best = m end
+    if m == wanted then return best end
+  end
+  return nil, "read mode " .. tostring(wanted) .. " (one of " .. table.concat(M.READ_MODES, ", ") .. ")"
+end
 
 -- claim_change(state, change) -> frontmatter fields | nil, why. The shared
 -- check for set_claim_state, so every backend refuses the same inputs and

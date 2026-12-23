@@ -10,6 +10,7 @@ local outline = require("ctxgraph.outline")
 local ex = require("ctxgraph.extract")
 local stubs = require("ctxgraph.stubs")
 local ingest = require("ctxgraph.ingest")
+local port = require("ctxgraph.backend")
 
 local M = {}
 
@@ -72,21 +73,52 @@ function M.recall(sess, a)
   local q = type(a) == "table" and a.query
   if type(q) ~= "string" or q == "" then return "Tool error: graph_recall requires 'query'" end
   local limit = math.max(1, math.min(tonumber(a.limit) or 8, 50))
+  -- how far to read: what was asked for (the project by default), held to
+  -- this conversation when reads across conversations are off. `mode` is what
+  -- the backend's own search is given, which may be narrower.
+  local wanted = a.mode == nil and "project" or a.mode
+  local mode, bad = port.read_mode(be, wanted)
+  if not mode then return "Tool error: graph_recall " .. bad end
+  local across = wanted ~= "session" and cg.cross_session(sess)
+  if not across then mode = "session" end
+  local project = across and cg.project(sess) or nil
+  -- a backend finds the project by its name; without one there is none to read
+  if mode == "project" and not project then mode = "session" end
+  local reach = mode == "open" and "open" or (project and "project" or "session")
+  local own_sids = {}
+  for _, src in ipairs(cg.sources(sess)) do own_sids[src.sid] = true end
   -- own records first, then a fork's parent's (as of the fork), each newest
-  -- first; an id held by both is the conversation's own
+  -- first; an id held by both is the conversation's own. Hits from outside
+  -- the conversation (hit.scope) are kept apart: they fill what it leaves.
   local hits, seen = {}, {}
+  local foreign, fseen = {}, {}
+  local function outside(h)
+    local id = h.sid and ("@" .. h.sid .. ":" .. h.id) or h.id
+    if fseen[id] or (h.sid and own_sids[h.sid]) then return end
+    fseen[id] = true
+    foreign[#foreign + 1] = { id = id, stub = h.stub, scope = h.scope or "project", sid = h.sid }
+  end
   local covers, said = {}, {}
   local function cover(found)
     local line = type(found) == "table" and coverage_line(found.coverage)
     if line and not said[line] then said[line] = true; covers[#covers + 1] = line end
   end
+  -- a reach that was asked for and not had is said, so few hits are not read
+  -- as few records
+  if a.mode ~= nil and reach ~= wanted then
+    covers[1] = "coverage: mode=" .. reach .. " (" .. wanted .. " is not available here)"
+  end
   for _, src in ipairs(cg.sources(sess)) do
     if #hits >= limit then break end
-    local found = be.search(src.sid, q, { limit = limit })
+    -- a parent's graph is read as of the fork, and only that graph
+    local found = be.search(src.sid, q, src.parent and { limit = limit, mode = "session" }
+      or { limit = limit, mode = mode, project = project, exclude = own_sids })
     cover(found)
     for _, h in ipairs(found) do
-      if #hits >= limit then break end
-      if not seen[h.id] and cg.visible(h, src) then
+      if (h.scope or "session") ~= "session" then
+        -- never shown past what was asked for, whatever the backend returned
+        if not src.parent and (mode == "open" or (mode == "project" and h.scope == "project")) then outside(h) end
+      elseif #hits < limit and not seen[h.id] and cg.visible(h, src) then
         if src.max_seq then
           -- a parent's record as of the fork: its stub may have moved on since
           local r = outline.as_of(be.get(src.sid, h.id), src.max_seq)
@@ -97,16 +129,16 @@ function M.recall(sess, a)
     end
   end
   -- then earlier conversations of the same project, read only, by an id that
-  -- names their graph so expand can find it
-  local foreign = {}
-  local project = #hits < limit and cg.cross_session(sess) and cg.project(sess)
-  if project then
-    local exclude = {}
-    for _, src in ipairs(cg.sources(sess)) do exclude[src.sid] = true end
-    foreign = be.search_project(cg.sid(sess), project, q, { limit = limit - #hits, exclude = exclude })
-    cover(foreign)
+  -- names their graph so expand can find it: here for a backend whose own
+  -- search does not reach them
+  if project and mode == "session" and #hits < limit and type(be.search_project) == "function" then
+    local found = be.search_project(cg.sid(sess), project, q, { limit = limit - #hits, exclude = own_sids })
+    cover(found)
+    for _, h in ipairs(found) do outside(h) end
   end
-  cg.count(sess, "recall", { query_bytes = #q, hits = #hits + #foreign, foreign = #foreign })
+  for i = #foreign, math.max(0, limit - #hits) + 1, -1 do foreign[i] = nil end
+  cg.count(sess, "recall", { query_bytes = #q, hits = #hits + #foreign, foreign = #foreign,
+                             mode = reach })
   if #hits + #foreign == 0 then
     local none = "No records match \"" .. stubs.line(q, 80) .. "\"."
     if #covers > 0 then none = none .. "\n" .. table.concat(covers, "\n") end
@@ -118,10 +150,19 @@ function M.recall(sess, a)
                               #hits + #foreign == 1 and "" or "s") }
   for _, line in ipairs(covers) do out[#out + 1] = line end
   for _, h in ipairs(hits) do out[#out + 1] = "- " .. h.id .. "  " .. h.stub end
-  if #foreign > 0 then
-    out[#out + 1] = "from earlier conversations in this project:"
-    for _, h in ipairs(foreign) do out[#out + 1] = "- @" .. h.sid .. ":" .. h.id .. "  " .. h.stub end
+  local function group(title, want)
+    local n = 0
+    for _, h in ipairs(foreign) do
+      if want(h) then
+        if n == 0 then out[#out + 1] = title end
+        n = n + 1
+        out[#out + 1] = "- " .. h.id .. "  " .. h.stub
+      end
+    end
   end
+  group("from earlier conversations in this project:", function(h) return h.sid and h.scope == "project" end)
+  group("shared in this project:", function(h) return not h.sid and h.scope == "project" end)
+  group("from outside this project:", function(h) return h.scope ~= "project" end)
   return table.concat(out, "\n")
 end
 
@@ -174,7 +215,9 @@ M.defs = {
       .. "Returns stub lines with ids, best first (the backend's ranking), and a coverage line when the "
       .. "backend reports one; expand a record to see it.",
     input_schema = { type = "object", properties = {
-      query = { type = "string" }, limit = { type = "integer", description = "at most this many (default 8)" } },
+      query = { type = "string" }, limit = { type = "integer", description = "at most this many (default 8)" },
+      mode = { type = "string", enum = port.READ_MODES, description = "how far to read: session (this "
+        .. "conversation), project (also its project's; the default) or open (all the backend shares)" } },
       required = { "query" } } },
   note = { effect = "read",
     description = "Record a fact worth keeping across compactions, as an unverified claim (e.g. 'the tests "

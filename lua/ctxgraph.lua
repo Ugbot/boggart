@@ -306,7 +306,8 @@ function M.cross_session(sess)
   if sess and sess.graph_cross_session == false then return false end
   if os.getenv("BOGGART_GRAPH_CROSS_SESSION") == "0" then return false end
   local be = M.backend(sess)
-  return be ~= nil and type(be.search_project) == "function" and type(be.project_of) == "function"
+  return be ~= nil and type(be.project_of) == "function"
+    and (type(be.search_project) == "function" or require("ctxgraph.backend").read_mode(be, "project") == "project")
 end
 
 -- "@<sid>:<id>" -> sid, id | nil

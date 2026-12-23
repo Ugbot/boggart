@@ -14,7 +14,8 @@
 -- them simply never reads them.
 local json = require("json")
 
-local M = { name = "sqlite" }
+-- No "open" mode: nothing here is shared more widely than a project.
+local M = { name = "sqlite", read_modes = { session = true, project = true } }
 
 local SCHEMA = [[
 CREATE TABLE IF NOT EXISTS ctx_nodes (
@@ -200,10 +201,11 @@ local function words(q)
   return out
 end
 
-function M.search(sid, query, opts)
-  opts = opts or {}
+local function limit_of(opts) return math.max(1, math.min(tonumber(opts.limit) or 8, 50)) end
+
+local function search_session(sid, query, opts)
   local c = conn()
-  local limit = math.max(1, math.min(tonumber(opts.limit) or 8, 50))
+  local limit = limit_of(opts)
   local ws = words(query)
   if #ws == 0 then return {} end
   local typeset
@@ -236,9 +238,24 @@ function M.search(sid, query, opts)
   local out = {}
   for _, r in ipairs(rows) do
     if not typeset or typeset[r.type] then
-      out[#out + 1] = { id = r.id, type = r.type, stub = r.stub or "", seq = r.seq }
+      out[#out + 1] = { id = r.id, type = r.type, stub = r.stub or "", seq = r.seq, scope = "session" }
       if #out >= limit then break end
     end
+  end
+  return out
+end
+
+-- search: this graph, then (mode "project") the project's other graphs, which
+-- fill what is left of the limit.
+function M.search(sid, query, opts)
+  opts = opts or {}
+  local mode = assert(require("ctxgraph.backend").read_mode(M, opts.mode or "session"))
+  local out = search_session(sid, query, opts)
+  local limit = limit_of(opts)
+  if mode == "session" or #out >= limit then return out end
+  for _, h in ipairs(M.search_project(sid, opts.project or M.project_of(sid), query,
+                                      { limit = limit - #out, types = opts.types, exclude = opts.exclude })) do
+    out[#out + 1] = h
   end
   return out
 end
@@ -252,7 +269,7 @@ function M.search_project(sid, project, query, opts)
   opts = opts or {}
   if type(project) ~= "string" or project == "" then return {} end
   local c = conn()
-  local limit = math.max(1, math.min(tonumber(opts.limit) or 8, 50))
+  local limit = limit_of(opts)
   local ws = words(query)
   if #ws == 0 then return {} end
   local typeset
@@ -285,7 +302,8 @@ function M.search_project(sid, project, query, opts)
   local out = {}
   for _, r in ipairs(rows) do
     if (not typeset or typeset[r.type]) and not (opts.exclude and opts.exclude[r.session]) then
-      out[#out + 1] = { sid = r.session, id = r.id, type = r.type, stub = r.stub or "", seq = r.seq }
+      out[#out + 1] = { sid = r.session, id = r.id, type = r.type, stub = r.stub or "", seq = r.seq,
+                        scope = "project" }
       if #out >= limit then break end
     end
   end

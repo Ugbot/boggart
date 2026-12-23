@@ -74,12 +74,38 @@ local function contract(be, label)
   eq(be.get(sid, "file/a.py").stub, "a.py v2", L("an entity is replaced in place"))
   eq(#be.scan(sid, { "file" }), 1, L("...not duplicated"))
   -- search: returns stubs with ids, honours limit and types
+  local hs
   local hits = be.search(sid, "zebra", { limit = 5 })
   eq(hits[1] and hits[1].id, "s/1/step/1", L("search finds body text"))
   ck(hits[1] and hits[1].stub == "first step stub" and hits[1].type == "step", L("a hit carries stub and type"))
   eq(#be.search(sid, "step", { limit = 1 }), 1, L("search honours limit"))
   eq(#be.search(sid, "a.py", { types = { "version" } }), 2, L("search filters by type"))
   eq(#be.search(sid, "\"NEAR( -- *", {}), 0, L("search survives query syntax"))
+  -- read modes (BBENCH-19 P1): a hit says where it lives, and only a wider
+  -- mode than the default reaches past the session's own graph
+  local function scopes(hs)
+    local n = { session = 0, project = 0, ["global"] = 0 }
+    for _, h in ipairs(hs) do local s = h.scope or "session"; n[s] = (n[s] or 0) + 1 end
+    return n
+  end
+  if be.read_modes and be.read_modes.project then
+    local mate, stranger = sid .. "-mate", sid .. "-stranger"
+    local project = "/p/" .. sid
+    be.set_project(sid, project); be.set_project(mate, project); be.set_project(stranger, project .. "-x")
+    be.put_nodes(mate, { rec("s/2/step/1", "step", "mate step", 1, { body = "the zebra module again" }) })
+    be.put_nodes(stranger, { rec("s/3/step/1", "step", "stranger step", 1, { body = "a zebra elsewhere" }) })
+    for _, o in ipairs({ {}, { mode = "session" } }) do
+      hs = be.search(sid, "zebra", o)
+      ck(#hs == 1 and scopes(hs).session == 1, L("session mode reads this graph only (" .. #hs .. " hits)"))
+    end
+    hs = be.search(sid, "zebra", { mode = "project" })
+    ck(#hs == 2 and scopes(hs).session == 1 and scopes(hs).project == 1, L("project mode adds the project's other graphs"))
+    ck(hs[1].id == "s/1/step/1" and hs[2] and hs[2].sid == mate and hs[2].id == "s/2/step/1",
+      L("...after its own, naming the graph a hit lives in"))
+    eq(#be.search(sid, "zebra", { mode = "project", limit = 1 }), 1, L("...within the limit"))
+    eq(#be.search(sid, "zebra", { mode = "project", exclude = { [mate] = true } }), 1, L("...leaving out excluded graphs"))
+    ck(not pcall(be.search, sid, "zebra", { mode = "everything" }), L("an unknown mode is an error"))
+  end
   -- claims: only add; state is the one mutation
   local claim = rec("claim/1", "claim", "a.py parses", 7, { state = "unverified",
     links = { { type = "about", dst = "file/a.py" } } })
@@ -127,6 +153,11 @@ if only and only ~= "" then
 else
   contract(require("ctxgraph.sqlite"), "sqlite")
   contract(dofile("tests/ctxgraph_fakebackend.lua")(), "fake")
+  -- the widest mode a backend honours, never wider than what was asked for
+  eq(port.read_mode({}, "open"), "session", "a backend that lists no read modes reads its session")
+  eq(port.read_mode(require("ctxgraph.sqlite"), "open"), "project", "sqlite has nothing wider than a project")
+  eq(port.read_mode({ read_modes = { session = true, open = true } }, "project"), "session", "a mode is never widened")
+  ck(not port.read_mode({}, "all"), "a word that is not a mode is refused")
   -- registration checks the port
   local cg = require("ctxgraph")
   ck(not cg.register_backend("broken", { put_nodes = function() end }), "a backend missing operations is refused")

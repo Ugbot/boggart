@@ -95,7 +95,7 @@ transcript has it.
 | tool | does |
 |---|---|
 | `expand{id}` | a record in full: a span's steps, a step's messages and saved output, a file's versions and the steps that touched it |
-| `graph_recall{query, limit?}` | text search over the records, then earlier conversations of the same project; stub lines with ids, best first by the backend's ranking (the SQLite one ranks newest first), plus one `coverage:` line per distinct report when the backend attaches `coverage` to its hits (what ran, what was missing, why) |
+| `graph_recall{query, limit?, mode?}` | text search over the records, then earlier conversations of the same project (`mode`: `session` for this conversation only, `project`, the default, or `open` for everything the backend shares; a mode the backend or the settings do not allow reads what they do and says so); stub lines with ids, best first by the backend's ranking (the SQLite one ranks newest first), plus one `coverage:` line per distinct report when the backend attaches `coverage` to its hits (what ran, what was missing, why) |
 | `note{text, about?}` | an unverified claim, linked to a record or file path when given |
 
 Offered only on a graph tier, after the base tool list (and in the `coding`
@@ -119,9 +119,16 @@ hits, under "from earlier conversations in this project:", with ids of the form
 headed "(from conversation N)". Nothing crosses projects: an `@` id from another
 project is refused. `BOGGART_GRAPH_CROSS_SESSION=0` (or
 `sess.graph_cross_session = false`) keeps a conversation to its own graph. A
-backend offers this through the optional port calls `set_project`, `project_of`
-and `search_project` (lua/ctxgraph/backend.lua); one without them reads only
-its own graph.
+backend offers this through the optional port calls `set_project`,
+`project_of` and either `search_project` or a `project` read mode
+(lua/ctxgraph/backend.lua); one without them reads only its own graph.
+
+A backend's `search` takes `opts.mode` (`session`, `project`, `open`) and lists
+the modes it honours in `read_modes`; core never passes one it does not list.
+Each hit says where it lives in `scope` (`session` when absent, `project`,
+`global`), and one from another conversation also carries its `sid`. The SQLite
+backend has `session` and `project`. `graph_recall` drops a hit wider than the
+mode it asked for.
 
 ## Forks
 
@@ -176,5 +183,5 @@ JSON line `{ session, dir, files, links, ok, errors }`.
 | where | what |
 |---|---|
 | `sess.usage.graph` | `{ compactions, outline_bytes = {...per compaction}, expands_model, expands_harness, recalls, notes }` |
-| events | `graph:compacted { session, compaction, steps, spans, records, outline_bytes, outline_lines, dropped }`, `graph:expand { session, id, by, bytes }`, `graph:recall { session, query_bytes, hits }`, `graph:note { session, id, about }`; `context:compacted` gains `mode` and `outline_bytes` |
+| events | `graph:compacted { session, compaction, steps, spans, records, outline_bytes, outline_lines, dropped }`, `graph:expand { session, id, by, bytes }`, `graph:recall { session, query_bytes, hits, foreign, mode }`, `graph:note { session, id, about }`; `context:compacted` gains `mode` and `outline_bytes` |
 | store `records` table | one row of kind `graph` per event above, payload `{ event, ... }`, stamped with run/agent ids like the turn spans (`lua/telemetry.lua`) |
