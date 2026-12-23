@@ -135,6 +135,40 @@ local function flush()
   return marked
 end
 
+-- A busy macOS drops file events: under load, one write in eight was reported to
+-- no process at all, while later ones were (BTEST-40). With the poll off such a
+-- change is never seen, however long the wait. So bare watchers on what gitwatch
+-- watches note which files the kernel has reported, and reported() makes a change
+-- again only while they have heard nothing either: one the kernel did report
+-- and gitwatch missed still fails. They stay open to the end, since closing one
+-- restarts the stream the others share.
+local heard, bare = {}, {}   -- path -> when it was first reported
+for _, d in ipairs({ repo .. "/.git", repo .. "/.git/refs/heads", wt }) do
+  local ev = uv.new_fs_event()
+  uv.fs_event_start(ev, d, {}, function(e, fname)
+    local f = not e and fname and fname:match("([^/\\]+)$")
+    if f and not heard[d .. "/" .. f] then heard[d .. "/" .. f] = uv.hrtime() end
+  end)
+  uv.unref(ev)
+  bare[#bare + 1] = ev
+end
+-- change() writes `path` (heard[path] cleared first); done() is what it should lead to
+local function reported(path, change, done)
+  heard[path] = nil
+  change()
+  local t0 = uv.hrtime()
+  while not done() and not heard[path] and (uv.hrtime() - t0) / 1e6 < HANG_MS do
+    wait_for(function() return done() or heard[path] end, 1000)
+    if not done() and not heard[path] then
+      -- the same bytes, by rename, so nobody reads half a file
+      local f = assert(io.open(path, "rb")); local text = f:read("a"); f:close()
+      write(root .. "/again", text)
+      assert(os.rename(root .. "/again", path))
+    end
+  end
+  wait_for(done, HANG_MS)
+end
+
 local changes = {}
 local w = GW.new{ poll_ms = 0, on_change = function(cwd, state) changes[#changes + 1] = { cwd = cwd, state = state } end }
 
@@ -180,10 +214,10 @@ eq(extra, 0, "no reads while nothing changes, beyond the one asked for")
 -- ---- git switch, seen by event with the poll off ------------------------------------
 must(repo, { "checkout", "-q", "--", "main.txt" })
 os.remove(repo .. "/new.txt")
-must(repo, { "switch", "-q", "other" })
-local took = wait_for(function() return (w:get(repo) or {}).branch == "other" end, HANG_MS)
+local HEAD = repo .. "/.git/HEAD"
+reported(HEAD, function() must(repo, { "switch", "-q", "other" }) end,
+  function() return (w:get(repo) or {}).branch == "other" end)
 eq((w:get(repo) or {}).branch, "other", "git switch seen without a poll")
-ok(took < HANG_MS, "switch seen in " .. math.floor(took) .. " ms")
 wait_for(function() return not (w:get(repo) or {}).dirty end, HANG_MS)
 ok(not (w:get(repo) or {}).dirty, "clean after the changes are dropped")
 
@@ -192,7 +226,7 @@ ok(not (w:get(repo) or {}).dirty, "clean after the changes are dropped")
 -- read straight from the git directory, not after a git status (which alone
 -- takes over 100 ms here). The settled repository is idle first, so nothing
 -- else is in flight. The clock starts when the kernel's event for HEAD reaches
--- this process, marked by a bare libuv watcher on the git directory: with
+-- this process, marked by the bare libuv watcher on the git directory: with
 -- fseventsd busy, events came over 200 ms late for everyone (BTEST-40). The
 -- 100 ms is still wall-clock, and a loaded machine can
 -- deschedule this process past it in any one try, so each switch gets up to
@@ -200,22 +234,15 @@ ok(not (w:get(repo) or {}).dirty, "clean after the changes are dropped")
 -- every one. The same goes for the order: a status read started by an earlier
 -- write's late event can run across the switch and rightly answer first, so
 -- one try has to show the branch announced before the status.
-local raw_at
-local raw = uv.new_fs_event()
-uv.fs_event_start(raw, repo .. "/.git", {}, function(e, fname)
-  if not e and not raw_at and fname and fname:match("([^/\\]+)$") == "HEAD" then raw_at = uv.hrtime() end
-end)
-uv.unref(raw)
 local function switch_to(b)
   ok(settle(w), "settled before switching to " .. b)
   local seen = #changes
-  raw_at = nil
-  must(repo, { "switch", "-q", b })
   local seen_at
-  wait_for(function()
+  reported(HEAD, function() must(repo, { "switch", "-q", b }) end, function()
     if not seen_at and (w:get(repo) or {}).branch == b then seen_at = uv.hrtime() end
-    return seen_at and raw_at
-  end, HANG_MS)
+    return seen_at and heard[HEAD]
+  end)
+  local raw_at = heard[HEAD]
   local ms = seen_at and raw_at and (seen_at - raw_at) / 1e6 or math.huge
   -- t/x has an upstream that only git status reports: announced first
   -- without it, the branch came from HEAD and did not wait for the status
@@ -234,11 +261,10 @@ for i, b in ipairs({ "t/x", "other", "t/x" }) do
   ok(best < 100, "switch " .. i .. " to " .. b .. " seen in " .. string.format("%.0f", best) .. " ms of the kernel's event, under 100")
   ok(ordered, "switch " .. i .. " to " .. b .. ": the branch is announced from HEAD before git status")
 end
-uv.close(raw)
 wait_for(function() return (w:get(repo) or {}).upstream == "origin/t/x" end, HANG_MS)
 eq((w:get(repo) or {}).upstream, "origin/t/x", "the full read follows and fills the upstream back in")
-must(repo, { "switch", "-q", "other" })
-wait_for(function() return (w:get(repo) or {}).branch == "other" end, HANG_MS)
+reported(HEAD, function() must(repo, { "switch", "-q", "other" }) end,
+  function() return (w:get(repo) or {}).branch == "other" end)
 eq((w:get(repo) or {}).upstream, nil, "t/x's upstream is not shown under other's name")
 wait_for(function() return false end, 300)
 
@@ -247,13 +273,15 @@ wait_for(function() return w:get(wt) end, HANG_MS)
 local before = w:get(wt) or {}
 eq(before.branch, "wtb", "linked worktree branch")
 ok(flush(), "the linked worktree's watches are live")
-write(wt .. "/w.txt", "w\n")
-wait_for(function() return (w:get(wt) or {}).dirty end, HANG_MS)
+reported(wt .. "/w.txt", function() write(wt .. "/w.txt", "w\n") end,
+  function() return (w:get(wt) or {}).dirty end)
 ok((w:get(wt) or {}).dirty, "an untracked file in the linked worktree is seen")
-must(wt, { "add", "w.txt" })
-commit(wt, "from the worktree")
-local head = must(wt, { "rev-parse", "HEAD" }):gsub("%s+$", "")
-wait_for(function() return (w:get(wt) or {}).head == head end, HANG_MS)
+local head
+reported(repo .. "/.git/refs/heads/wtb", function()
+  must(wt, { "add", "w.txt" })
+  commit(wt, "from the worktree")
+  head = must(wt, { "rev-parse", "HEAD" }):gsub("%s+$", "")
+end, function() return (w:get(wt) or {}).head == head end)
 eq((w:get(wt) or {}).head, head, "the linked worktree's commit is seen without a poll")
 ok(not (w:get(wt) or {}).dirty, "and it is clean again")
 
@@ -265,6 +293,7 @@ eq(w:get(plain), false, "outside a repository: false")
 w:forget(wt)
 eq(#w:tracked(), 3, "forget drops the cwd")
 uv.close(mark_ev)
+for _, ev in ipairs(bare) do uv.close(ev) end
 w:close()
 eq(w:get(repo), nil, "closed: nothing")
 
