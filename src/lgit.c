@@ -200,6 +200,20 @@ static char **git_child_env(const char *extra_env) {
  * reaches the child, see git_scrub_vars). argv is NULL-terminated and does NOT include the
  * leading "git". On success returns 0 and fills out and code; on spawn failure
  * returns the uv error and leaves a message in out. */
+/* Close a private loop for good. The loop lives on the caller's stack, so it
+ * must leave nothing in libuv's shared state (the signal tree): close whatever
+ * is still open and run until uv_loop_close succeeds. */
+static void walk_close(uv_handle_t *h, void *arg) {
+  (void)arg;
+  if (!uv_is_closing(h)) uv_close(h, NULL);
+}
+static void loop_close_all(uv_loop_t *loop) {
+  while (uv_loop_close(loop) == UV_EBUSY) {
+    uv_walk(loop, walk_close, NULL);
+    uv_run(loop, UV_RUN_DEFAULT);
+  }
+}
+
 static int git_exec(const char *cwd, char *const *argv, const char *extra_env,
                     gbuf *out, long *code) {
   uv_loop_t loop;
@@ -223,6 +237,7 @@ static int git_exec(const char *cwd, char *const *argv, const char *extra_env,
   uv_pipe_init(&loop, &errpipe, 0);
   outpipe.data = &run;
   errpipe.data = &run;
+  memset(&proc, 0, sizeof proc); /* type stays 0 unless uv_spawn initialises it */
   proc.data = &run;
 
   memset(&opts, 0, sizeof opts);
@@ -244,8 +259,14 @@ static int git_exec(const char *cwd, char *const *argv, const char *extra_env,
     gbuf_append(&run.out, uv_strerror(r), strlen(uv_strerror(r)));
     uv_close((uv_handle_t *)&outpipe, NULL);
     uv_close((uv_handle_t *)&errpipe, NULL);
+    /* A spawn that failed at exec (no git on PATH) leaves the process handle
+     * initialised, and the loop's SIGCHLD watcher started: it must be closed
+     * like any other, or uv_loop_close refuses and never takes the watcher
+     * out of libuv's process-wide signal tree -- where it would outlive this
+     * stack frame and crash the next walk of the tree (at exit, on musl). */
+    if (proc.type == UV_PROCESS) uv_close((uv_handle_t *)&proc, NULL);
     uv_run(&loop, UV_RUN_DEFAULT);
-    uv_loop_close(&loop);
+    loop_close_all(&loop);
     free_env(child_env);
     *out = run.out;
     return r;
@@ -266,7 +287,7 @@ static int git_exec(const char *cwd, char *const *argv, const char *extra_env,
   uv_read_start((uv_stream_t *)&outpipe, on_alloc, on_read);
   uv_read_start((uv_stream_t *)&errpipe, on_alloc, on_read);
   uv_run(&loop, UV_RUN_DEFAULT);
-  uv_loop_close(&loop);
+  loop_close_all(&loop);
   free_env(child_env);
 
   *out = run.out;
