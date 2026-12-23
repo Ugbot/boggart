@@ -409,6 +409,7 @@ function M.start(o)
     job.exited = true
     -- the child is gone: its pid may be reused by anything now (BMUX-253)
     pcall(M.clear_child, row.id, job.pid)
+    if job.cancelled then job:_kill_left() end
   end)
   if not handle then
     pcall(uv.close, stdout); pcall(uv.close, stderr)
@@ -497,8 +498,38 @@ function M.child_running(rj)
   return ts.pid_started(cpid) == rj.child_started
 end
 
+-- The agent's descendants, as pid -> start token, added to job.tree. Its tools
+-- run in process groups of their own, which a signal to the agent's group does
+-- not reach, and once it is gone nothing links them to it. Where the platform
+-- has no process table to read or no start token, nothing is noted.
+function Job:_note_tree()
+  self.tree = self.tree or {}
+  if not self.pid or not sys.proc_tree then return end
+  local okt, t = pcall(sys.proc_tree, { self.pid })
+  local mine = okt and type(t) == "table" and t[self.pid]
+  local started = require("threadstore").pid_started
+  for _, pid in ipairs(mine and mine.pids or {}) do
+    if pid ~= self.pid then self.tree[pid] = self.tree[pid] or started(pid) end
+  end
+end
+
+-- KILL what _note_tree saw and is still there: the tools of an agent that did
+-- not get to stop them itself. The start token keeps a reused pid out of it.
+function Job:_kill_left()
+  local started = require("threadstore").pid_started
+  local signum = sys.caps().SIGKILL
+  for pid, token in pairs(self.tree or {}) do
+    if started(pid) == token then
+      local okk, sent = pcall(sys.kill_tree, pid, signum)
+      if not (okk and sent) then pcall(uv.kill, pid, "sigkill") end -- not a group leader
+    end
+  end
+  self.tree = nil
+end
+
 -- Stop the agent: TERM to its process group (the child kills its own tool
--- processes on TERM), KILL after GRACE_MS for anything left. After the agent
+-- processes on TERM), KILL after GRACE_MS for anything left, its tools
+-- included when it never got to them. After the agent
 -- has exited the job is still marked aborted: a running verify is killed and
 -- finish neither verifies nor commits.
 function Job:cancel(reason)
@@ -509,10 +540,12 @@ function Job:cancel(reason)
   end
   self.cancelled = self.cancelled or tostring(reason or "cancelled")
   local caps = sys.caps()
+  self:_note_tree()
   if self.pid then pcall(sys.kill_tree, self.pid, caps.SIGTERM) end
   if not self.hard then
     self.hard = uv.new_timer()
     self.hard:start(M.GRACE_MS, 0, function()
+      if not self.exited then self:_note_tree() end -- tools started since the TERM
       if self.pid then pcall(sys.kill_tree, self.pid, caps.SIGKILL) end
       if self.handle and not self.exited then pcall(uv.process_kill, self.handle, "sigkill") end
     end)

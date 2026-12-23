@@ -354,6 +354,31 @@ do
   srv.stop()
 end
 
+-- ---- cancel of an agent that cannot act on it ---------------------------------
+-- The agent stops its own tools on TERM, each in its own process group. One that
+-- never gets to it before the KILL (stopped here; starved on a loaded machine)
+-- once left its tool running with nothing to end it (BTEST-40).
+do
+  local marker = root .. "/stuck-" .. tostring(math.random(1e9)) .. ".sh"
+  write_file(marker, "#!/bin/sh\nsleep 600\n")
+  sh("chmod +x " .. q(marker))
+  local function tool_up() return select(2, sh("pgrep -f " .. q("[/]" .. marker:sub(2)))) == 0 end
+  local srv = server({ { tool_use = { id = "b1", name = "bash", input = { command = marker } } }, { text = "never" } })
+  local job = assert(runjob.start(job_opts(srv, {})))
+  local until_ = uv.now() + 120000
+  while not tool_up() and uv.now() < until_ do uv.run("nowait"); uv.sleep(20); uv.update_time() end
+  ok(tool_up(), "the stuck agent's tool is running")
+  sh("kill -STOP " .. tostring(job.pid))
+  job:cancel("cancelled by test")
+  local res, why = job:wait()
+  ok(res == nil and why == "cancelled by test", "a stuck agent is still cancelled")
+  until_ = uv.now() + 60000
+  while tool_up() and uv.now() < until_ do uv.sleep(100); uv.update_time() end
+  ok(not tool_up(), "its tool process went with it")
+  sh("pkill -KILL -f " .. q("[/]" .. marker:sub(2)))
+  srv.stop()
+end
+
 -- ---- two jobs, two worktrees -----------------------------------------------------
 do
   local s1, s2 = server(two_writes("c")), server(two_writes("d"))
