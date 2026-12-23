@@ -48,7 +48,7 @@ Every path is relative to the pack and ends in `.lua`; `..` is refused.
 | `hooks` | `return { body = "..." }` | the tool sandbox, bounded, with `args = { event, data }`; an error is logged, never raised into the emitter |
 | `profile` | data | applied to agents run under the pack (below) |
 | `capabilities` | data | what the pack's skills may reach; held at activation (below) |
-| `entry` | a boot extension (`lua/ext.lua`) | host authority; only when the pack is named as an extension, never by `activate` |
+| `entry` | a boot extension (`lua/ext.lua`) | host authority; only when the pack is named as an extension and [trusted](#trust-what-a-pack-may-do), never by `activate` |
 
 Version ranges are space-separated comparators that must all hold: `^1.2`
 (same major, at least 1.2), `~1.2.3` (same minor), `>=1 <2`, `=1.0.0` or a
@@ -64,8 +64,8 @@ those run programs (`exec`), write (`write`) or go to the network
 (`network`). Tools the pack brings itself are always within reach. A pack
 that declares capabilities is held to them when it activates: a skill naming
 a tool outside them, or a tool that needs a flag the manifest leaves false,
-refuses the whole pack (`capability_exceeded`). A pack without the field is
-not checked.
+refuses the whole pack (`capability_exceeded`). A pack without the field
+declares nothing, which matters once it is not yours ([trust](#trust-what-a-pack-may-do)).
 
 A skill pack is made from the skills table with `lua/skillpack.lua`:
 
@@ -81,6 +81,10 @@ From a shell (`lua/packcli.lua`):
     boggart pack trust human:ana 04ab...         # on their machine: record it
     boggart pack verify DIR                      # signer, and whether the key is recorded
     boggart pack install DIR
+    boggart pack review ID                       # what it holds, as a diff
+    boggart pack bless ID [--reviewed TOKEN]     # lift it out of its sandbox
+    boggart pack unbless ID
+    boggart pack uninstall ID@VERSION
     boggart pack list | keys | sign DIR
 
 Export writes the skill as a data skill file, each tool it `provides` as a
@@ -95,8 +99,64 @@ checks a signed pack before writing anything and refuses one whose files
 changed after signing, whose signature does not verify, or that names a
 principal whose recorded key is a different one. An unsigned pack, or one by
 a signer with no recorded key, installs; its record says so (`signature` is
-absent, or `trusted = false`). Signing needs ECDSA from mbedTLS, so a
-Windows build cannot sign or check.
+absent, or `trusted = false`), and it runs sandboxed. `sign` refuses a pack
+that carries someone else's signature and has not changed: vouching for it is a
+blessing, not a signature. Signing needs ECDSA from mbedTLS, so a Windows
+build cannot sign or check, and every pack there is unsigned.
+
+## Trust: what a pack may do
+
+Installing and activating a pack gives it no authority. `lua/packtrust.lua`
+decides that, each time the pack's code is called, from who signed it and
+whether a person here blessed it:
+
+| Tier | The pack is | Until blessed | To bless it |
+|---|---|---|---|
+| own | signed with your own key on this machine | full authority already | nothing to do |
+| crew | signed by a principal whose key is recorded here | sandboxed | `pack bless ID` |
+| registry | by an unknown signer, or unsigned | sandboxed | `pack review ID`, then `pack bless ID --reviewed TOKEN` |
+
+Full authority means what a `define_tool` tool has: the tool sandbox and your
+permission rules. **Sandboxed** means that and the capability manifest. Every
+call a tool or hook body makes, directly, through a coroutine, through another
+tool or through a program it starts, is refused (`permission_error`) unless
+the manifest covers it:
+
+- `sys.read` needs `read` in `tools`; `sys.listdir` and `sys.glob` need `list`;
+  `sys.stat` either. `sys.write`, `mkdir_p`, `rmtree` and `chmod` need
+  `write = true`; `sys.exec` and `sys.shell` need `exec = true`.
+- `tools.call(name)` needs `name` in `tools` (or its server in `mcp`), and the
+  flags that tool's effect needs. The pack's own tools are within reach.
+- Never, whatever is declared: tools that register code or agents to act later
+  (`define_tool`, `on_event`, `spawn` and the like), `sql` and `kv`, and any
+  file path inside boggart's own home.
+- Its skills may grant only what the manifest lists, with no wildcards and no
+  `fallback` outside the pack, or the pack does not activate. A skill is
+  instructions to an agent, though: the agent's other tools are held by your
+  permission rules, not by the manifest.
+- A hook gets a copy of the event's data.
+- Its `entry` does not run.
+
+`exec = true` is a wide grant: a shell command runs in the OS jail
+([sandbox](sandbox.md)) but is not held to the rest of the manifest.
+
+A blessing is a record in the store: who, when, which pack hash, its tier and
+signer, and the review it followed, signed with the blesser's key. A row that
+person did not sign is ignored. It covers those exact bytes, so a new version
+starts sandboxed, and its review is the diff from the last version blessed.
+`unbless` adds a second record. Both take effect on the pack's next call, and
+are emitted as `pack:bless` and `pack:revoke` events.
+
+The review token is a hash of the diff that was printed, so a registry pack
+cannot be blessed without its review having been produced for those bytes.
+Control, bidirectional and invisible characters are spelled out in it. Blessing,
+`pack trust` and `pack sign` are refused to an agent, to a tool call, and to a
+shell an agent started; the last is told by an environment marker, which a
+program set on removing it can remove.
+
+An unsigned pack directory you name as an extension yourself (its path, or
+`BOGGART_PACK_PATH`) runs its `entry` like any extension file you name. A
+signed one, and any installed pack, needs full authority for it.
 
 ## Lifecycle
 
@@ -234,7 +294,5 @@ as it is. [extending.md](extending.md) has the extension side.
   `require('extensions.loader').activate(id)`).
 - An agent's pin is not retained: removing a version an agent pinned makes
   that agent's calls to its tools fail (closed) rather than blocking removal.
-- No trust tiers (BTEAM-19): whether an unsigned or untrusted pack may
-  install, and what sandbox it runs in, is not decided by its signature yet.
-  A pack is code the user chose to install, and runs in the same sandboxes as
-  model-written tools.
+- There is no pack registry to install from. The registry tier is what a pack
+  from anywhere unknown gets.

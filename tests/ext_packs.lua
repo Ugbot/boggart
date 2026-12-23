@@ -165,6 +165,14 @@ else
   sys.mkdir_p(h .. "/packs/demo")
   os.rename(packs .. "/demo", h .. "/packs/demo/1.2.0")
   out = run("BOGGART_EXTENSIONS=pack:demo", "doctor")
+  -- its entry runs with the host's authority, so it waits for a blessing (BTEAM-19)
+  ck(out:find("pack:demo%s+FAILED") and out:find("bless it: boggart pack review demo", 1, true),
+    "an installed, unsigned pack's entry does not run unblessed [" .. out .. "]")
+  out = run("", "pack review demo")
+  local token = out:match("%-%-reviewed (%x+)")
+  out = run("", "pack bless demo --reviewed " .. tostring(token))
+  ck(out:find("blessed demo@1.2.0", 1, true), "it is blessed from a shell, after its review [" .. out .. "]")
+  out = run("BOGGART_EXTENSIONS=pack:demo", "doctor")
   ck(out:find("pack:demo%s+loaded pack demo 1%.2%.0"), "an installed pack version is found [" .. out .. "]")
 end
 

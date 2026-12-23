@@ -435,18 +435,40 @@ end
 -- A pack's own modules: ctx.pack.require("util") loads <dir>/util.lua once per
 -- load of the pack, so a reload reads them again and two packs' "util" are
 -- not the same module.
-local function pack_require(dir)
+-- `held`: the manifest of a pack that runs on its signature or blessing. Those
+-- cover the files it names and no others, so no other file is run for it.
+local function pack_require(dir, held)
   local cache = {}
+  local named = held and {}
+  for _, rel in ipairs(held and held.files or {}) do named[rel] = true end
   return function(mod)
     if cache[mod] ~= nil then return cache[mod] end
     if not tostring(mod):match("^[%w_%-%.]+$") then error("pack require: bad module name " .. tostring(mod), 2) end
-    local chunk, err = loadfile(dir .. "/" .. mod:gsub("%.", "/") .. ".lua")
+    local rel = mod:gsub("%.", "/") .. ".lua"
+    if named and not named[rel] then error("pack require: " .. rel .. " is not in the manifest's files", 2) end
+    local chunk, err = loadfile(dir .. "/" .. rel)
     if not chunk then error(err, 2) end
     local v = chunk(mod)
     if v == nil then v = true end
     cache[mod] = v
     return v
   end
+end
+
+-- May this pack's entry run? An entry has the host's own authority, so an
+-- installed pack, or a source tree somebody signed, needs full authority for it
+-- (lua/packtrust.lua). An unsigned source tree the user names by its path is
+-- the user's own working copy, the same as naming any extension file.
+-- Returns allowed, err, and whether the pack was held to its trust.
+local function entry_allowed(dir, m, installed)
+  if not m.entry then return true end
+  if not installed and sys.stat(dir .. "/" .. packs().SIG_FILE) == nil then return true end
+  local s, err = packs().subject_at(dir)
+  if not s then return false, err end
+  local authority, why = require("packtrust").authority(s)
+  if authority == "full" then return true, nil, true end
+  return false, string.format("pack %s@%s has an entry, which runs with boggart's own authority, and is %s; "
+    .. "read it and bless it: boggart pack review %s", s.id, s.version, why, installed and s.id or dir)
 end
 
 -- Load one entry. Returns ok, err; on success e.mod and e.owned are set. A
@@ -459,7 +481,9 @@ local function load_one(bog, e)
     local dir, m, installed = M.find_pack(e.name, { env = e.env })
     if not dir then return false, m end
     e.path, e.version, e.pack = dir, m.version, m.id
-    pack = { dir = dir, manifest = m, require = pack_require(dir), installed = installed }
+    local allowed, why, judged = entry_allowed(dir, m, installed)
+    if not allowed then return false, why end
+    pack = { dir = dir, manifest = m, require = pack_require(dir, judged and m), installed = installed }
     local aok, aerr = activate_declared(dir, m, installed, owned)
     if not aok then return false, aerr end
     if m.entry then

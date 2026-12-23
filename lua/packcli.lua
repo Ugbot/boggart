@@ -13,7 +13,11 @@ M.USAGE = [[
 usage: boggart pack export SKILL [--dir DIR] [--id ID] [--pack-version V] [--no-sign] [--json]
        boggart pack sign DIR
        boggart pack verify DIR [--json]
-       boggart pack install DIR [--json]
+       boggart pack install DIR | domain:NAME [--project P] [--json]
+       boggart pack review ID[@VERSION] | domain:NAME | DIR [--json]
+       boggart pack bless ID[@VERSION] | domain:NAME | DIR [--reviewed TOKEN] [--json]
+       boggart pack unbless ID[@VERSION] | domain:NAME | DIR
+       boggart pack uninstall ID@VERSION | domain:NAME [--project P]
        boggart pack list [--json]
        boggart pack key [--json]
        boggart pack trust PRINCIPAL KEY
@@ -23,8 +27,17 @@ usage: boggart pack export SKILL [--dir DIR] [--id ID] [--pack-version V] [--no-
   sign     sign (or re-sign) a pack directory as you
   verify   check a pack's signature: who signed it, and whether their key is
            one this machine has recorded
-  install  check and install a pack (refused if it changed after signing)
-  list     installed packs, their versions and signers
+  install  check and install a pack (refused if it changed after signing);
+           domain:NAME installs a domain-pack shared in .boggart/team/
+           (boggart team share domainpack NAME) into a project
+  review   what a pack holds, as a diff from the last version blessed here,
+           ending with the token that says you read it
+  bless    lift a pack out of its sandbox, on the record as you. Until then a
+           pack you did not sign may use only what its manifest declares. One
+           whose signer's key is not recorded here needs --reviewed TOKEN
+  unbless  take a blessing back
+  uninstall  remove an installed version, or a project's domain-pack
+  list     installed packs, their versions, signers and trust
   key      your public signing key, to give to whoever installs your packs
   trust    record a colleague's public key as theirs
   keys     the keys recorded here]]
@@ -69,6 +82,27 @@ local function recorded_keys()
   return out
 end
 
+-- The pack a verb names: "domain:NAME", a directory, or ID[@VERSION].
+local function subject(ref, flags)
+  local L = require("extensions.loader")
+  local dom = ref:match("^domain:(.+)$")
+  if dom then return require("domainpack").subject(dom, { project = flags.project }) end
+  if ref:find("/", 1, true) then return L.subject_at(ref) end
+  local id, version = ref:match("^(.-)@(.+)$")
+  return L.subject(id or ref, version)
+end
+
+local function subject_trust(id, version)
+  local s = require("extensions.loader").subject(id, version)
+  return s and require("packtrust").status(s) or nil
+end
+
+local function trust_text(t)
+  if not t then return "" end
+  if t.authority == "full" then return t.blessed_by and ("blessed by " .. t.blessed_by) or "full authority" end
+  return "sandboxed (" .. t.tier .. ")"
+end
+
 -- main(argv) -> text, code. argv starts after the word "pack".
 function M.main(argv)
   local pos, flags = M.parse(argv or {})
@@ -95,6 +129,10 @@ function M.main(argv)
   elseif verb == "sign" then
     local dir = pos[2]
     if not dir then return M.USAGE, 2 end
+    -- Signing and trusting are how a pack gets authority here, so like a
+    -- blessing they are a person's to do.
+    local who, werr = require("packtrust").person()
+    if not who then return "pack sign: " .. werr, 1 end
     local rec, err = SP.sign(dir)
     if not rec then return "pack sign: " .. tostring(err), 1 end
     return "signed " .. dir .. " as " .. rec.principal, 0
@@ -113,13 +151,66 @@ function M.main(argv)
   elseif verb == "install" then
     local dir = pos[2]
     if not dir then return M.USAGE, 2 end
+    local dom = dir:match("^domain:(.+)$")
+    if dom then
+      local r, derr = require("domainpack").install_shared(dom, { project = flags.project })
+      if not r then return "pack install: " .. tostring(derr), 1 end
+      if flags.json then return json.encode(r), 0 end
+      return string.format("installed %s in project %s, signed by %s, %s%s%s", dir, r.project, r.signer,
+        trust_text(r.trust),
+        r.conflicts > 0 and ("\n" .. r.conflicts .. " concurrent version(s) were not used: boggart team artifacts") or "",
+        r.trust.authority ~= "full" and ("\nread and bless it: boggart pack review " .. dir) or ""), 0
+    end
     local rec, err = L.install(dir)
     if not rec then return "pack install: " .. tostring(err), 1 end
     if flags.json then
-      return json.encode({ id = rec.id, version = rec.version, hash = rec.hash, signature = rec.signature }), 0
+      return json.encode({ id = rec.id, version = rec.version, hash = rec.hash, signature = rec.signature,
+                           trust = rec.trust }), 0
     end
     return "installed " .. tostring(rec.id) .. "@" .. tostring(rec.version) .. ", " .. signer_text(rec.signature)
+      .. ", " .. trust_text(rec.trust)
       .. "\nactivate it: require('extensions.loader').activate('" .. tostring(rec.id) .. "')", 0
+
+  elseif verb == "review" or verb == "bless" or verb == "unbless" then
+    if not pos[2] then return M.USAGE, 2 end
+    local T = require("packtrust")
+    local function fail(e) return "pack " .. verb .. ": " .. tostring(e), 1 end
+    local s, serr = subject(pos[2], flags)
+    if not s then return fail(serr) end
+    if verb == "review" then
+      local r, err = T.review(s)
+      if not r then return fail(err) end
+      if flags.json then
+        return json.encode({ id = s.id, version = s.version, hash = s.hash, tier = r.tier, token = r.token,
+                             base = r.base and r.base.hash or nil, text = r.text }), 0
+      end
+      return r.text .. "\n\nif you read this and vouch for it: boggart pack bless " .. pos[2]
+        .. (flags.project and (" --project " .. flags.project) or "") .. " --reviewed " .. r.token, 0
+    end
+    local rec, err
+    if verb == "bless" then rec, err = T.bless(s, { reviewed = flags.reviewed }) else rec, err = T.unbless(s) end
+    if not rec then return fail(err) end
+    if flags.json then return json.encode(rec), 0 end
+    return (verb == "bless" and "blessed " or "took back the blessing of ") .. s.id .. "@" .. tostring(s.version)
+      .. " as " .. rec.by, 0
+
+  elseif verb == "uninstall" then
+    local ref = pos[2]
+    if not ref then return M.USAGE, 2 end
+    local dom = ref:match("^domain:(.+)$")
+    local ok, err
+    if dom then ok, err = require("domainpack").uninstall(dom, { project = flags.project })
+    else
+      local id, version = ref:match("^(.-)@(.+)$")
+      if not id or not L.parse_version(version) or ref:find("/", 1, true) then return M.USAGE, 2 end
+      if L.active()[id] == version then
+        ok, err = L.disable(id)
+        if not ok then return "pack uninstall: " .. tostring(err), 1 end
+      end
+      ok, err = L.remove(id, version)
+    end
+    if not ok then return "pack uninstall: " .. tostring(err), 1 end
+    return "uninstalled " .. ref, 0
 
   elseif verb == "list" then
     local rows = {}
@@ -132,7 +223,18 @@ function M.main(argv)
           local sig, why = SP.verify(L.root() .. "/" .. id .. "/" .. ver)
           rows[#rows + 1] = { id = id, version = ver, signature = sig,
                               error = (not sig and why ~= "unsigned") and why or nil,
+                              trust = (sig or why == "unsigned") and subject_trust(id, ver) or nil,
                               active = active[id] == ver }
+        end
+      end
+    end
+    for _, p in ipairs(require("project").list()) do
+      for _, d in ipairs(require("domainpack").list(p.name)) do
+        if d.trust then
+          local s = require("domainpack").get(p.name, d.name).origin
+          rows[#rows + 1] = { id = s.id, version = s.version, project = p.name, active = true, trust = d.trust,
+            signature = { principal = s.signature.principal, key = s.signature.key,
+                          trusted = SP.key_of(s.signature.principal) == s.signature.key } }
         end
       end
     end
@@ -142,7 +244,7 @@ function M.main(argv)
     local out = {}
     for _, r in ipairs(rows) do
       out[#out + 1] = string.format("%-24s %-10s %-7s %s", r.id, tostring(r.version), r.active and "active" or "",
-        r.error and ("signature does not check: " .. r.error) or signer_text(r.signature))
+        r.error and ("signature does not check: " .. r.error) or (signer_text(r.signature) .. "  " .. trust_text(r.trust)))
     end
     return table.concat(out, "\n"), 0
 
@@ -155,6 +257,8 @@ function M.main(argv)
 
   elseif verb == "trust" then
     if not (pos[2] and pos[3]) then return M.USAGE, 2 end
+    local who, werr = require("packtrust").person()
+    if not who then return "pack trust: " .. werr, 1 end
     local ok, err = SP.trust(pos[2], pos[3])
     if not ok then return "pack trust: " .. tostring(err), 1 end
     return "recorded " .. require("principals").normalize(pos[2]) .. "'s key", 0

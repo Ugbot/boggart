@@ -1973,11 +1973,13 @@ end
 -- trust and install skill packs. A mode for the same reason as learning: it
 -- needs the store (recorded keys) and the credential store (signing).
 pcall(bog.modes.register, "pack", {
-  help = "skill packs: export, sign, verify, install, list, key, trust, keys",
-  usage = "export|sign|verify|install|list|key|trust|keys ...",
+  help = "skill packs: export, sign, verify, install, review, bless, unbless, uninstall, list, key, trust, keys",
+  usage = "export|sign|verify|install|review|bless|unbless|uninstall|list|key|trust|keys ...",
   flags = { dir = { value = true, help = "export: where to write the pack" },
             id = { value = true, help = "export: pack id (default: the skill name)" },
             ["pack-version"] = { value = true, help = "export: pack version (default 1.0.0)" },
+            project = { value = true, help = "domain:NAME: the project it is installed in" },
+            reviewed = { value = true, help = "bless: the token the pack's review ended with" },
             ["no-sign"] = { help = "export: leave the pack unsigned" },
             json = { help = "print JSON" } },
   run = function(ctx)

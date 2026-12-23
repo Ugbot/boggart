@@ -73,7 +73,7 @@ snippets with the running binary's absolute path, and checks the server the
 way a client would:
 
 ```sh
-export BOGGART_PACK_PATH=/path/to/boggart/packs   # or install the pack
+export BOGGART_PACK_PATH=/path/to/boggart/packs   # or install and bless the pack
 BOGGART_EXTENSIONS=pack:codemode boggart codemode config codex   # claude | codex | json
 BOGGART_EXTENSIONS=pack:codemode boggart codemode check
 ```

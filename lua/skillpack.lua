@@ -23,8 +23,8 @@
 -- signing_key:<principal>) when the principal makes it here, or when someone
 -- trusts it (M.trust). A signature by a principal whose recorded key differs
 -- is refused: it claims an identity it cannot prove. A signature by an
--- unknown principal verifies but is not trusted; what an untrusted pack may
--- do is the trust tiers' decision (BTEAM-19), not this module's.
+-- unknown principal verifies but is not trusted; what a pack may do at each
+-- tier of trust is lua/packtrust.lua's decision, not this module's.
 local M = {}
 
 local json = require("json")
@@ -97,6 +97,13 @@ function M.sign(dir, principal)
   local hash, m = L.pack_hash(dir)
   if not hash then return nil, m end
   local id = principal_id(principal)
+  -- Signing says "this is mine". Someone else's pack, unchanged, is not; to
+  -- vouch for it there is a blessing, which keeps their name on it and has its
+  -- diff read first (lua/packtrust.lua).
+  local theirs = M.verify(dir)
+  if theirs and theirs.principal ~= id then
+    return nil, "it is signed by " .. theirs.principal .. " and unchanged; bless it instead of signing it"
+  end
   local key, kerr = M.my_key(id)
   if not key then return nil, kerr end
   local sig, serr = auth_c().sign(id, M.message(m.id, m.version, hash))

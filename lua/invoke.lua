@@ -152,6 +152,15 @@ function M.code_mode_context(parent)
   contexts[handle]={parent=parent or M.current(),state={mode="auto",guards=false,rules={}},code_mode=true}
   return handle
 end
+-- A pack floor (BTEAM-19, lua/packtrust.lua): a context that admits only what an
+-- unblessed pack's manifest declares, on top of whatever its ancestors decide.
+-- Like the code-mode floor it only narrows and is inherited.
+function M.pack_context(floor,parent)
+  assert(type(floor)=='table' and floor.id, 'pack floor required')
+  local handle={}
+  contexts[handle]={parent=parent or M.current(),state={mode="auto",guards=false,rules={}},pack=floor}
+  return handle
+end
 -- Trusted host callback only. The initial floor remains an ancestor forever;
 -- current authority is resolved again for every admission (including providers).
 function M.live_context(resolve, initial)
@@ -256,7 +265,7 @@ function M.portable(context, opts)
   if not ok then return nil, tostring(states) end
   local out, approver = {}, nil
   for _, s in ipairs(states) do
-    if s.live or s.follow or s.code_mode or s.ledger or s.estimate or s.actual
+    if s.live or s.follow or s.code_mode or s.pack or s.ledger or s.estimate or s.actual
       or s.blocked or s.invalid or (s.approve and not (opts and opts.approver)) then
       return nil, "the permission chain holds more than plain states"
     end
@@ -294,7 +303,7 @@ function M.main_gated(context)
   local held = false
   for _, s in ipairs(states) do
     if s.blocked or s.invalid then return false end
-    if s.live or s.follow or s.code_mode or s.ledger or s.estimate or s.actual then held = true end
+    if s.live or s.follow or s.code_mode or s.pack or s.ledger or s.estimate or s.actual then held = true end
   end
   return held
 end
@@ -325,6 +334,7 @@ function M.permits(name)
     if s.blocked or s.invalid then return false end
     if s.allow and not require('tools').allowed(s.allow,name) then return false end
     if s.code_mode and require('tools').code_mode_refusal(name) then return false end
+    if s.pack and require('packtrust').refusal(s.pack,name,require('tools').lookup(name)) then return false end
     if perm.tool_denied(s.state,name) or perm.tool_denied(s.source,name) then return false end
   end
   return not perm.tool_denied(perm.state(),name)
@@ -383,7 +393,7 @@ function M.durable_restrictions(context)
   local states=chain(context)
   states[#states+1]=contexts[M.context({state=require('perm').state()})]
   for _,s in ipairs(states) do
-    assert(not s.invalid and not s.blocked and not s.estimate and not s.actual,
+    assert(not s.invalid and not s.blocked and not s.estimate and not s.actual and not s.pack,
       'durable authority unsupported')
     local ledger=s.ledger and assert(require('quota').identity(s.ledger),'durable ledger unsupported')
     out[#out+1]={state=copy(s.state),allow=copy(s.allow),ledger=ledger,
@@ -624,6 +634,12 @@ function M.call(context, name, args, options)
         local reg=options.registry or require('tools')
         local why=reg.code_mode_refusal and reg.code_mode_refusal(name,descriptor)
           or (not reg.code_mode_refusal and 'code mode: this registry cannot say what is safe')
+        if why then return nil,failure('permission_error',why) end
+      end
+      if s.pack then
+        local reg=options.registry or require('tools')
+        local why='a sandboxed pack reaches registered tools only'
+        if reg.pack_refusal then why=reg.pack_refusal(s.pack,name,descriptor,args) end
         if why then return nil,failure('permission_error',why) end
       end
       if s.allow and not require('tools').allowed(s.allow,name) then

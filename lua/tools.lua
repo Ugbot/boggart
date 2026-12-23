@@ -1601,7 +1601,7 @@ local function record_saves(run, skill, arg)
   end
 end
 
-local function register_provided(qual, name, p, builtin, skill)
+local function register_provided(qual, name, p, builtin, skill, subject)
   if type(p.run) == "function" then
     -- A raw closure is full-authority; only honour it from a builtin skill (an
     -- overlay file could have been model/human-written). It can only ever have
@@ -1620,9 +1620,13 @@ local function register_provided(qual, name, p, builtin, skill)
   end
   if type(p.body) == "string" then
     local ok, def = pcall(M.register_body, qual, p.description or name,
-                          p.input_schema, p.body, "session", full_skill_trust())
+                          p.input_schema, p.body, "session",
+                          -- the switch is for skills written here, never for
+                          -- a body that arrived in someone's pack
+                          not subject and full_skill_trust())
     if not ok then return nil, tostring(def) end
     def.skill_origin = true
+    def.subject = subject
     def.saves = p.saves
     if type(p.saves) == "string" and type(def.run) == "function" then
       def.run = record_saves(def.run, skill, p.saves)
@@ -1650,8 +1654,9 @@ function M.materialize_skill(name, builtin)
         -- run<->body flipped). run closures differ every reload, so they always
         -- re-register -- cheap and idempotent.
         if not (ex and ex.skill_origin and ex.body == p.body
-                and (ex.source_run or ex.run) == p.run and ex.saves == p.saves) then
-          local ok, reason = register_provided(qual, tname, p, builtin, name)
+                and (ex.source_run or ex.run) == p.run and ex.saves == p.saves
+                and (ex.subject and ex.subject.hash) == (s.origin and s.origin.hash)) then
+          local ok, reason = register_provided(qual, tname, p, builtin, name, s.origin)
           if not ok then bog.log("skill " .. name .. " provides '"
             .. tostring(tname) .. "': " .. tostring(reason)) end
         end
@@ -2398,9 +2403,13 @@ function M.bounded_call(fn, limits, ...)
   return true, table.unpack(packed, 2, packed.n)
 end
 
--- Run a generated body under the instruction/memory budget.
+-- Run a generated body under the instruction/memory budget. A pack's body also
+-- runs under its trust floor (lua/packtrust.lua); here, so no route to the body
+-- goes round it.
 local function run_bounded(d, args)
-  local ok, res, kind = M.bounded_call(d.run, nil, args)
+  local ok, res, kind
+  if d.subject then ok, res, kind = require("packtrust").run(d.subject, M.bounded_call, d.run, nil, args)
+  else ok, res, kind = M.bounded_call(d.run, nil, args) end
   if not ok then return M.err(kind, res) end
   -- Primitive strings have no deferred callbacks. Keep their established
   -- spill/result_too_large path, with a finite pre-serialization ceiling.
@@ -2732,6 +2741,46 @@ function M.code_mode_refusal(name, desc)
   if type(entry) == "table" and entry.full_authority then
     return string.format("code mode: %s is a full-authority skill body and is not reachable from an exec program",
       tostring(name))
+  end
+  return nil
+end
+-- What a call from an unblessed pack is refused (lua/packtrust.lua), or nil: a
+-- capability its manifest does not declare, and any path inside boggart's own
+-- home. A file written there would be loaded later as the user's own tool or
+-- skill, outside the manifest that allowed the write.
+function M.pack_refusal(floor, name, desc, args)
+  local why = require("packtrust").refusal(floor, name, desc and desc._entry)
+  if why then return why end
+  local paths = {}
+  if name:sub(1, 4) == "sys." then
+    local prim = name:sub(5)
+    if primitive_effects[prim] == "pure" or prim == "exec" or prim == "shell" then return nil end
+    paths[1] = args.values and args.values[1]
+  elseif name == "apply_patch" and args.patch ~= nil then
+    local ok, ts = pcall(function() return assert(require("patch").targets(args.patch, args.cwd)) end)
+    if not ok then return "pack " .. floor.label .. ": cannot read the patch's paths" end
+    paths = ts
+  else
+    for _, k in ipairs({ "path", "file", "dir", "cwd" }) do paths[#paths + 1] = args[k] end
+  end
+  local okh, home = pcall(canonical, bog.userdir, true)
+  -- Compared without case: on a case-insensitive disk another spelling is the
+  -- same directory.
+  home = (okh and home or bog.userdir):lower()
+  for _, p in ipairs(paths) do
+    if type(p) == "string" then
+      -- a glob names a directory up to its first pattern character
+      if name == "sys.glob" then p = p:match("^[^%*%?%[{]*"):match("^(.*)/") or "." end
+      local ok, real = pcall(canonical, p == "" and "/" or p, true)
+      if not ok then return "pack " .. floor.label .. ": cannot resolve " .. p end
+      real = real:lower()
+      -- removing or closing off a directory above it reaches it just as well
+      local above = (name == "sys.rmtree" or name == "sys.chmod")
+        and (real == "/" or home:sub(1, #real + 1) == real .. "/")
+      if above or real == home or real:sub(1, #home + 1) == home .. "/" then
+        return "pack " .. floor.label .. " is not blessed and may not reach into boggart's own home"
+      end
+    end
   end
   return nil
 end

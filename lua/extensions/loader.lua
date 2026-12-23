@@ -416,12 +416,25 @@ function M.declares(m)
     or next(m.workflows or {}) ~= nil or next(m.hooks or {}) ~= nil
 end
 
+-- What lua/packtrust.lua judges: this version's bytes, who signed them, and
+-- what its manifest declares. A manifest with no capabilities declares none.
+local function subject_of(id, version, v, with_files)
+  local s = { id = id, version = version, hash = v.hash, signature = v.signature,
+              capabilities = copy(v.manifest.capabilities) or {} }
+  if with_files then
+    s.files = { ["pack.lua"] = v.text }
+    for rel, f in pairs(v.files) do s.files[rel] = f.text end
+  end
+  return s
+end
+
 local function record_of(id, version, v)
   local file_hashes = {}
   for rel, f in pairs(v.files) do file_hashes[rel] = f.hash end
   return { id = id, version = version, hash = v.hash, dir = v.dir, files = file_hashes,
            active = active[id] == version, signature = v.signature,
-           capabilities = v.manifest and copy(v.manifest.capabilities) or nil }
+           capabilities = v.manifest and copy(v.manifest.capabilities) or nil,
+           trust = require("packtrust").status(subject_of(id, version, v)) }
 end
 
 -- ---- install -----------------------------------------------------------------------
@@ -473,8 +486,8 @@ function M.install(path)
   local m = pack.manifest
   -- A signed pack is checked before anything is written: a signature that
   -- does not match these bytes means they are not what was signed. An
-  -- unsigned pack installs as before; whether it may (trust tiers) is the
-  -- caller's decision, made with record.signature.
+  -- unsigned pack installs too: installing gives no authority, and what the
+  -- pack may do once active is its trust tier's (lua/packtrust.lua).
   local sig_text = util.read_file(path .. "/" .. M.SIG_FILE)
   if sig_text then
     local v, verr = require("skillpack").check(sig_text, m, pack.hash)
@@ -522,6 +535,34 @@ function M.install(path)
   return record_of(m.id, m.version, pack)
 end
 
+-- subject(id, version?) -> what to review or bless (lua/packtrust.lua) for an
+-- installed version: the one named, else the active one, else the newest.
+function M.subject(id, version)
+  if not version then
+    local list = M.installed(id)
+    version = active[id] or list[#list]
+    if not version then return E("not_installed", id) end
+  end
+  local pack, err = load_installed(id, version)
+  if not pack then return nil, err end
+  return subject_of(id, version, pack, true)
+end
+
+-- subject_at(dir) -> subject | nil, err: the same for a pack directory as it
+-- is on disk now, its signature checked if it has one.
+function M.subject_at(dir)
+  local pack, err = read_pack(dir)
+  if not pack then return nil, err end
+  local m = pack.manifest
+  local sig_text = util.read_file(dir .. "/" .. M.SIG_FILE)
+  if sig_text then
+    local v, verr = require("skillpack").check(sig_text, m, pack.hash)
+    if not v then return E("signature_invalid", m.id .. "@" .. m.version .. ": " .. tostring(verr)) end
+    pack.signature = v
+  end
+  return subject_of(m.id, m.version, pack, true)
+end
+
 -- Installed versions of id, oldest first.
 function M.installed(id)
   local out = {}
@@ -556,7 +597,8 @@ local function build(id, version, pack)
   if pack.art then return pack.art end
   local m, tools = pack.manifest, require("tools")
   local tag = id .. "@" .. version
-  local art = { tools = {}, skills = {}, workflows = {}, hooks = {} }
+  local subject = subject_of(id, version, pack)
+  local art = { tools = {}, skills = {}, workflows = {}, hooks = {}, subject = subject }
   for _, name in ipairs(sorted_keys(m.tools)) do
     local rel = m.tools[name]
     local def, derr = data_chunk(pack.files[rel].text, "@pack:" .. tag .. "/" .. rel)
@@ -570,6 +612,7 @@ local function build(id, version, pack)
     -- The invocation descriptor's version, so evidence names the revision a
     -- call ran rather than a constant.
     built.version = id .. "@" .. version
+    built.subject = subject
     art.tools[name] = built
   end
   local skills = require("skills")
@@ -610,6 +653,14 @@ local function build(id, version, pack)
   end
   pack.art = art
   return art
+end
+
+-- Why this version's skills may not be used at the trust it has now, or nil.
+-- Not part of build(): the art is kept, while a blessing comes and goes.
+local function untrusted(pack, art)
+  local by_name = {}
+  for name, a in pairs(art.skills) do by_name[name] = a.skill end
+  return require("packtrust").skills_refusal(art.subject, by_name, pack.manifest.tools)
 end
 
 -- Who owns a skill name now, outside the packs in `plan`.
@@ -728,6 +779,7 @@ local function check_names(order, in_plan)
   return true
 end
 
+local plain_copy
 -- ---- registration ------------------------------------------------------------------
 
 local function unregister(id)
@@ -746,6 +798,18 @@ local function unregister(id)
   registered[id] = nil
 end
 
+-- Strings, numbers and booleans in tables, eight deep; the rest is left out.
+function plain_copy(v, depth)
+  local t = type(v)
+  if t == "string" or t == "number" or t == "boolean" then return v end
+  if t ~= "table" or (depth or 0) >= 8 then return nil end
+  local out = {}
+  for k, x in next, v do
+    if type(k) == "string" or type(k) == "number" then out[k] = plain_copy(x, (depth or 0) + 1) end
+  end
+  return out
+end
+
 local function register(id, version, art)
   local tools, events, workflow = require("tools"), require("events"), require("workflow")
   local r = { version = version, tools = {}, hooks = {}, workflows = {} }
@@ -756,10 +820,14 @@ local function register(id, version, art)
   end
   for i, h in ipairs(art.hooks) do
     local run, label = h.run, "pack:" .. id .. "@" .. version
+    local trust = require("packtrust")
     r.hooks[#r.hooks + 1] = events.on(h.on, function(name, data)
+      -- An event's data can be the emitter's own table. An unblessed hook gets
+      -- a copy, so it can watch an event but not change it.
+      if trust.authority(art.subject) ~= "full" then data = plain_copy(data) end
       -- A hook is pack code on the host's event path: it runs bounded, and a
       -- failure is logged, never raised into whoever emitted the event.
-      local ok, a, b = pcall(tools.bounded_call, run, nil, { event = name, data = data })
+      local ok, a, b = pcall(trust.run, art.subject, tools.bounded_call, run, nil, { event = name, data = data })
       if not ok or a == false then
         local log = bog and bog.log
         if log then log(label .. " hook " .. i .. " failed: " .. tostring(ok and b or a)) end
@@ -798,6 +866,10 @@ function M.activate(id, version)
   for _, p in ipairs(order) do
     local art, err = build(p.id, p.version, p.pack)
     if not art then return nil, err end
+    local why = untrusted(p.pack, art)
+    if why then
+      return E("capability_exceeded", p.id .. "@" .. p.version .. ": " .. why .. " (see: boggart pack review " .. p.id .. ")")
+    end
     p.art = art
   end
   local ok, nerr = check_names(order, in_plan)
@@ -990,6 +1062,8 @@ function M.skill(name, pin)
       elseif (pack.manifest.skills or {})[name] then
         local art, berr = build(id, p.version, pack)
         if not art then return nil, berr end
+        local why = untrusted(pack, art)
+        if why then return E("capability_exceeded", why) end
         local s = art.skills[name]
         return s.skill, { source = "pack", pack = id, version = p.version, hash = s.hash, pack_hash = pack.hash }
       end
@@ -997,7 +1071,11 @@ function M.skill(name, pin)
     return nil, refusal
   end
   for id, ver in pairs(active) do
-    local s = versions[id][ver].art and versions[id][ver].art.skills[name]
+    local art = versions[id][ver].art
+    local s = art and art.skills[name]
+    -- A blessing taken back takes the skill with it, not only its next activation.
+    local why = s and untrusted(versions[id][ver], art)
+    if why then return E("capability_exceeded", why) end
     if s then return s.skill, { source = "pack", pack = id, version = ver, hash = s.hash } end
   end
   return nil
@@ -1016,7 +1094,14 @@ end
 function M.share(pin)
   pin = pin or M.pin()
   local packs = {}
-  for id, p in pairs(pin.packs or {}) do packs[id] = { version = p.version, hash = p.hash } end
+  for id, p in pairs(pin.packs or {}) do
+    -- Whether the pack has full authority crosses too: a worker may have no
+    -- store open to look up the keys and blessings that say so.
+    local pack = load_installed(id, p.version, pin.root)
+    local full = pack and pack.hash == p.hash
+      and require("packtrust").authority(subject_of(id, p.version, pack)) == "full"
+    packs[id] = { version = p.version, hash = p.hash, full = full or nil }
+  end
   return json.encode({ root = pin.root or M.root(), packs = packs })
 end
 
@@ -1038,6 +1123,7 @@ function M.adopt(text)
       return E("pin_invalid", "bad pin entry " .. tostring(id))
     end
     packs[id] = { version = p.version, hash = p.hash }
+    if p.full == true then require("packtrust").hand_over(p.hash) end
   end
   return { root = t.root, packs = packs }
 end

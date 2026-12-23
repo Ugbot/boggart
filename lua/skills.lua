@@ -177,6 +177,9 @@ function M.validate(s)
   if s.prefer ~= nil and type(s.prefer) ~= "boolean" then
     return "'prefer' must be true or false"
   end
+  if s.origin ~= nil and (type(s.origin) ~= "table" or type(s.origin.id) ~= "string" or type(s.origin.hash) ~= "string") then
+    return "'origin' must name the pack the skill came from { id, hash }"
+  end
   if s.components ~= nil and type(s.components) ~= "table" then
     return "'components' must be a list of component tables"
   end
@@ -774,6 +777,11 @@ function M.to_lua(name, skill, origin)
       parts[#parts + 1] = "    },"
     end
     parts[#parts + 1] = "  },"
+  end
+  -- origin: the shared pack this skill's tools came from, which decides what
+  -- they may do (lua/packtrust.lua). Kept with the bodies it is about.
+  if type(skill.origin) == "table" then
+    parts[#parts + 1] = "  origin = " .. util.serialize(skill.origin) .. ","
   end
   parts[#parts + 1] = "}"
   parts[#parts + 1] = ""

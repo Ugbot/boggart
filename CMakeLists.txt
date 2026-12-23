@@ -2147,6 +2147,9 @@ list(APPEND BOGGART_LUA_SUITES bmux_docs)
 # skillpack: skill packs exported from the skills table, signed per
 # principal, capability manifest held at activation (BTEAM-18)
 list(APPEND BOGGART_LUA_SUITES skillpack)
+# packtrust: a pack signed by someone else runs held to its capability manifest
+# until a person blesses it (BTEAM-19)
+list(APPEND BOGGART_LUA_SUITES packtrust)
 foreach(suite IN LISTS BOGGART_LUA_SUITES)
   set(_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite})
   if(WIN32)

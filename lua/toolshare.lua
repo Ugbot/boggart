@@ -85,6 +85,9 @@ function M.private_source(name, scope)
   if scope == "session" then
     local d = tools.registry[name]
     if not (d and d.body and d.scope == "session") then return nil, "no session tool " .. name end
+    -- The shared copy would be a plain tool, free of the manifest that holds
+    -- the pack it came from (lua/packtrust.lua).
+    if d.subject then return nil, name .. " belongs to the shared pack " .. d.subject.id .. "; share the pack" end
     local text = tools.render_tool_file(name, d.description or name,
       d.input_schema or { type = "object", properties = {} }, d.body)
     return { text = text, revision = tools.revision_of(text), body = d.body,
