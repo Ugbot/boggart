@@ -134,7 +134,8 @@ ninja -C build ui-bench      # frame-rate invariants: drawing must not scale wit
 ninja -C build core-parity   # the CLI and the studio are one engine
 ```
 
-Requires CMake ≥ 3.24, Ninja, and a C compiler. libcurl, mbedTLS (Unix)
+Requires CMake ≥ 3.24 (Ubuntu 22.04's 3.22 is refused at the first line of
+configure, before anything is downloaded), Ninja, and a C compiler. libcurl, mbedTLS (Unix)
 and SDL3 are fetched and linked statically; on Windows curl uses Schannel.
 Lua 5.5, SQLite, cJSON, libuv, luv and isocline are vendored under `src/vendor/` and built
 statically. The binary is written to the source root so the invocations
