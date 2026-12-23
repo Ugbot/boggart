@@ -53,6 +53,8 @@ local function label(tc,x,y,text,width,fg,bg,attr)
   if width<=0 then return end
   tc.puts(x,y,sys.cell_take(text,width),fg,bg,attrs[attr or 0])
 end
+local web_style={bar={'93ddfa'},edit={'ffd43b'},text={'e1e1e6'},control={'74c0fc'},selected={'ffffff','2a3b4c'},
+  match={'ffd43b','202028'},log={'c8c8d0'},note={'6b6b72'},error={'ff8787'},hint={'6b6b72'}}
 local function cell(tc,x,y,c,width,cursor,reverse,mark,selected)
   local style=c.style;local attr=0
   if style.attrs&terminal.BOLD~=0 then attr=attr|1 end
@@ -99,12 +101,19 @@ function M.draw(tc,scene,remotes,state)
       local detached=v and state.detached and state.detached[v.id]
       local worker,owner
       if v and v.kind=='agent'and not remote and state.worker then worker,owner=state.worker(v.agent_id)end
-      local status=detached and 'detached' or remote and remote:status()or worker and 'worker | '..worker.state
+      local web=v and v.kind=='browser'and state.browser and state.browser(v)
+      local status=web and web:status()or detached and 'detached' or remote and remote:status()or worker and 'worker | '..worker.state
         or v and v.kind=='agent' and 'agent adapter unavailable' or 'empty'
-      label(tc,p.x,p.y,(focused and '> 'or '  ')..(v and (v.title or v.terminal_id or tostring(v.agent_id))or 'New terminal: Ctrl-B t')
+      label(tc,p.x,p.y,(focused and '> 'or '  ')..(v and (v.title or v.terminal_id or v.session or tostring(v.agent_id))or 'New terminal: Ctrl-B t')
         ..' ['..status..'] '..#p.node.views..' tabs',p.w,focused and '7fb77e'or '6b6b72',nil,1)
       local snapshot=remote and remote.snapshot
-      if snapshot then
+      if web then
+        -- the pane (bmux.browserpane) decides every line; this only colours them
+        for i,line in ipairs(web:lines(p.w,p.h-1))do
+          local style=web_style[line.kind]
+          label(tc,p.x,p.y+i,line.text,p.w,style[1],style[2])
+        end
+      elseif snapshot then
         local offset=state.scroll[v.id]or 0;local history=snapshot.scrollback.rows;local count=#history
         local found=state.find and state.find.view==v.id and state.find.match
         local copy=state.copy and state.copy.view==v.id and state.copy.state
@@ -162,6 +171,7 @@ function M.draw(tc,scene,remotes,state)
       'K Tracker: projects, tickets, a ticket with its criteria (read-only)',
       'G Goals: workers, input needed (a), back to review evidence (b); selection shared with Studio and /goal nav',
       'e Sessions: status, export/import checkpoint files, inspect saved sessions',
+      'U browser pane: o address, b/f/r back forward reload, Tab/Enter controls, / find, d devtools',
       't new terminal   % split right   " split down   x close tab reference',
       'n/p next/previous pane   h/j/k/l directional focus   [/] previous/next tab',
       'z zoom   = balance   w/s next workspace/surface   W/S create workspace/surface',
@@ -173,7 +183,7 @@ function M.draw(tc,scene,remotes,state)
       'C clear the pane\'s scrollback (needs control)',
       'y copy mode: hjkl move, v/V select, y yank (clipboard + bmux buffer)   P paste the yank',
       ', rename tab   . rename surface   $ rename workspace   & remove surface',
-      'o/O swap with next/previous pane   < > - + move the divider   X kill the terminal',
+      'o/O swap with next/previous pane   < > - + move the divider   X kill the terminal or browser',
       'D detach this pane only (others keep streaming); D again reattaches',
       ': command palette: every action by name   keys.json in BOGGART_HOME/bmux rebinds keys',
       'q detach (server terminals keep running)   Ctrl-B Ctrl-B sends Ctrl-B',

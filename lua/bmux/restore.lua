@@ -67,6 +67,8 @@ function M.apply(control,doc)
     local opts=Server.options(registry,control.server)
     opts.remap=function(v)
       if v.kind=='terminal'then local t=assert(terminals[v.terminal_id]);return {kind='terminal',terminal_id=t.id,generation=t.generation}end
+      -- nothing to bind: the page opens again when someone asks for it
+      if v.kind=='browser'then return {kind='browser',session=v.session,url=v.url}end
       return {kind='agent',agent_id=assert(agents[v.agent_id]).id}
     end
     local host,why=Layout.restore(doc.layout,opts);assert(host,why and why.message)

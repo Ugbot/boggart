@@ -32,7 +32,7 @@ attachment/controller credentials. Recipe enums do not confer execution trust.
 
 `bmux.layout.restore(snapshot, options)` reconstructs a fresh authoritative Host.
 It requires trusted `remap(old_view)` and `resolve(new_reference)` callbacks.
-The remapper returns an ordinary terminal/agent descriptor without a view ID;
+The remapper returns an ordinary terminal/agent/browser descriptor without a view ID;
 the existing command reference validator checks it. Original custom titles take
 precedence over a resource's default title. Workspace/surface/tab order, active
 tabs, pane focus, ratios and zoom survive under the new host identity.

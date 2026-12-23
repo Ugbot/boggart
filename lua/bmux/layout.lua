@@ -91,7 +91,7 @@ end
 
 local function view_snapshot(view)
   return {id=view.id, kind=view.kind, terminal_id=view.terminal_id,
-    generation=view.generation, agent_id=view.agent_id, title=view.title}
+    generation=view.generation, agent_id=view.agent_id, session=view.session, url=view.url, title=view.title}
 end
 local function node_snapshot(node)
   local out = {id=node.id, type=node.type}

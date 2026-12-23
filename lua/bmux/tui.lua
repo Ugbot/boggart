@@ -28,6 +28,7 @@ function M.new(opts)
   self.tracker=require('bmux.tuitracker').new(self)
   self.goals=require('bmux.tuigoals').new(self)
   self.workspaces=require('bmux.tuiworkspaces').new(self)
+  self.browsers=require('bmux.tuibrowser').new(self)
   self.sidebar=opts.sidebar==true
   self.tabs=opts.tabs==true
   -- editable keybindings (BMUX-53): BOGGART_HOME/bmux/keys.json
@@ -81,6 +82,7 @@ function App:_rejoined()
   if open then self.threads:open()end
   self.tracker:close();self.tracker=require('bmux.tuitracker').new(self)
   self.goals:close();self.goals=require('bmux.tuigoals').new(self)
+  self.browsers:close();self.browsers=require('bmux.tuibrowser').new(self)
 end
 function App:start()self.client:start(function(why)
   if why then self.message=describe(why)else self.fleet:start(self.client.host_id)end;self.dirty=true
@@ -108,6 +110,7 @@ function App:arrange(w,h)
     self.scene=Canvas.layout(self.client:view(),w,h,left)
     self.layout_revision,self.width,self.height=self.client.revision,w,h
   end
+  self.browsers:sync(self.scene.leaves,self.client.refs or {})
   local wanted={};local count=0
   -- Focus gets the first attachment slot when observing a very large surface.
   local panes={};for _,p in ipairs(self.scene.leaves)do
@@ -456,7 +459,7 @@ function App:_input(e)
   if self.goals.mode then self.goals:input(e);return end
   if self.fleet.mode then self.fleet:input(e);return end
   if self.finder then self:find_input(e);return end
-  local remote,v=self:active()
+  local remote,v=self:active();local web=self.browsers:of(v)
   if self.help and e.type~='key'then return end
   if e.type=='resize'then return end
   if e.type=='key'then
@@ -466,11 +469,14 @@ function App:_input(e)
       if not prefix then self:action(e.char or e.key);return end
     elseif prefix then self.prefix=true;return end
     if self.help then if e.key=='esc'then self.help=false end;return end
+    -- a page takes keys at once: there is no lease to hold on a browser
+    if web then self.message=nil;web:input(e);return end
     if (e.key=='pageup'or e.key=='pagedown')and remote and remote.snapshot then
       self.scroll[v.id]=math.max(0,math.min(#remote.snapshot.scrollback.rows,(self.scroll[v.id]or 0)+(e.key=='pageup' and 10 or -10)));return
     end
     if remote and remote:can_control()then self.scroll[v.id]=0;remote:event('key',M.key(e))
     else self.message='Read-only. Ctrl-B c takes control; Ctrl-B ! explicitly takes over.'end
+  elseif e.type=='paste'and web then web:input(e)
   elseif e.type=='paste'and remote then
     if not remote:event('paste',e.text)then self.message='Paste needs input control: Ctrl-B c' end
   elseif e.type=='mouse'then
@@ -491,6 +497,11 @@ function App:_input(e)
       if e.mx>=p.x and e.mx<p.x+p.w and e.my>=p.y and e.my<p.y+p.h then
         if p.node.remote_id~=self.scene.surface.focused_pane_id then self:focus(p.node);return end
         local button=e.button&3;local wheel=e.button&64~=0
+        if web then
+          if wheel then web:wheel(button==0 and -3 or 3)
+          elseif button==0 and e.button&32==0 and e.my>p.y then web:click(e.mx-p.x,e.my-p.y-1)end
+          return
+        end
         if remote and e.my>p.y and remote:can_control()and remote:input_state().mouse_mode~='none' then
           remote:event('mouse',{action=button==3 and not wheel and 'release'or 'press',button=wheel and (button==0 and 4 or 5)or (button==3 and 1 or button+1),
             x=e.mx-p.x,y=e.my-p.y-1,cell_width=1,cell_height=1,modifiers=0,any_button_pressed=button~=3 and not wheel})
@@ -548,7 +559,7 @@ function App:draw(canvas)
     tabs=' '..tabs
   end
   Canvas.draw(canvas,self.scene,self.remotes,{sidebar=sidebar,tabs=tabs,status=self.status,message=self.message or message,prefix=self.prefix,
-    help=self.help,scroll=self.scroll,find=self.finder,copy=self.copy,detached=self.detached,worker=function(id)return self.fleet:worker(id)end,overlay=self.palette and self.palette.mode and self.palette or self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.tracker.mode and self.tracker or self.goals.mode and self.goals or self.fleet.mode and self.fleet or nil})
+    help=self.help,scroll=self.scroll,find=self.finder,copy=self.copy,detached=self.detached,browser=function(v)return self.browsers:of(v)end,worker=function(id)return self.fleet:worker(id)end,overlay=self.palette and self.palette.mode and self.palette or self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.tracker.mode and self.tracker or self.goals.mode and self.goals or self.fleet.mode and self.fleet or nil})
   self.dirty=false
 end
 -- ---- pane and session actions by name (BMUX-323, BMUX-325) --------------------
@@ -628,8 +639,18 @@ function App:act_resize_down()self:resize('y',0.05)end
 -- reference goes. Ctrl-B x only drops the reference.
 function App:act_kill_pane()
   local s=self.scene;local pane=s and s.focused;local v=pane and pane.active_view
-  if not v or v.kind~='terminal'then self.message='Kill needs a terminal pane';return end
-  local where=self:where{pane_id=pane.remote_id,view_id=v.id}
+  local where=v and self:where{pane_id=pane.remote_id,view_id=v.id}
+  if v and v.kind=='browser'then
+    self:confirm('Stop browser session '..Palette.clean(v.session)..'? (its page closes for everyone on it)',function()
+      self.browsers:stop(v,function(why)
+        -- one that is not running is as stopped as it gets
+        if why and why.code~='not_found'then self.message='Stop failed: '..tostring(why.message);self.dirty=true;return end
+        self:command('view_close',where)
+      end)
+    end)
+    return
+  end
+  if not v or v.kind~='terminal'then self.message='Kill needs a terminal or browser pane';return end
   self:confirm('Kill terminal '..Palette.clean(v.title or v.terminal_id)..'? (its process ends)',function()
     self.client.transport:request('POST','/terminals/'..v.terminal_id..'/close',{generation=v.generation},function(why)
       if self.closed then return end
@@ -640,12 +661,18 @@ function App:act_kill_pane()
     end)
   end)
 end
+-- Ctrl-B U: a browser pane beside this one (BMUX-49)
+function App:act_browser()
+  if self.client.status~='live'then self.message='server not connected';return end
+  self:ask('Open a browser pane: an address, or @name for a running session','',function(text)self.browsers:open(text)end)
+end
 -- Per-pane detach (BMUX-325): stop streaming the focused pane while the rest
 -- keep theirs; the terminal keeps running on the server. Again reattaches.
 function App:act_detach_pane()
   local _,v=self:active()
   if not v then local s=self.scene;v=s and s.focused and s.focused.active_view end
   if not v then self.message='No pane to detach';return end
+  if v.kind=='browser'then self.message='A browser pane has no stream to detach';return end
   if self.detached[v.id]then self.detached[v.id]=nil;self.message='Pane reattached'
   else self.detached[v.id]=true;self.message='Pane detached (Ctrl-B D reattaches)'end
   if self.width then self:arrange(self.width,self.height)end
@@ -686,6 +713,7 @@ function App:close()
   self.tracker:close()
   self.goals:close()
   self.workspaces:close()
+  self.browsers:close()
   for _,remote in pairs(self.remotes)do remote:close()end;self.remotes={};self.client:close()
 end
 function M.run(opts)

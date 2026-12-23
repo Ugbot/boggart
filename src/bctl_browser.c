@@ -17,6 +17,7 @@ void bctl_browser_usage(void) {
         "       boggart ctl [--socket SERVE] browser [--session NAME] [--json] open|navigate [--remote HOST] [URL]\n"
         "       boggart ctl [--socket SERVE] browser [--session NAME] [--json] snapshot [-i]\n"
         "       boggart ctl [--socket SERVE] browser [--session NAME] [--json] click REF | fill REF TEXT | type [REF] TEXT | press KEY\n"
+        "       boggart ctl [--socket SERVE] browser [--session NAME] [--json] back | forward | reload | info\n"
         "       boggart ctl [--socket SERVE] browser [--session NAME] [--json] eval JS | console [--clear] | network [--clear]\n"
         "       boggart ctl [--socket SERVE] browser [--session NAME] [--json] screenshot PATH | close\n",stderr);
 }
@@ -95,7 +96,8 @@ int bctl_browser_verb(const char *socket,const char *verb,int argc,char **argv,i
   else if(!strcmp(action,"eval")){ok=args==1;if(ok)cJSON_AddStringToObject(body,"js",positional[1]);}
   else if(!strcmp(action,"console") || !strcmp(action,"network")){ok=!args;if(clear)cJSON_AddBoolToObject(body,"clear",1);}
   else if(!strcmp(action,"screenshot")){ok=args==1;if(ok)cJSON_AddStringToObject(body,"path",positional[1]);}
-  else if(!strcmp(action,"close"))ok=!args;
+  else if(!strcmp(action,"close") || !strcmp(action,"back") || !strcmp(action,"forward")
+    || !strcmp(action,"reload") || !strcmp(action,"info"))ok=!args;
   else ok=0;
   if(!ok){cJSON_Delete(body);return usage();}
   char path[160];snprintf(path,sizeof path,"/browser/%s/%s",session,action);

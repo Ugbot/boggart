@@ -111,6 +111,15 @@ local ok_run,failure=xpcall(function()
   local third=tonumber(ok('new-split -s '..sf..' -p '..first..' --terminal '..receipt.terminal_id..' up'):match('^(%d+)\n$'))
   assert(leaves(surface(workspace(tree(),ws),sf).tree)[third].views[1].terminal_id==receipt.terminal_id)
 
+  -- a browser session beside them: named, not started (BMUX-49)
+  local web=tonumber(ok('new-split -s '..sf..' -p '..third..' --browser docs --url http://localhost:3000/ right'):match('^(%d+)\n$'))
+  leaf=leaves(surface(workspace(tree(),ws),sf).tree)[web]
+  assert(leaf.views[1].kind=='browser'and leaf.views[1].session=='docs'and leaf.views[1].url=='http://localhost:3000/')
+  assert(ok('tree'):find('browser:docs',1,true)and ok('browser list'):find('"sessions":[]',1,true))
+  c,out=ctl('attach --browser docs --url javascript:x');assert(c==1 and out:find('invalid layout view',1,true),out)
+  c,out=ctl('attach --url http://localhost/');assert(c==2,out)
+  ok('close-view -s '..sf..' -p '..web)
+
   -- focus, zoom, swap, balance.
   ok('focus-pane -s '..sf..' -p '..first);assert(surface(workspace(tree(),ws),sf).focused_pane_id==first)
   ok('zoom-pane -s '..sf);assert(surface(workspace(tree(),ws),sf).zoomed_pane_id==first)

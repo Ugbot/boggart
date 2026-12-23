@@ -106,8 +106,12 @@ workspace. Workspace/surface selection is explicit as described above.
 
 ## View references and snapshots
 
-A view descriptor is either `{kind="terminal", terminal_id=..., generation=...}`
-or `{kind="agent", agent_id=...}`, with optional `title`. Terminal references
+A view descriptor is `{kind="terminal", terminal_id=..., generation=...}`,
+`{kind="agent", agent_id=...}` or `{kind="browser", session=..., url=...?}`,
+with optional `title`. A browser view names a [browser session](browser.md#the-browser-pane)
+that need not be running; `url` is an `http`, `https` or `about:blank` address
+without a user name or password. A client from before this kind refuses a whole
+snapshot that holds one. Terminal references
 must match an existing runtime generation and an open grid. Agent IDs must
 already exist in the host's common Fleet registry; IDs may be strings or positive
 integers. Execution remains with the registered runtime adapter. Unknown view

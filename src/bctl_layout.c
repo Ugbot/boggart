@@ -28,8 +28,8 @@ void bctl_layout_usage(void) {
         "       boggart ctl [--socket SERVE] new-surface [-w WS] [--title T]\n"
         "       boggart ctl [--socket SERVE] select-surface|close-surface [-w WS] [-s SURFACE]\n"
         "       boggart ctl [--socket SERVE] rename-surface [-w WS] [-s SURFACE] TITLE\n"
-        "       boggart ctl [--socket SERVE] new-split [SCOPE] [--terminal ID|--agent ID] left|right|up|down\n"
-        "       boggart ctl [--socket SERVE] attach [SCOPE] --terminal ID|--agent ID\n"
+        "       boggart ctl [--socket SERVE] new-split [SCOPE] [--terminal ID|--agent ID|--browser SESSION [--url URL]] left|right|up|down\n"
+        "       boggart ctl [--socket SERVE] attach [SCOPE] --terminal ID|--agent ID|--browser SESSION [--url URL]\n"
         "       boggart ctl [--socket SERVE] focus-pane|zoom-pane|balance [SCOPE]\n"
         "       boggart ctl [--socket SERVE] swap-pane [SCOPE] TARGET_PANE\n"
         "       boggart ctl [--socket SERVE] close-view|rename-view [SCOPE] [--view V] [TITLE]\n"
@@ -77,7 +77,7 @@ static int valid_terminal(const char *id) {
   return 1;
 }
 typedef struct {
-  const char *workspace,*surface,*view,*title,*terminal,*agent,*split,*provider,*name,*cwd;
+  const char *workspace,*surface,*view,*title,*terminal,*agent,*browser,*url,*split,*provider,*name,*cwd;
   long pane,cols,rows,history;int json,no_view;
   const char *positional[4];int count;char **command;int command_count;
 } options;
@@ -130,7 +130,14 @@ static cJSON *find_surface(cJSON *snapshot,const char *workspace,const char *sur
   return by_id(cJSON_GetObjectItemCaseSensitive(w,"surfaces"),surface);
 }
 /* A view reference: a terminal needs its live generation, read from the serve. */
-static cJSON *view_of(const char *socket,const char *terminal,const char *agent) {
+static cJSON *view_of(const char *socket,const char *terminal,const char *agent,const char *browser,const char *url) {
+  if(browser) {
+    /* The host checks both; the session need not be running yet. */
+    cJSON *view=cJSON_CreateObject();
+    cJSON_AddStringToObject(view,"kind","browser");cJSON_AddStringToObject(view,"session",browser);
+    if(url)cJSON_AddStringToObject(view,"url",url);
+    return view;
+  }
   if(agent) {
     if(!*agent || strlen(agent)>256){fputs("bmux: invalid agent id\n",stderr);return NULL;}
     cJSON *view=cJSON_CreateObject();
@@ -179,7 +186,8 @@ static void print_views(cJSON *leaf) {
   const char *active=str(leaf,"active_view_id");cJSON *view;
   cJSON_ArrayForEach(view,cJSON_GetObjectItemCaseSensitive(leaf,"views")) {
     const char *id=str(view,"id"),*kind=str(view,"kind"),*title=str(view,"title");
-    const char *ref=kind && !strcmp(kind,"agent") ? str(view,"agent_id") : str(view,"terminal_id");
+    const char *ref=kind && !strcmp(kind,"agent") ? str(view,"agent_id")
+      : kind && !strcmp(kind,"browser") ? str(view,"session") : str(view,"terminal_id");
     printf("  %s%s %s:%s%s%s",active && id && !strcmp(active,id) ? "*" : "",id ? id : "?",kind ? kind : "?",ref ? ref : "?",
       title ? " " : "",title ? title : "");
   }
@@ -265,7 +273,7 @@ static int launch(const char *socket,const options *o) {
     /* The agent view, not the bare terminal: the pane then follows the agent
      * (its attention, its relaunches) as a Fleet view does in Studio. */
     const char *agent=str(receipt,"agent_id");placed at;
-    cJSON *view=agent ? view_of(socket,NULL,agent) : NULL;
+    cJSON *view=agent ? view_of(socket,NULL,agent,NULL,NULL) : NULL;
     code=view ? place(socket,o,view,o->split,&at) : 1;
     if(!code) {
       cJSON_AddStringToObject(receipt,"workspace_id",at.workspace);
@@ -288,7 +296,7 @@ int bctl_layout_verb(const char *socket,const char *verb,int argc,char **argv,in
     if(!strcmp(a,"--")){if(strcmp(verb,"launch") || i>=argc)return usage();o.command=&argv[i];o.command_count=argc-i;break;}
     int takes=!strcmp(a,"-w") || !strcmp(a,"--workspace") || !strcmp(a,"-s") || !strcmp(a,"--surface")
       || !strcmp(a,"-p") || !strcmp(a,"--pane") || !strcmp(a,"--view") || !strcmp(a,"--title") || !strcmp(a,"--terminal")
-      || !strcmp(a,"--agent") || !strcmp(a,"--split") || !strcmp(a,"--provider") || !strcmp(a,"--name") || !strcmp(a,"--cwd")
+      || !strcmp(a,"--agent") || !strcmp(a,"--browser") || !strcmp(a,"--url") || !strcmp(a,"--split") || !strcmp(a,"--provider") || !strcmp(a,"--name") || !strcmp(a,"--cwd")
       || !strcmp(a,"--cols") || !strcmp(a,"--rows") || !strcmp(a,"--history");
     if(takes) {
       if(i>=argc)return usage();const char *v=argv[i++];
@@ -299,6 +307,8 @@ int bctl_layout_verb(const char *socket,const char *verb,int argc,char **argv,in
       else if(!strcmp(a,"--title"))o.title=v;
       else if(!strcmp(a,"--terminal"))o.terminal=v;
       else if(!strcmp(a,"--agent"))o.agent=v;
+      else if(!strcmp(a,"--browser"))o.browser=v;
+      else if(!strcmp(a,"--url"))o.url=v;
       else if(!strcmp(a,"--split"))o.split=v;
       else if(!strcmp(a,"--provider"))o.provider=v;
       else if(!strcmp(a,"--name"))o.name=v;
@@ -336,11 +346,11 @@ int bctl_layout_verb(const char *socket,const char *verb,int argc,char **argv,in
     if(id)puts(id);cJSON_Delete(before);cJSON_Delete(after);return id ? 0 : 1;
   }
   if(!strcmp(verb,"new-split") || !strcmp(verb,"attach")) {
-    int split=!strcmp(verb,"new-split");
-    if(o.count!=(split ? 1 : 0) || (split && !direction(o.positional[0])) || (o.terminal && o.agent) || (!split && !o.terminal && !o.agent))return usage();
+    int split=!strcmp(verb,"new-split"),shown=!!o.terminal+!!o.agent+!!o.browser;
+    if(o.count!=(split ? 1 : 0) || (split && !direction(o.positional[0])) || shown>1 || (!split && !shown) || (o.url && !o.browser))return usage();
     long pane=0;
-    if(o.terminal || o.agent) {
-      cJSON *view=view_of(socket,o.terminal,o.agent);if(!view)return 1;
+    if(shown) {
+      cJSON *view=view_of(socket,o.terminal,o.agent,o.browser,o.url);if(!view)return 1;
       placed at;if(place(socket,&o,view,split ? o.positional[0] : NULL,&at))return 1;
       pane=at.pane;
     } else {

@@ -6,8 +6,14 @@ local json = require("json")
 local r, w = uv.new_pipe(false), uv.new_pipe(false)
 assert(uv.pipe_open(r, 3)); assert(uv.pipe_open(w, 4))
 local function send(t) uv.write(w, json.encode(t) .. "\0") end
-local AX = { { nodeId = "1", role = { value = "RootWebArea" }, name = { value = "Fake" }, childIds = { "2" }, backendDOMNodeId = 1 },
-  { nodeId = "2", parentId = "1", role = { value = "button" }, name = { value = "Go" }, childIds = {}, backendDOMNodeId = 7 } }
+-- The page: a button, a heading that says which address is showing, and a field.
+local entries, current, value = { { id = 1, url = "about:blank" } }, 1, ""
+local function ax()
+  return { { nodeId = "1", role = { value = "RootWebArea" }, name = { value = "Fake" }, childIds = { "2", "3", "4" }, backendDOMNodeId = 1 },
+    { nodeId = "2", parentId = "1", role = { value = "button" }, name = { value = "Go" }, childIds = {}, backendDOMNodeId = 7 },
+    { nodeId = "3", parentId = "1", role = { value = "heading" }, name = { value = "At " .. entries[current].url }, childIds = {}, backendDOMNodeId = 8 },
+    { nodeId = "4", parentId = "1", role = { value = "textbox" }, name = { value = "Name" }, value = { value = value }, childIds = {}, backendDOMNodeId = 9 } }
+end
 local buf = ""
 local function handle(m)
   local p, sid = m.params or {}, m.sessionId
@@ -22,6 +28,9 @@ local function handle(m)
   elseif m.method == "Page.navigate" then
     if p.url == "http://bad/" then reply{ frameId = "F", errorText = "net::ERR_NAME_NOT_RESOLVED" }
     else
+      for i = #entries, current + 1, -1 do entries[i] = nil end
+      current = #entries + 1
+      entries[current] = { id = current, url = p.url }
       reply{ frameId = "F", loaderId = "L1" }
       -- the console line and the load event come after the reply, as Chrome's do
       send{ method = "Runtime.consoleAPICalled", sessionId = sid, params = { type = "warning", args = { { type = "string", value = "loaded " .. p.url } } } }
@@ -29,11 +38,24 @@ local function handle(m)
       send{ method = "Network.responseReceived", sessionId = sid, params = { requestId = "R1", response = { status = 200, mimeType = "text/html" } } }
       send{ method = "Page.loadEventFired", sessionId = sid, params = {} }
     end
+  elseif m.method == "Page.getNavigationHistory" then reply{ currentIndex = current - 1, entries = entries }
+  elseif m.method == "Page.navigateToHistoryEntry" then
+    current = p.entryId; reply()
+    -- a way back comes out of the back/forward cache, which fires no load event
+    if p.entryId == 2 then
+      send{ method = "Page.frameNavigated", sessionId = sid, params = { type = "BackForwardCacheRestore", frame = { id = "F" } } }
+    else send{ method = "Page.loadEventFired", sessionId = sid, params = {} } end
+  elseif m.method == "Page.reload" then
+    value = ""; reply(); send{ method = "Page.loadEventFired", sessionId = sid, params = {} }
+  elseif m.method == "DOM.resolveNode" then reply{ object = { objectId = tostring(p.backendNodeId) } }
+  elseif m.method == "Runtime.callFunctionOn" then
+    if p.objectId == "9" and p.arguments[1] then value = p.arguments[1].value end
+    reply{ result = { type = "boolean", value = true } }
   elseif m.method == "Runtime.evaluate" then
     if p.expression == "throw" then reply{ result = { type = "object" }, exceptionDetails = { text = "Uncaught", exception = { description = "Error: boom" } } }
-    elseif p.expression:find("location.href", 1, true) then reply{ result = { type = "object", value = { url = "http://fake/", title = "Fake" } } }
+    elseif p.expression:find("location.href", 1, true) then reply{ result = { type = "object", value = { url = entries[current].url, title = "Fake" } } }
     else reply{ result = { type = "number", value = 42 } } end
-  elseif m.method == "Accessibility.getFullAXTree" then reply{ nodes = AX }
+  elseif m.method == "Accessibility.getFullAXTree" then reply{ nodes = ax() }
   elseif m.method == "DOM.scrollIntoViewIfNeeded" then reply()
   elseif m.method == "DOM.getContentQuads" then
     if p.backendNodeId ~= 7 then send{ id = m.id, error = { code = -32000, message = "wrong node " .. tostring(p.backendNodeId) } }

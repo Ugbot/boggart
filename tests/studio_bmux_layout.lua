@@ -115,6 +115,14 @@ application.add_thread(function()
     local x,y,size=node:get_tab_close_rect(2);click(x+size/2,y+size/2)
     await(function()return joined.pool[background]==nil and not joined.sending end)
     layout=request('GET','/layout');assert(layout.revision==revision+1 and core.active_view==v2,'tab close is one server command without focus theft')
+    -- A browser pane someone else opened keeps its place and says which session it is (BMUX-49).
+    edit('view_add',{workspace_id=w.id,surface_id=s.id,pane_id=left,view={kind='browser',session='docs',url='http://localhost:3000/'}})
+    local web=layout.workspaces[1].surfaces[1].tree.a.views[2].id
+    await(function()return joined.applied_revision==layout.revision end)
+    assert(joined.pool[web]:get_name()=='Browser docs'and joined.pool[web].detail:find('http://localhost:3000/',1,true))
+    edit('view_close',{workspace_id=w.id,surface_id=s.id,pane_id=left,view_id=web})
+    edit('pane_focus',{workspace_id=w.id,surface_id=s.id,pane_id=left,view_id=v2.bmux_view_id})
+    await(function()return joined.applied_revision==layout.revision and joined.pool[web]==nil and core.active_view==v2 end)
     -- Actual controller-header click and SDL text reach the reused server PTY.
     local control_hit
     await(function()for _,r in ipairs(v1.remote_header.hits)do if r.item.label=='Take control'then control_hit=r;return true end end end)

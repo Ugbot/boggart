@@ -31,7 +31,7 @@ function Client:_accept(input,expected)
   local refs=references(snapshot)
   for id,v in pairs(refs)do
     local old=self.refs and self.refs[id]
-    if old and (old.kind~=v.kind or old.terminal_id~=v.terminal_id or old.generation~=v.generation or old.agent_id~=v.agent_id)then
+    if old and (old.kind~=v.kind or old.terminal_id~=v.terminal_id or old.generation~=v.generation or old.agent_id~=v.agent_id or old.session~=v.session)then
       return nil,problem('Layout changed an existing view reference')
     end
   end

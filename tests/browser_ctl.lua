@@ -66,6 +66,14 @@ local ok,failure=xpcall(function()
   c,out=ctl('--json console');assert(c==0,out)
   v=json.decode(out);assert(type(v.entries)=='table' and #v.entries==0,'clear emptied the log: '..out)
 
+  -- history: back stops at the first page opened, not the blank one before it
+  c,out=ctl('navigate http://fake/two');assert(c==0,out)
+  c,out=ctl('back');assert(c==0,out);has(out,'went back to http://fake/','back')
+  c,out=ctl('--json info');v=json.decode(out);assert(c==0 and v.can_back==false and v.can_forward==true,out)
+  c,out=ctl('back');assert(c==1,out);has(out,'nothing to go back to','no history')
+  c,out=ctl('forward');assert(c==0,out);has(out,'http://fake/two','forward')
+  c,out=ctl('reload');assert(c==0,out);has(out,'reloaded http://fake/two','reload')
+
   -- Failures carry the server's reason and a non-zero exit.
   c,out=ctl('click e9');assert(c==1,out);has(out,'unknown ref e9','stale ref');has(out,'(400)','stale ref status')
   c,out=ctl('--session other snapshot');assert(c==1,out);has(out,'no browser session other','missing session')

@@ -394,7 +394,7 @@ boggart ctl new-workspace --title build     # prints the new workspace id
 boggart ctl new-split right                 # prints the new pane id
 boggart ctl launch -p 2 --name tests -- /bin/sh   # JSON: agent_id, terminal_id, pane_id, ...
 boggart ctl launch --split down --provider boggart  # a Boggart TUI beside the focused pane
-boggart ctl attach -p 1 --terminal ID       # show an existing terminal (or --agent ID)
+boggart ctl attach -p 1 --terminal ID       # show an existing terminal (or --agent ID, --browser SESSION [--url URL])
 boggart ctl new-surface --title logs        # prints the new surface id
 boggart ctl focus-pane -p 1                 # zoom-pane, swap-pane TARGET, balance
 boggart ctl rename-workspace build-2        # rename-surface, rename-view [--view V]

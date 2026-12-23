@@ -1,5 +1,5 @@
 -- Validate an entire wire hierarchy before any renderer or attachment changes.
-local json=require 'json'
+local json=require 'json';local Address=require 'bmux.browseraddress'
 local M={};local MAX=9007199254740991
 local function need(ok,message)if not ok then error(message,0)end end
 local function integer(n,low,high)return type(n)=='number' and n%1==0 and n>=low and n<=(high or MAX)end
@@ -29,6 +29,11 @@ local function view(input,state)
     need(input.terminal_id==nil and input.generation==nil,'invalid agent reference')
     if type(input.agent_id)=='string' then out.agent_id=title(input.agent_id)
     else need(integer(input.agent_id,1),'invalid agent identity');out.agent_id=input.agent_id end
+  elseif input.kind=='browser' then
+    need(input.terminal_id==nil and input.generation==nil and input.agent_id==nil,'invalid browser reference')
+    need(Address.session(input.session),'invalid browser session')
+    need(input.url==nil or Address.valid(input.url),'invalid browser address')
+    out.session,out.url=input.session,input.url
   else error('unsupported view kind',0) end
   if input.title~=nil then out.title=title(input.title) end
   return out

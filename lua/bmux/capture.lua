@@ -96,7 +96,7 @@ function M.collect(control,cache)
   local function refs(node)
     if node.type=='leaf'then for _,v in ipairs(node.views)do
       if v.kind=='terminal'then terminal(v.terminal_id,v.generation,registry.entries[v.terminal_id])
-      else agent(v.agent_id,control.fleet.registry:get(v.agent_id),control.fleet.sessions[v.agent_id])end
+      elseif v.kind=='agent'then agent(v.agent_id,control.fleet.registry:get(v.agent_id),control.fleet.sessions[v.agent_id])end
     end else refs(node.a);refs(node.b)end
   end
   for _,w in ipairs(doc.layout.workspaces)do for _,s in ipairs(w.surfaces)do refs(s.tree)end end

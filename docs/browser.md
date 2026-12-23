@@ -4,7 +4,8 @@
 Edge or Brave, started headless and driven over the Chrome DevTools Protocol.
 It is the agent-facing half of the embedded browser pane (BMUX-7): the
 automation verbs (BMUX-50) for agents and for scripts on the control socket,
-and routing through a remote host over ssh (BMUX-52), without the pane.
+and routing through a remote host over ssh (BMUX-52). The
+[browser pane](#the-browser-pane) (BMUX-49) puts a session in the bmux layout.
 
 Nothing is linked into boggart for this, so there is no build flag. The tool is
 offered only where a browser is found; elsewhere a model never sees it.
@@ -36,7 +37,9 @@ written for it port with little change.
 | action | arguments | result |
 |---|---|---|
 | `open` / `navigate` | `url` | loads the page, waits for its load event, returns URL and title |
-| `snapshot` | `interactive` | the accessibility tree, one line per node, with `[ref=eN]` |
+| `back` / `forward` / `reload` | | moves through the session's history, waits for the page, returns URL and title |
+| `info` | | URL, title, and whether there is anywhere to go back or forward to |
+| `snapshot` | `interactive`, `refs` | the accessibility tree, one line per node, with `[ref=eN]` |
 | `click` | `ref` | real mouse input at the element's centre (DOM click if it has no box) |
 | `fill` | `ref`, `text` | sets the value through the element's own setter, fires `input` and `change` |
 | `type` | `text`, `ref` | inserts text at the focus (focusing `ref` first when given) |
@@ -50,6 +53,9 @@ written for it port with little change.
 `session` names the browser (default `"default"`), so an agent can keep more
 than one. Refs come from the last snapshot and reset on every snapshot and
 navigation; a stale ref is refused with a message saying to snapshot again.
+Two readers of one session would renumber each other's refs, so on the control
+routes a second one passes its own `refs` prefix (1 to 8 lowercase letters):
+its snapshots number `[ref=<prefix>N]` and leave the others' alone.
 Console and network keep the last 500 entries each.
 
 A snapshot line looks like this:
@@ -99,6 +105,54 @@ boggart ctl browser close
 Read-only tokens can list sessions but not drive them (every `POST` needs a
 write token).
 
+## The browser pane
+
+The shared layout has a `browser` view kind beside `terminal` and `agent`:
+`{"kind": "browser", "session": "docs", "url": "http://localhost:5173/"}`. It
+names a session and, optionally, the page to open in it; both the pane and an
+agent told the same `session` see one page. Showing a view never starts a
+browser. Opening its page does, so a pane restored after a restart says the
+session is not running and waits for Enter.
+
+In `boggart bmux`, **Ctrl-B U** asks for an address and opens a pane beside
+the focused one (`@name` shows a session that is already running). From a
+script:
+
+```
+boggart ctl new-split --browser docs --url http://localhost:5173/ right
+boggart ctl attach --browser docs
+```
+
+`localhost`, `127.*`, `[::1]` and `*.localhost` default to `http`, everything
+else to `https`. Only `http`, `https` and `about:blank` open, an address with a
+user name or password in it is refused, and text that is not an address is
+refused rather than sent to a search engine. The `url` of a view is part of the
+layout, so it is in every layout snapshot and saved session: keep secrets out
+of its query string.
+
+The page is shown as its accessibility snapshot, the text an agent reads. Keys
+in the pane:
+
+| key | |
+|---|---|
+| `o` | edit the address (Ctrl-U clears it, Enter opens it) |
+| `b` / `f` / `r` | back, forward, reload |
+| `u` | read the page again: the pane reads after its own actions, not when an agent or a script changes the page |
+| Tab / Shift-Tab, Enter | step through links, buttons and fields; use one (a field asks for its text) |
+| `s` | press Enter in the page, to submit the field just filled |
+| `/`, `n`, `N` | find in the page's text |
+| `d` | devtools below the page: console, then network, then closed |
+| `j` `k`, arrows, Space, PageUp/PageDown, `g` / `G`, wheel | scroll |
+
+A click on the bar goes back, forward, reloads or edits the address; a click on
+a control uses it. **Ctrl-B x** closes the tab and leaves the browser running;
+**Ctrl-B X** stops the session after a `y`.
+
+`lua/bmux/browserpane.lua` is the pane: state and lines of text, with the
+browser verbs passed in as a function. It knows neither what draws it nor which
+engine answers. Studio does not draw it yet: a joined layout keeps the pane's
+place and says which session it is.
+
 ## A remote machine's localhost (`remote`)
 
 `open` with `remote=HOST` (`--remote HOST` on `ctl`) starts
@@ -134,8 +188,8 @@ b:close()
 
 ## Not done yet
 
-- The browser pane itself: a pane type in the layout tree with an address bar,
-  navigation and devtools (BMUX-49), and the decision on how to show it in the
-  SDL window (BMUX-48). Headful mode (`headless = false`) opens a separate
-  Chrome window today.
+- The rendered page in a pane, and the pane in Studio: how to show it in the
+  SDL window is not decided (BMUX-48). Headful mode (`headless = false`) opens
+  a separate Chrome window today.
+- A pane that follows changes made by an agent or a script without `u`.
 - Importing a real browser profile's cookies and history (BMUX-51).

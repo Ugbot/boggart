@@ -19,7 +19,9 @@
 --   local b = browser.open{ exe=, headless=true, profile=dir, timeout_s=n, remote=host }
 --   b:call(method, params[, timeout_s])  -> result | nil, err   (page session)
 --   b:navigate(url)                      -> { url=, title= } | nil, err
---   b:snapshot{ interactive=bool }       -> text with [ref=eN] | nil, err
+--   b:back() / b:forward() / b:reload()  -> { url=, title= } | nil, err
+--   b:info()                             -> { url=, title=, can_back=, can_forward= } | nil, err
+--   b:snapshot{ interactive=bool, refs=prefix } -> text with [ref=eN] | nil, err
 --   b:click(ref) / b:fill(ref, text) / b:type(text[, ref]) / b:press(key)
 --   b:eval(js)                           -> value | nil, err
 --   b:console{ clear=bool } / b:network{ clear=bool }  -> list of entries
@@ -145,6 +147,12 @@ function Browser:_event(msg)
   elseif m == "Network.loadingFailed" then
     local r = self.net_by_id[p.requestId]
     if r then r.failed = p.errorText or "failed" end
+  elseif m == "Page.frameNavigated" and p.type == "BackForwardCacheRestore" then
+    -- a page brought back whole from the cache never fires its load event again
+    self.arrivals = self.arrivals + 1
+  elseif m == "Page.loadEventFired" then self.arrivals = self.arrivals + 1
+  elseif m == "Page.navigatedWithinDocument" and p.frameId == self.main_frame then
+    self.same_document = self.same_document + 1
   elseif m == "Target.detachedFromTarget" and p.sessionId == self.session_id then
     self.session_id = nil
   end
@@ -279,7 +287,7 @@ function M.open(opts)
   local self = setmetatable({
     exe = exe, profile = profile, temp_profile = temp, buf = "", next_id = 0,
     replies = {}, events = {}, console_log = {}, network_log = {}, net_by_id = {},
-    refs = {}, timeout_s = opts.timeout_s or M.TIMEOUT_S,
+    refs = {}, arrivals = 0, same_document = 0, timeout_s = opts.timeout_s or M.TIMEOUT_S,
     tunnel = tunnel, remote = tunnel and opts.remote or nil,
   }, Browser)
   self.to_browser, self.from_browser = uv.new_pipe(false), uv.new_pipe(false)
@@ -373,6 +381,7 @@ function Browser:navigate(url)
   local r, err = self:call("Page.navigate", { url = url })
   if not r then return nil, err end
   if r.errorText and r.errorText ~= "" then return nil, "navigate " .. url .. ": " .. r.errorText end
+  self.main_frame = r.frameId
   -- No loaderId means a same-document navigation (a #fragment): no load event.
   if r.loaderId then
     if not wait(function() return (self.events["Page.loadEventFired"] or 0) > loads or self.dead end,
@@ -380,6 +389,59 @@ function Browser:navigate(url)
       return nil, "navigate " .. url .. ": page did not finish loading within " .. self.timeout_s .. "s"
     end
   end
+  self.refs = {}
+  return self:location()
+end
+
+-- The page's own history: the entries, the current one's position and whether
+-- there is anywhere to go. The blank page every session starts on is not a
+-- place a person went to, so going back stops before it.
+function Browser:_history()
+  local r, err = self:call("Page.getNavigationHistory", {})
+  if not r then return nil, err end
+  local entries, at = r.entries or {}, (r.currentIndex or 0) + 1
+  local first = entries[1] and entries[1].url == "about:blank" and 2 or 1
+  return { entries = entries, at = at, can_back = at > first, can_forward = at < #entries }
+end
+
+function Browser:info()
+  local h, err = self:_history()
+  if not h then return nil, err end
+  local loc = self:location()
+  return { url = loc.url, title = loc.title, can_back = h.can_back, can_forward = h.can_forward }
+end
+
+function Browser:_go(step)
+  local h, err = self:_history()
+  if not h then return nil, err end
+  if not (step < 0 and h.can_back or step > 0 and h.can_forward) then
+    return nil, "nothing to go " .. (step < 0 and "back" or "forward") .. " to"
+  end
+  -- counted before the command goes, as in navigate. Unlike navigate the reply
+  -- does not say which kind of arrival to expect: a load, a page restored
+  -- from the back/forward cache, or a move within the same document.
+  local seen, within = self.arrivals, self.same_document
+  local r, nerr = self:call("Page.navigateToHistoryEntry", { entryId = h.entries[h.at + step].id })
+  if not r then return nil, nerr end
+  if not wait(function() return self.arrivals > seen or self.same_document > within or self.dead end,
+      self.timeout_s) then
+    return nil, "page did not finish loading within " .. self.timeout_s .. "s"
+  end
+  if self.dead then return nil, "browser exited" end
+  self.refs = {}
+  return self:location()
+end
+function Browser:back() return self:_go(-1) end
+function Browser:forward() return self:_go(1) end
+
+function Browser:reload()
+  local seen = self.arrivals
+  local r, err = self:call("Page.reload", {})
+  if not r then return nil, err end
+  if not wait(function() return self.arrivals > seen or self.dead end, self.timeout_s) then
+    return nil, "page did not finish loading within " .. self.timeout_s .. "s"
+  end
+  if self.dead then return nil, "browser exited" end
   self.refs = {}
   return self:location()
 end
@@ -448,7 +510,7 @@ function M.render(nodes, opts)
       end
       if n.backendDOMNodeId and n.backendDOMNodeId ~= json.null then
         count = count + 1
-        local ref = "e" .. count
+        local ref = (opts.refs or "e") .. count
         refs[ref] = n.backendDOMNodeId
         props[#props + 1] = "ref=" .. ref
       end
@@ -471,10 +533,15 @@ function Browser:snapshot(opts)
   local r, err = self:call("Accessibility.getFullAXTree", {})
   if not r then return nil, err end
   local text, refs = M.render(r.nodes, opts)
-  self.refs = refs
+  -- Only this reader's refs are replaced. Someone watching the page in a pane
+  -- re-reads it whenever they like, and must not renumber the elements an
+  -- agent is about to click.
+  local prefix = opts and opts.refs or "e"
+  for ref in pairs(self.refs) do if ref:match("^%a+") == prefix then self.refs[ref] = nil end end
+  for ref, id in pairs(refs) do self.refs[ref] = id end
   local loc = self:location()
   return string.format("page: %s\ntitle: %s\n%s", tostring(loc.url), tostring(loc.title),
-    text ~= "" and text or "(empty page)")
+    text ~= "" and text or "(empty page)"), nil, loc
 end
 
 -- ---- acting on elements -----------------------------------------------------
@@ -709,7 +776,7 @@ local function fmt_network(list)
   return table.concat(lines, "\n")
 end
 
-local ACTIONS = { open = true, navigate = true, snapshot = true, click = true, fill = true,
+local ACTIONS = { open = true, navigate = true, back = true, forward = true, reload = true, info = true, snapshot = true, click = true, fill = true,
   type = true, press = true, eval = true, console = true, network = true, screenshot = true, close = true }
 M.ACTIONS = ACTIONS
 
@@ -725,7 +792,7 @@ function M.act(a)
   local action = a.action
   if not ACTIONS[action] then
     return nil, "unknown action " .. tostring(action)
-      .. " (open, navigate, snapshot, click, fill, type, press, eval, console, network, screenshot, close)",
+      .. " (open, navigate, back, forward, reload, info, snapshot, click, fill, type, press, eval, console, network, screenshot, close)",
       "bad_request"
   end
   local name = type(a.session) == "string" and a.session ~= "" and a.session or "default"
@@ -753,9 +820,26 @@ function M.act(a)
       return { session = name, url = res.url, title = res.title,
         text = "navigated to " .. tostring(res.url) .. "\ntitle: " .. tostring(res.title) }
     end
+  elseif action == "back" or action == "forward" or action == "reload" then
+    res, rerr = b[action](b)
+    if res then
+      return { session = name, url = res.url, title = res.title,
+        text = (action == "reload" and "reloaded " or "went " .. action .. " to ") .. tostring(res.url)
+          .. "\ntitle: " .. tostring(res.title) }
+    end
+  elseif action == "info" then
+    res, rerr = b:info()
+    if res then
+      return { session = name, url = res.url, title = res.title, can_back = res.can_back,
+        can_forward = res.can_forward, text = "page: " .. tostring(res.url) .. "\ntitle: " .. tostring(res.title) }
+    end
   elseif action == "snapshot" then
-    res, rerr = b:snapshot{ interactive = a.interactive == true }
-    if res then return { session = name, snapshot = res, text = res } end
+    if a.refs ~= nil and (type(a.refs) ~= "string" or #a.refs > 8 or not a.refs:match("^%l+$")) then
+      return nil, "refs must be 1 to 8 lowercase letters", "bad_request"
+    end
+    local loc
+    res, rerr, loc = b:snapshot{ interactive = a.interactive == true, refs = a.refs }
+    if res then return { session = name, snapshot = res, url = loc.url, title = loc.title, text = res } end
   elseif action == "click" then
     res, rerr = b:click(a.ref)
     if res then return { session = name, ref = a.ref, text = "clicked " .. tostring(a.ref) } end
@@ -790,7 +874,7 @@ function M.act(a)
   end
   -- A missing argument is the caller's mistake; anything else came from the page.
   local code = (type(rerr) == "string" and (rerr:find(" needs ", 1, true) or rerr:find("is needed", 1, true)
-    or rerr:find("unknown ref", 1, true) or rerr:find("unknown key", 1, true))) and "bad_request" or "browser"
+    or rerr:find("nothing to go", 1, true) or rerr:find("unknown ref", 1, true) or rerr:find("unknown key", 1, true))) and "bad_request" or "browser"
   return nil, tostring(rerr), code
 end
 
@@ -803,7 +887,8 @@ end
 
 M.tool = {
   description = "Drive a headless browser (an installed Chrome, Chromium, Edge or Brave). "
-    .. "action=open|navigate with url loads a page; snapshot returns the page's accessibility "
+    .. "action=open|navigate with url loads a page; back, forward and reload move through its "
+    .. "history; info says where it is; snapshot returns the page's accessibility "
     .. "tree with element refs like [ref=e3] (interactive=true lists only controls); click, fill "
     .. "(set a field's value) and type take a ref from the last snapshot; press sends a key "
     .. "(Enter, Tab, Escape...); eval runs JavaScript and returns the result; console and network "
@@ -813,7 +898,7 @@ M.tool = {
   input_schema = {
     type = "object",
     properties = {
-      action = { type = "string", enum = { "open", "navigate", "snapshot", "click", "fill", "type",
+      action = { type = "string", enum = { "open", "navigate", "back", "forward", "reload", "info", "snapshot", "click", "fill", "type",
         "press", "eval", "console", "network", "screenshot", "close" } },
       url = { type = "string", description = "open/navigate: the page to load." },
       ref = { type = "string", description = "click/fill/type: element ref from the last snapshot, e.g. e3." },
@@ -878,8 +963,8 @@ function M.install(C)
       r.ok = true
       return respond(200, r)
     end)
-  end, "drive a browser session: open|navigate|snapshot|click|fill|type|press|eval|console|network|screenshot|close; "
-    .. "body = the tool's arguments ({url}, {ref}, {ref, text}, {key}, {js}, {interactive}, {clear}, {path}, {remote})")
+  end, "drive a browser session: open|navigate|back|forward|reload|info|snapshot|click|fill|type|press|eval|console|network|screenshot|close; "
+    .. "body = the tool's arguments ({url}, {ref}, {ref, text}, {key}, {js}, {interactive, refs}, {clear}, {path}, {remote})")
 end
 
 return M

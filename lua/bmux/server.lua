@@ -14,6 +14,8 @@ function M.options(terminals,server)
       if entry.closed then return nil,{status=409,message='terminal grid is closed'} end
       return true
     end
+    -- sessions start on first use, so a name is a whole reference
+    if view.kind=='browser' then return true end
     for _,record in ipairs(require('fleet').default:records()) do
       if record.id==view.agent_id then return true end
     end

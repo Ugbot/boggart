@@ -47,6 +47,10 @@ function Session:_stage(snapshot)
         value=require('core.terminalview'){title=desc.title or agent and agent.name or 'Terminal '..desc.terminal_id,
           attachment={socket=self.socket,token=self.token,admission=self.attachments,id=agent and agent.terminal_id or desc.terminal_id,
             generation=agent and agent.terminal_generation or desc.generation,tail=32}}
+      -- what draws a page inside this window is still to be chosen; the pane
+      -- keeps its place and says where the same session can be used meanwhile
+      elseif desc.kind=='browser'then value=Notice(desc.title or 'Browser '..desc.session,
+        'Browser session '..desc.session..(desc.url and ' ('..desc.url..')'or '')..': shown by boggart bmux and boggart ctl browser')
       else value=Notice(desc.title or 'Agent '..tostring(desc.agent_id),'Agent view unavailable in this connection') end
       value.bmux_view_id=desc.id;value.bmux_layout=self;created[#created+1]=value
       if desc.kind=='agent'then value.bmux_agent_id=desc.agent_id;value.bmux_agent_signature=signature end

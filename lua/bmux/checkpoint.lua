@@ -89,7 +89,8 @@ local function validate(input)
     if node.type=='leaf'then for _,view in ipairs(node.views)do
       if view.kind=='terminal'then
         local t=terminals[view.terminal_id];need(t and t.generation==view.generation,'dangling saved layout terminal')
-      else need(agents[view.agent_id],'dangling saved layout agent')end
+      -- a browser view names a session and a page, never a saved process
+      elseif view.kind~='browser'then need(agents[view.agent_id],'dangling saved layout agent')end
     end else references(node.a);references(node.b)end
   end
   for _,w in ipairs(layout.workspaces)do for _,s in ipairs(w.surfaces)do references(s.tree)end end

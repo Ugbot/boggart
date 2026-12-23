@@ -29,6 +29,7 @@ M.ACTIONS = {
   { id = 'terminal', key = 't', text = 'New server terminal' },
   { id = 'split_right', key = '%', text = 'Split right with a new terminal' },
   { id = 'split_down', key = '"', text = 'Split down with a new terminal' },
+  { id = 'browser', key = 'U', text = 'Browser pane: open an address beside this pane' },
   { id = 'control', key = 'c', text = 'Take input control' },
   { id = 'takeover', key = '!', text = 'Explicitly take over control' },
   { id = 'view_only', key = 'v', text = 'Read-only: give control back' },
@@ -66,7 +67,7 @@ M.ACTIONS = {
   { id = 'resize_right', key = '>', text = 'Move the divider right (resize)' },
   { id = 'resize_up', key = '-', text = 'Move the divider up (resize)' },
   { id = 'resize_down', key = '+', text = 'Move the divider down (resize)' },
-  { id = 'kill_pane', key = 'X', text = "Kill the pane's terminal (asks first)" },
+  { id = 'kill_pane', key = 'X', text = "Kill the pane's terminal or browser session (asks first)" },
   { id = 'detach_pane', key = 'D', text = 'Detach this pane only (others keep streaming); again reattaches' },
   { id = 'reload_config', text = 'Reload config (keybindings)' },
 }

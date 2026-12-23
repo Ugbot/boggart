@@ -24,6 +24,7 @@ Press **Ctrl-B**, release it, then a command:
 | `e` | Sessions: status, checkpoint files, saved-session inspection |
 | `t` | New server terminal; initializes an empty host |
 | `%` / `"` | Split with a new terminal right / down |
+| `U` | Open an address in a [browser pane](browser.md#the-browser-pane) beside this one (`@name` shows a running session) |
 | `n` / `p` | Next / previous pane |
 | `h j k l` | Directional focus |
 | `[` / `]` | Previous / next tab |
@@ -48,7 +49,7 @@ Press **Ctrl-B**, release it, then a command:
 | `&` | Remove the surface after a `y`; its terminals keep running. The server keeps a workspace's last surface. "Remove the workspace" is in the palette |
 | `o` / `O` | Swap the pane's contents with the next / previous pane; focus moves with them |
 | `<` `>` / `-` `+` | Move the nearest side-by-side / stacked divider by a twentieth |
-| `X` | Kill the focused terminal after a `y`: the server ends its process, then the tab goes (`x` only drops the reference) |
+| `X` | Kill the focused terminal after a `y`: the server ends its process, then the tab goes (`x` only drops the reference). On a browser pane it stops the browser session |
 | `D` | Detach this pane only (BMUX-325): its stream closes and the pane says so, the terminal keeps running and the other panes keep streaming; `D` again reattaches |
 | `q` | Detach; server terminals keep running |
 | Ctrl-B | Send a literal Ctrl-B to the controlled application |

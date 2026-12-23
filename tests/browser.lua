@@ -221,6 +221,9 @@ console.info('app ready');
   ok(email and send, "the a11y tree names the field and the button:\n" .. tostring(snap))
   has(B.run{ action = "fill", ref = email, text = "ada@example.com" }, "filled", "fill by ref")
   has(B.run{ action = "click", ref = send }, "clicked", "click by ref")
+  -- the pane reads the page under its own refs; the agent's still work
+  local mine = B.act{ action = "snapshot", interactive = true, refs = "p" }
+  ok(mine and mine.snapshot:find("[ref=p1]", 1, true) and B.sessions.default.refs[send], "a second reader keeps its own refs")
   -- the click starts a fetch; wait for the page to show its answer
   local shown
   B._wait(function()
@@ -233,6 +236,15 @@ console.info('app ready');
   has(con, "[log] sent ada@example.com ok:email=ada%40example.com", "console has the handler's log")
   local net = B.run{ action = "network" }
   has(net, "GET 200 " .. url .. "/api?email=ada%40example.com", "network shows the fetch and its status")
+  -- history in a real browser: one way loads, the other may come from its cache
+  has(B.run{ action = "navigate", url = url .. "?two" }, "two", "a second page")
+  has(B.run{ action = "back" }, "went back to " .. url .. "\n", "back")
+  local at = B.act{ action = "info" }
+  ok(at and at.can_forward and not at.can_back, "nothing before the first page")
+  has(B.run{ action = "forward" }, url .. "?two", "forward")
+  has(B.run{ action = "navigate", url = url .. "?two#x" }, "#x", "a move within the page")
+  has(B.run{ action = "back" }, "?two\n", "back within the page")
+  has(B.run{ action = "reload" }, "reloaded " .. url .. "?two", "reload")
   local shot = dir .. "/page.png"
   has(B.run{ action = "screenshot", path = shot }, "saved", "screenshot")
   local fh = io.open(shot, "rb")

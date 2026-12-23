@@ -199,7 +199,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "drive a browser session: open|navigate|snapshot|click|fill|type|press|eval|console|network|screenshot|close; body = the tool's arguments ({url}, {ref}, {ref, text}, {key}, {js}, {interactive}, {clear}, {path}, {remote})",
+        "summary": "drive a browser session: open|navigate|back|forward|reload|info|snapshot|click|fill|type|press|eval|console|network|screenshot|close; body = the tool's arguments ({url}, {ref}, {ref, text}, {key}, {js}, {interactive, refs}, {clear}, {path}, {remote})",
         "tags": [
           "browser"
         ]

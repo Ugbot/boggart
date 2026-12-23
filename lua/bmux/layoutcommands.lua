@@ -1,4 +1,5 @@
 -- Validate the complete command before constructing an authoritative mutation.
+local Address = require 'bmux.browseraddress'
 local M = {}
 local function failure(status, message) return nil, {status=status, message=message} end
 local function integer(n, low)
@@ -57,16 +58,22 @@ local function validate(command)
 end
 
 local function descriptor(host, view)
-  local keys = {kind=true,terminal_id=true,generation=true,agent_id=true,title=true}
+  local keys = {kind=true,terminal_id=true,generation=true,agent_id=true,session=true,url=true,title=true}
   for key in pairs(view) do if not keys[key] then return failure(400,'unknown view field') end end
   if view.title~=nil and not label(view.title) then return failure(400,'invalid view title') end
   local terminal = view.kind=='terminal' and validators.id(view.terminal_id)
     and integer(view.generation,1) and view.agent_id==nil
   local agent = view.kind=='agent' and (label(view.agent_id) or integer(view.agent_id,1))
     and view.terminal_id==nil and view.generation==nil
-  if not terminal and not agent then return failure(400,'invalid layout view reference') end
+  -- A named browser session (lua/browser.lua), whatever draws it. It may not
+  -- be running: showing a pane never starts a browser, opening a page does.
+  local browser = view.kind=='browser' and Address.session(view.session)
+    and (view.url==nil or Address.valid(view.url))
+    and view.terminal_id==nil and view.generation==nil and view.agent_id==nil
+  if not browser and (view.session~=nil or view.url~=nil) then return failure(400,'invalid layout view reference') end
+  if not terminal and not agent and not browser then return failure(400,'invalid layout view reference') end
   local out = {kind=view.kind,terminal_id=view.terminal_id,generation=view.generation,
-    agent_id=view.agent_id,title=view.title}
+    agent_id=view.agent_id,session=view.session,url=view.url,title=view.title}
   local resolved, why = host.resolve(out)
   if not resolved then return nil, why or {status=404,message='unknown layout view reference'} end
   return out

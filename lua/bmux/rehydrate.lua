@@ -25,7 +25,7 @@ local function build(snapshot,opts)
     local node=host.Node._blank(wire.type);nodes[wire.id]=node
     if wire.type=='leaf'then
       for i,v in ipairs(wire.views)do
-        local copied={id=v.id,kind=v.kind,terminal_id=v.terminal_id,generation=v.generation,agent_id=v.agent_id,title=v.title}
+        local copied={id=v.id,kind=v.kind,terminal_id=v.terminal_id,generation=v.generation,agent_id=v.agent_id,session=v.session,url=v.url,title=v.title}
         local mapped,why=opts.remap(copied)
         need(mapped,why and why.message or 'saved view has no runtime mapping')
         need(type(mapped)=='table'and getmetatable(mapped)==nil,'mapped reference must be a plain record')
