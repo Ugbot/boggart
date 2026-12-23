@@ -350,6 +350,16 @@ Generic places an extension can attach without patching core files:
 - **TUI safe point**: `tui:idle` fires when the full-screen TUI is between
   turns and about to wait for input, never while a turn runs. Handlers must
   return quickly: the prompt waits on them.
+- **Slash commands**: wrap `bog.handle_command(line)` in the extension's
+  `init` to add a command or override one. The line REPL, the cTUI and a
+  `choose` option's `cmd` all call it through `bog` at the time a line is
+  entered, so one wrapper covers them. Answer your own lines with `io.write`
+  and return the previous function's result for the rest. In the REPL
+  and the cTUI the result matters: `true` leaves (as `/exit` does),
+  `{run = "prompt"}` runs that prompt as a turn, anything else goes back to
+  the prompt. A wrapper that raises is reported and the session goes on. Put
+  the previous function back on unload (`ctx.own`, above).
+  `tests/repl_commands.lua` holds this for the line REPL.
 - **cTUI Fleet sections**: `require("bmux.tuifleet").add_section{name,
   rows, order, title, key, label, on_key}` adds a block of rows under the
   agent list in the bmux cTUI Fleet pane, without wrapping `tuifleet.new`.

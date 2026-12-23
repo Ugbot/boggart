@@ -1842,8 +1842,14 @@ local function do_repl()
     if line ~= "" then sys.add_history(line) end
     local p = require("take").parse(line)
     if p.kind == "slash" then
-      local r = handle_command(p.line)
-      if r == true then break
+      -- Looked up on bog at each line, not the local: an extension adds or
+      -- overrides a command by wrapping bog.handle_command, and its wrapper has
+      -- to see what is typed here as it does in the cTUI. That puts extension
+      -- code on this path, so a raise is reported and the session goes on.
+      local ok, r = pcall(bog.handle_command, p.line)
+      if not ok then
+        print_turn_error(ok, r)
+      elseif r == true then break
       elseif type(r) == "table" and r.run then
         local captured = run_one_turn(r.run)
         while captured do captured = run_one_turn(captured) end
