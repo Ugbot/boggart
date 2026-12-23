@@ -289,7 +289,11 @@ LUALIB_API int luaL_fileresult (lua_State *L, int stat, const char *fname) {
 
 
 LUALIB_API int luaL_execresult (lua_State *L, int stat) {
-  if (stat != 0 && errno != 0)  /* error with an 'errno'? */
+  /* boggart patch: only -1 is a failed call. A command that ran and exited
+  ** nonzero may leave any 'errno' behind: in a container whose seccomp profile
+  ** refuses clone3, glibc's system() falls back to clone and leaves ENOSYS, so
+  ** every nonzero exit read as "Function not implemented", code 38. */
+  if (stat == -1 && errno != 0)
     return luaL_fileresult(L, 0, NULL);
   else {
     const char *what = "exit";  /* type of termination */

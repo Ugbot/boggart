@@ -340,6 +340,11 @@ local function start_step(ctx, kind, step, parent)
     timeout_s = r.timeout_s, grace_s = ctx.grace,
     out_path = r.log, out_cap = ctx.out_cap,
   }
+  -- The OS says only "ENOENT". An adapter picks its own program (nextest runs
+  -- cargo), so without the names nobody can tell what to install.
+  if h.spawn_error then
+    h.spawn_error = string.format("%s: %s: %s", step.adapter or step.name, tostring(argv[1]), h.spawn_error)
+  end
   r.pgid = h.pid
   return h
 end
