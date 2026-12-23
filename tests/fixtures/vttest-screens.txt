@@ -1,0 +1,600 @@
+# vttest pages at the pinned version, as the native core shows them. The text
+# is vttest's, copyright 1996-2025 Thomas E. Dickey, under its MIT-style licence.
+== cursor movements 1
+|********************************************************************************
+|*++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+        EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE        +*
+|*+        E                                                          E        +*
+|*+        E The screen should be cleared,  and have an unbroken bor- E        +*
+|*+        E der of *'s and +'s around the edge,   and exactly in the E        +*
+|*+        E middle  there should be a frame of E's around this  text E        +*
+|*+        E with  one (1) free position around it.    Push <RETURN>  E        +*
+|*+        E                                                          E        +*
+|*+        EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE        +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++*
+|********************************************************************************
+== cursor movements 2
+|********************************************************************************
+|*++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+        EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE        +*
+|*+        E                                                          E        +*
+|*+        E The screen should be cleared,  and have an unbroken bor- E        +*
+|*+        E der of *'s and +'s around the edge,   and exactly in the E        +*
+|*+        E middle  there should be a frame of E's around this  text E        +*
+|*+        E with  one (1) free position around it.    Push <RETURN>  E        +*
+|*+        E                                                          E        +*
+|*+        EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE        +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*+                                                                            +*
+|*++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++*
+|********************************************************************************
+== cursor movements 3
+|********************************************************************************
+|*++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++*
+|I                                                                              i
+|J                                                                              j
+|K                                                                              k
+|L                                                                              l
+|M                                                                              m
+|N                                                                              n
+|O                                                                              o
+|P                                                                              p
+|Q                                                                              q
+|R                                                                              r
+|S                                                                              s
+|T                                                                              t
+|U                                                                              u
+|V                                                                              v
+|W                                                                              w
+|X                                                                              x
+|Y                                                                              y
+|Z                                                                              z
+|
+|Push <RETURN>                                                                 +*
+|*++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++*
+|********************************************************************************
+== cursor movements 4
+|********************************************************************************
+|*++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++*
+|I                                                                              i
+|J                                                                              j
+|K                                                                              k
+|L                                                                              l
+|M                                                                              m
+|N                                                                              n
+|O                                                                              o
+|P                                                                              p
+|Q                                                                              q
+|R                                                                              r
+|S                                                                              s
+|T                                                                              t
+|U                                                                              u
+|V                                                                              v
+|W                                                                              w
+|X                                                                              x
+|Y                                                                              y
+|Z                                                                              z
+|
+|Push <RETURN>Test of autowrap, mixing control and print characters.           +*
+|The left/right margins should have letters in order:+++++++++++++++++++++++++++*
+|********************************************************************************
+== cursor movements 5
+|Test of cursor-control characters inside ESC sequences.
+|Below should be four identical lines:
+|
+|A B C D E F G H I
+|A B C D E F G H I
+|A B C D E F G H I
+|A B C D E F G H I
+|
+|Push <RETURN>
+== cursor movements 6
+|Test of leading zeros in ESC sequences.
+|Two lines below you should see the sentence "This is a correct sentence".
+|
+|This is a correct sentence
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|Push <RETURN>
+== screen features 1
+|********************************************************************************
+|********************************************************************************
+|********************************************************************************
+|
+|This should be three identical lines of *'s completely filling
+|the top of the screen without any empty lines between.
+|(Test of WRAP AROUND mode setting.)
+|Push <RETURN>
+== screen features 2
+|      *     *     *     *     *     *     *     *     *     *     *     *     *
+|      *     *     *     *     *     *     *     *     *     *     *     *     *
+|
+|Test of TAB setting/resetting. These two lines
+|should look the same. Push <RETURN>
+== screen features 3
+|1234567890123456789012345678901234567890123456789012345678901234567890123456789
+|
+|  This is 80 column mode, light background.
+|   This is 80 column mode, light background.
+|    This is 80 column mode, light background.
+|     This is 80 column mode, light background.
+|      This is 80 column mode, light background.
+|       This is 80 column mode, light background.
+|        This is 80 column mode, light background.
+|         This is 80 column mode, light background.
+|          This is 80 column mode, light background.
+|           This is 80 column mode, light background.
+|            This is 80 column mode, light background.
+|             This is 80 column mode, light background.
+|              This is 80 column mode, light background.
+|               This is 80 column mode, light background.
+|                This is 80 column mode, light background.
+|                 This is 80 column mode, light background.
+|                  This is 80 column mode, light background.
+|                   This is 80 column mode, light background.Push <RETURN>
+== screen features 4
+|1234567890123456789012345678901234567890123456789012345678901234567890123456789
+|
+|  This is 80 column mode, light background.
+|   This is 80 column mode, light background.
+|    This is 80 column mode, light background.
+|     This is 80 column mode, light background.
+|      This is 80 column mode, light background.
+|       This is 80 column mode, light background.
+|        This is 80 column mode, light background.
+|         This is 80 column mode, light background.
+|          This is 80 column mode, light background.
+|           This is 80 column mode, light background.
+|            This is 80 column mode, light background.
+|             This is 80 column mode, light background.
+|              This is 80 column mode, light background.
+|               This is 80 column mode, light background.
+|                This is 80 column mode, light background.
+|                 This is 80 column mode, light background.
+|                  This is 80 column mode, light background.
+|                   This is 80 column mode, light background.Push <RETURN>
+== screen features 5
+|1234567890123456789012345678901234567890123456789012345678901234567890123456789
+|
+|  This is 80 column mode, dark background.
+|   This is 80 column mode, dark background.
+|    This is 80 column mode, dark background.
+|     This is 80 column mode, dark background.
+|      This is 80 column mode, dark background.
+|       This is 80 column mode, dark background.
+|        This is 80 column mode, dark background.
+|         This is 80 column mode, dark background.
+|          This is 80 column mode, dark background.
+|           This is 80 column mode, dark background.
+|            This is 80 column mode, dark background.
+|             This is 80 column mode, dark background.
+|              This is 80 column mode, dark background.
+|               This is 80 column mode, dark background.
+|                This is 80 column mode, dark background.
+|                 This is 80 column mode, dark background.
+|                  This is 80 column mode, dark background.
+|                   This is 80 column mode, dark background.Push <RETURN>
+== screen features 6
+|1234567890123456789012345678901234567890123456789012345678901234567890123456789
+|
+|  This is 80 column mode, dark background.
+|   This is 80 column mode, dark background.
+|    This is 80 column mode, dark background.
+|     This is 80 column mode, dark background.
+|      This is 80 column mode, dark background.
+|       This is 80 column mode, dark background.
+|        This is 80 column mode, dark background.
+|         This is 80 column mode, dark background.
+|          This is 80 column mode, dark background.
+|           This is 80 column mode, dark background.
+|            This is 80 column mode, dark background.
+|             This is 80 column mode, dark background.
+|              This is 80 column mode, dark background.
+|               This is 80 column mode, dark background.
+|                This is 80 column mode, dark background.
+|                 This is 80 column mode, dark background.
+|                  This is 80 column mode, dark background.
+|                   This is 80 column mode, dark background.Push <RETURN>
+== screen features 7
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|Push <RETURN>
+|Soft scroll down region [12..13] size 2 Line 29
+== screen features 8
+|Push <RETURN>
+|Soft scroll down region [1..24] size 24 Line 29
+|Soft scroll down region [1..24] size 24 Line 28
+|Soft scroll down region [1..24] size 24 Line 27
+|Soft scroll down region [1..24] size 24 Line 26
+|Soft scroll down region [1..24] size 24 Line 25
+|Soft scroll down region [1..24] size 24 Line 24
+|Soft scroll down region [1..24] size 24 Line 23
+|Soft scroll down region [1..24] size 24 Line 22
+|Soft scroll down region [1..24] size 24 Line 21
+|Soft scroll down region [1..24] size 24 Line 20
+|Soft scroll down region [1..24] size 24 Line 19
+|Soft scroll down region [1..24] size 24 Line 18
+|Soft scroll down region [1..24] size 24 Line 17
+|Soft scroll down region [1..24] size 24 Line 16
+|Soft scroll down region [1..24] size 24 Line 15
+|Soft scroll down region [1..24] size 24 Line 14
+|Soft scroll down region [1..24] size 24 Line 13
+|Soft scroll down region [1..24] size 24 Line 12
+|Soft scroll down region [1..24] size 24 Line 11
+|Soft scroll down region [1..24] size 24 Line 10
+|Soft scroll down region [1..24] size 24 Line 9
+|Soft scroll down region [1..24] size 24 Line 8
+|Soft scroll down region [1..24] size 24 Line 7
+== screen features 9
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|Push <RETURN>
+|Jump scroll down region [12..13] size 2 Line 29
+== screen features 10
+|Push <RETURN>
+|Jump scroll down region [1..24] size 24 Line 29
+|Jump scroll down region [1..24] size 24 Line 28
+|Jump scroll down region [1..24] size 24 Line 27
+|Jump scroll down region [1..24] size 24 Line 26
+|Jump scroll down region [1..24] size 24 Line 25
+|Jump scroll down region [1..24] size 24 Line 24
+|Jump scroll down region [1..24] size 24 Line 23
+|Jump scroll down region [1..24] size 24 Line 22
+|Jump scroll down region [1..24] size 24 Line 21
+|Jump scroll down region [1..24] size 24 Line 20
+|Jump scroll down region [1..24] size 24 Line 19
+|Jump scroll down region [1..24] size 24 Line 18
+|Jump scroll down region [1..24] size 24 Line 17
+|Jump scroll down region [1..24] size 24 Line 16
+|Jump scroll down region [1..24] size 24 Line 15
+|Jump scroll down region [1..24] size 24 Line 14
+|Jump scroll down region [1..24] size 24 Line 13
+|Jump scroll down region [1..24] size 24 Line 12
+|Jump scroll down region [1..24] size 24 Line 11
+|Jump scroll down region [1..24] size 24 Line 10
+|Jump scroll down region [1..24] size 24 Line 9
+|Jump scroll down region [1..24] size 24 Line 8
+|Jump scroll down region [1..24] size 24 Line 7
+== screen features 11
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|This line should be the one above the bottom of the screen. Push <RETURN>
+|Origin mode test. This line should be at the bottom of the screen.
+== screen features 12
+|This line should be at the top of the screen. Push <RETURN>
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|Origin mode test. This line should be at the bottom of the screen.
+== screen features 13
+|                   Graphic rendition test pattern:
+|
+|
+|vanilla                                bold
+|
+|     underline                              bold underline
+|
+|blink                                  bold blink
+|
+|     underline blink                        bold underline blink
+|
+|negative                               bold negative
+|
+|     underline negative                     bold underline negative
+|
+|blink negative                         bold blink negative
+|
+|     underline blink negative               bold underline blink negative
+|
+|
+|
+|
+|Dark background. Push <RETURN>
+~4 40-43 1 0
+~6 6-14 256 0
+~6 45-58 257 0
+~8 1-5 8 0
+~8 40-49 9 0
+~10 6-20 264 0
+~10 45-64 265 0
+~12 1-8 16 0
+~12 40-52 17 0
+~14 6-23 272 0
+~14 45-67 273 0
+~16 1-14 24 0
+~16 40-58 25 0
+~18 6-29 280 0
+~18 45-73 281 0
+== screen features 14
+|                   Graphic rendition test pattern:
+|
+|
+|vanilla                                bold
+|
+|     underline                              bold underline
+|
+|blink                                  bold blink
+|
+|     underline blink                        bold underline blink
+|
+|negative                               bold negative
+|
+|     underline negative                     bold underline negative
+|
+|blink negative                         bold blink negative
+|
+|     underline blink negative               bold underline blink negative
+|
+|
+|
+|
+|Light background. Push <RETURN>
+~4 40-43 1 0
+~6 6-14 256 0
+~6 45-58 257 0
+~8 1-5 8 0
+~8 40-49 9 0
+~10 6-20 264 0
+~10 45-64 265 0
+~12 1-8 16 0
+~12 40-52 17 0
+~14 6-23 272 0
+~14 45-67 273 0
+~16 1-14 24 0
+~16 40-58 25 0
+~18 6-29 280 0
+~18 45-73 281 0
+== screen features 15
+|AAAAA
+|AAAAA
+|AAAAA
+|AAAAA
+|
+|
+|
+|           normal      bold        underscored blinking    reversed
+|
+|stars:     **********  **********  **********  **********  **********
+|
+|line:      ──────────  ──────────  ──────────  ──────────  ──────────
+|
+|x'es:      xxxxxxxxxx  xxxxxxxxxx  xxxxxxxxxx  xxxxxxxxxx  xxxxxxxxxx
+|
+|diamonds:  ◆◆◆◆◆◆◆◆◆◆  ◆◆◆◆◆◆◆◆◆◆  ◆◆◆◆◆◆◆◆◆◆  ◆◆◆◆◆◆◆◆◆◆  ◆◆◆◆◆◆◆◆◆◆
+|
+|
+|
+|
+|Test of the SAVE/RESTORE CURSOR feature. There should
+|be ten characters of each flavour, and a rectangle
+|of 5 x 4 A's filling the top left of the screen.
+|Push <RETURN>
+~10 24-33 1 0
+~10 36-45 256 0
+~10 48-57 8 0
+~10 60-69 16 0
+~12 24-33 1 0
+~12 36-45 256 0
+~12 48-57 8 0
+~12 60-69 16 0
+~14 24-33 1 0
+~14 36-45 256 0
+~14 48-57 8 0
+~14 60-69 16 0
+~16 24-33 1 0
+~16 36-45 256 0
+~16 48-57 8 0
+~16 60-69 16 0
+== insert and delete 1
+|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+|CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC
+|Screen accordion test (Insert & Delete Line). Push <RETURN>DDDDDDDDDDDDDDDDDDDDD
+|EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE
+|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+|GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH
+|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII
+|JJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJ
+|KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK
+|LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL
+|MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM
+|NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN
+|OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO
+|PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP
+|QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ
+|RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR
+|SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS
+|TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT
+|UUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU
+|VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV
+|WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW
+|XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+== insert and delete 2
+|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+|Top line: A's, bottom line: X's, this line, nothing more. Push <RETURN>
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|
+|XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+== insert and delete 3
+|A******************************************************************************B
+|
+|
+|Test of 'Insert Mode'. The top line should be 'A*** ... ***B'. Push <RETURN>
+== insert and delete 4
+|AB
+|
+|
+|Test of 'Delete Character'. The top line should be 'AB'. Push <RETURN>
+== insert and delete 5
+|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+|CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC
+|The right column should be staggered DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD
+|by one.  Push <RETURN>EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE
+|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+|GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH
+|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII
+|JJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJ
+|KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK
+|LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL
+|MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM
+|NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN
+|OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO
+|PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP
+|QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ
+|RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR
+|SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS
+|TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT
+|UUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU
+|VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV
+|WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW
+|XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+== insert and delete 6
+|AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+|BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+|CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC
+|The right column should be staggered
+|by one.  Push <RETURN>EEEEEEEEEEEEE
+|FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+|GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG
+|HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH
+|IIIIIIIIIIIIIIIIIIIIIIIIIIIIIII
+|JJJJJJJJJJJJJJJJJJJJJJJJJJJJJJ
+|KKKKKKKKKKKKKKKKKKKKKKKKKKKKK
+|LLLLLLLLLLLLLLLLLLLLLLLLLLLL
+|MMMMMMMMMMMMMMMMMMMMMMMMMMM
+|NNNNNNNNNNNNNNNNNNNNNNNNNN
+|OOOOOOOOOOOOOOOOOOOOOOOOO
+|PPPPPPPPPPPPPPPPPPPPPPPP
+|QQQQQQQQQQQQQQQQQQQQQQQ
+|RRRRRRRRRRRRRRRRRRRRRR
+|SSSSSSSSSSSSSSSSSSSSS
+|TTTTTTTTTTTTTTTTTTTT
+|UUUUUUUUUUUUUUUUUUU
+|VVVVVVVVVVVVVVVVVV
+|WWWWWWWWWWWWWWWWW
+|XXXXXXXXXXXXXXXX
+== insert and delete 7
+|If your terminal has the ANSI 'Insert Character' function
+|(the VT102 does not), then you should see a line like this
+|  A B C D E F G H I J K L M N O P Q R S T U V W X Y Z
+|below:
+|
+|  A B C D E F G H I J K L M N O P Q R S T U V W X Y Z
+|
+|
+|
+|Push <RETURN>

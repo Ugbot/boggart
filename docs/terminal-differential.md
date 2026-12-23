@@ -20,12 +20,12 @@ row soft-wrap, scrollback, cursor position, pending wrap and active screen.
 
 The corpus has three families:
 
-- **conformance**: 119 esctest-style transcripts, one escape family each (cursor
+- **conformance**: 150 esctest-style transcripts, one escape family each (cursor
   movement and clamping, ED/EL/ECH, ICH/DCH/IL/DL, SU/SD and margins, DECOM,
   DECSLRM, tabs, autowrap, save/restore, RIS/DECSTR/DECALN, SGR forms, DECSCA,
   alternate screens, REP, character sets, Unicode width and clusters, invalid
-  UTF-8, OSC 8, string and control-sequence recovery), the last 26 of them one
-  rule each that a fuzz stream exposed. A divergence names the sequence family
+  UTF-8, OSC 8, string and control-sequence recovery), the later ones one
+  rule each that a fuzz stream exposed or a change added. A divergence names the sequence family
   that caused it.
 - **session**: byte transcripts from real programs driven by scripted keys:
   vim (scroll, edit, substitute; and a split), less (paging, search), tmux
@@ -70,7 +70,9 @@ python3 tools/ghostty/capture_differential.py --binary build/ghostty-oracle/resi
 
 `--fuzz` generates fresh streams from SEED, runs them through the oracle and
 the native core at once with no recorded exceptions, and keeps the streams in
-the temporary directory when they diverge. After editing the generator,
+the temporary directory when they diverge. Its vocabulary is wider than the
+committed corpus's (reverse wrap, margins, clusters that widen) and leaves out
+DEL and ED 22, which are known to differ (below) and would end every search. After editing the generator,
 recapture the fixture and update the record in the same change.
 
 A fuzz stream that diverges is a few hundred bytes of noise. Shrink it first:
@@ -88,9 +90,9 @@ minimised without DEL so they cannot drift back into it. The minimiser keeps
 any divergence, not the recorded one, so a short result may show a different
 rule from the one first recorded; check it with the oracle before acting on it.
 
-## State on 2026-12-22
+## State on 2026-12-23
 
-244 cases: 119 conformance, 5 sessions, 120 fuzz. 215 match the oracle exactly,
+275 cases: 150 conformance, 5 sessions, 120 fuzz. 246 match the oracle exactly,
 including every conformance case and all five recorded sessions (vim twice,
 less, tmux, htop). 29 diverge and are recorded, all of them fuzz streams, and
 all of them for one reason: DEL (below).
@@ -137,9 +139,22 @@ own conformance case, which fails on the previous core:
 | ECH, EL and DCH that end a soft wrap erase the spacer head at the edge, not just unflag it | `ech_clears_spacer_head`, `dch_clears_spacer_head` |
 | A scroll region starting at the top row feeds scrollback on the primary screen even with a bottom margin | `region_from_top_feeds_scrollback` |
 | `CSI ? 1049 l` restores the cursor even from the primary screen; `h` saves and clears every time, and a first switch clears without the pen's background | `alt_1049_reset_restores_on_primary`, `alt_1049_clear_without_pen_bg` |
-| CUU/CUD stop at a margin only from its side; CUB and BS stop only at column 0 (no reverse wrap) | `cursor_motion_margin_sides` |
+| CUU/CUD stop at a margin only from its side; CUB and BS stop only at column 0 (without reverse wrap) | `cursor_motion_margin_sides` |
 | CHA, HPA, HPR, VPR go through setCursorPos (origin offset applies again; HPR/VPR clamp to the screen) | `cha_hpr_vpr_origin_offset` |
 | Insert mode makes room only when the glyph ends before the last column, and before a wide glyph wraps | `insert_mode_wide_at_edge` |
+
+A fifth pass ported reverse wrap and gave the two halves of a wide glyph their
+own pen:
+
+| Rule now matching Ghostty | Conformance case |
+| --- | --- |
+| A cluster that widens (VS16, a second regional indicator) writes its new spacer tail, a head moved by the wrap, and the spacer head it leaves with the cursor's pen, link and protection; copies, scrolls and reflow keep the halves apart | `widen_*` |
+| A cluster that narrows (VS15) leaves the tail as a blank with its own pen and link, and the previous row's spacer head alone | `narrow_*` |
+| Reverse wrap: `CSI ? 45 h` takes CUB and BS back over soft wraps, `CSI ? 1045 h` over any row and round to the bottom; both need DECAWM, answer DECRQM and are reset by RIS and DECSTR | `reverse_wrap_*` |
+| Every EL and ED ends a pending wrap | `el_left_clears_pending_wrap`, `ed_above_clears_pending_wrap`, `ed_all_clears_pending_wrap` |
+| EL 1 and ED 1 from the last column keep the row's soft wrap | `el_left_full_row_keeps_wrap`, `ed_above_full_row_keeps_wrap` |
+| CNL and CPL return to the left margin, as CR does | `cnl_cpl_left_margin` |
+| At column 0 a mark joins nothing, even with a pending wrap that CBT carried there | `cbt_to_column_0_joins_nothing` |
 
 The one class left:
 
@@ -149,30 +164,70 @@ The one class left:
 
 Every recorded stream matches once its DEL bytes are removed
 (`minimize_divergence.py --all --strip-del`), and a trial build that prints
-DEL in ground matched all 244 cases. Whether to do that is a product decision,
+DEL in ground matched all 244 cases of the corpus of the day. Whether to do that is a product decision,
 not a fix, so the core still ignores DEL.
 
-Fresh seeds of the same generator (1,200 streams, DEL removed, run through
-the oracle and the core) still find differences outside the committed corpus:
+Fresh seeds of the live generator (6,400 streams) find two more differences:
 
 | Difference | Example (columns x rows, stream) |
 | --- | --- |
-| A cluster that widens (VS16, a second regional indicator) writes its new spacer tail, and a head moved by the wrap, with the cursor's pen and link; native keeps the glyph's own | 8x3 `0 CSI 7m U+FE0F` |
 | OSC 8 URIs: Ghostty keeps any non-empty string, native accepts only RFC 3986 URIs (BMUX-17's validation) | 8x3 `OSC 8;;h BEL x` |
-| Reverse wrap (modes 45 and 1045) is not implemented | not in the generator |
+| ED 22 (`CSI 22 J`, kitty: scroll the screen into history, then clear) is not implemented | any |
 
-The first is code work (the page keeps a tail's style equal to its head's).
-The second is a decision: grid parity against keeping validated links.
+The first is a decision: grid parity against keeping validated links. The
+second is a missing feature.
+
+## esctest and vttest
+
+`tools/conformance/host.lua` runs a program on a PTY whose other end is the
+native core: its output is parsed in C and the core's own answers (DA, DSR,
+DECRQSS, DECRQM, XTWINOPS, DECRQCRA) go back to it as input. The suite
+`conformance_host` checks that with a shell script and always runs. The two
+programs are not in this repository, so the suites that run them are opt-in and
+exit 77 (skipped) without a checkout:
+
+```sh
+tools/conformance/fetch.sh /some/dir     # pinned commits (pins.txt); builds vttest
+BOGGART_CONFORMANCE_DIR=/some/dir ctest --test-dir build -R conformance_
+```
+
+`cmake -DBOGGART_CONFORMANCE_DIR=...` makes that permanent for a build
+directory. A checkout at another commit is skipped too.
+
+- **esctest** (`conformance_esctest`) reads the screen with DECRQCRA, which a
+  program may use only when the host allows it (`terminal:checksum_policy`).
+  Its ideal is xterm at VT level 4, and `tests/fixtures/esctest-known.txt`
+  records every test that fails (`fail`) or waits for an answer that never comes
+  (`silent`, not run). The suite fails when a test joins or leaves the record.
+  At this pin 405 of 640 tests pass or are xterm's own known bugs, 93 fail and
+  142 are silent. The record falls into: controls Ghostty does not have either
+  (the rectangle operations DECCRA, DECFRA, DECERA, DECSERA, DECCARA and
+  DECRARA, columns DECIC and DECDC, DECBI and DECFI, the DEC-only DSRs and
+  XTREPORTSGR, which many SGR tests read with); window operations and title
+  reports, refused on purpose; answers that name another
+  terminal (DA1, DA2, modes DECRQM reports as unknown); Ghostty's rules (CUB
+  and BS pass a left margin, CHA, HPR and VPR honour origin mode); and controls
+  Ghostty has and the core does not: setting and querying colours (OSC 4, 5,
+  10-19, 104, 105), DECCOLM (modes 3 and 40) and saving modes (XTSAVE).
+- **vttest** (`conformance_vttest`) is driven by a script that waits for each
+  prompt and presses RETURN. Its cursor movement, screen feature and
+  insert/delete pages are compared with `tests/fixtures/vttest-screens.txt`,
+  which was read against what each page says it should look like. Its DSR, DA,
+  secondary DA and DECRQSS (SGR, DECSTBM) pages must show the answer and
+  vttest's own approval. vttest reads answers with 100 ms sleeps, so the script
+  asks again when a busy machine missed one. The character set, double size,
+  keyboard, VT52 and colour menus are not scripted.
+
+`BOGGART_CONFORMANCE_UPDATE=1` rewrites either record. Review that diff: a line
+may leave the esctest record freely, but one that joins it is a regression or
+needs a reason, and a changed vttest page has to be read again.
 
 ## Not done yet
 
 - **Zero divergence.** The P1 gate requires an empty record; 29 entries remain,
   all of them DEL (above).
-- **vttest and esctest.** Neither is run. vttest is interactive and needs a
-  terminal that answers its reports, and esctest drives a live terminal over a
-  PTY. Running either against the core needs a PTY host that answers DA, DSR and
-  DECRQSS from the core's replies. The conformance family above is written in
-  esctest's per-feature style, but it is not esctest.
+- **What esctest found missing.** Colour set and query, DECCOLM and XTSAVE
+  (above): Ghostty has them and the core does not.
 - **fzf and the Claude Code TUI.** fzf is not installed here, and a recorded
   Claude Code session would carry account and project text into a public
   fixture; both need a recording with scrubbed content.

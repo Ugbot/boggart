@@ -1,0 +1,6 @@
+# The conformance programs' exact sources: name, commit, repository. Read by
+# fetch.sh and by the suites, which skip a checkout at another commit: their
+# recorded results are this version's. Neither program is copied into this
+# repository (esctest is GPL-2.0).
+esctest 82893b9fcf97cedc5c856d70dc2fbfde8a3bc6bb https://github.com/ThomasDickey/esctest2
+vttest 0229d7171a8574a2bf406c6ce14549f65d810e51 https://github.com/ThomasDickey/vttest-snapshots

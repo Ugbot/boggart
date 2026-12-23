@@ -2063,6 +2063,10 @@ list(APPEND BOGGART_LUA_SUITES terminal_resize_api)
 list(APPEND BOGGART_LUA_SUITES terminal_resize_large)
 # BMUX-23: the native core against libghostty-vt on a recorded corpus
 list(APPEND BOGGART_LUA_SUITES terminal_differential)
+# esctest and vttest on a PTY whose terminal is the native core. The two that
+# run them are opt-in: they exit 77 without BOGGART_CONFORMANCE_DIR (a
+# tools/conformance/fetch.sh checkout, environment or cache variable).
+list(APPEND BOGGART_LUA_SUITES conformance_host conformance_esctest conformance_vttest)
 list(APPEND BOGGART_LUA_SUITES ghostty_page_growth)
 # BMUX-54: a Ghostty config read into terminal font, colors and keybinds
 list(APPEND BOGGART_LUA_SUITES ghostty_config_import)
@@ -3246,10 +3250,17 @@ boggart_finish_lua_suites(
   HOMES ${CMAKE_CURRENT_BINARY_DIR}/testhome
   LIVE provider_claude_loader testrun_adapter_pytest testrun_adapter_go
   GATE bench_control_unix proc stream_timeouts retry_after
-  SLOW testrun_exec_slow
+  SLOW testrun_exec_slow conformance_esctest conformance_vttest
   FRESH control)
 # testrun_exec_slow waits out a real 60 s timeout and a 125 s suite (BTEST-5).
 set_tests_properties(testrun_exec_slow PROPERTIES TIMEOUT 400)
+# Hundreds of esctest cases, each a dozen round trips; above the suites' own hang limits.
+set_tests_properties(conformance_esctest conformance_vttest PROPERTIES TIMEOUT 7200)
+set(BOGGART_CONFORMANCE_DIR "" CACHE PATH "Pinned esctest and vttest checkouts (tools/conformance/fetch.sh)")
+if(BOGGART_CONFORMANCE_DIR)
+  set_property(TEST conformance_esctest conformance_vttest APPEND PROPERTY
+    ENVIRONMENT "BOGGART_CONFORMANCE_DIR=${BOGGART_CONFORMANCE_DIR}")
+endif()
 # The ctest adapter runs this build's own cmake and ctest on fixture projects;
 # the pytest one exits 77 when pytest is not installed (BTEST-6).
 # APPEND, not set: boggart_finish_lua_suites already put the isolated HOME there.
