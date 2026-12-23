@@ -149,6 +149,30 @@ do
   ok(via_exec > 100, "sys.exec keeps peers running too (" .. via_exec .. " resumes)")
 end
 
+-- ---- output written before an exit is never lost ----------------------------
+-- One SIGCHLD reaps every dead child. `first` has exited, with its output and
+-- its signal waiting for the same loop turn; while the turn is held in its
+-- output callback, `second` writes and exits. The signal then reports both,
+-- before the loop has looked at second's pipe. A git query that came back
+-- empty this way read as "detached HEAD".
+if not CMD then
+  local sleep_ms = require("uv").sleep
+  local first = proc.start({ cmd = "echo first", on_chunk = function() sleep_ms(700) end })
+  local second = proc.start({ cmd = "sleep 0.5; echo second" })
+  sleep_ms(250)
+  local t0 = uv_hrtime()
+  while (first:poll() == "running" or second:poll() == "running") and uv_hrtime() - t0 < 20e9 do sleep_ms(5) end
+  local r = second:result()
+  ok(first:result().out == "first\n", "the first child's output arrives")
+  ok(r.code == 0 and r.out == "second\n",
+    ("a child reaped on another's signal keeps its output (code %s, %q)"):format(tostring(r.code), r.out))
+  first:_cleanup(); second:_cleanup()
+  -- and the exit still does not wait for a descendant holding the pipe
+  t0 = uv_hrtime()
+  r = proc.run({ cmd = "sleep 5 & echo parent" })
+  ok(r.out == "parent\n" and uv_hrtime() - t0 < 4e9, "a backgrounded descendant does not hold up the result")
+end
+
 if bog.db then bog.db:close() end
 sys.rmtree(bog.userdir)
 
