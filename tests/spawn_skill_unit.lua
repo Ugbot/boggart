@@ -40,7 +40,7 @@ bog.thread = require("thread")
 bog.tools_swarm = require("tools_swarm")
 bog.tools_swarm.register()
 auth.set("api_key", "test-key")
-bog.thread.max_agents = 8
+bog.thread.max_agents = 32 -- finished children count, and every case spawns its own
 if bog.dispatch and bog.dispatch.set_enabled then pcall(bog.dispatch.set_enabled, false) end
 bog.approve = function() return true end
 require("uv").os_setenv("BOGGART_HEADLESS_POLICY", "allow")
@@ -267,6 +267,80 @@ do
   local res = bog.skills.as_callable("__u_direct"):result({ path = drafts .. "/direct.md" })
   eq(res.status, "success", "a direct invocation's verify sees the path its tool saved: " .. tostring(res.error))
   eq(bog.skills.open_units(), 0, "and its scope is closed")
+end
+
+-- ===== 8. built-in write/edit need no save tool (BCALL-2) ===================
+-- The skill is pure data: instructions, the two file tools, and a checker named
+-- by verify = { tool, code = true }. Nothing in it mentions the path.
+do
+  skill("__u_checker", {
+    description = "drafts with the built-in tools", instructions = "write a draft",
+    tools = { "write", "edit" },
+    provides = {
+      check_draft = {
+        description = "check a draft", effect = "read",
+        input_schema = { type = "object", properties = { path = { type = "string" } } },
+        body = [[
+          if not args.path then return "VERDICT: ISSUE -- no draft was saved" end
+          local text = assert(sys.read(args.path))
+          if text:find("delve", 1, true) then return "looked\nVERDICT: ISSUE -- banned word in " .. args.path end
+          return "looked\nVERDICT: PASS"]],
+      },
+    },
+    verify = { tool = "check_draft", code = true },
+  })
+  require("tools").materialize_skill("__u_checker", true)
+  local p = drafts .. "/builtin.md"
+  scripts.wbad = function(_, n)
+    if n == 1 then return call("Writing.", "tu_w", "write", { path = p, content = "let us delve in" }) end
+    return say("wrote it")
+  end
+  local _, out = spawn_and_await({ "__u_checker" }, "wbad")
+  ok(out and out:find("0 of 1 agents succeeded", 1, true), "a bad file written with `write` fails the run: " .. tostring(out))
+  ok(out and out:find("VERDICT: ISSUE -- banned word in " .. p, 1, true), "with the checker's verdict, on the file written")
+  scripts.wfix = function(_, n)
+    if n == 1 then return call("Writing.", "tu_w", "write", { path = p, content = "let us delve in" }) end
+    if n == 2 then return call("Fixing.", "tu_e", "edit", { path = p, old = "delve", new = "look" }) end
+    return say("wrote and fixed it")
+  end
+  local _, out2 = spawn_and_await({ "__u_checker" }, "wfix")
+  ok(out2 and out2:find("1 of 1 agents succeeded", 1, true), "the file fixed with `edit` passes: " .. tostring(out2))
+  -- edit alone, on a file that already existed
+  local f = assert(io.open(p, "w")); f:write("a plain draft"); f:close()
+  scripts.ebad = function(_, n)
+    if n == 1 then return call("Editing.", "tu_e", "edit", { path = p, old = "plain", new = "delve" }) end
+    return say("edited it")
+  end
+  local _, out3 = spawn_and_await({ "__u_checker" }, "ebad")
+  ok(out3 and out3:find("0 of 1 agents succeeded", 1, true), "a file only edited is checked too: " .. tostring(out3))
+  scripts.wnone = function() return say("I wrote nothing") end
+  local _, out4 = spawn_and_await({ "__u_checker" }, "wnone")
+  ok(out4 and out4:find("no draft was saved", 1, true), "no write: the checker is told of no path")
+  eq(bog.skills.open_units(), 0, "every unit scope was closed")
+end
+
+-- ===== 9. a declared save outranks built-in writes ==========================
+do
+  local reg = bog.tools.registry
+  local seen, all
+  skill("__u_both", {
+    description = "saves a draft, then keeps notes", instructions = "x",
+    provides = { save = { description = "s", saves = "path", run = function() return "ok" end } },
+    run = function(args)
+      reg.write.run({ path = drafts .. "/scratch.md", content = "before" })
+      reg["skill____u_both__save"].run({ path = args.path })
+      reg.write.run({ path = drafts .. "/notes.md", content = "after" })
+      reg.write.run({ path = drafts, content = "a directory: this write fails" })
+      return "ok"
+    end,
+    verify = function(_, ctx) seen, all = ctx.saved_path, table.concat(ctx.saved_paths, "|"); return true end,
+  })
+  require("tools").materialize_skill("__u_both", true)
+  local res = bog.skills.as_callable("__u_both"):result({ path = drafts .. "/declared.md" })
+  eq(res.status, "success", "the unit ran: " .. tostring(res.error))
+  eq(seen, drafts .. "/declared.md", "notes written afterwards do not displace the declared deliverable")
+  eq(all, drafts .. "/scratch.md|" .. drafts .. "/declared.md|" .. drafts .. "/notes.md",
+    "saved_paths lists every file written, in order, and no failed write")
 end
 
 if bog.db then bog.db:close() end

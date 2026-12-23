@@ -38,7 +38,9 @@ Prefer, never replace. Code is a preference with the model as fallback.
   leftover worktrees, a style scan of a known file) is clean code. A check over
   "the file the model just wrote" needs the model's path: give the provided
   tool that writes it `saves = "path"` and read `ctx.saved_path` in the verify
-  FUNCTION. Without such a tool it stays a `verify` STRING nudge.
+  FUNCTION. A file written with the built-in `write`/`edit` is threaded already.
+  A skill stored as data uses `verify = { tool = "check_x", code = true }`: the
+  checker gets the file as `path` and its `VERDICT: PASS`/`ISSUE` decides the run.
 - **Pure judgment/craft/knowledge bodies stay prose.** They are already
   Callables: one model run. Do not fake code into them. BUT most still gain a
   real code slice below.

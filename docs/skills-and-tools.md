@@ -108,6 +108,18 @@ FUNCTION can then check the file the model chose, `verify = function(_, ctx)
 provided `run` may also call `skills.record_saved(path, skill)` itself, or
 `skills.unit_ctx(skill)` to leave a structured result for its verify.
 
+The built-in `write`, `edit`, `multi_edit` and `apply_patch` record their paths
+the same way, so a skill whose model writes the draft with them needs no save
+tool. If the skill also has one, the file it declared stays `ctx.saved_path` and
+the built-in writes are only added to `ctx.saved_paths`.
+
+A stored skill is data and cannot hold a verify function. It names a checker tool
+instead: `verify = { tool = "check_draft", code = true }`. In a unit run the
+checker is called with `{ output, task, path, paths }`, where `path` is the saved
+file. It passes by answering `ok`, `{ ok = true }` or a last line
+`VERDICT: PASS`. `VERDICT: ISSUE -- <what>`, or any other text, fails the run with
+that reason.
+
 ### Conformance checklist
 
 - **description**: what **and when** (an agent picks a skill by this line).

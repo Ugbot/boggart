@@ -987,7 +987,9 @@ M.tools = {
 -- arg-free verify FUNCTION cannot know which file to check. A provided tool
 -- that declares `saves = "<arg>"` (or calls record_saved itself) records the
 -- path into the ctx of the unit invocation that owns it: ctx.saved_path is the
--- last one, ctx.saved_paths all of them in order. Units are kept per actor, so
+-- last one, ctx.saved_paths all of them in order. The built-in file tools
+-- (write, edit, multi_edit, apply_patch) record what they wrote too, so a skill
+-- with no save tool of its own still gets its file checked. Units are kept per actor, so
 -- two swarm children running the same skill never see each other's files.
 -- Outside a unit invocation (a skill merely granted to a chat) nothing is
 -- recorded: there is no ctx and no verify waiting on one.
@@ -1033,13 +1035,18 @@ function M.unit_ctx(skill)
   return nil
 end
 
--- record_saved(path, skill?) -> true when a unit took it.
-function M.record_saved(path, skill)
+-- record_saved(path, skill?, builtin?) -> true when a unit took it. `builtin`
+-- marks a write by a general file tool: it lands in saved_paths, but it never
+-- displaces a path the skill's own save tool declared. That tool says which file
+-- is the deliverable; a notes file written afterwards is not.
+function M.record_saved(path, skill, builtin)
   if type(path) ~= "string" or path == "" then return false end
   local ctx = M.unit_ctx(skill)
   if not ctx then return false end
-  ctx.saved_path = path
-  ctx.saved_paths[#ctx.saved_paths + 1] = path
+  if not builtin then ctx.__saved_declared = true end
+  if not (builtin and ctx.__saved_declared) then ctx.saved_path = path end
+  -- A save tool whose body goes through `write` reports the one write twice.
+  if ctx.saved_paths[#ctx.saved_paths] ~= path then ctx.saved_paths[#ctx.saved_paths + 1] = path end
   return true
 end
 
@@ -1080,10 +1087,13 @@ end
 -- A stored skill cannot hold a verify function (it is pure data), so a skill
 -- whose check is a sandboxed tool body (a domain-pack verifier, a provided
 -- checker) gets the same code check this way. The tool is called with
--- { output = the answer as text, task, path = the file the unit saved last }.
--- Its verdict is strict: a plain string passes only when it says ok/pass,
--- so a verifier that answers "total must be positive" fails the run with
--- that reason instead of passing because it printed something.
+-- { output = the answer as text, task, path = the file the unit saved last,
+-- paths = every file it saved }.
+-- Its verdict is strict: a plain string passes only when it says ok/pass or
+-- its last `VERDICT:` line does, so a verifier that answers "total must be
+-- positive" fails the run with that reason instead of passing because it
+-- printed something. The VERDICT form is what checkers written for a model to
+-- run already print; without it their PASS would fail the run.
 local PASS_WORDS = { ok = true, pass = true, passed = true, ["true"] = true }
 function M.tool_verdict(out)
   if out == true then return true end
@@ -1092,6 +1102,18 @@ function M.tool_verdict(out)
   local word = out:match("^%s*(.-)%s*$"):lower():gsub("[%.!]$", "")
   if PASS_WORDS[word] then return true end
   if out:match("^%[exit=") then return require("verify_cmd").judge(out) end
+  -- Line-anchored, and never from a tool that failed to run: an error or a
+  -- finding may quote the text being checked.
+  if not out:find("^%s*Tool error") then
+    local line
+    for l in out:gmatch("[^\r\n]+") do
+      if l:find("^%s*VERDICT:") then line = l:match("^%s*(.-)%s*$") end
+    end
+    if line then
+      if PASS_WORDS[(line:match("^VERDICT:%s*(%a+)") or ""):lower()] then return true end
+      return false, line:sub(1, 300)
+    end
+  end
   return false, out:sub(1, 300)
 end
 
@@ -1111,7 +1133,8 @@ local function verify_tool_component(name, sk)
         local okj, enc = pcall(require("json").encode, res)
         text = okj and enc or tostring(res)
       end
-      local args = { output = text, task = ctx.args and ctx.args.task, path = ctx.saved_path }
+      local args = { output = text, task = ctx.args and ctx.args.task, path = ctx.saved_path,
+        paths = ctx.saved_paths and #ctx.saved_paths > 0 and ctx.saved_paths or nil }
       local value, err = require("invoke").call(nil, vtool, args,
         { registry = rawget(_G, "bog") and bog.tools or require("tools") })
       if err then

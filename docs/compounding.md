@@ -122,7 +122,8 @@ manifest, compiling every body, before it writes anything. It then puts:
   verifier is a code check as well as a tool the model is told to run: the
   skill stores `verify = { tool, code = true }`, and a unit run of it
   (`spawn{skills=}`) calls the verifier with `{ output, task, path }` on the
-  answer. It passes only by answering `ok` (or `{ ok = true }`); any other
+  answer. It passes only by answering `ok`, `{ ok = true }` or a last
+  line `VERDICT: PASS`; any other
   answer is the reason the run fails (`skills.tool_verdict`).
 
 Every skill is keyed to the project, so other projects do not list it.

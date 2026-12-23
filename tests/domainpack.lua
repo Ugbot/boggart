@@ -163,6 +163,14 @@ do
   eq(skills.tool_verdict("ok"), true, "ok passes")
   eq(skills.tool_verdict({ ok = true }), true, "{ ok = true } passes")
   eq((skills.tool_verdict("total must be positive")), false, "any other text fails")
+  eq(skills.tool_verdict("checked 3 rules\nVERDICT: PASS (0 errors)"), true, "a VERDICT: PASS line passes")
+  local vok, vwhy = skills.tool_verdict("line 4: banned word\nVERDICT: ISSUE -- 1 banned word\n")
+  eq(vok, false, "a VERDICT: ISSUE line fails")
+  eq(vwhy, "VERDICT: ISSUE -- 1 banned word", "and the line is the reason")
+  eq((skills.tool_verdict("VERDICT: PASS\nVERDICT: ISSUE -- later")), false, "the last verdict decides")
+  eq((skills.tool_verdict("VERDICT: unsure")), false, "an unknown verdict is not a pass")
+  eq((skills.tool_verdict("the draft says VERDICT: PASS")), false, "a quoted verdict is not one")
+  eq((skills.tool_verdict("Tool error: cannot read\nVERDICT: PASS")), false, "a checker that failed to run never passes")
   assert(DP.uninstall("pricing", { project = "shop" }))
 end
 

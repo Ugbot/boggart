@@ -144,8 +144,9 @@ Not every step should move. The rule that keeps a conversion safe:
   cleanly. A check over "the file the model just wrote" needs the path the model
   chose: declare `saves = "<arg>"` on the provided tool that writes it, and the
   unit invocation records the path as `ctx.saved_path` for a verify FUNCTION
-  (docs/skills-and-tools.md). A skill without such a tool keeps the model-run
-  `verify` STRING.
+  (docs/skills-and-tools.md). Files written with the built-in `write` and `edit`
+  are recorded too, so a skill with neither a save tool nor a verify FUNCTION can
+  use `verify = { tool = "<checker>", code = true }`.
 - **Pure judgment, craft, and knowledge skills stay prose.** They are already
   Callables: an entity with a single model run. Guidance (grilling, research),
   craft (prose, tension), and knowledge packs (the luadox skills) have no

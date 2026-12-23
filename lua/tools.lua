@@ -207,6 +207,13 @@ local function claim_note(path)
   return "\n(note: this file is also " .. holder .. " -- coordinate or use a worktree)"
 end
 
+-- Tell the unit invocation this actor is running (if any) which file a built-in
+-- tool just wrote, for its skill's code verify (skills.record_saved). A write
+-- that landed must never be reported as failed because of the bookkeeping.
+local function note_saved(path)
+  pcall(function() require("skills").record_saved(path, nil, true) end)
+end
+
 local function tool_write(a)
   if type(a.path) ~= "string" then return M.err(M.ERR.validation, "write requires 'path'") end
   if type(a.content) ~= "string" then return M.err(M.ERR.validation, "write requires string 'content'") end
@@ -226,6 +233,7 @@ local function tool_write(a)
   -- used its write tool", not "the disk changed".
   events.emit("file:write", { path = a.path, bytes = #a.content, lines = n })
   sink(a.path, a.content)
+  note_saved(a.path)
   local msg = string.format("Wrote %s (%d bytes, %d lines)%s", a.path, #a.content, n, note)
   -- Footgun guard: writing a .lua file into a tools/ dir looks like it defines a
   -- tool, but `write` only touches disk -- nothing is registered until the dir is
@@ -267,6 +275,7 @@ local function tool_edit(a)
   if not ok then return M.err(M.ERR.runtime, tostring(werr)) end
   events.emit("file:edit", { path = a.path, bytes = #updated })
   sink(a.path, updated)
+  note_saved(a.path)
 
   -- return post-edit context (ds4 6.4): cheap tokens to save a re-read
   local start_line = select(2, before:gsub("\n", "\n")) + 1
@@ -311,6 +320,7 @@ local function tool_multi_edit(a)
   if not ok then return M.err(M.ERR.runtime, tostring(cerr)) end
   events.emit("file:edit", { path = a.path, bytes = #updated })
   sink(a.path, updated)
+  note_saved(a.path)
   local where = {}
   for i, l in ipairs(at) do where[#where + 1] = string.format("%d@%d", i, l) end
   return string.format("Edited %s: %d edits applied (edit@line: %s).%s",
@@ -348,6 +358,7 @@ local function tool_apply_patch(a)
     else
       events.emit(c.kind == "add" and "file:write" or "file:edit", { path = c.dest, bytes = #c.new })
       sink(c.dest, c.new)
+      note_saved(c.dest)
       lines[#lines + 1] = (c.kind == "add" and "added " or c.kind == "move" and ("moved " .. c.path .. " -> ")
         or "updated ") .. c.dest
     end
