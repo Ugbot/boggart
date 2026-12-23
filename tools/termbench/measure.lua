@@ -96,6 +96,17 @@ function M.flood_verdict(gates)
   for _,g in ipairs(gates)do seen[g.verdict]=true end
   return seen.invalid and 'invalid' or seen.fail and 'fail' or 'pass'
 end
+-- A deadline that a slow host does not trip: overdue(now, done) returns a reason
+-- once `done` has set no new high for stall_ns, or after cap_ns in all. The high
+-- mark, not the last value, so a count that flaps does not pass for progress.
+function M.progress_deadline(start,stall_ns,cap_ns)
+  local best,since=0,start
+  return function(now,done)
+    if done>best then best,since=done,now end
+    if now-start>=cap_ns then return ('still unfinished after %.0f s'):format(cap_ns/1e9)end
+    if now-since>=stall_ns then return ('no progress for %.0f s'):format(stall_ns/1e9)end
+  end
+end
 function M.startup_phases(log,spawned,presented)
   local names={'main_enter','sdl_initialized','window_created','renderer_initialized',
     'libraries_opened','harness_booted','assets_registered','core_required','core_initialized','run_enter'}

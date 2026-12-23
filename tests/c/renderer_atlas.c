@@ -2,7 +2,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define CHECK(c) do{if(!(c)){fprintf(stderr,"line %d: %s (%s)\n",__LINE__,#c,SDL_GetError());exit(1);}}while(0)
+/* SDL picks the render backend per host, so a failure log has to name it. */
+#define CHECK(c) do{if(!(c)){const char *backend_=SDL_GetRendererName(renderer); \
+  fprintf(stderr,"line %d: %s (renderer %s; %s)\n",__LINE__,#c,backend_?backend_:"none",SDL_GetError());exit(1);}}while(0)
 static int fail_update,update_count;
 static size_t glyphset_size;
 static int fail_glyphset,allocation_count;

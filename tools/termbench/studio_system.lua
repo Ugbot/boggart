@@ -1,6 +1,7 @@
 -- Child of system.lua: observe the first actual terminal frame, then leave the
 -- normal app idle. No benchmark polling thread/timer remains after readiness.
 local core=require 'core';local uv=require 'uv';local json=require 'json'
+local measure=assert(loadfile((os.getenv('BOGGART_STUDIO_SCRIPT'):gsub('studio_system%.lua$','measure.lua'))))()
 local socket=assert(os.getenv('BMUX_SYSTEM_SOCKET'))
 local ready=assert(os.getenv('BMUX_SYSTEM_READY'))
 local expected=assert(tonumber(os.getenv('BMUX_SYSTEM_PANES')))
@@ -105,8 +106,12 @@ core.add_thread(function()
     require('core.bmuxlayout').join(socket,nil,function(e,s)
       joined=s;problem=e;done=true;mark('join_callback');coroutine.resume=resume
     end)
-    local deadline=uv.hrtime()+30e9;local diagnostic={}
-    while uv.hrtime()<deadline do
+    -- Attachments are served one at a time, so their total time scales with the
+    -- host's speed and the pane count. A deadline on the total fails a slow but
+    -- healthy host; only a stretch without progress means an attachment is stuck.
+    local overdue=measure.progress_deadline(uv.hrtime(),30e9,120e9);local diagnostic={}
+    local why_overdue
+    while true do
       if problem then error(problem.message)end
       local live,total=0,0
       if done and joined then
@@ -160,9 +165,11 @@ core.add_thread(function()
         assert(uv.fs_rename(ready..'.tmp',ready))
         return
       end
+      why_overdue=overdue(uv.hrtime(),live+(first_frame and 1 or 0))
+      if why_overdue then break end
       coroutine.yield(0)
     end
-    error('system benchmark Studio readiness deadline; '..json.encode(diagnostic))
+    error('system benchmark Studio readiness deadline ('..why_overdue..'); '..json.encode(diagnostic))
   end,debug.traceback)
   if not ok then fail(why)end
 end)

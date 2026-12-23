@@ -156,7 +156,8 @@ local function studio(executable,dir,socket,n,app_home)
     HOME=app_home or home,BOGGART_HOME=(app_home or home)..'/.boggart'})
   local pulse=uv.new_timer();pulse:start(1,1,function()end)
   local ok,out=xpcall(function()
-    return await(function()check(p);local bytes=read(ready);if bytes then return assert(json.decode(bytes))end end,'Studio first frame and all attachments',45000)
+    -- Longer than the child's own 120 s limit, whose report says what was stuck.
+    return await(function()check(p);local bytes=read(ready);if bytes then return assert(json.decode(bytes))end end,'Studio first frame and all attachments',135000)
   end,debug.traceback)
   pulse:stop();pulse:close();if not ok then error(out,0)end
   assert(out.pid==p.pid and out.panes==n and out.attached==n and out.first_present_ns>=p.start_ns,'invalid Studio readiness')

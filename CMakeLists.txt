@@ -1643,7 +1643,7 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         BMUX_SYSTEM_REPORT=${CMAKE_CURRENT_BINARY_DIR}/termbench-system-smoke.json
         $<TARGET_FILE:boggart> --eval tools/termbench/system.lua
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-    set_tests_properties(termbench_system PROPERTIES TIMEOUT 150)
+    set_tests_properties(termbench_system PROPERTIES TIMEOUT 300)
     add_test(NAME termbench_attach_burst
       COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/termbench_attach_burst
         BMUX_SYSTEM_STUDIO=$<TARGET_FILE:boggart-studio> BMUX_BENCH_FIXTURE=$<TARGET_FILE:termbench_pty>
@@ -1654,7 +1654,7 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         BMUX_SYSTEM_REPORT=${CMAKE_CURRENT_BINARY_DIR}/termbench-attach-burst-smoke.json
         $<TARGET_FILE:boggart> --eval tools/termbench/system.lua
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-    set_tests_properties(termbench_attach_burst PROPERTIES TIMEOUT 150)
+    set_tests_properties(termbench_attach_burst PROPERTIES TIMEOUT 300)
   endif()
 endif()
 

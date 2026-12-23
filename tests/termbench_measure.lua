@@ -24,6 +24,11 @@ after.processes[1].start_ticks=11;assert(not pcall(m.resources,before,after,{[1]
 after.processes[1].start_ticks=10;after.processes[1].user_ns=19
 assert(not pcall(m.resources,before,after,{[1]='server'}),'backwards CPU rejected')
 after.processes[1].user_ns=30;assert(not pcall(m.resources,before,after,{}),'unclassified PID rejected')
+local overdue=m.progress_deadline(100,30,120)
+assert(not overdue(129,0)and not overdue(129,1),'progress restarts the stall clock')
+assert(not overdue(158,2),'slow but steady work outlives the stall limit')
+assert(not overdue(187,1)and overdue(188,2):find('no progress',1,true),'a flapping count is not progress')
+assert(overdue(220,3):find('unfinished',1,true),'progress does not extend the overall cap')
 local json=require 'json';local log={'ordinary app message'}
 for i,name in ipairs{'main_enter','sdl_initialized','window_created','renderer_initialized',
   'libraries_opened','harness_booted','assets_registered','core_required','core_initialized','run_enter'}do

@@ -52,6 +52,10 @@ ctest --test-dir build -R '^termbench_attach_burst$' --output-on-failure
 ctest --test-dir build-asan -R '^termbench_attach_burst$' --output-on-failure
 ```
 
+The Studio side fails after 30 seconds without a newly attached pane, or 120
+seconds in all. It used to allow 30 seconds in total, which a slower host
+exceeds while still attaching: a 250 ms delay takes 53 seconds and passes.
+
 This is correctness under synthetic load, not a product speed measurement.
 Ordinary `termbench_system` has no injected delay or diagnostic overlay.
 `BMUX_SYSTEM_DIAGNOSTICS=1` enables bounded client/server request counters and
