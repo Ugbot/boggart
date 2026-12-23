@@ -82,6 +82,10 @@ write(repo .. "/new.txt", "untracked\n")
 must(repo, { "branch", "other" })
 must(repo, { "worktree", "add", "-q", wt, "-b", "wtb" })
 
+-- how long a wait may go on before the thing waited for counts as missing. It
+-- bounds a hang and measures nothing: a busy fseventsd has held events past the
+-- 15 s this once was (BTEST-40).
+local HANG_MS = 60000
 local function wait_for(pred, ms)
   local t0 = uv.hrtime()
   local t = uv.new_timer()
@@ -95,7 +99,7 @@ end
 -- fixed sleep was not enough on a loaded machine: the subdirectory's or the
 -- last switch's status read was still running when the idle check began.
 local function settle(w, quiet_ms)
-  local deadline = uv.hrtime() + 15e9
+  local deadline = uv.hrtime() + HANG_MS * 1e6
   while uv.hrtime() < deadline do
     local reads = w.reads
     wait_for(function() return false end, quiet_ms or 300)
@@ -121,7 +125,7 @@ uv.fs_event_start(mark_ev, mark, {}, function(e, fname)
 end)
 uv.unref(mark_ev)
 local function flush()
-  local deadline = uv.hrtime() + 15e9
+  local deadline = uv.hrtime() + HANG_MS * 1e6
   marks, marked = marks + 1, false
   while not marked and uv.hrtime() < deadline do
     write(mark .. "/m" .. marks, tostring(uv.hrtime()))
@@ -136,7 +140,7 @@ local w = GW.new{ poll_ms = 0, on_change = function(cwd, state) changes[#changes
 
 -- ---- the acceptance repo -----------------------------------------------------------
 eq(w:get(repo), nil, "first get starts the read and answers nil")
-wait_for(function() return w:get(repo) end, 15000)
+wait_for(function() return w:get(repo) end, HANG_MS)
 local s = w:get(repo)
 ok(type(s) == "table", "state arrives")
 s = s or {}
@@ -152,7 +156,7 @@ ok(#changes >= 1 and changes[#changes].cwd == repo, "on_change names the cwd")
 
 -- a subdirectory shares the repository's entry
 assert(sys.mkdir_p(repo .. "/sub"))
-wait_for(function() return w:get(repo .. "/sub") end, 15000)
+wait_for(function() return w:get(repo .. "/sub") end, HANG_MS)
 eq((w:get(repo .. "/sub") or {}).repo, s.repo, "a subdirectory reads its repository's state")
 
 -- ---- settled means idle: the status read does not wake its own watch --------------
@@ -177,10 +181,10 @@ eq(extra, 0, "no reads while nothing changes, beyond the one asked for")
 must(repo, { "checkout", "-q", "--", "main.txt" })
 os.remove(repo .. "/new.txt")
 must(repo, { "switch", "-q", "other" })
-local took = wait_for(function() return (w:get(repo) or {}).branch == "other" end, 15000)
+local took = wait_for(function() return (w:get(repo) or {}).branch == "other" end, HANG_MS)
 eq((w:get(repo) or {}).branch, "other", "git switch seen without a poll")
-ok(took < 15000, "switch seen in " .. math.floor(took) .. " ms")
-wait_for(function() return not (w:get(repo) or {}).dirty end, 15000)
+ok(took < HANG_MS, "switch seen in " .. math.floor(took) .. " ms")
+wait_for(function() return not (w:get(repo) or {}).dirty end, HANG_MS)
 ok(not (w:get(repo) or {}).dirty, "clean after the changes are dropped")
 
 -- ---- BMUX-43: a branch change shows inside 100 ms -----------------------------------
@@ -211,7 +215,7 @@ local function switch_to(b)
   wait_for(function()
     if not seen_at and (w:get(repo) or {}).branch == b then seen_at = uv.hrtime() end
     return seen_at and raw_at
-  end, 15000)
+  end, HANG_MS)
   local ms = seen_at and raw_at and (seen_at - raw_at) / 1e6 or math.huge
   -- t/x has an upstream that only git status reports: announced first
   -- without it, the branch came from HEAD and did not wait for the status
@@ -231,30 +235,30 @@ for i, b in ipairs({ "t/x", "other", "t/x" }) do
   ok(ordered, "switch " .. i .. " to " .. b .. ": the branch is announced from HEAD before git status")
 end
 uv.close(raw)
-wait_for(function() return (w:get(repo) or {}).upstream == "origin/t/x" end, 15000)
+wait_for(function() return (w:get(repo) or {}).upstream == "origin/t/x" end, HANG_MS)
 eq((w:get(repo) or {}).upstream, "origin/t/x", "the full read follows and fills the upstream back in")
 must(repo, { "switch", "-q", "other" })
-wait_for(function() return (w:get(repo) or {}).branch == "other" end, 15000)
+wait_for(function() return (w:get(repo) or {}).branch == "other" end, HANG_MS)
 eq((w:get(repo) or {}).upstream, nil, "t/x's upstream is not shown under other's name")
 wait_for(function() return false end, 300)
 
 -- ---- a commit in a linked worktree ---------------------------------------------------
-wait_for(function() return w:get(wt) end, 15000)
+wait_for(function() return w:get(wt) end, HANG_MS)
 local before = w:get(wt) or {}
 eq(before.branch, "wtb", "linked worktree branch")
 ok(flush(), "the linked worktree's watches are live")
 write(wt .. "/w.txt", "w\n")
-wait_for(function() return (w:get(wt) or {}).dirty end, 15000)
+wait_for(function() return (w:get(wt) or {}).dirty end, HANG_MS)
 ok((w:get(wt) or {}).dirty, "an untracked file in the linked worktree is seen")
 must(wt, { "add", "w.txt" })
 commit(wt, "from the worktree")
 local head = must(wt, { "rev-parse", "HEAD" }):gsub("%s+$", "")
-wait_for(function() return (w:get(wt) or {}).head == head end, 15000)
+wait_for(function() return (w:get(wt) or {}).head == head end, HANG_MS)
 eq((w:get(wt) or {}).head, head, "the linked worktree's commit is seen without a poll")
 ok(not (w:get(wt) or {}).dirty, "and it is clean again")
 
 -- ---- not a repository -------------------------------------------------------------------
-wait_for(function() return w:get(plain) ~= nil end, 15000)
+wait_for(function() return w:get(plain) ~= nil end, HANG_MS)
 eq(w:get(plain), false, "outside a repository: false")
 
 -- ---- forget and close -----------------------------------------------------------------

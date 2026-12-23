@@ -2231,7 +2231,7 @@ add_test(NAME gitwatch
     GIT_CEILING_DIRECTORIES=${_gw_tmp}
     $<TARGET_FILE:boggart> --eval tests/gitwatch.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(gitwatch PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+set_tests_properties(gitwatch PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
 
 # thread_worktree: managed threads (worktree + branch + row + turn-0 + project
 # root) against a real throwaway repo (BMUX-138). Same isolation as gitws.
@@ -3264,3 +3264,13 @@ get_property(_boggart_all_tests DIRECTORY PROPERTY TESTS)
 if(_boggart_all_tests)
   set_property(TEST ${_boggart_all_tests} APPEND PROPERTY ENVIRONMENT "BOGGART_NOTIFY=off")
 endif()
+# A ctest TIMEOUT only ends a hang; what a suite measures it checks itself. On a
+# loaded machine suites reached 50 to 100% of caps set for an idle one
+# (gitwatch 120 of 120 s, thread_lifehard 161 of 180, terminal_client 16 of 20:
+# BTEST-40), so no cap is below five minutes.
+foreach(_t IN LISTS _boggart_all_tests)
+  get_test_property(${_t} TIMEOUT _cap)
+  if(_cap AND _cap LESS 300)
+    set_tests_properties(${_t} PROPERTIES TIMEOUT 300)
+  endif()
+endforeach()
