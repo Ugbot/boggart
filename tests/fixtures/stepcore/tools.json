@@ -1,0 +1,4 @@
+[
+  {"name": "run_tests", "description": "Run the project's tests.",
+   "input_schema": {"type": "object", "properties": {"suite": {"type": "string"}}, "required": ["suite"]}}
+]

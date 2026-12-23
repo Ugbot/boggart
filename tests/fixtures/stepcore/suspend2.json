@@ -1,0 +1,4 @@
+[
+  {"id": "msg_2", "type": "message", "role": "assistant", "stop_reason": "end_turn",
+   "content": [{"type": "text", "text": "All 12 tests passed."}]}
+]

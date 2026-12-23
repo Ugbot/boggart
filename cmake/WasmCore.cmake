@@ -116,6 +116,7 @@ set(_wasm_sources ${_wasm_lua_c}
   ${CMAKE_CURRENT_SOURCE_DIR}/src/ldb.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/wasm/sqlite_wasm_os.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/ljson.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/lhash.c
   ${CMAKE_CURRENT_SOURCE_DIR}/src/wasm/stepcore_wasm.c
   ${_wasm_embed_c})
 

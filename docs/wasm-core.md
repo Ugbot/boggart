@@ -2,8 +2,8 @@
 
 The step core is the agent turn loop as a step function, built as a
 WebAssembly module so a host with no machine of its own can run it: a node
-process today, a worker runtime later. This is the first slice. It runs a real
-turn (model call, `read` and `write` tool calls, persisted state), but it is a
+process today, a worker runtime later. It runs a real turn (model call, `read`
+and `write` tool calls, tools the host declares, persisted state), but it is a
 small core of its own, not yet the full boggart runtime. "What is not here yet"
 below lists the gaps.
 
@@ -22,7 +22,7 @@ below lists the gaps.
 instance cannot block like that, so the wait becomes a return to the host:
 
 ```
-step(completions) -> { pending = [effect...], done, reply, turns, tool_calls, errors }
+step(completions) -> { pending = [effect...], done, reply, turns, tool_calls, suspended, errors }
 ```
 
 The host calls `step` with the results of effects that have finished. The core
@@ -43,33 +43,86 @@ never enters it: the host attaches credentials when it makes the call.
 | `store.get` | `key`, `encoding` | the stored body, or absent |
 | `store.put` | `key`, `body`, `encoding` | `true` |
 | `model.call` | `request`: an Anthropic Messages body (`model`, `system`, `tools`, `messages`) | the Messages response |
+| `tool.call` | `key`, `tool_use_id`, `name`, `input` | the tool's result, or `suspended: true` beside `ok` in place of one |
 
 A completion is `{ id, ok, value }` or `{ id, ok = false, error }`. A failed
-effect ends the turn with the reason, and nothing is persisted.
+effect ends the turn with the reason, and nothing is persisted. The exception
+is `tool.call`: its failure is a tool error the model sees, and the turn goes on.
 
 Session state lives under `sessions/<id>/state.db`, and it is a SQLite
 database: `meta` (version, session, turn count), `messages` (the transcript,
 one row per message, content as Anthropic blocks in JSON, as on the native
-wires) and `files` (the session's files). The module carries the vendored
-SQLite and the same `db` binding as the native binary (`src/ldb.c`). At the
-start of a turn the core loads the stored image with `db.deserialize`; the
-`read` and `write` tools are queries on `files`, so the core has no
-filesystem; at the end of the turn it commits and hands the image back with
-`conn:serialize()`.
+wires), `files` (path, SHA-256 and size of each of the session's files) and
+`calls` (the tool calls a suspended session waits on). The module carries the
+vendored SQLite and the same `db` binding as the native binary (`src/ldb.c`).
+At the start of a turn the core loads the stored image with `db.deserialize`,
+and at the end it commits and hands the image back with `conn:serialize()`.
 
-The image is binary and effects are JSON, so both state effects carry
+A file's body is an object of its own, `blobs/<sha256>`. The core fetches one
+when the model first reads the file and checks it against its hash; at the end
+of a turn it puts the bodies the turn wrote, then the image, so an image never
+names a body the store lacks. Blobs are shared by every session and fork that
+holds the same content, and the core never deletes one: which are still in use
+is a question about the whole bucket, so sweeping them is the host's. A version
+2 image, which kept the bodies inside, is converted by its next turn.
+
+Images and blobs are bytes and effects are JSON, so every store effect carries
 `encoding = "base64"` and the body is base64. The node host decodes it and
-keeps the raw database file in the bucket, which any SQLite can open
-(`tests/wasm_core.lua` opens it with the native binary).
+keeps the raw file in the bucket: the image is a plain database any SQLite can
+open (`tests/wasm_core.lua` opens it with the native binary).
 
-A fork shares its parent's stored image until its first turn commits. Its host
-passes `parent` (the parent session's id) in the init config, and the core
-adopts an image whose `meta.session` names that parent, rewriting it to the
-fork's id; an image naming any other session is still refused.
+The session id is the host's to give (`session` in the init config); the one
+recorded in the image only guards against loading the wrong object. A fork
+shares its parent's stored image until its first turn commits. Its host passes
+`parent` (the parent session's id) in the init config, and the core adopts an
+image whose `meta.session` names that parent, rewriting it to the fork's id; an
+image naming any other session is still refused. A fork of a fork that has not
+run yet still holds the first session's image, so `parent` may be an array of
+all the ancestors.
 
 A turn is one transaction, and the image is stored once, at its end. A turn
 lost part-way leaves the last whole one in the bucket, and it is rolled back
 in the core's own copy too.
+
+## Host-declared tools
+
+A host adds tools of its own with `tools` in the init config, an array in the
+Messages API's shape (`name`, `description`, `input_schema`). The model is
+shown them after `read` and `write`. They are not part of the stored session:
+the host declares them on every invocation. A call to one is a `tool.call`
+effect, and the host answers it in one of two ways:
+
+- **With the result**: `{ id, ok: true, value }`, or `ok: false` with `error`.
+  The turn goes on. A `value` that is not a string reaches the model as JSON.
+- **With `{ id, ok: true, suspended: true }`**: the result will come later. The
+  core runs the other calls of the same model message, stores the session and
+  finishes with `done: true`, no `reply`, and `suspended` listing every call
+  still waiting as `{ key, tool_use_id, name, input }`. The instance can be
+  thrown away; the waiting session is data in the store.
+
+To carry on, start a new invocation with `results` in place of `prompt`:
+`[{ key, ok, value?, error? }, ...]`. When every waiting call has a result the
+core gives them to the model as one message and the turn continues; until then
+it stores those it was given and reports what is still in `suspended` (an empty
+array only asks). A session that is waiting refuses a prompt. Give a call
+`ok: false` to abandon it.
+
+`key` names a call for good: the same in the effect, in `suspended` and in
+`results`, and the same again when a turn that was lost is rerun and makes the
+same call. Three rules follow for a host:
+
+- Start suspended work from the `suspended` list, once the state is stored, not
+  from the effect. A turn can still fail after the effect, and then nothing
+  waits for the result. The files the turn wrote are in the store by then too.
+- Deduplicate on `key`, for work done inside the turn as well as after it. A
+  session forked while it waits has the same keys as its parent, so the work is
+  done once and its result resumes both.
+- Keep a result until the invocation it was given to ends without errors. A
+  resume that fails leaves the session waiting as it was. Delivering a result
+  again while the session still waits on others is harmless: the first stands.
+
+JSON arrays that are empty reach the host as `{}` inside `input`; the core's
+codec does not tell the two apart.
 
 ## Module interface
 
@@ -81,7 +134,7 @@ files, so a database can only be in memory. After `_initialize`:
 | Export | |
 |---|---|
 | `bog_alloc(n)`, `bog_free(p)` | buffers for arguments |
-| `bog_init(ptr, len) -> ptr` | config JSON `{ session, prompt, model?, system?, max_tokens? }` in; `{ ok, error? }` out |
+| `bog_init(ptr, len) -> ptr` | config JSON `{ session, prompt or results, parent?, tools?, model?, system?, max_tokens? }` in; `{ ok, error? }` out |
 | `bog_step(ptr, len) -> ptr` | completions JSON array in; the step result out |
 | `bog_result_len() -> n` | byte length of the last result |
 
@@ -125,6 +178,21 @@ between runs: running session `s1` again resumes from the stored state.
 prints one JSON line with the core's result and what the host did, and exits
 non-zero when the turn reported errors.
 
+`--tools <file>` declares host tools. This host cannot run any: `--answers
+<file>` maps a tool's name to the completion its calls get, and a tool without
+an entry is suspended. `--results <file>` in place of `--prompt` resumes, and
+`--parent <id>` names the session a fork came from:
+
+```
+node tools/wasm/node_host.mjs --core build/boggart-core.wasm --bucket /tmp/bucket \
+  --session s2 --prompt "run the tests" --tools tests/fixtures/stepcore/tools.json \
+  --replies tests/fixtures/stepcore/suspend1.json      # prints suspended[0].key
+echo '[{"key": "<that key>", "ok": true, "value": "12 passed"}]' > /tmp/results.json
+node tools/wasm/node_host.mjs --core build/boggart-core.wasm --bucket /tmp/bucket \
+  --session s2 --results /tmp/results.json --tools tests/fixtures/stepcore/tools.json \
+  --replies tests/fixtures/stepcore/suspend2.json
+```
+
 ## What is not here yet
 
 - The core is `lua/stepcore.lua`, not boggart's own scheduler and API layer.
@@ -133,6 +201,8 @@ non-zero when the turn reported errors.
   moved to the yielding path.
 - The node host answers model calls from recordings only; a live HTTP call
   with a host-held key is the next host feature.
-- Tools are `read` and `write` on session files. There is no `edit`, no
-  search, no shell, no approvals and no swarm in the module.
+- The core's own tools are `read` and `write` on session files. There is no
+  `edit`, no search, no shell, no approvals and no swarm in the module; a host
+  can declare a shell or an approval as a tool of its own.
+- Effects are issued one at a time, host tool calls and blob puts included.
 - No bucket concurrency control yet (single writer, conditional put).

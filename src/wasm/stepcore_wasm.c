@@ -35,6 +35,7 @@ extern const size_t bog_wasm_module_count;
 
 int luaopen_boggart_json(lua_State *L);
 int luaopen_boggart_db(lua_State *L);
+int luaopen_boggart_hash(lua_State *L);
 
 static lua_State *L_core;
 static char *last_result;
@@ -93,6 +94,9 @@ static int boot(void) {
   lua_pop(L, 1);
   /* the session store: an in-memory SQLite the host keeps as an image */
   luaL_requiref(L, "db", luaopen_boggart_db, 0);
+  lua_pop(L, 1);
+  /* file bodies are blobs named by their SHA-256 */
+  luaL_requiref(L, "hash_c", luaopen_boggart_hash, 0);
   lua_pop(L, 1);
   lua_getglobal(L, "package");
   lua_getfield(L, -1, "preload");

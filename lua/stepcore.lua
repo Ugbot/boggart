@@ -19,13 +19,25 @@
 --   store.get  { key, encoding }     -> body string, or nil when absent
 --   store.put  { key, body, encoding } -> true
 --   model.call { request }           -> an Anthropic Messages response table
+--   tool.call  { key, tool_use_id, name, input } -> the tool's result, or
+--                                       suspended = true in place of one
 --
--- A session's state is a SQLite database (meta, messages, files) that the
--- core runs in memory: loaded from the stored image with db.deserialize at
+-- A session's state is a SQLite database (meta, messages, files, calls) that
+-- the core runs in memory: loaded from the stored image with db.deserialize at
 -- the start of a turn, written as the turn goes, and handed back with
 -- conn:serialize at its end. The image is binary and effects travel as JSON,
 -- so its body crosses as base64 (encoding = "base64"); a host decodes it and
 -- keeps the real database file, which any SQLite can open.
+--
+-- File bodies are not in the image: files maps a path to a SHA-256, and the
+-- body is its own object, blobs/<sha256>, fetched on first read and stored
+-- once however many sessions and forks hold it.
+--
+-- A host may declare tools of its own. The core cannot run them, so a call is
+-- a tool.call effect, and the host may answer that the result will come later
+-- (suspended = true). The turn then stops with the unanswered calls in the
+-- stored state, the instance can be thrown away, and a later invocation given
+-- the results (host_init with results in place of a prompt) carries on.
 --
 -- An actor asks for one with coroutine.yield("effect", req), the counterpart of
 -- sched.lua's "io"/"proc" yields. Transcripts stay Anthropic blocks, the same
@@ -36,17 +48,25 @@
 local json = require("json")
 local db = require("db")
 local b64 = require("b64")
+local hash = require("hash_c")
 
 local M = {}
 
 M.MAX_ROUNDS = 8            -- model calls per turn before the turn gives up
-M.STATE_VERSION = 2         -- 2: a SQLite image (1 was a JSON document)
+M.STATE_VERSION = 3         -- 3: file bodies are blobs (2 kept them in the image, 1 was JSON)
 
+local FILES = "CREATE TABLE files(path TEXT PRIMARY KEY, sha TEXT NOT NULL, size INTEGER NOT NULL);"
+-- calls holds the tool calls of the last assistant message while any of them
+-- is unanswered, in the order the model made them; content is NULL until the
+-- result arrives. It is empty whenever the session is not suspended.
+local CALLS = [[
+CREATE TABLE calls(ix INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE, tool_use_id TEXT NOT NULL,
+  name TEXT NOT NULL, input TEXT NOT NULL, content TEXT, is_error INTEGER NOT NULL DEFAULT 0);
+]]
 M.SCHEMA = [[
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE messages(seq INTEGER PRIMARY KEY, role TEXT NOT NULL, content TEXT NOT NULL);
-CREATE TABLE files(path TEXT PRIMARY KEY, body TEXT NOT NULL);
-]]
+]] .. FILES .. CALLS
 
 -- Tools the model sees. They work on the session's virtual files, which live
 -- in the persisted state: the core has no filesystem.
@@ -81,30 +101,73 @@ local function must(ok, err)
   return ok
 end
 
--- The files live in the session database: a tool call is a row read or
--- written, so the image a turn saves holds exactly what the model wrote.
+-- Ask the host for an effect and return its completion as given.
+local function perform(req)
+  local res = coroutine.yield("effect", req)
+  if type(res) ~= "table" then error("effect " .. req.kind .. ": malformed completion") end
+  return res
+end
+
+-- The same for an effect the turn cannot go on without: only its value.
+local function effect(req)
+  local res = perform(req)
+  if res.ok == false then error("effect " .. req.kind .. " failed: " .. tostring(res.error)) end
+  -- Taking this for a value would read a suspended store.get as "absent".
+  if res.suspended == true then error("effect " .. req.kind .. " cannot be suspended; only tool.call can") end
+  return res.value
+end
+
+local function blob_key(sha) return "blobs/" .. sha end
+
+-- st.bodies holds the bodies this core has seen; st.stored marks the ones the
+-- store already has, so a turn puts only what it wrote.
+local function load_blob(st, sha)
+  local body = st.bodies[sha]
+  if body then return body end
+  local enc = effect({ kind = "store.get", key = blob_key(sha), encoding = "base64" })
+  body = type(enc) == "string" and b64.decode(enc) or nil
+  -- Not a tool error: the session names a body the store has lost, and a model
+  -- told "no such file" would write over it.
+  if not body then error("stored blob " .. sha .. " is missing or not base64", 0) end
+  if hash.sha256(body) ~= sha then error("stored blob " .. sha .. " does not match its hash", 0) end
+  st.bodies[sha] = body
+  return body
+end
+
+local function write_file(st, path, body)
+  local sha = hash.sha256(body)
+  st.bodies[sha] = body
+  must(st.conn:run("INSERT INTO files(path, sha, size) VALUES (?, ?, ?) "
+    .. "ON CONFLICT(path) DO UPDATE SET sha = excluded.sha, size = excluded.size", { path, sha, #body }))
+end
+
+-- The core's own tools. Returns content, is_error.
 local function run_tool(st, name, input)
   input = type(input) == "table" and input or {}
+  if name ~= "read" and name ~= "write" then return "unknown tool: " .. tostring(name), true end
   local path, perr = norm_path(input.path)
   if not path then return perr, true end
   if name == "read" then
-    local rows = must(st.conn:query("SELECT body FROM files WHERE path = ?", { path }))
+    local rows = must(st.conn:query("SELECT sha FROM files WHERE path = ?", { path }))
     if not rows[1] then return "no such file: " .. path, true end
-    return rows[1].body, false
-  elseif name == "write" then
-    if type(input.content) ~= "string" then return "content must be a string", true end
-    must(st.conn:run("INSERT INTO files(path, body) VALUES (?, ?) "
-      .. "ON CONFLICT(path) DO UPDATE SET body = excluded.body", { path, input.content }))
-    return ("wrote %d bytes to %s"):format(#input.content, path), false
+    local body = load_blob(st, rows[1].sha)
+    -- A host may put any bytes in a blob; the transcript is JSON text.
+    if not utf8.len(body) then return "not a UTF-8 text file: " .. path, true end
+    return body, false
   end
-  return "unknown tool: " .. tostring(name), true
+  if type(input.content) ~= "string" then return "content must be a string", true end
+  write_file(st, path, input.content)
+  return ("wrote %d bytes to %s"):format(#input.content, path), false
 end
 
-local function effect(req)
-  local res = coroutine.yield("effect", req)
-  if type(res) ~= "table" then error("effect " .. req.kind .. ": malformed completion") end
-  if res.ok == false then error("effect " .. req.kind .. " failed: " .. tostring(res.error)) end
-  return res.value
+-- What a host answered for one of its tools, as tool_result content. A failed
+-- call is the model's to deal with, like any tool error; it does not end the turn.
+local function result_of(res)
+  local v = res.value
+  if res.ok == false then v = res.error end
+  if v == nil or v == json.null then v = "" end
+  if type(v) ~= "string" then v = json.encode(v) end
+  return v, res.ok == false
 end
 
 local function state_key(session) return "sessions/" .. session .. "/state.db" end
@@ -116,11 +179,12 @@ end
 
 -- A session from its stored image, or a fresh one. The transcript is read
 -- once into memory as well: every model call sends all of it.
--- parent: a fork's host names the session the image came from, and the image
+-- parents: a fork's host names the session the image came from, and the image
 -- is adopted: its meta.session is rewritten to this session (the fork shares
--- its parent's stored image unchanged until its first turn commits).
-local function open_state(session, image, parent)
-  local st = { session = session, messages = {} }
+-- its parent's stored image unchanged until its first turn commits). It is a
+-- set because a fork of a fork that never ran still has the grandparent's.
+local function open_state(session, image, parents)
+  local st = { session = session, messages = {}, bodies = {}, stored = {} }
   if image == nil then
     st.conn = must(db.deserialize(""))
     must(st.conn:exec(M.SCHEMA))
@@ -133,13 +197,24 @@ local function open_state(session, image, parent)
   if not conn then error("stored state for " .. session .. " is not a SQLite image: " .. tostring(err)) end
   local okv, version = pcall(meta, conn, "version")
   local oks, owner = pcall(meta, conn, "session")
-  local adopt = parent ~= nil and owner == parent and owner ~= session
-  if not (okv and oks) or version ~= tostring(M.STATE_VERSION) or (owner ~= session and not adopt) then
+  local adopt = oks and owner ~= nil and owner ~= session and parents[owner]
+  if not (okv and oks) or (version ~= tostring(M.STATE_VERSION) and version ~= "2")
+    or (owner ~= session and not adopt) then
     conn:close()
     error("stored state for " .. session .. " is not a version " .. M.STATE_VERSION .. " state of this session")
   end
   if adopt then must(conn:run("UPDATE meta SET value = ? WHERE key = 'session'", { session })) end
   st.conn = conn
+  if version == "2" then
+    -- Version 2 kept bodies in the files table. They become blobs the store
+    -- does not have yet, so the first turn that commits puts them.
+    local rows = must(conn:query("SELECT path, body FROM files"))
+    must(conn:exec("DROP TABLE files;" .. FILES .. CALLS))
+    for _, r in ipairs(rows) do write_file(st, r.path, r.body) end
+    must(conn:run("UPDATE meta SET value = ? WHERE key = 'version'", { tostring(M.STATE_VERSION) }))
+  else
+    for _, r in ipairs(must(conn:query("SELECT DISTINCT sha FROM files"))) do st.stored[r.sha] = true end
+  end
   st.turns = tonumber(meta(conn, "turns")) or 0
   for _, r in ipairs(must(conn:query("SELECT role, content FROM messages ORDER BY seq"))) do
     st.messages[#st.messages + 1] = { role = r.role, content = json.decode(r.content) }
@@ -152,64 +227,189 @@ local function append(st, msg)
   st.messages[#st.messages + 1] = msg
 end
 
--- One turn: hydrate if needed, call the model, run its tool calls, repeat
--- until it stops asking for tools, then persist. The turn is one transaction
--- and the image is stored once, at its end, so a turn lost mid-way leaves the
--- last whole one -- in the bucket and in this core's own copy.
-local function turn(core, prompt)
-  if not core.state then
-    local body = effect({ kind = "store.get", key = state_key(core.session), encoding = "base64" })
-    local image = nil
-    if body ~= nil and body ~= json.null then
-      if type(body) ~= "string" then error("store.get returned a " .. type(body) .. ", not an image") end
-      image = b64.decode(body)
-      if not image then error("stored state for " .. core.session .. " is not valid base64") end
-    end
-    core.state = open_state(core.session, image, core.parent)
+-- Names one call for good: the host dedupes on it when a turn lost after the
+-- call is run again, and answers a suspended call by it. The hash is there
+-- because a rerun turn may make a different call at the same place, and some
+-- servers number their tool_use ids from zero in every response.
+local function call_key(st, ix, b)
+  local what = json.encode({ tostring(b.name), b.input or json.null })
+  return ("%s-%d-%d-%s"):format(st.session, #st.messages, ix, hash.sha256(what):sub(1, 16))
+end
+
+-- The tool_result message for the answered calls, in the order they were made.
+local function append_results(core, st, calls)
+  local results = {}
+  for _, c in ipairs(calls) do
+    core.tool_calls[#core.tool_calls + 1] = { name = c.name, is_error = c.is_error }
+    results[#results + 1] = { type = "tool_result", tool_use_id = c.tool_use_id, content = c.content,
+                              is_error = c.is_error or nil }
   end
-  local st = core.state
-  local mark = #st.messages
-  must(st.conn:exec("BEGIN"))
-  local ok, err = pcall(function()
-    append(st, { role = "user", content = { { type = "text", text = prompt } } })
-    local rounds = 0
-    repeat
-      rounds = rounds + 1
-      if rounds > M.MAX_ROUNDS then error("turn exceeded " .. M.MAX_ROUNDS .. " model rounds", 0) end
-      local resp = effect({ kind = "model.call", request = {
-        model = core.model, max_tokens = core.max_tokens, system = core.system,
-        tools = M.TOOLS, messages = st.messages } })
-      if type(resp) ~= "table" or type(resp.content) ~= "table" then
-        error("model.call returned no content", 0)
+  append(st, { role = "user", content = results })
+end
+
+-- Run every tool call of one assistant message. A suspended call does not hold
+-- the others back: the model made them together, so a host is told of all it
+-- must answer at once. Returns "none", "answered", or "suspended" with the
+-- calls recorded in the state.
+local function run_calls(core, st, content)
+  local calls, waiting = {}, false
+  for _, b in ipairs(content) do
+    if b.type == "tool_use" then
+      if type(b.id) ~= "string" then error("model sent a tool_use block with no id", 0) end
+      local c = { ix = #calls + 1, tool_use_id = b.id, name = tostring(b.name), input = b.input }
+      c.key = call_key(st, c.ix, b)
+      if core.host_tools[c.name] then
+        local res = perform({ kind = "tool.call", key = c.key, tool_use_id = b.id, name = c.name, input = b.input })
+        if res.suspended == true and res.ok ~= false then waiting = true
+        else c.content, c.is_error = result_of(res) end
+      else
+        c.content, c.is_error = run_tool(st, b.name, b.input)
       end
-      append(st, { role = "assistant", content = resp.content })
-      local results = {}
-      for _, b in ipairs(resp.content) do
-        if b.type == "tool_use" then
-          local out, is_err = run_tool(st, b.name, b.input)
-          core.tool_calls[#core.tool_calls + 1] = { name = b.name, is_error = is_err }
-          results[#results + 1] = { type = "tool_result", tool_use_id = b.id, content = out,
-                                    is_error = is_err or nil }
-        end
-      end
-      if #results > 0 then
-        append(st, { role = "user", content = results })
-      elseif resp.stop_reason == "tool_use" then
-        error("model stopped for tool_use but sent no tool_use block", 0)
-      end
-    until #results == 0
-    st.turns = st.turns + 1
-    must(st.conn:run("UPDATE meta SET value = ? WHERE key = 'turns'", { tostring(st.turns) }))
-    must(st.conn:exec("COMMIT"))
-  end)
-  if not ok then
-    st.conn:exec("ROLLBACK")
-    for k = #st.messages, mark + 1, -1 do st.messages[k] = nil end
-    error(err, 0)
+      calls[#calls + 1] = c
+    end
+  end
+  if #calls == 0 then return "none" end
+  if not waiting then append_results(core, st, calls); return "answered" end
+  for _, c in ipairs(calls) do
+    must(st.conn:run("INSERT INTO calls(ix, key, tool_use_id, name, input) VALUES (?, ?, ?, ?, ?)",
+      { c.ix, c.key, c.tool_use_id, c.name, json.encode(c.input or {}) }))
+    if c.content then
+      must(st.conn:run("UPDATE calls SET content = ?, is_error = ? WHERE ix = ?",
+        { c.content, c.is_error and 1 or 0, c.ix }))
+    end
+  end
+  return "suspended"
+end
+
+-- The calls a suspended session still waits on, as the host is told of them.
+local function waiting_calls(st)
+  local out = {}
+  for _, r in ipairs(must(st.conn:query(
+    "SELECT key, tool_use_id, name, input FROM calls WHERE content IS NULL ORDER BY ix"))) do
+    out[#out + 1] = { key = r.key, tool_use_id = r.tool_use_id, name = r.name, input = json.decode(r.input) }
+  end
+  return out
+end
+
+-- Record delivered results. Returns true once every call has one, with the
+-- tool_result message appended.
+local function deliver(core, st, results)
+  local calls = must(st.conn:query("SELECT key, content IS NOT NULL AS answered FROM calls"))
+  if #calls == 0 then error("session " .. st.session .. " is not waiting on any tool call", 0) end
+  local answered = {}
+  for _, c in ipairs(calls) do answered[c.key] = c.answered == 1 end
+  for _, r in ipairs(results) do
+    local key = type(r) == "table" and r.key
+    if type(key) ~= "string" or answered[key] == nil then
+      error("session " .. st.session .. " is not waiting on tool call " .. tostring(key), 0)
+    end
+    -- A result may be delivered twice; the first one stands.
+    if not answered[key] then
+      local content, is_err = result_of(r)
+      must(st.conn:run("UPDATE calls SET content = ?, is_error = ? WHERE key = ?", { content, is_err and 1 or 0, key }))
+      answered[key] = true
+    end
+  end
+  for _, done in pairs(answered) do if not done then return false end end
+  local rows = must(st.conn:query("SELECT tool_use_id, name, content, is_error FROM calls ORDER BY ix"))
+  for _, r in ipairs(rows) do r.is_error = r.is_error == 1 end
+  must(st.conn:exec("DELETE FROM calls"))
+  append_results(core, st, rows)
+  return true
+end
+
+local function hydrate(core)
+  local body = effect({ kind = "store.get", key = state_key(core.session), encoding = "base64" })
+  local image = nil
+  if body ~= nil and body ~= json.null then
+    if type(body) ~= "string" then error("store.get returned a " .. type(body) .. ", not an image") end
+    image = b64.decode(body)
+    if not image then error("stored state for " .. core.session .. " is not valid base64") end
+  end
+  return open_state(core.session, image, core.parents)
+end
+
+-- Blobs first: the image must never name a body the store does not have, and
+-- a turn lost between the two leaves only blobs nothing points at.
+local function persist(core, st)
+  for _, r in ipairs(must(st.conn:query("SELECT sha FROM files ORDER BY path"))) do
+    if not st.stored[r.sha] then
+      effect({ kind = "store.put", key = blob_key(r.sha), body = b64.encode(st.bodies[r.sha]), encoding = "base64" })
+      st.stored[r.sha] = true
+    end
   end
   -- Serialized between steps, after COMMIT: the image is the committed state.
   local image = must(st.conn:serialize())
   effect({ kind = "store.put", key = state_key(core.session), body = b64.encode(image), encoding = "base64" })
+end
+
+-- One turn: hydrate if needed, call the model, run its tool calls, repeat
+-- until it stops asking for tools or a host suspends one, then persist. job is
+-- { prompt = text } to begin a turn or { results = {...} } to carry on a
+-- suspended one. All of it is one transaction and the image is stored once, at
+-- its end, so a turn lost mid-way leaves the last whole one -- in the bucket
+-- and in this core's own copy.
+local function turn(core, job)
+  core.reply, core.suspended = nil, {}
+  if not core.state then core.state = hydrate(core) end
+  local st = core.state
+  local mark, turns = #st.messages, st.turns
+  must(st.conn:exec("BEGIN"))
+  local ok, err = pcall(function()
+    local waiting = waiting_calls(st)
+    local suspended = false
+    if job.results then
+      suspended = not deliver(core, st, job.results)
+    elseif #waiting > 0 then
+      -- The transcript ends in unanswered calls; nothing may follow it but
+      -- their results.
+      error(("session %s waits on %d tool call(s), first %s; deliver results before a new prompt")
+        :format(st.session, #waiting, waiting[1].key), 0)
+    else
+      append(st, { role = "user", content = { { type = "text", text = job.prompt } } })
+    end
+    -- Counted from the prompt or the resume: each resume needs an event from
+    -- outside, so a session cannot spin through them on its own.
+    local rounds = 0
+    while not suspended do
+      rounds = rounds + 1
+      if rounds > M.MAX_ROUNDS then error("turn exceeded " .. M.MAX_ROUNDS .. " model rounds", 0) end
+      local resp = effect({ kind = "model.call", request = {
+        model = core.model, max_tokens = core.max_tokens, system = core.system,
+        tools = core.tools, messages = st.messages } })
+      if type(resp) ~= "table" or type(resp.content) ~= "table" then
+        error("model.call returned no content", 0)
+      end
+      append(st, { role = "assistant", content = resp.content })
+      local what = run_calls(core, st, resp.content)
+      if what == "none" then
+        if resp.stop_reason == "tool_use" then
+          error("model stopped for tool_use but sent no tool_use block", 0)
+        end
+        st.turns = st.turns + 1
+        must(st.conn:run("UPDATE meta SET value = ? WHERE key = 'turns'", { tostring(st.turns) }))
+        break
+      end
+      suspended = what == "suspended"
+    end
+    must(st.conn:exec("COMMIT"))
+    return suspended
+  end)
+  if not ok then
+    st.conn:exec("ROLLBACK")
+    for k = #st.messages, mark + 1, -1 do st.messages[k] = nil end
+    st.turns = turns
+    error(err, 0)
+  end
+  local stored, perr = pcall(persist, core, st)
+  if not stored then
+    -- This copy is now ahead of the bucket; the next turn starts from what
+    -- was stored.
+    st.conn:close()
+    core.state = nil
+    error(perr, 0)
+  end
+  if err then core.suspended = waiting_calls(st); return end
   local last = st.messages[#st.messages]
   local text = {}
   for _, b in ipairs(last.content) do if b.type == "text" then text[#text + 1] = b.text end end
@@ -221,26 +421,81 @@ end
 local Core = {}
 Core.__index = Core
 
+local function plain_id(v) return type(v) == "string" and v:match("^[%w_.-]+$") ~= nil end
+
+-- JSON decoding cannot tell [] from {}, so an empty "required" would go out as
+-- {} and the model API would refuse the schema. Absent means the same thing.
+local function fix_schema(s)
+  if type(s) ~= "table" then return end
+  if type(s.required) == "table" and next(s.required) == nil then s.required = nil end
+  if type(s.properties) == "table" then for _, p in pairs(s.properties) do fix_schema(p) end end
+  fix_schema(s.items)
+end
+
+-- The tools a request carries: the core's own, then the host's.
+local function tool_list(declared)
+  if declared == nil then return M.TOOLS, {} end
+  if type(declared) ~= "table" then error("config.tools must be an array of tools") end
+  local list, names, host = {}, {}, {}
+  for _, t in ipairs(M.TOOLS) do list[#list + 1] = t; names[t.name] = true end
+  for i, t in ipairs(declared) do
+    if type(t) ~= "table" or type(t.name) ~= "string" or #t.name > 64 or not t.name:match("^[%w_-]+$") then
+      error("config.tools[" .. i .. "] needs a name of 1 to 64 characters from [A-Za-z0-9_-]")
+    end
+    if names[t.name] then error("config.tools names " .. t.name .. " twice, or it is one of the core's own tools") end
+    if type(t.input_schema) ~= "table" or t.input_schema.type ~= "object" then
+      error("config.tools: " .. t.name .. " needs an input_schema of type object")
+    end
+    if t.description == json.null then t.description = nil end
+    if t.description ~= nil and type(t.description) ~= "string" then
+      error("config.tools: the description of " .. t.name .. " must be a string")
+    end
+    fix_schema(t.input_schema)
+    names[t.name], host[t.name] = true, true
+    list[#list + 1] = { name = t.name, description = t.description, input_schema = t.input_schema }
+  end
+  if #list == #M.TOOLS and next(declared) ~= nil then error("config.tools must be an array of tools") end
+  return list, host
+end
+
 function M.new(config)
   config = config or {}
-  if type(config.session) ~= "string" or not config.session:match("^[%w_.-]+$") then
+  if not plain_id(config.session) then
     error("config.session must be a plain id ([A-Za-z0-9_.-]+)")
   end
-  if config.parent ~= nil and (type(config.parent) ~= "string" or not config.parent:match("^[%w_.-]+$")) then
-    error("config.parent must be a plain id ([A-Za-z0-9_.-]+)")
+  local parents = {}
+  local named = config.parent
+  if type(named) ~= "table" then named = { named } end
+  for _, p in ipairs(named) do
+    if not plain_id(p) then error("config.parent must be a plain id ([A-Za-z0-9_.-]+), or an array of them") end
+    parents[p] = true
   end
+  local tools, host_tools = tool_list(config.tools)
   return setmetatable({
-    session = config.session, parent = config.parent, model = config.model or "default",
+    session = config.session, parents = parents, model = config.model or "default",
     system = config.system, max_tokens = config.max_tokens or 1024,
+    tools = tools, host_tools = host_tools, suspended = {},
     actors = {}, waiting = {}, next_effect = 0, errors = {}, tool_calls = {},
   }, Core)
+end
+
+local function spawn(core, job)
+  core.actors[#core.actors + 1] = { co = coroutine.create(function() turn(core, job) end) }
 end
 
 -- Start a turn. It runs on the next step.
 function Core:submit(prompt)
   if type(prompt) ~= "string" or prompt == "" then error("prompt must be a non-empty string") end
-  local co = coroutine.create(function() turn(self, prompt) end)
-  self.actors[#self.actors + 1] = { co = co, resume = {} }
+  spawn(self, { prompt = prompt })
+end
+
+-- Carry on a suspended turn with results: { { key, ok, value?, error? }, ... }.
+-- While some calls are still unanswered the turn stays suspended, with what
+-- was delivered kept.
+function Core:resume(results)
+  if type(results) ~= "table" then error("results must be an array") end
+  if #results == 0 and next(results) ~= nil then error("results must be an array") end
+  spawn(self, { results = results })
 end
 
 -- Resume one actor with args; record what it now waits on.
@@ -292,7 +547,7 @@ function Core:step(completions)
   return {
     pending = pending, done = #live == 0,
     errors = self.errors, reply = self.reply, tool_calls = self.tool_calls,
-    turns = self.state and self.state.turns or nil,
+    turns = self.state and self.state.turns or nil, suspended = self.suspended,
   }
 end
 
@@ -300,13 +555,18 @@ end
 
 local host_core = nil
 
--- config: { session, prompt, model?, system?, max_tokens? }. Starts the turn.
+-- config: { session, prompt | results, parent?, tools?, model?, system?,
+-- max_tokens? }. Starts the turn, or carries on a suspended one.
 function M.host_init(config_json)
   local ok, err = pcall(function()
     local cfg = json.decode(config_json)
     if type(cfg) ~= "table" then error("config must be a JSON object") end
+    for k, v in pairs(cfg) do if v == json.null then cfg[k] = nil end end
+    if cfg.prompt ~= nil and cfg.results ~= nil then
+      error("config takes a prompt or results, not both")
+    end
     host_core = M.new(cfg)
-    host_core:submit(cfg.prompt)
+    if cfg.results ~= nil then host_core:resume(cfg.results) else host_core:submit(cfg.prompt) end
   end)
   if not ok then host_core = nil; return json.encode({ ok = false, error = tostring(err) }) end
   return json.encode({ ok = true })
@@ -321,6 +581,7 @@ function M.host_step(completions_json)
     if #r.pending == 0 then r.pending = json.array end
     if #r.errors == 0 then r.errors = json.array end
     if #r.tool_calls == 0 then r.tool_calls = json.array end
+    if #r.suspended == 0 then r.suspended = json.array end
     return json.encode(r)
   end)
   if not ok then return json.encode({ done = true, pending = json.array, errors = { tostring(res) } }) end

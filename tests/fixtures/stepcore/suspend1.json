@@ -1,0 +1,5 @@
+[
+  {"id": "msg_1", "type": "message", "role": "assistant", "stop_reason": "tool_use",
+   "content": [{"type": "text", "text": "Running them."},
+               {"type": "tool_use", "id": "tu_run", "name": "run_tests", "input": {"suite": "all"}}]}
+]

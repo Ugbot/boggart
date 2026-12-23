@@ -5,7 +5,11 @@
 // effect the core returns until the core reports done.
 //
 //   node tools/wasm/node_host.mjs --core build/boggart-core.wasm \
-//     --bucket <dir> --session <id> --prompt <text> --replies <file.json>
+//     --bucket <dir> --session <id> --prompt <text> --replies <file.json> \
+//     [--parent <id>] [--tools <file.json> --answers <file.json>]
+//
+// --results <file.json> in place of --prompt carries on a suspended session:
+// an array of { key, ok, value?, error? }, one per answered tool call.
 //
 // The bucket is a directory standing in for object storage: key "a/b" is file
 // <dir>/a/b. It persists between runs, so a second run of the same session
@@ -14,6 +18,11 @@
 // Model calls are answered from --replies, a JSON array of recorded Anthropic
 // Messages responses consumed in order. The core never sees a key or an
 // endpoint either way; a live host would do the HTTP here instead.
+//
+// --tools declares tools of the host's own, an array in the Messages API's
+// shape. This host cannot run any, so --answers maps a tool's name to the
+// completion its calls get ({ "ok": true, "value": "..." } or
+// { "suspended": true }); a tool with no entry is suspended.
 //
 // Prints one JSON line: the core's final result plus what the host did.
 // Exits 0 when the turn finished without errors, 1 otherwise.
@@ -31,9 +40,10 @@ function parseArgs(argv) {
     out[a.slice(2)] = v;
     i++;
   }
-  for (const k of ['core', 'bucket', 'session', 'prompt', 'replies']) {
+  for (const k of ['core', 'bucket', 'session', 'replies']) {
     if (!out[k]) throw new Error(`missing --${k}`);
   }
+  if (!out.prompt === !out.results) throw new Error('give one of --prompt and --results');
   return out;
 }
 
@@ -49,6 +59,8 @@ function bucketPath(root, key) {
 const args = parseArgs(process.argv.slice(2));
 const replies = JSON.parse(fs.readFileSync(args.replies, 'utf8'));
 if (!Array.isArray(replies)) throw new Error('--replies must hold a JSON array');
+const readJson = (p) => (p ? JSON.parse(fs.readFileSync(p, 'utf8')) : undefined);
+const answers = readJson(args.answers) ?? {};
 fs.mkdirSync(args.bucket, { recursive: true });
 
 // No preopens: the module gets stdio and a clock from WASI and nothing else.
@@ -72,7 +84,7 @@ function call(fn, obj) {
   return JSON.parse(text);
 }
 
-const host = { effects: [], model_calls: 0, puts: [] };
+const host = { effects: [], model_calls: 0, puts: [], calls: [] };
 let replyIx = 0;
 
 function perform(eff) {
@@ -81,8 +93,8 @@ function perform(eff) {
     case 'store.get': {
       const p = bucketPath(args.bucket, eff.key);
       if (!fs.existsSync(p)) return { ok: true };
-      // The session image is binary; it crosses the JSON boundary as base64
-      // and is kept as the raw database file, which any SQLite can open.
+      // Session images and file blobs are bytes; they cross the JSON boundary
+      // as base64 and are kept raw, so any SQLite can open the image.
       return { ok: true, value: fs.readFileSync(p).toString(eff.encoding === 'base64' ? 'base64' : 'utf8') };
     }
     case 'store.put': {
@@ -99,12 +111,19 @@ function perform(eff) {
       if (replyIx >= replies.length) return { ok: false, error: 'no recorded reply left' };
       return { ok: true, value: replies[replyIx++] };
     }
+    case 'tool.call':
+      host.calls.push({ key: eff.key, name: eff.name, input: eff.input });
+      return { ok: true, ...(Object.hasOwn(answers, eff.name) ? answers[eff.name] : { suspended: true }) };
     default:
       return { ok: false, error: `host does not perform ${eff.kind}` };
   }
 }
 
-const init = call('bog_init', { session: args.session, prompt: args.prompt });
+// JSON.stringify leaves out the options that were not given.
+const init = call('bog_init', {
+  session: args.session, parent: args.parent, prompt: args.prompt,
+  results: readJson(args.results), tools: readJson(args.tools),
+});
 let res;
 if (!init.ok) {
   res = { done: true, errors: [init.error] };
