@@ -54,5 +54,10 @@ docker rm boggart-qualify
 This qualifies the build, the suites and the drawing code. It says nothing
 about a real GPU, window manager, compositor or input device.
 
+## Records
+
+- [2026-12-23, Linux arm64 container](2026-12-23-linux-7-0-14-linuxkit-9be1ce30a4.md):
+  partial, no failures. Virtual display, not a physical host.
+
 The September 2026 Linux run predates the scripts; see
 [linux-runtime-qualification.md](../linux-runtime-qualification.md).
