@@ -21,6 +21,13 @@ local function modal()
   local shell=package.loaded.shell
   return core.active_view==core.command_view or shell and shell.menubar and shell.menubar.open
 end
+-- Tell the server whether this window is in front, so an agent's pane shown in
+-- a window behind others still notifies (BMUX-42). Asked every frame: the
+-- client sends only changes.
+function Session:report_focus()
+  if not self.closed then self.client:set_focused(require('core.attention').window_focused())end
+end
+M.report_focus=Session.report_focus
 function Session:content()
   local shell=require 'shell'
   if shell.current=='bmux' then local root=core.root_view.root_node;return root:get_primary_node():get_content_root(root) end
@@ -227,6 +234,7 @@ function Session:_activate()
   if self.callback then self.callback(nil,self)end
 end
 function M.update()
+  if M.pending then M.pending:report_focus()end
   if M.pending and M.pending.client.status=='live' and not modal()then M.pending:_activate()end
 end
 -- Resume deferred presentation on the next UI frame, even before a Bmux toolbar
@@ -234,7 +242,7 @@ end
 local root_update=core.root_view.update
 function core.root_view:update(...)
   M.update()
-  local ws=package.loaded['shell.workspaces.bmux'];if ws and ws.session then ws.session:apply()end
+  local ws=package.loaded['shell.workspaces.bmux'];if ws and ws.session then ws.session:apply();ws.session:report_focus()end
   return root_update(self,...)
 end
 function M.join(socket,token,callback)

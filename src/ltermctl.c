@@ -160,6 +160,13 @@ static int l_mouse(lua_State *L) {
   return 0;
 }
 
+/* tc.focus(on) -- ask for "focus" events when the terminal window gains or
+ * loses focus. Off by default. */
+static int l_focus(lua_State *L) {
+  tc_focus(lua_toboolean(L, 1));
+  return 0;
+}
+
 /* tc.title(text): the window/tab title (BMUX-223) */
 static int l_title(lua_State *L) {
   size_t n;
@@ -293,6 +300,7 @@ static const char *key_name(int key) {
  *   key    -> key (string), and char (the UTF-8 scalar) for TCK_CHAR/TCK_CTRL
  *   resize -> w, h        (termctl stows these in mx/my)
  *   mouse  -> mx, my, button
+ *   focus  -> focused (boolean)
  * A NONE (timed-out) poll still returns a table, so the caller can always read
  * ev.type without a nil check. */
 static int l_poll(lua_State *L) {
@@ -305,7 +313,8 @@ static int l_poll(lua_State *L) {
       ev.type == TCEV_KEY    ? "key"    :
       ev.type == TCEV_RESIZE ? "resize" :
       ev.type == TCEV_MOUSE  ? "mouse"  :
-      ev.type == TCEV_PASTE  ? "paste"  : "none";
+      ev.type == TCEV_PASTE  ? "paste"  :
+      ev.type == TCEV_FOCUS  ? "focus"  : "none";
   lua_pushstring(L, type);
   lua_setfield(L, -2, "type");
 
@@ -334,6 +343,9 @@ static int l_poll(lua_State *L) {
   } else if (ev.type == TCEV_PASTE) {
     lua_pushlstring(L, tc_paste_text(), tc_paste_len());
     lua_setfield(L, -2, "text");
+  } else if (ev.type == TCEV_FOCUS) {
+    lua_pushboolean(L, ev.focused);
+    lua_setfield(L, -2, "focused");
   }
   return 1;
 }
@@ -374,6 +386,7 @@ static const luaL_Reg tc_lib[] = {
   {"init",     l_init},
   {"shutdown", l_shutdown},
   {"mouse",    l_mouse},
+  {"focus",    l_focus},
   {"title",    l_title},
   {"clipboard", l_clipboard},
   {"snapshot", l_snapshot},

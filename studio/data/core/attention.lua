@@ -26,12 +26,17 @@ M.state = require('terminal.attention').new()
 
 local function ring_color() return style.attention or style.caret end
 
--- Is the person looking at this view? The active view, in a focused window.
-local function looking(view)
-  if core.active_view ~= view then return false end
+-- Is a Studio window in front? Before the first focus event, ask the system.
+local function window_focused()
   local focused = core.window_focused
   if focused == nil then focused = system.window_has_focus() end
   return focused ~= false
+end
+M.window_focused = window_focused
+
+-- Is the person looking at this view? The active view, in a focused window.
+local function looking(view)
+  return core.active_view == view and window_focused()
 end
 M.looking = looking
 

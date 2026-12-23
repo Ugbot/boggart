@@ -30,7 +30,7 @@ local ok,err=xpcall(function()
   assert(why.status==403 and c.status=='disconnected','ordinary layout read does not grant stream observation');stop()
   assert(control.start{socket=socket,capabilities={'control:GET:/layout/stream'}})
   c=layout();good(function(cb)c:start(cb)end)
-  local channel='layout:'..c.host_id
+  local channel='layout:'..c.host_id..':'..c.client_id -- a named client's own channel
   assert(control.server:clients(channel)==1 and c.watch.operation.timer==nil,'one native observer without an idle polling timer')
   why=call(function(cb)c:command('workspace_create',{title='Denied'},cb)end)
   assert(why.status==403 and c.revision==0 and c.status=='live')

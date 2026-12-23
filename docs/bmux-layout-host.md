@@ -23,6 +23,7 @@ capability policy. An owned private UDS works with `terminal.client`'s generic
 | --- | --- | --- |
 | `GET /layout` | `control:GET:/layout` | Copied full snapshot |
 | `GET /layout/stream` | `control:GET:/layout/stream` | Initial snapshot and committed snapshots over native SSE |
+| `POST /layout/focus` | `control:POST:/layout/focus` | Report whether an attached client's window has focus |
 | `POST /layout/commands` | `control:POST:/layout/commands` | Apply command and return the new full snapshot |
 | `GET /layout/session` | `control:GET:/layout/session` | Named SQLite checkpoint/recovery status |
 
@@ -52,6 +53,23 @@ reconnect starts from the current hierarchy without retained-history replay.
 Its permission is separate from ordinary layout reads and broad `/events`.
 Observers have no idle polling timer. Native server stop/revocation closes the
 streams, and native connection/backpressure limits still apply.
+
+## Window focus (optional)
+
+Attached does not mean looking: the client's window may be behind others. A
+client can name itself with an `X-Boggart-Layout-Client` header (8 to 32 of
+`[A-Za-z0-9_-]`, random per client) on `GET /layout/stream`, then report its
+window's focus whenever it changes:
+
+```json
+{"host_id": "identity-from-GET-layout", "client_id": "same-as-the-header", "focused": false}
+```
+
+The answer is `{"focused": false}`; 409 means another host identity or a client
+whose stream is not open. The report lasts as long as the stream, so send it
+again after reconnecting. It does not touch the layout or its revision. A
+client that sends no header, or never reports, counts as looking while it is
+attached. [Notifications](bmux-ctui.md) use this (`lua/bmux/viewers.lua`).
 
 ## Commands
 

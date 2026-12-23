@@ -20,7 +20,7 @@ function M.new(opts)
   return setmetatable({socket=opts.socket,token=opts.token,timeout_ms=timeout,requests={},sessions={},request_count=0,session_count=0},Client)
 end
 -- callback(error, decoded_object, HTTP_status). No redirect, proxy or fallback.
-function Client:request(method,path,body,callback,stream)
+function Client:request(method,path,body,callback,stream,headers)
   assert(type(callback)=='function','callback required')
   local req={done=false}
   function req:cancel()if self.operation then self.operation:cancel()end end
@@ -46,7 +46,7 @@ function Client:request(method,path,body,callback,stream)
     callback(why,value,status)
   end
   local ok,op=pcall(transport.request,{socket=self.socket,token=self.token,method=method,path=path,
-    body=encoded,timeout_ms=self.timeout_ms,
+    body=encoded,timeout_ms=self.timeout_ms,headers=headers,
     stream=stream~=nil,on_event=stream},complete)
   if ok then req.operation=op else complete(problem('request','invalid control request'))end
   return req

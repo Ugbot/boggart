@@ -196,8 +196,13 @@ ask, or when its pane rings the bell or sends an OSC 9/777 notification. Fleet
 marks the row `!` and shows the notification text under the list. `!` in Fleet
 selects the next such row; **Ctrl-B A** goes straight to it and shows its pane.
 The server (`lua/bmux/attention.lua`) counts an agent as read once its view is
-the focused pane of the selected surface while a client is attached, and it
-never flags or notifies for the pane already in front of you.
+the focused pane of the selected surface while a client is attached whose window
+may be in front, and it never flags or notifies for the pane already in front of
+you. Studio reports its window's focus, and the cTUI reports its terminal's
+(mode 1004; under tmux this needs `focus-events on`), so an agent in the focused
+pane of a window behind others does notify, and bringing the window forward
+marks it read. A client or terminal that never reports focus counts as in front
+while attached.
 
 The server also sends an OS notification on each needs-you edge
 (`lua/notifier.lua`): "<agent> needs you" with the reason. One per agent per 30

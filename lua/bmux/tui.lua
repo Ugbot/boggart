@@ -504,6 +504,8 @@ function App:_input(e)
 end
 function App:input(e)
   if e.type=='resize'then self:arrange(e.w,e.h);self.dirty=true;return end
+  -- the outer window's focus, never input for a pane or a full queue (BMUX-42)
+  if e.type=='focus'then self.client:set_focused(e.focused);return end
   local bytes=#(e.text or '')+#(e.char or '')+32
   if #self.inputs>=128 or self.input_bytes+bytes>1024*1024 then
     self.message='Pending input queue is full';self.dirty=true;return
@@ -694,7 +696,7 @@ function M.run(opts)
   local ok,why=xpcall(function()
     app=M.new(opts)
     signal=uv.new_signal();signal:start('sigwinch',function()tc.request_resize();app.dirty=true end)
-    tc.mouse(true);app:start()
+    tc.mouse(true);tc.focus(true);app:start()
     -- A flooded pane marks the app dirty on every frame the server sends;
     -- drawing each one would spend the loop painting frames the eye never
     -- sees. Draws are paced (BMUX-28); the pacer only flags a draw as due so

@@ -1,10 +1,10 @@
 -- Authentication and capability policy remain in control.dispatch.
 local json = require 'json'
+local Viewers = require 'bmux.viewers'
 local M = {}
 function M.options(terminals,server)
   return {changed=function(snapshot)
-    local channel='layout:'..snapshot.host_id
-    if server:clients(channel)>0 then server:broadcast('message',json.encode(snapshot),channel) end
+    Viewers.of(server):broadcast(snapshot.host_id,json.encode(snapshot))
     -- a focus change can put an agent that needs you in front of you (BMUX-42)
     if M.on_changed then pcall(M.on_changed,snapshot) end
   end,resolve=function(view)
@@ -99,9 +99,26 @@ function M.install(control)
   end
   route('GET','/layout',function(host) return response(host:snapshot()) end,
     'read the bounded server-owned workspace/surface/pane hierarchy')
-  route('GET','/layout/stream',function(host)
-    return 'stream','layout:'..host.host_id,json.encode(host:snapshot())
+  route('GET','/layout/stream',function(host,req)
+    local id=req.headers and req.headers[Viewers.HEADER]
+    return 'stream',Viewers.of(control.server):open(host.host_id,id),json.encode(host:snapshot())
   end,'observe initial and committed layout snapshots on a dedicated native channel')
+  route('POST','/layout/focus',function(host,req)
+    local text=req.body or ''
+    if #text>1024 or not text:match('^%s*{')then return response(nil,{status=400,message='layout focus object required'})end
+    local parsed,body=pcall(json.decode,text)
+    if not parsed then return response(nil,{status=400,message='invalid layout focus JSON'})end
+    if not Viewers.valid_id(body.client_id)or type(body.focused)~='boolean'then
+      return response(nil,{status=400,message='client_id and a boolean focused are required'})
+    end
+    if body.host_id~=host.host_id then return response(nil,{status=409,message='Layout server changed; join it again explicitly'})end
+    if not Viewers.of(control.server):report(host.host_id,body.client_id,body.focused)then
+      return response(nil,{status=409,message='That client is not observing the layout'})
+    end
+    -- a window brought forward can put an agent that needs you in front of you
+    if body.focused and M.on_changed then pcall(M.on_changed)end
+    return response{focused=body.focused}
+  end,"report whether an attached layout client's window has focus; {host_id, client_id, focused}")
   route('POST','/layout/commands',function(host,req)
     if control.journal and control.journal.recovering then return response(nil,{status=409,message='Layout edits are paused during checkpoint recovery'})end
     local text=req.body or ''

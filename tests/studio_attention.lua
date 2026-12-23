@@ -99,6 +99,16 @@ local ok,err=xpcall(function()
   assert(command.perform('attention:mark-all-read'))
   assert(#calls==3 and calls[3]=='agent-7','mark all read reports the agent once: '..tostring(calls[3]))
   assert(command.perform('attention:mark-all-read')and #calls==3,'nothing unread: no call')
+  -- a joined layout is told whether this window is in front, once per change
+  local reports={}
+  local joined={closed=false,apply=function()end,
+    client={status='live',set_focused=function(self,v)if self.last~=v then self.last=v;reports[#reports+1]=v end end}}
+  joined.report_focus=require('core.bmuxlayout').report_focus
+  local ws=require 'shell.workspaces.bmux';local before=ws.session;ws.session=joined
+  core.on_event('focus',false);frame();frame()
+  core.on_event('focus',true);frame()
+  ws.session=before
+  assert(#reports==2 and reports[1]==false and reports[2]==true,'window focus is reported to the layout server: '..#reports)
   print('studio attention: ring, tab, panel read/unread, jump-to-unread, focused never flags, mark-all-read, agent panes reported seen')
 end,debug.traceback)
 if not ok then io.stderr:write(tostring(err),'\n');rawset(_G,'STUDIO_BOOT_FAILED',true)end

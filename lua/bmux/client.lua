@@ -1,8 +1,11 @@
 -- One validated layout replica over the existing native private-UDS transport.
 local Native=require 'terminal.client'
 local Snapshot=require 'bmux.snapshot'
-local json=require 'json'
+local json=require 'json';local uv=require 'uv'
 local M={};local Client={};Client.__index=Client
+local function client_id()
+  return (assert(uv.random(16)):gsub('.',function(c)return ('%02x'):format(c:byte())end))
+end
 local function problem(message)return {kind='state',message=message} end
 local function references(snapshot)
   local out={}
@@ -14,7 +17,7 @@ local function references(snapshot)
   return out
 end
 function M.new(opts)
-  return setmetatable({transport=Native.new(opts),changed=opts.on_change,status='new',epoch=0},Client)
+  return setmetatable({transport=Native.new(opts),changed=opts.on_change,status='new',epoch=0,client_id=client_id()},Client)
 end
 function Client:_changed()if self.changed then self.changed(self) end end
 function Client:view()return self.snapshot end -- borrowed read-only, like terminal sessions
@@ -60,11 +63,30 @@ function Client:start(callback)
     if event=='message' and decoded then accepted,why=self:_accept(input) end
     if not accepted then error(why and why.message or 'Invalid layout stream event',0) end
     self.status=self.uncertain and 'uncertain' or 'live';self.error=nil
-    if first then first=false;callback(nil,self) end
+    -- each new stream starts unreported on the server
+    if first then first=false;self.reported=nil;callback(nil,self);self:_report_focus() end
     self:_changed()
-  end)
+  end,{['X-Boggart-Layout-Client']=self.client_id})
   if not request.done then self.watch=request end
   return request
+end
+-- set_focused(boolean): is this client's window in front? Optional; a client
+-- that never calls it counts as looking while attached. Best effort: a server
+-- without the route, or a policy that refuses it, keeps that same behaviour,
+-- so a failure never touches the layout status and is not retried.
+function Client:set_focused(focused)
+  self.focused=focused==true;self:_report_focus()
+end
+function Client:_report_focus()
+  if self.closed or not self.watch or not self.host_id or self.focused==nil
+    or self.reporting or self.reported==self.focused then return end
+  local value,epoch=self.focused,self.epoch
+  self.reporting=true;self.reported=value
+  self.transport:request('POST','/layout/focus',{host_id=self.host_id,client_id=self.client_id,focused=value},function()
+    self.reporting=false
+    if epoch~=self.epoch then self.reported=nil end -- the answer was for an older stream
+    self:_report_focus() -- focus may have moved while this was in flight
+  end)
 end
 -- The user's explicit join: the stream's first snapshot may come from a new
 -- (restarted) host, and is then taken as a fresh join. Passive reconnects stay pinned.

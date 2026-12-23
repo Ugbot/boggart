@@ -37,6 +37,12 @@ blocks another mutation until `refresh(callback)` succeeds. Refresh does not
 reopen a disconnected observation; call `start` for that. A different host
 identity requires explicitly creating/joining a new client.
 
+`set_focused(boolean)` reports whether this client's window is in front
+(`POST /layout/focus`, needs `control:POST:/layout/focus`). It sends only
+changes and repeats the last value after a reconnect. It is optional and best
+effort: without it, or when the server refuses it, the client counts as looking
+while attached, and the layout status is unaffected.
+
 `view()` and callback snapshots are borrowed read-only. `on_change(client)` also
 runs for status changes, so renderers should compare host/revision before
 rebuilding their projection. Valid older command acknowledgements cannot replace

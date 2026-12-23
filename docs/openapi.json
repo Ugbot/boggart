@@ -1122,6 +1122,30 @@
         ]
       }
     },
+    "/layout/focus": {
+      "post": {
+        "operationId": "post_layout_focus",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "report whether an attached layout client's window has focus; {host_id, client_id, focused}",
+        "tags": [
+          "layout"
+        ]
+      }
+    },
     "/layout/session": {
       "get": {
         "operationId": "get_layout_session",

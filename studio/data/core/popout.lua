@@ -112,7 +112,10 @@ local function dispatch(view, type, ...)
   elseif type == "mousewheel" then view:on_mouse_wheel(...)
   elseif type == "focus" then
     local focused = ...
-    if focused then core.window_focused = true else keymap.clear_modifiers() end
+    -- The window losing focus reports before the one gaining it, so moving
+    -- between our own windows still ends focused; leaving the app does not.
+    core.window_focused = focused
+    if not focused then keymap.clear_modifiers() end
   end
   return false
 end

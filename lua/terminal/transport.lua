@@ -123,6 +123,11 @@ function M.request(opts,callback)
   assert(type(opts.path)=='string' and #opts.path<=4096 and opts.path:match('^/[%w_/%-?=&.~:%%+,@]*$'),'invalid control path')
   assert(opts.body==nil or type(opts.body)=='string' and #opts.body<=M.MAX_BODY,'invalid request body')
   assert(opts.token==nil or type(opts.token)=='string' and #opts.token>0 and #opts.token<=4096 and not opts.token:find('[%z\1-\32\127]'),'invalid bearer token')
+  local extra=''
+  for name,value in pairs(opts.headers or {})do
+    assert(type(name)=='string' and name:match('^X%-[%w-]+$') and type(value)=='string' and #value<=256 and not value:find('[%z\1-\31\127]'),'invalid request header')
+    extra=extra..name..': '..value..'\r\n'
+  end
   local timeout=opts.timeout_ms or 5000
   assert(type(timeout)=='number' and timeout%1==0 and timeout>=1 and timeout<=60000,'invalid request deadline')
   if shutting_down then
@@ -163,7 +168,7 @@ function M.request(opts,callback)
         local body=opts.body or ''
         local host=tcp and ((tcp.host:find(':',1,true) and '['..tcp.host..']' or tcp.host)..':'..tcp.port) or 'localhost'
         local request=opts.method..' '..opts.path..' HTTP/1.1\r\nHost: '..host..'\r\n'
-          ..(opts.token and 'Authorization: Bearer '..opts.token..'\r\n' or '')
+          ..(opts.token and 'Authorization: Bearer '..opts.token..'\r\n' or '')..extra
           ..'Content-Type: application/json\r\nContent-Length: '..#body..'\r\n\r\n'..body
         assert(op.pipe:write(request,function(error)
           if error then op:finish({kind='transport',message='control socket write failed'})end

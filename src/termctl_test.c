@@ -246,6 +246,25 @@ static void styles(void) {
     close(saved); fclose(capture);
 }
 
+/* BMUX-42: focus reports decode as events, split reads included, and the
+ * mode is switched off again. */
+static void focus_reports(void) {
+    int in[2];
+    assert(pipe(in) == 0);
+    int saved = dup(STDIN_FILENO);
+    assert(saved >= 0 && dup2(in[0], STDIN_FILENO) >= 0);
+    assert(write(in[1], "\x1b[Ox\x1b[", 6) == 6);
+    tc_event ev = tc_poll(200);
+    assert(ev.type == TCEV_FOCUS && !ev.focused);
+    ev = tc_poll(200);
+    assert(ev.type == TCEV_KEY && ev.key == TCK_CHAR && ev.codepoint == 'x');
+    assert(write(in[1], "I", 1) == 1);
+    ev = tc_poll(200);
+    assert(ev.type == TCEV_FOCUS && ev.focused);
+    assert(dup2(saved, STDIN_FILENO) >= 0);
+    close(saved); close(in[0]); close(in[1]);
+}
+
 int main(void) {
     /* Width regressions from the old partial termctl table, independent of
      * tty availability: Hebrew/Kawi marks, a flag component and an unassigned
@@ -266,6 +285,7 @@ int main(void) {
 
     clusters();
     styles();
+    focus_reports();
     paint();
 
     /* The caller owns the loop: one poll + (re)paint per iteration. */

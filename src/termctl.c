@@ -160,6 +160,8 @@ static void raw_str(const char *s) { raw_write(s, strlen(s)); }
 #define SEQ_SGR_RST  "\x1b[0m"
 #define SEQ_MOUSE_ON  "\x1b[?1000h\x1b[?1006h"
 #define SEQ_MOUSE_OFF "\x1b[?1006l\x1b[?1000l"
+#define SEQ_FOCUS_ON  "\x1b[?1004h"
+#define SEQ_FOCUS_OFF "\x1b[?1004l"
 #define SEQ_PASTE_ON  "\x1b[?2004h"
 #define SEQ_PASTE_OFF "\x1b[?2004l"
 
@@ -168,6 +170,7 @@ static void restore_tty(void) {
     if (T.tty_out) {
         raw_str(SEQ_SGR_RST);
         raw_str(SEQ_MOUSE_OFF);
+        raw_str(SEQ_FOCUS_OFF);
         raw_str(SEQ_PASTE_OFF);
         raw_str(SEQ_CUR_SHOW);
         raw_str(SEQ_ALT_OFF);
@@ -873,6 +876,13 @@ static int parse_one(tc_event *ev) {
         }
         unsigned char f = b[2];
 
+        /* Focus report (mode 1004): ESC [ I gained, ESC [ O lost */
+        if (t == '[' && (f == 'I' || f == 'O')) {
+            ev->type = TCEV_FOCUS;
+            ev->focused = f == 'I';
+            return 3;
+        }
+
         /* X10 mouse: ESC [ M b x y */
         if (t == '[' && f == 'M') {
             if (n < 6) {
@@ -1368,6 +1378,10 @@ int tc_init(void) {
  * selection. restore_tty always sends MOUSE_OFF, so a crash can't leave it on. */
 void tc_mouse(int on) {
     if (T.tty_out) raw_str(on ? SEQ_MOUSE_ON : SEQ_MOUSE_OFF);
+}
+
+void tc_focus(int on) {
+    if (T.tty_out) raw_str(on ? SEQ_FOCUS_ON : SEQ_FOCUS_OFF);
 }
 
 /* Set the window/tab title (OSC 2). The first call saves the terminal's own

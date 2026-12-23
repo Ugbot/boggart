@@ -5,7 +5,9 @@
 --
 -- "Looking at" is the layout's own answer: the active view of the focused
 -- pane on the selected surface of the selected workspace, and only while a
--- layout client is attached. With no client attached, nobody is looking.
+-- layout client is attached whose window may be in front: a client that
+-- reported its window unfocused (POST /layout/focus, lua/bmux/viewers.lua)
+-- does not count. With no such client, nobody is looking.
 local M = {}
 local A = {}; A.__index = A
 
@@ -45,7 +47,7 @@ end
 
 function A:viewer_attached()
   local c = self.control
-  return c.layout and c.server and c.server:clients('layout:' .. c.layout.host_id) > 0
+  return c.layout and c.server and require('bmux.viewers').of(c.server):viewing(c.layout.host_id)
 end
 
 function A:focused_view()

@@ -102,7 +102,8 @@ enum tc_evtype {
     TCEV_KEY,        /* a key was pressed; inspect .key / .codepoint         */
     TCEV_RESIZE,     /* terminal was resized; new size in .mx (w), .my (h)   */
     TCEV_MOUSE,      /* a mouse event; .mx/.my (0-based cell), .mbutton      */
-    TCEV_PASTE       /* bracketed paste finished; bytes in tc_paste_text()   */
+    TCEV_PASTE,      /* bracketed paste finished; bytes in tc_paste_text()   */
+    TCEV_FOCUS       /* the terminal window's focus changed; .focused        */
 };
 
 /* Logical keys. For TCK_CHAR the Unicode scalar is in .codepoint. For
@@ -130,6 +131,7 @@ typedef struct {
     int      mods;       /* TC_MOD_* bits (shift/alt/ctrl)                   */
     int      mx, my;     /* mouse col/row (0-based) or, for RESIZE, w/h      */
     int      mbutton;    /* mouse button (0=left,1=middle,2=right,...)       */
+    int      focused;    /* for FOCUS: 1 gained, 0 lost                      */
 } tc_event;
 
 /* Bracketed-paste payload for the most recent TCEV_PASTE. Valid until the
@@ -152,6 +154,9 @@ void tc_shutdown(void);
 /* Enable/disable mouse tracking. Off by default (so terminal text selection
  * works); enable for wheel-scroll events. Always reset off at shutdown. */
 void tc_mouse(int on);
+/* Ask the terminal for TCEV_FOCUS events (mode 1004). Off by default, and
+ * always reset off at shutdown. A terminal without the mode sends none. */
+void tc_focus(int on);
 void tc_title(const char *s, size_t n);
 /* Put base64 text on the outer terminal's clipboard (OSC 52, selection c).
  * Returns 0 when the text is not plain base64 or is over TC_CLIPBOARD_MAX. */

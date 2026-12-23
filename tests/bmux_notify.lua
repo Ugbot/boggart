@@ -92,6 +92,31 @@ assert(back.attention==false,'focusing the view clears its attention')
 clients=0;now=now+100
 reg2:update(back.id,back.generation,{attention=true,reported_at='k2'})
 assert(#sent2==2 and back.attention==true,'no viewer: the focused agent still needs you')
+-- a client that reports its window's focus counts only while it is in front
+local id='client-one';local other='client-two'
+local channels={}
+local Viewers=require 'bmux.viewers'
+server.clients=function(_,channel)return channels[channel]or 0 end
+local viewers=Viewers.of(server)
+local function flag(at)now=now+100;reg2:seen(back.id);sent2={}
+  reg2:update(back.id,back.generation,{attention=true,reported_at=at})end
+local one=viewers:open(host.host_id,id);channels[one]=1
+assert(one~='layout:'..host.host_id and viewers:open(host.host_id,nil)=='layout:'..host.host_id,'a named client is observed on its own channel')
+flag('w1');assert(#sent2==0 and back.attention==false,'attached, never reported: counts as looking, as before')
+assert(viewers:report(host.host_id,id,false))
+flag('w2');assert(#sent2==1 and back.attention==true,'attached but unfocused: one notification')
+assert(viewers:report(host.host_id,id,true))
+flag('w3');assert(#sent2==0 and back.attention==false,'attached and focused: none')
+viewers:report(host.host_id,id,false)
+channels['layout:'..host.host_id]=1
+flag('w4');assert(#sent2==0,'an unnamed client beside it still counts')
+channels['layout:'..host.host_id]=nil
+channels[viewers:open(host.host_id,other)]=1
+flag('w5');assert(#sent2==0,'so does a named one that never reported')
+viewers:report(host.host_id,other,true);channels[viewers:open(host.host_id,other)]=nil
+flag('w6');assert(#sent2==1,'a focused report dies with its stream')
+assert(viewers:report(host.host_id,other,true)==nil and viewers:report(host.host_id,'client-none',true)==nil,'a client that is not attached cannot report')
+server.clients=function()return clients end
 att:close();assert(require('bmux.server').on_changed==nil and reg2.listeners.attention==nil)
 -- The explicit mark-read route (POST /fleet/seen): a client marks agents read
 -- that the server cannot see being looked at, one by one or all at once
@@ -118,5 +143,61 @@ assert(status==200 and #body.seen==2 and front.attention==false and back.attenti
 status,body=post{all=true}
 assert(status==200 and #body.seen==0,'marking again is a no-op')
 assert(post{}==400 and post{all=true,agent_ids={front.id}}==400 and post('nope')==400,'malformed seen bodies are refused')
+
+-- The same over the real socket: bmux.client names itself and reports
+if package.config:sub(1,1)~='\\'then
+  local uv=require 'uv';local control=require 'control';local Layout=require 'bmux.client'
+  local dir=assert(uv.fs_mkdtemp('/tmp/bmux-notify-XXXXXX'));local socket=dir..'/sock'
+  local got={};local c,admin
+  local function await(check,label)
+    local deadline=uv.hrtime()+8e9
+    repeat uv.run('nowait');if check()then return end;uv.sleep(1)until uv.hrtime()>deadline
+    error(label)
+  end
+  local function good(fn)
+    local done,failure,value=false
+    fn(function(e,v)done=true;failure=e;value=v end);await(function()return done end,'request deadline')
+    assert(not failure,failure and failure.message);return value
+  end
+  local function refused(body)
+    local done,status=false
+    admin:request('POST','/layout/focus',body,function(_,_,s)done=true;status=s end)
+    await(function()return done end,'focus refusal');return status
+  end
+  local ok,err=xpcall(function()
+    assert(control.start{socket=socket,notify_sink=function(m)got[#got+1]=m end})
+    local reg3=control.fleet.registry
+    c=Layout.new{socket=socket};admin=require('terminal.client').new{socket=socket}
+    good(function(cb)c:start(cb)end)
+    local agent=reg3:register{provider='claude',name='Live'}
+    good(function(cb)c:command('workspace_create',{title='W'},cb)end)
+    local w=c:view().workspaces[1];local s=w.surfaces[1]
+    good(function(cb)c:command('view_add',{workspace_id=w.id,surface_id=s.id,pane_id=s.tree.id,
+      view={kind='agent',agent_id=agent.id,title='Live'}},cb)end)
+    local viewing=function()return control.attention:viewer_attached()end
+    assert(viewing(),'attached without a report counts')
+    c:set_focused(false);await(function()return not viewing()end,'unfocused report')
+    reg3:update(agent.id,agent.generation,{attention=true,reported_at='s1'})
+    assert(#got==1 and agent.attention==true,'behind other windows: one notification')
+    c:set_focused(true);await(viewing,'focused report')
+    assert(agent.attention==false,'bringing the window forward reads the agent in front')
+    reg3:update(agent.id,agent.generation,{attention=true,reported_at='s2'})
+    assert(#got==1 and agent.attention==false,'focused: none')
+    -- focus that flips while a report is in flight settles on the last value
+    c:set_focused(false);c:set_focused(true);c:set_focused(false)
+    await(function()return not viewing()and not c.reporting end,'last focus wins')
+    -- a reopened stream is told again without another focus change
+    c.watch:cancel();await(function()return c.status=='disconnected'end,'stream dropped')
+    good(function(cb)c:start(cb)end)
+    await(function()return not c.reporting and not viewing()end,'focus re-reported after reconnect')
+    assert(refused{host_id=c.host_id,client_id=c.client_id}==400,'focused is required')
+    assert(refused{host_id='other',client_id=c.client_id,focused=true}==409,'another host is refused')
+    assert(refused{host_id=c.host_id,client_id='nobody-here',focused=true}==409,'an unattached client is refused')
+    assert(c.status=='live')
+  end,debug.traceback)
+  if c then c:close()end;if admin then admin:close()end;control.stop();uv.run('nowait')
+  uv.fs_unlink(socket);uv.fs_rmdir(dir)
+  assert(ok,err)
+end
 print('bmux_notify: one notification per needs-you edge, debounced, silent while focused, cleared on focus')
 return 0
