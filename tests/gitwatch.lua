@@ -150,15 +150,30 @@ ok(not (w:get(repo) or {}).dirty, "clean after the changes are dropped")
 -- t/x and other are one commit, so each switch only rewrites HEAD; that is
 -- read straight from the git directory, not after a git status (which alone
 -- takes over 100 ms here). The settled repository is idle first, so nothing
--- else is in flight. The 100 ms is wall-clock, and a loaded machine can
+-- else is in flight. The clock starts when the kernel's event for HEAD reaches
+-- this process, marked by a bare libuv watcher on the git directory: with
+-- fseventsd busy, events came over 200 ms late for everyone (BTEST-40). The
+-- 100 ms is still wall-clock, and a loaded machine can
 -- deschedule this process past it in any one try, so each switch gets up to
 -- five tries (there and back); a HEAD read that waited on git status misses
 -- every one. The ordering check below holds on every try.
+local raw_at
+local raw = uv.new_fs_event()
+uv.fs_event_start(raw, repo .. "/.git", {}, function(e, fname)
+  if not e and not raw_at and fname and fname:match("([^/\\]+)$") == "HEAD" then raw_at = uv.hrtime() end
+end)
+uv.unref(raw)
 local function switch_to(b)
   ok(settle(w), "settled before switching to " .. b)
   local seen = #changes
+  raw_at = nil
   must(repo, { "switch", "-q", b })
-  local ms = wait_for(function() return (w:get(repo) or {}).branch == b end, 15000)
+  local seen_at
+  wait_for(function()
+    if not seen_at and (w:get(repo) or {}).branch == b then seen_at = uv.hrtime() end
+    return seen_at and raw_at
+  end, 15000)
+  local ms = seen_at and raw_at and (seen_at - raw_at) / 1e6 or math.huge
   -- t/x has an upstream that only git status reports: announced first
   -- without it, the branch came from HEAD and did not wait for the status
   if b == "t/x" then
@@ -176,8 +191,9 @@ for i, b in ipairs({ "t/x", "other", "t/x" }) do
     if best < 100 then break end
     switch_to(from)
   end
-  ok(best < 100, "switch " .. i .. " to " .. b .. " seen in " .. math.floor(best) .. " ms, under 100")
+  ok(best < 100, "switch " .. i .. " to " .. b .. " seen in " .. string.format("%.0f", best) .. " ms of the kernel's event, under 100")
 end
+uv.close(raw)
 wait_for(function() return (w:get(repo) or {}).upstream == "origin/t/x" end, 15000)
 eq((w:get(repo) or {}).upstream, "origin/t/x", "the full read follows and fills the upstream back in")
 must(repo, { "switch", "-q", "other" })
