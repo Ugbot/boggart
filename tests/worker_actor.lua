@@ -29,14 +29,17 @@ local a = W.actor([[
 eq(a:recv(5000), "init:hello", "init ran first, with the arg")
 local t0 = uv.hrtime()
 eq(a:recv(5000), 1, "first tick")
--- let it tick for ~300 ms, collecting tick numbers as they arrive
+-- collect tick numbers until there are eight; at 20 ms that is 160 ms, but a
+-- loaded machine gave 6 in 300 (BTEST-40), so the time only bounds a hang
+-- unless performance bounds are asked for
 local last = 1
-while (uv.hrtime() - t0) < 300e6 do
+local perf = os.getenv("BOGGART_PERF_BOUNDS") == "1"
+while (perf or last < 8) and (uv.hrtime() - t0) < (perf and 300e6 or 60e9) do
   local v = a:recv(50)
   if type(v) == "number" then last = v end
 end
 local elapsed_ms = (uv.hrtime() - t0) / 1e6
-ok(last >= 8, "ticked repeatedly in 300 ms at 20 ms (" .. last .. " ticks)")
+ok(last >= 8, "ticked repeatedly at 20 ms (" .. last .. " ticks)")
 ok(last <= math.ceil(elapsed_ms / 20) + 2, "did not tick faster than its rate (" .. last .. " in " .. math.floor(elapsed_ms) .. " ms)")
 a:post("ping")
 local echoed = false

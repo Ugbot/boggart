@@ -11,7 +11,8 @@
 --     request and an inbox item (the edit with its diff); allow from POST
 --     /approvals/:id reaches codex as accept, reject from a Fleet approve
 --     command as decline, and the turn carries on
---   * interrupt is turn/interrupt, not a signal: the server stays up
+--   * interrupt is offered once codex has named the turn, and is
+--     turn/interrupt, not a signal: the server stays up
 --   * stop, then resume: the same row comes back on thread/resume of its
 --     thread, and its spend carries on
 if package.config:sub(1,1)=='\\'then return 0 end
@@ -123,7 +124,14 @@ local ok,why=xpcall(function()
 
   -- interrupt is turn/interrupt; the server stays up
   row=find(id)
-  command(row,'prompt',{text='SLOW one',input_revision=row.input_revision})
+  command(row,'prompt',{text='SLOW LATEID one',input_revision=row.input_revision})
+  -- before codex names the turn there is nothing turn/interrupt can name, so
+  -- it is not offered; it once was, and then refused with a 409
+  await(function()for _,l in ipairs(lines())do if l.prompt=='SLOW LATEID one'then return true end end end,'codex has the prompt')
+  row=find(id)
+  assert(row.state=='running'and row.capabilities.interrupt==false and row.capabilities.prompt==false,
+    'no interrupt before the turn has an id: '..json.encode(row.capabilities))
+  local go=assert(io.open(work..'/lateid.go','w'));go:close()
   await(function()local r=find(id);return r and r.capabilities.interrupt end,'interrupt offered while a turn runs')
   command(find(id),'interrupt')
   await(function()return #rpcs('turn/interrupt')==1 end,'turn/interrupt reaches codex')

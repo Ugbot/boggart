@@ -19,8 +19,8 @@ local function screen()
   return table.concat(out)
 end
 local function await(check,label,seconds)
-  -- bounds a failure only; 10 s ran out on a loaded machine (BTEST-40)
-  local deadline=uv.hrtime()+(seconds or 30)*1e9
+  -- bounds a failure only; 10 s, then 30 s, ran out on a loaded machine (BTEST-40)
+  local deadline=uv.hrtime()+(seconds or 120)*1e9
   repeat uv.run('nowait');if check()then return end;uv.sleep(1)until uv.hrtime()>deadline
   error((label or 'agent team deadline')..'\n'..screen())
 end
@@ -83,7 +83,7 @@ local ok,why=xpcall(function()
       if r.parent==id and r.worker_incarnation~=nil and r.capabilities.stop then team[#team+1]=r end
     end
     return #team==2
-  end,'two live workers listed under the lead',30)
+  end,'two live workers listed under the lead')
   -- The 2 s listing target is a wall-clock bound across three processes; on a
   -- loaded machine (ctest -j8 beside an outside VM) it failed with nothing
   -- wrong (BTEST-40). It is checked when asked for, as mining_jobs does; the

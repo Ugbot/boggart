@@ -97,6 +97,7 @@ if kind == "codex" and argv[:1] == ["app-server"]:
     #   ASKEDIT <name>  start a fileChange item editing <name>, then ask
     #                   item/fileChange/requestApproval for it
     #   SLOW            run until turn/interrupt (30 s at most)
+    #   LATEID          name the turn only once ./lateid.go exists
     # Each turn reports thread/tokenUsage/updated: 30 in, 9 out a turn on top
     # of the thread's running total (a resumed thread starts at 100/50).
     import select
@@ -209,6 +210,8 @@ if kind == "codex" and argv[:1] == ["app-server"]:
             turn_id = "turn-%d" % state["turns"]
             text = "".join(i.get("text", "") for i in params.get("input", []))
             logline({"tool": kind, "prompt": text, "pid": os.getpid()})
+            while "LATEID" in text and not os.path.exists("lateid.go"):
+                time.sleep(0.01)
             out({"id": rid, "result": {"turn": {"id": turn_id, "items": [], "status": "inProgress"}}})
             run_turn(params.get("threadId"), turn_id, text)
         else:

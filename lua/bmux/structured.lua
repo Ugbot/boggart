@@ -83,7 +83,7 @@ function S:_caps()
   local live=not self.closed
   if self.rpc then
     local ready=live and self.handle~=nil and self.ready==true
-    return {prompt=ready and self.turn==nil,interrupt=ready and self.turn~=nil,approve=live and self.asks[1]~=nil}
+    return {prompt=ready and self.turn==nil,interrupt=ready and type(self.turn)=='string',approve=live and self.asks[1]~=nil}
   end
   local can_prompt=live and (self.provider=='claude' and self.handle~=nil or self.provider=='codex' and self.handle==nil)
   return {prompt=can_prompt,interrupt=live and self.handle~=nil,approve=live and self.asks[1]~=nil}
@@ -285,11 +285,19 @@ function S:_rpc_tokens(usage)
   self:_spent((self.cost_base or 0)+math.max(0,spent))
 end
 
+-- turn/interrupt names the turn, so a turn can be interrupted only once its id
+-- is here: the row offers it from then on, not from the prompt
+function S:_turn_id(id)
+  if type(id)~='string'or type(self.turn)=='string'then return end
+  self.turn=id
+  self:_update{capabilities=self:_caps()}
+end
+
 function S:_rpc_notify(msg)
   local p=type(msg.params)=='table'and msg.params or {}
   local m=msg.method
   if m=='turn/started'and type(p.turn)=='table'then
-    self.turn=self.turn or p.turn.id
+    self:_turn_id(p.turn.id)
   elseif m=='turn/completed'then
     self:_turn_over(p.turn)
   elseif m=='item/started'or m=='item/completed'then
@@ -477,7 +485,7 @@ function S:prompt(_,payload)
     self.turn=true
     local ok,why=self:_call('turn/start',{threadId=self.session,input={{type='text',text=text,text_elements={}}}},function(res,err)
       if err then return self:_turn_over{status='failed',error={message=err}}end
-      if self.turn==true and type(res.turn)=='table'then self.turn=res.turn.id or true end
+      if self.turn==true and type(res.turn)=='table'then self:_turn_id(res.turn.id)end
     end)
     if not ok then self.turn=nil;return nil,why end
   else

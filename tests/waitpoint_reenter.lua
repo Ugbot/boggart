@@ -42,7 +42,7 @@ local function body()
       { text = "Waiting for CI." },
       { text = "CI passed; carrying on." } } },
     { match = "wait for a timer", replies = {
-      { tool_use = { id = "toolu_t", name = "wait_for", input = { kind = "timer", reason = "a short pause", expires_in = 2 } } },
+      { tool_use = { id = "toolu_t", name = "wait_for", input = { kind = "timer", reason = "a short pause", expires_in = 3600 } } },
       { text = "Paused." },
       { text = "The pause is over." } } },
   }, default = { { text = "done" } } })
@@ -104,7 +104,14 @@ local function body()
   F.eq((F.http("POST", "/threads/" .. B .. "/prompt", { text = "wait for a timer" })), 202, "prompt B")
   F.ck(F.wait_for(function() return thread(B).state == "waiting" end, 300), "B is waiting on its timer")
   F.stop_serve()
-  F.sleep(3)
+  -- the deadline passes while no serve is up. It is moved, not waited for: a
+  -- short one ran out on a loaded machine before B was ever seen waiting
+  local moved = F.eval([[
+bog.store.open()
+bog.db:exec("UPDATE waitpoints SET expires_at=" .. (os.time() - 1) .. " WHERE kind='timer' AND state='waiting'")
+local n = bog.db:query("SELECT changes() AS n")[1].n
+io.write("MOVED", n, "\n")]])
+  F.ck(moved:find("MOVED1", 1, true), "B's deadline passed while the serve was down [" .. F.oneline(moved) .. "]")
   os.rename(F.out, F.out .. ".b")
   if not F.start_serve() then return end
   local exp = F.wait_for(function()
