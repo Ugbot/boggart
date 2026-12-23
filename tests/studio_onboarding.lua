@@ -156,6 +156,17 @@ local ok, err = xpcall(function()
   assert(auth.base_url() == nil, 'the preset endpoint is cleared on the way back to Anthropic')
   assert(auth.wire() == 'anthropic', 'and the wire with it')
 
+  -- A narrow view: a provider name longer than the column is elided, never
+  -- drawn past the edge, where it could be neither read nor clicked.
+  local wide = wv2.size.x
+  wv2.size.x = 280
+  renderer.begin_frame(); wv2:draw(); renderer.end_frame()
+  assert(#wv2.hits > 5, 'the provider row drew')
+  for _, h in ipairs(wv2.hits) do
+    assert(h.x + h.w <= wv2.position.x + wv2.size.x + 1, 'narrow: "' .. tostring(h.item.id) .. '" runs outside the view')
+  end
+  wv2.size.x = wide
+
   print('studio_onboarding: provider preset wizard, test call, next steps, Library pointer, error details, one new-chat button, short hints pass')
 end, debug.traceback)
 if not ok then io.stderr:write(tostring(err), '\n'); rawset(_G, 'STUDIO_BOOT_FAILED', true) end
