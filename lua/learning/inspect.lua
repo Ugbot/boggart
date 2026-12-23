@@ -105,18 +105,164 @@ function M.examples(report)
  return out
 end
 
--- Lines of the candidate source that are steps: each ctx:step/ctx:call is a
--- place a run can stop or have an effect, which is what "where did it do that"
--- has to land on.
-function M.steps(source)
- local out,n={},0
- for line in (tostring(source or '')..'\n'):gmatch('(.-)\n')do
-  n=n+1
-  local what=line:match('ctx:step%(%s*(%b"")') or line:match("ctx:step%(%s*(%b'')")
-  local kind='step'
-  if not what then what=line:match('ctx:call%(%s*(%b"")') or line:match("ctx:call%(%s*(%b'')");kind='call' end
-  if what then out[#out+1]={line=n,kind=kind,name=what:sub(2,-2)}end
+-- What to jump to in a workflow's source: its functions, and the calls it makes
+-- on its context (step, call, workflow, resolve), nested as they are written.
+-- Read from the syntax tree, so a call split over lines, a context under another
+-- name, or a step mentioned in a comment all come out right.
+-- -> { {kind,name,line,end_line,depth}, ... } in source order, or nil, err.
+local CONTEXT_CALLS={step=true,call=true,workflow=true,resolve=true}
+function M.outline(source)
+ local index,why=require('mining.ast').index(tostring(source or ''))
+ if not index then return nil,why end
+ local nodes=index.nodes
+ local function field(n,name)for _,id in ipairs(n.children)do if nodes[id].field==name then return nodes[id] end end end
+ local function text(n)return index.source:sub(n.span.start_byte,n.span.end_byte-1) end
+ local function brief(v)
+  v=v:gsub('%s+',' ')
+  return #v>60 and v:sub(1,57)..'...' or v
  end
+ -- Bindings that are a function's first parameter: what a run hands its context in.
+ local contexts={}
+ for _,n in ipairs(nodes)do
+  if n.kind=='parameters' then
+   for _,id in ipairs(n.children)do
+    if nodes[id].kind=='identifier' then contexts[nodes[id].binding or false]=true;break end
+   end
+  end
+ end
+ contexts[false]=nil
+ local function first_argument(call)
+  local args=field(call,'arguments')
+  for _,id in ipairs(args and args.children or {})do
+   local n=nodes[id]
+   if n.named then
+    local body=n.kind=='string' and field(n,'content')
+    return brief(body and text(body) or text(n))
+   end
+  end
+  return '?'
+ end
+ -- `local f = function` and `{ run = function }` name the function they hold.
+ local function assigned_name(n)
+  local p=n.parent and nodes[n.parent]
+  if p and p.kind=='field' then local k=field(p,'name');return k and text(k) end
+  local a=p and p.kind=='expression_list' and p.parent and nodes[p.parent]
+  if not (a and a.kind=='assignment_statement') then return nil end
+  local function nth(list,want)
+   local i=0
+   for _,id in ipairs(list.children)do if nodes[id].named then i=i+1;if want(id,i) then return i,nodes[id] end end end
+  end
+  local at=nth(p,function(id)return id==n.id end)
+  for _,id in ipairs(a.children)do
+   if nodes[id].kind=='variable_list' then
+    local _,v=nth(nodes[id],function(_,i)return i==at end);return v and text(v)
+   end
+  end
+ end
+ local out={}
+ local function visit(n,depth,step)
+  local item
+  if n.kind=='function_declaration' then item={kind='function',name=brief(text(field(n,'name')))}
+  elseif n.kind=='function_definition' then
+   local name=assigned_name(n)
+   -- A step's own body is the step; listing it again would only add noise.
+   if name or not step then item={kind='function',name=brief(name or 'function'..text(field(n,'parameters')))} end
+  elseif n.kind=='function_call' then
+   local callee=field(n,'name')
+   if callee and callee.kind=='method_index_expression' then
+    local recv,method=field(callee,'table'),text(field(callee,'method'))
+    if CONTEXT_CALLS[method] and recv.kind=='identifier' and recv.binding and contexts[recv.binding] then
+     item={kind=method,name=first_argument(n)}
+    end
+   end
+  end
+  local inner=depth
+  if item then
+   item.line,item.end_line,item.depth=n.span.start_line,n.span.end_line,depth
+   out[#out+1]=item;inner=depth+1
+  end
+  local in_step=item and item.kind=='step' or step and (n.kind=='arguments')
+  for _,id in ipairs(n.children)do visit(nodes[id],inner,in_step)end
+ end
+ if nodes[1] then visit(nodes[1],0,false)end
+ return out
+end
+
+-- Find where to jump: a line number (the innermost item covering it) or a name,
+-- optionally `kind:name`. A name used more than once is an error that lists the
+-- lines, so a jump never lands on the wrong one of two same-named calls.
+function M.locate(outline,at)
+ at=tostring(at)
+ local line=math.tointeger(tonumber(at))
+ if line then
+  local best
+  for _,it in ipairs(outline)do if it.line<=line and line<=it.end_line then best=it end end
+  if best then return best end
+  return nil,{code='outline_not_found',message='nothing in the outline covers line '..line}
+ end
+ local hits={}
+ for _,it in ipairs(outline)do if it.name==at or it.kind..':'..it.name==at then hits[#hits+1]=it end end
+ if #hits==1 then return hits[1] end
+ if #hits==0 then return nil,{code='outline_not_found',message='no function, step or call named '..at} end
+ local lines={};for _,it in ipairs(hits)do lines[#lines+1]=it.kind..' at line '..it.line end
+ return nil,{code='outline_ambiguous',message=at..' is '..table.concat(lines,', ')..'; give the line'}
+end
+
+-- The outline's steps and calls: each is a place a run can stop or have an
+-- effect, which is what "where did it do that" has to land on.
+function M.steps(outline)
+ local out={}
+ for _,it in ipairs(outline or {})do
+  if it.kind=='step' or it.kind=='call' then out[#out+1]={line=it.line,kind=it.kind,name=it.name}end
+ end
+ return out
+end
+
+-- What one pinned run left behind: the context it resolved and any job it
+-- handed to another system. `coverage` says how to read an empty list:
+--   observed    the whole run was recorded, so an empty list means none
+--   incomplete  some of it was recorded, so an empty list means unknown
+--   unknown     nothing was recorded for this run
+-- Values are left out on purpose: provenance says where a value came from
+-- without putting the run's data on screen.
+local RUN_EVENTS={'context.terminal','invocation.terminal','workflow.terminal','*.delegation'}
+function M.run_evidence(physical_runs)
+ local evidence=require('evidence')
+ local out={coverage='unknown',context={},jobs={}}
+ local jobs,recorded,complete={},0,#physical_runs>0
+ local function job(t,capability)
+  if type(t)~='table' then return end
+  local id=t.remote_run_id or t.remote_id
+  if type(id)~='string' then return end
+  local backend=type(t.backend)=='string' and t.backend or nil
+  local key=(backend or '')..'\0'..id
+  local j=jobs[key]
+  if not j then j={backend=backend,remote_id=id};jobs[key]=j;out.jobs[#out.jobs+1]=j end
+  j.capability=j.capability or (type(t.capability)=='string' and t.capability) or capability
+  -- Later events are later sightings: the last recorded state is the one shown.
+  if type(t.state)=='string' then j.state=t.state end
+ end
+ for _,id in ipairs(physical_runs)do
+  local events,info=evidence.run_events(id,RUN_EVENTS)
+  if not events or not info.recorded then complete=false
+  else
+   recorded=recorded+1
+   if not info.complete then complete=false end
+   for _,e in ipairs(events)do
+    local p=type(e.payload)=='table' and e.payload or {}
+    if e.kind=='context.terminal' then
+     local v=type(p.provenance)=='table' and p.provenance or {}
+     out.context[#out.context+1]={key=v.key,status=v.status,source=v.source,source_revision=v.source_revision,
+      provider_revision=v.provider_revision,cache=v.cache,value_type=v.value_type,error_code=v.error_code,event_id=e.event_id}
+    elseif e.kind=='workflow.terminal' then out.status=type(p.status)=='string' and p.status or nil
+    elseif e.kind=='invocation.terminal' then
+     local receipt=type(p.receipt)=='table' and p.receipt or {}
+     job(receipt.execution,type(receipt.id)=='string' and receipt.id or nil)
+    else job(p) end
+   end
+  end
+ end
+ if recorded>0 then out.coverage=complete and 'observed' or 'incomplete' end
  return out
 end
 
@@ -140,7 +286,17 @@ function M.list()
  return out
 end
 
-function M.summary(r,id)
+-- opts.evidence=false leaves out each run's evidence, for a list that refreshes
+-- on a timer and shows none of it; M.attach_evidence adds it for the one opened.
+function M.attach_evidence(s)
+ for _,run in ipairs(s.runs)do
+  -- A host that admits its own run by its workflow run id has no start record.
+  run.evidence=M.run_evidence(#run.physical_runs>0 and run.physical_runs or {run.run_id})
+ end
+ return s
+end
+
+function M.summary(r,id,opts)
  local head=must(r:head(id))
  local versions=must(r:versions(id))
  local audit=r:audit(id) or {}
@@ -157,22 +313,30 @@ function M.summary(r,id)
  end
  -- Why it ran: each run is pinned to a version at admission; the activation
  -- that made that version current says on what evidence and authority.
+ local started={}
  for i=#audit,1,-1 do
   local a=audit[i]
-  if a.action=='pin' then
-   if #s.runs<RECENT then s.runs[#s.runs+1]={run_id=a.run_id,version=a.version,sequence=a.sequence}end
+  if a.action=='run' then
+   local list=started[a.run_id] or {};started[a.run_id]=list;table.insert(list,1,a.physical_run)
+  elseif a.action=='pin' then
+   if #s.runs<RECENT then
+    s.runs[#s.runs+1]={run_id=a.run_id,version=a.version,sequence=a.sequence,physical_runs=started[a.run_id] or {}}
+   end
   elseif #s.history<RECENT then
    s.history[#s.history+1]={sequence=a.sequence,action=a.action,version=a.version,previous=a.previous,
     generation=a.generation,mode=a.mode,reason=a.reason,report_hash=a.report_hash,
     authority=a.checks and a.checks.authority,runtime=a.checks and a.checks.runtime}
   end
  end
+ if not (opts and opts.evidence==false) then M.attach_evidence(s)end
  return s
 end
 
 function M.source(r,id,version)
  local v=must(r:get(id,version))
- return {version=version,source=v.candidate.source,source_hash=v.candidate.source_hash,steps=M.steps(v.candidate.source)}
+ local outline,why=M.outline(v.candidate.source)
+ return {version=version,source=v.candidate.source,source_hash=v.candidate.source_hash,outline=outline or {},
+  outline_error=not outline and why or nil,steps=M.steps(outline)}
 end
 
 function M.compare(r,id,a,b)
@@ -239,6 +403,24 @@ local function num(v)
 end
 M.num=num
 
+-- A run's evidence in words, one line each, for the CLI and the Library alike.
+function M.evidence_lines(ev)
+ local out={}
+ local function known(v)return v~=nil and tostring(v) or 'unknown' end
+ local absent=ev.coverage=='observed' and 'none' or 'unknown'
+ out[1]=string.format('status: %s (evidence %s)',known(ev.status),ev.coverage)
+ for _,c in ipairs(ev.context)do
+  out[#out+1]=string.format('context %s: %s from %s, revision %s%s',known(c.key),known(c.status),known(c.source),
+   known(c.provider_revision or c.source_revision),c.error_code and ' ('..tostring(c.error_code)..')' or '')
+ end
+ if #ev.context==0 then out[#out+1]='context: '..absent end
+ for _,j in ipairs(ev.jobs)do
+  out[#out+1]=string.format('delegated job: backend %s, remote id %s, last recorded state %s',known(j.backend),known(j.remote_id),known(j.state))
+ end
+ if #ev.jobs==0 then out[#out+1]='delegated job: '..absent end
+ return out
+end
+
 -- Plain text, shared by the CLI route and anything that wants a transcript.
 function M.render(s)
  local out={}
@@ -265,7 +447,10 @@ function M.render(s)
    for _,e in ipairs(v.examples or {})do add('    example %s: %s',tostring(e.id),e.reason)end
   end
  end
- for _,run in ipairs(s.runs)do add('  run %s pinned v%s',run.run_id,run.version)end
+ for _,run in ipairs(s.runs)do
+  add('  run %s pinned v%s',run.run_id,run.version)
+  if run.evidence then for _,l in ipairs(M.evidence_lines(run.evidence))do add('    %s',l)end end
+ end
  return table.concat(out,'\n')
 end
 

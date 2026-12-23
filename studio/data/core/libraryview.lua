@@ -151,7 +151,7 @@ local function workflow_entries()
   if not okm then return out end
   for _, r in ipairs(I.registries()) do
     for _, id in ipairs(r:ids() or {}) do
-      local ok, s = pcall(I.summary, r, id)
+      local ok, s = pcall(I.summary, r, id, { evidence = false })
       if ok then
         local active
         for _, v in ipairs(s.versions) do if v.active then active = v end end
@@ -292,6 +292,7 @@ function LibraryView:new()
   self.data = { tools = {}, skills = {}, memory = {}, mcp = {}, workflows = {} }
   self.test_result = nil -- tool name -> {ok, text, ms} from the last Test
   self.compare = nil     -- workflow key whose detail shows a diff, not source
+  self.jumped = nil      -- { key, line, end_line }: the outline entry last jumped to
   self.rev = 0           -- bumped on every refresh; invalidates layout caches
   self.last_refresh = 0
   self.confirm = nil     -- a delete waiting for its second, explicit click
@@ -993,8 +994,12 @@ function LibraryView:workflow_detail(e, cols, head, body)
   blank(body)
   body[#body + 1] = seg(style.dim, "-- why it ran --")
   if #s.runs == 0 then body[#body + 1] = seg(style.dim, "no runs yet") end
+  -- Read here, not with the list: it is several queries per run, and only the
+  -- workflow being looked at needs them.
+  I.attach_evidence(s)
   for _, r in ipairs(s.runs) do
     body[#body + 1] = { { style.text, r.run_id }, { style.dim, "  pinned v" .. tostring(r.version) .. " at admission" } }
+    for _, l in ipairs(I.evidence_lines(r.evidence)) do wrap(body, "    " .. l, style.dim, cols) end
   end
   for _, h in ipairs(s.history) do
     local what = h.action .. (h.version and (" v" .. h.version) or "") .. (h.mode and (" " .. h.mode) or "")
@@ -1020,16 +1025,33 @@ function LibraryView:workflow_detail(e, cols, head, body)
     local ok, src = pcall(I.source, e.registry, e.id, shown)
     if ok then
       blank(body)
+      body[#body + 1] = seg(style.dim, "-- outline (click to jump) --")
+      if src.outline_error then
+        body[#body + 1] = seg(style.warn, "outline unavailable: " .. tostring(src.outline_error.code))
+      elseif #src.outline == 0 then
+        body[#body + 1] = seg(style.dim, "no functions, steps or calls")
+      end
+      for _, it in ipairs(src.outline) do
+        body[#body + 1] = {
+          { style.dim, string.format("%4d  %s", it.line, ("  "):rep(it.depth)) },
+          { style.keyword, string.format("%-8s ", it.kind) },
+          { style.accent, it.name },
+          jump = { key = e.key .. "@" .. shown, line = it.line, end_line = it.end_line },
+        }
+      end
+      blank(body)
       body[#body + 1] = seg(style.dim, string.format("-- v%s source, %d step%s --", shown,
         #src.steps, #src.steps == 1 and "" or "s"))
       local marks = {}
       for _, st in ipairs(src.steps) do marks[st.line] = st end
       local n = 0
       for line in (src.source .. "\n"):gmatch("(.-)\n") do
+        -- Not cut at MAX_SOURCE_ROWS: every outline entry must have a line to
+        -- land on, and evaluation refuses a source over 256 KB.
         n = n + 1
-        if n > MAX_SOURCE_ROWS then break end
         local st = marks[n]
         body[#body + 1] = {
+          source = { key = e.key .. "@" .. shown, line = n },
           { st and style.accent or style.dim, string.format("%4d%s ", n, st and ">" or " ") },
           { style.inline_code or style.text, line },
         }
@@ -1263,10 +1285,31 @@ function LibraryView:draw()
   local head, body = self:detail(dcols)
   local dy = body_top + vpad - self.scroll.y
 
+  -- Where each source line sits in the scrolled content, for the outline's
+  -- jumps. The outline is laid out above the source, so a jump reads this when
+  -- clicked, by which time the whole pane has been measured.
+  local source_y = {}
+  local outlined = 0
+
   local function draw_rows(rows, yy)
     for _, row in ipairs(rows) do
+      if row.source then source_y[row.source.line] = yy + self.scroll.y end
+      if row.jump then outlined = outlined + 1 end
       if visible(yy) then
         local tx = dx
+        local at, to = self.jumped, row.source
+        if at and to and at.key == to.key and to.line >= at.line and to.line <= at.end_line then
+          renderer.draw_rect(dx, yy, dw, lh, style.line_highlight)
+        end
+        if row.jump then
+          if hovered(dx, yy, dw, lh) then renderer.draw_rect(dx, yy, dw, lh, style.line_highlight) end
+          add({ x = dx, y = yy, w = dw, h = lh }, "wf-outline-" .. outlined, function()
+            self.jumped = row.jump
+            local target = source_y[row.jump.line]
+            if target then self.scroll.to.y = math.max(0, target - body_top - vpad) end
+            core.redraw = true
+          end)
+        end
         for _, s in ipairs(row) do
           tx = renderer.draw_text(font, s[2], tx, yy + voff, s[1])
         end

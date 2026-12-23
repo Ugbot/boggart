@@ -88,6 +88,27 @@ local ok,err=xpcall(function()
   assert(shown:find('amortized-negative',1,true),'the verdict is shown')
   assert(shown:find('studio-run',1,true) and shown:find('pinned v2',1,true),'why it ran: the run and its pinned version')
   assert(shown:find('ctx:call',1,true) and shown:find('>',1,true),'the source with its step marked')
+  -- Nothing was recorded for a run that was only admitted: unknown, not none.
+  assert(shown:find('context: unknown',1,true) and shown:find('delegated job: unknown',1,true),'a run with no evidence says unknown: '..shown)
+  -- The outline jumps: clicking the call brings its source line into view, lit.
+  do
+    local I=require('learning.inspect')
+    local call,at;for i,it in ipairs(I.source(r,'followup','2').outline)do if it.kind=='call' then call,at=it,i end end
+    assert(call and shown:find('-- outline (click to jump) --',1,true) and shown:find('call     bench.send',1,true),'the outline is listed: '..shown)
+    local id='wf-outline-'..at
+    view.scroll.y,view.scroll.to.y=0,0;frame()
+    for _=1,80 do
+      if hit(id) then break end
+      view.scroll.to.y=view.scroll.to.y+40;view.scroll.y=view.scroll.to.y;frame()
+    end
+    local h=assert(hit(id),'the call has a row to click')
+    local before=view.scroll.to.y
+    h.item.action()
+    assert(view.jumped and view.jumped.line==call.line,'the jump is to the call line')
+    assert(view.scroll.to.y>before,'and scrolls down to it: '..before..' -> '..view.scroll.to.y)
+    frame();frame()
+    view.scroll.y,view.scroll.to.y=0,0
+  end
   -- The pane carries the CLI's component table and example reasons: the
   -- synthesis row that made v2 amortized-negative, and each example's why.
   assert(shown:find('-- cost of v2',1,true),'the cost breakdown is shown: '..shown)

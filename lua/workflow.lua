@@ -211,6 +211,9 @@ function M.start(id, options)
   if not run_span.event_id and run_span.error~='evidence_disabled' and evidence.status().failure_policy=='stop' then return nil,err('evidence_unavailable') end
   local scope_ok=pcall(function()evidence.assert_scope(scope);evidence.assert_run(state.id)end)
   if not scope_ok then return nil,err('retention_scope_unavailable') end
+  -- A host's note of the run id, taken before any source runs. It is only a
+  -- note: failing to take it must not stop the run.
+  if options.on_start then pcall(options.on_start,state.id) end
   if run_package then
     local ok,value=pcall(require('runstore').open_run,state.id,run_package,authority,recovery)
     if not ok then return nil,type(value)=='table' and value or err('runstore_unavailable') end

@@ -417,6 +417,48 @@ function M.read_run(run_id)
   if not ok then return nil,'evidence_read_failed' end
   return result
 end
+-- A bounded read of one run for a viewer: only events whose kind is in `kinds`
+-- (exact, or '*.suffix'), oldest first, with stored-aside payloads put back.
+-- The second result says how far to trust an absence: `complete` is true only
+-- when the run's end was recorded, no capture gap is known, and nothing was cut
+-- off by the limit. Without it "no such event" means "unknown", not "none".
+-- A run whose retention scope was deleted reads as an error, never as empty.
+function M.run_events(run_id,kinds,limit)
+  limit=limit or 500
+  local ok,events,info=pcall(function()
+    local db=connection();run_id=tostring(run_id)
+    require('evidence_retention').assert_run(db,run_id)
+    -- The LIKE is only a prefilter that saves decoding a long run's other
+    -- events; the decoded kind decides, since a payload may hold a "kind" too.
+    local where,args={},{run_id}
+    for _,k in ipairs(kinds) do
+      assert(k:match('^[%w_.*]+$'),'invalid kind')
+      where[#where+1]="instr(body,?)>0"
+      args[#args+1]=k:sub(1,1)=='*' and k:sub(2)..'"' or '"kind":"'..k..'"'
+    end
+    args[#args+1]=limit+1
+    local rows=checked(db:query('SELECT body FROM evidence_events WHERE run_id=? AND ('..table.concat(where,' OR ')..') ORDER BY seq LIMIT ?',args))
+    local out={}
+    for i,row in ipairs(rows) do
+      if i>limit then break end
+      local e=json.decode(row.body)
+      for _,k in ipairs(kinds) do
+        if e.kind==k or k:sub(1,1)=='*' and e.kind:sub(-(#k-1))==k:sub(2) then
+          local p=e.payload
+          if type(p)=='table' and p.evidence_marker=='artifact' then e.payload=M.artifact(p.id) or p end
+          out[#out+1]=e;break
+        end
+      end
+    end
+    local seen=#checked(db:query('SELECT seq FROM evidence_events WHERE run_id=? LIMIT 1',{run_id}))>0
+    local ended=#checked(db:query("SELECT seq FROM evidence_events WHERE run_id=? AND instr(body,'\"kind\":\"workflow.terminal\"')>0 LIMIT 1",{run_id}))>0
+    local gap=#checked(db:query('SELECT run_id FROM evidence_gaps WHERE run_id=?',{run_id}))>0
+      or #checked(db:query('SELECT id FROM evidence_capture_state WHERE id=1'))>0
+    return out,{recorded=seen,ended=ended,gap=gap,truncated=#rows>limit,complete=ended and not gap and #rows<=limit}
+  end)
+  if not ok then return nil,'evidence_read_failed' end
+  return events,info
+end
 function M.begin(kind,correlation,payload)
   local span={};for k,v in pairs(correlation or {}) do span[k]=v end
   span.run_id=span.run_id or M.id('run');span.correlation_id=span.correlation_id or M.id(kind)

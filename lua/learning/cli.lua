@@ -4,6 +4,8 @@
 --   boggart learning [list]                       every workflow, mode, verdict
 --   boggart learning show <id> [--json]           versions, cost table, examples, pinned runs
 --   boggart learning source <id> [--version V]    source with step lines marked
+--     ... --at NAME|LINE                        only that function, step or call
+--   boggart learning outline <id> [--version V]  functions, steps and calls, by line
 --   boggart learning compare <id> <a> <b>         line diff with both versions' costs
 --   boggart learning mode <id> auto|review|off
 --   boggart learning disable <id> <version> [reason...]
@@ -22,7 +24,8 @@ local json = require("json")
 M.USAGE = table.concat({
   "usage: boggart learning [list]",
   "       boggart learning show <id> [--json]",
-  "       boggart learning source <id> [--version V]",
+  "       boggart learning source <id> [--version V] [--at NAME|LINE]",
+  "       boggart learning outline <id> [--version V] [--json]",
   "       boggart learning compare <id> <a> <b>",
   "       boggart learning mode <id> auto|review|off",
   "       boggart learning disable <id> <version> [reason...]",
@@ -35,8 +38,8 @@ local function parse(argv)
   while i <= #argv do
     local a = argv[i]
     if a == "--json" then flags.json = true
-    elseif a == "--project" or a == "--version" then flags[a:sub(3)] = argv[i + 1]; i = i + 1
-    elseif a:match("^%-%-project=") or a:match("^%-%-version=") then
+    elseif a == "--project" or a == "--version" or a == "--at" then flags[a:sub(3)] = argv[i + 1]; i = i + 1
+    elseif a:match("^%-%-project=") or a:match("^%-%-version=") or a:match("^%-%-at=") then
       local k, v = a:match("^%-%-(%w+)=(.*)$"); flags[k] = v
     elseif a == "-h" or a == "--help" then flags.help = true
     else args[#args + 1] = a end
@@ -73,14 +76,24 @@ local function render_list(rows)
   return table.concat(out, "\n")
 end
 
-local function render_source(src)
+local function render_outline(src)
+  if src.outline_error then return "outline unavailable: " .. refusal(src.outline_error) end
+  local out = {}
+  for _, it in ipairs(src.outline) do
+    out[#out + 1] = string.format("%4d  %s%-8s %s", it.line, ("  "):rep(it.depth), it.kind, it.name)
+  end
+  return #out > 0 and table.concat(out, "\n") or "no functions, steps or calls"
+end
+
+-- `only`: an outline item; just its lines are printed, with their real numbers.
+local function render_source(src, only)
   local marks = {}
   for _, st in ipairs(src.steps or {}) do marks[st.line] = st end
   local out, n = {}, 0
   for line in (tostring(src.source or "") .. "\n"):gmatch("(.-)\n") do
     n = n + 1
     local m = marks[n]
-    out[#out + 1] = string.format("%4d %s %s", n, m and (m.kind == "call" and "C" or "S") or " ", line)
+    if not only or (n >= only.line and n <= only.end_line) then out[#out + 1] = string.format("%4d %s %s", n, m and (m.kind == "call" and "C" or "S") or " ", line) end
   end
   return table.concat(out, "\n")
 end
@@ -107,11 +120,22 @@ function M.main(argv, db)
     if verb == "show" then
       local s = I.summary(r, id)
       return flags.json and json.encode(s) or I.render(s), 0
-    elseif verb == "source" then
+    elseif verb == "source" or verb == "outline" then
       local version = flags.version or (r:head(id) or {}).version
       if not version or version == "" then return "learning: " .. id .. " has no active version; pass --version", 1 end
       local src = I.source(r, id, version)
-      return flags.json and json.encode(src) or render_source(src), 0
+      if verb == "outline" then
+        if flags.json then src.source = nil; return json.encode(src), 0 end
+        return render_outline(src), src.outline_error and 1 or 0
+      end
+      local only
+      if flags.at then
+        local why
+        only, why = I.locate(src.outline, flags.at)
+        if not only then return "learning: " .. (why.message or why.code), 1 end
+      end
+      if flags.json then src.at = only; return json.encode(src), 0 end
+      return render_source(src, only), 0
     elseif verb == "compare" then
       if not args[3] or not args[4] then return M.USAGE, 2 end
       local d = I.compare(r, id, args[3], args[4])

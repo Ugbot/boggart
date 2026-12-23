@@ -133,6 +133,8 @@ A workflow's detail pane shows:
 - **Saved.** Saved work is `(baseline per task - candidate per task) x verified outcomes - learning cost`. Failed and uncertain outcomes are counted apart and are never included in it.
 - **Versions.** Each version's state, status and cost, and why it is not eligible when it is not.
 - **Why it ran.** The recent runs and the version each one pinned at admission, then the audit history (activate, rollback, control, disable), with the authority reference each activation was checked against.
+- **What each run left behind.** Under each pinned run: how it ended, the context it resolved (key, status, whether it was injected or a default, and its revision, never the value), and any job it delegated to another system (backend, remote id and the last state the run recorded). Nothing here asks the remote system. A missing fact is shown as `unknown`. `none` appears only when the run was recorded to its end with no capture gap, so its record can prove it.
+- **Outline.** The source's functions and its `step`, `call`, `workflow` and `resolve` calls, nested as written and read from the syntax tree. Click one to jump to its lines.
 - **Source.** The selected version's Lua source, with every `ctx:step` and `ctx:call` line marked. These are the lines where a run can have an effect.
 - **Compare.** A line diff from the previous version to the active one.
 
@@ -149,7 +151,7 @@ or queued for review, the Library says so. It does not report that as success.
 |---|---|
 | `GET /learning` | Every workflow: mode, active version, status, total cost |
 | `GET /learning/<project>/<id>` | The summary above, as JSON. Add `?format=text` for the plain text rendering. |
-| `GET /learning/<project>/<id>/source?version=V` | Source and step lines |
+| `GET /learning/<project>/<id>/source?version=V` | Source, outline and step lines |
 | `GET /learning/<project>/<id>/source?compare=A&version=B` | A diff, with both versions' costs |
 | `POST /learning/<project>/<id>/mode` `{"mode":"auto"\|"review"\|"off"}` | Set the workflow's control |
 | `POST /learning/<project>/<id>/disable` `{"version":V,"reason":...}` | Block a version. New runs that would resolve to it are refused. |
@@ -163,6 +165,8 @@ or queued for review, the Library says so. It does not report that as success.
 boggart learning                                   # every workflow: mode, active version, status, total
 boggart learning show <id> [--project P] [--json]  # the summary, cost table and examples
 boggart learning source <id> [--version V]         # source, step (S) and call (C) lines marked
+boggart learning source <id> --at NAME|LINE        # just that function, step or call (kind:name also works)
+boggart learning outline <id> [--version V]        # functions, steps and calls, nested, with their lines
 boggart learning compare <id> <a> <b>              # line diff with both versions' costs (JSON)
 boggart learning mode <id> auto|review|off
 boggart learning disable <id> <version> [reason]
@@ -173,10 +177,13 @@ The default project is `session`, the registry a session's learning switch
 writes to. `show` prints exactly the text that `?format=text` returns. A
 refusal from the registry exits 1 with the registry's code.
 
-Not built yet: navigating the source by syntax tree rather than by marked
-lines, the context provenance and delegated job state of each run, and mining
-controls separate from promotion controls. Mining today is the session-wide
-`/learn on|off` switch.
+Not built yet: mining controls separate from promotion controls. Mining today is
+the session-wide `/learn on|off` switch.
+
+A pinned run and its evidence have different ids: the pin holds the caller's run
+id, and evidence is kept under the workflow's own. `registry:start` writes a
+`run` record to the learning audit that ties the two. Runs started before that
+record existed read as `unknown`.
 
 Rollback and `mode=auto` widen what can run, so a scoped client is refused them,
 as it is for `/permissions`. Disable, `review` and `off` only narrow.

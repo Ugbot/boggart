@@ -286,6 +286,14 @@ CREATE TABLE IF NOT EXISTS learning_audit(sequence INTEGER PRIMARY KEY AUTOINCRE
     end
     local h=head(id)
     opts.learning={project=o.project,id=id,version=definition.version,run_id=options.run_id,baseline=h.previous~='' and h.previous or nil,cohort=h.percent<100 and (definition.version==h.version and 'canary' or 'baseline') or 'active'}
+    -- The pin names the caller's run; evidence is kept under the workflow's own
+    -- run id. Record which is which before anything executes, so a run that dies
+    -- half way through a remote job can still be traced to it.
+    local inherited_start=options.on_start
+    opts.on_start=function(physical_run)
+     audit(id,{action='run',version=definition.version,run_id=options.run_id,physical_run=physical_run})
+     if inherited_start then inherited_start(physical_run)end
+    end
     if monitor then local observer=monitor;local inherited_terminal=options.on_terminal
      opts.on_terminal=function(snapshot)
       local ok,value,why=pcall(observer.observe,observer,snapshot)
