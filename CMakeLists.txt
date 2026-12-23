@@ -894,6 +894,7 @@ if(BOGGART_BUILD_APP AND SDL3_FOUND)
     ${VENDOR}/stb
     ${SDL3_INCLUDE_DIRS})
   target_compile_definitions(boggart-studio PRIVATE BOGGART_STUDIO=1 ${VOICE_DEFS} ${STATION_DEFS})
+  target_compile_definitions(boggart-studio PRIVATE "BOGGART_DEFAULT_EXTENSIONS=\"${_boggart_default_ext}\"")
   if(APPLE)
     target_link_libraries(boggart-studio PRIVATE proc)
   endif()
@@ -3029,6 +3030,15 @@ if(TARGET boggart-studio)
       $<TARGET_FILE:boggart-studio> .
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(terminal_process_studio PROPERTIES TIMEOUT 30)
+  set(_ext_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/studio_default_extensions)
+  add_test(NAME studio_default_extensions
+    COMMAND ${CMAKE_COMMAND} -E env HOME=${_ext_home} USERPROFILE=${_ext_home}
+      LOCALAPPDATA=${_ext_home}/AppData/Local BOGGART_HOME=${_ext_home}/.boggart
+      SDL_VIDEODRIVER=dummy "BUILD_EXTENSIONS=${_boggart_default_ext}"
+      BOGGART_STUDIO_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tests/studio_default_extensions.lua
+      $<TARGET_FILE:boggart-studio> .
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(studio_default_extensions PROPERTIES TIMEOUT 60)
   if(UNIX AND EXISTS /usr/bin/vim)
     list(APPEND _pane_suites studio_terminal_vim)
   endif()

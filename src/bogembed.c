@@ -166,6 +166,12 @@ void boggart_open_libs(lua_State *L) {
   boggart_open_mem(L); /* sys.membytes(), for the tool memory limit */
 }
 
+/* The build's extension list (CMakeLists.txt), for the app; the CLI's is in
+ * src/boggart.c. */
+#ifndef BOGGART_DEFAULT_EXTENSIONS
+#define BOGGART_DEFAULT_EXTENSIONS ""
+#endif
+
 /* The `boggart` table plus the embedded-module searcher, then run boot.
  *
  * `mode` selects what boot does at the end: the CLI passes "repl"/"oneshot"/…
@@ -192,6 +198,7 @@ int boggart_boot(lua_State *L, const char *mode, const char *version) {
   lua_newtable(L);                        lua_setfield(L, -2, "args");
   lua_pushboolean(L, 0);                  lua_setfield(L, -2, "resume");
   lua_pushboolean(L, 0);                  lua_setfield(L, -2, "tui");
+  lua_pushstring(L, BOGGART_DEFAULT_EXTENSIONS); lua_setfield(L, -2, "default_extensions");
   lua_setglobal(L, "boggart");
 
   size_t len = 0;
