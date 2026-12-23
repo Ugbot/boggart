@@ -24,7 +24,13 @@ local function executable(path)
   return info and info.type=='file' and uv.fs_access(path,'X') and path or nil
 end
 local function absolute(path,cwd)return path:sub(1,1)=='/' and path or cwd..'/'..path end
-local function same(a,b)return a and b and a.dev==b.dev and a.ino==b.ino end
+-- Linux hands a freed inode number straight to the next file, so a file the
+-- user put where a deleted wrapper was can carry the wrapper's own number. The
+-- write time tells them apart; a directory's moves with its contents.
+local function same(a,b)
+  return a and b and a.dev==b.dev and a.ino==b.ino and a.type==b.type
+    and (a.type=='directory' or a.size==b.size and a.mtime.sec==b.mtime.sec and a.mtime.nsec==b.mtime.nsec) or false
+end
 local function head(path,n)
   local fd=uv.fs_open(path,'r',0);if not fd then return nil end
   local data=uv.fs_read(fd,n,0);uv.fs_close(fd);return data
@@ -52,8 +58,8 @@ function Set:directory(path)
 end
 function Set:write(path,text,mode)
   local fd,why=uv.fs_open(path,'wx',mode or 384);if not fd then return nil,why end
-  self.files[#self.files+1]={path=path,identity=uv.fs_fstat(fd)}
-  local written,error=uv.fs_write(fd,text,-1);uv.fs_close(fd)
+  local entry={path=path,identity=uv.fs_fstat(fd)};self.files[#self.files+1]=entry
+  local written,error=uv.fs_write(fd,text,-1);entry.identity=uv.fs_fstat(fd);uv.fs_close(fd)
   if written~=#text then return nil,error or 'incomplete wrapper write'end
   return true
 end
