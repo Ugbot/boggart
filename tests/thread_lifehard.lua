@@ -368,8 +368,11 @@ local result_ok, result_err = xpcall(function()
   -- with the C git.run the whole pass is one gap; off the loop the longest
   -- gap is one scheduler turn. The bound is relative to the pass: on a loaded
   -- machine (load 200+) one turn can exceed a second, while a blocking pass
-  -- would still be a single gap about as long as g_ms (BMUX-280)
-  ok(ticks >= 20 and max_gap * 3 < g_ms, string.format(
+  -- would still be a single gap about as long as g_ms (BMUX-280). One stall
+  -- of the whole machine can also be a third of the pass (2.8 of 6.2 s, with
+  -- 284 of 308 ticks run: BTEST-40), so a pass that ticked for at least half
+  -- its length kept turning too; a blocking one ticks for none of it.
+  ok(ticks >= 20 and (max_gap * 3 < g_ms or ticks * 20 * 2 >= g_ms), string.format(
     "the loop kept turning meanwhile: %d ticks, longest gap %d ms of %d ms", ticks, max_gap, g_ms))
 
   -- ---- BMUX-237/258: nothing starts in a thread while gc removes it -------------------

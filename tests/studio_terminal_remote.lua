@@ -47,6 +47,9 @@ application.add_thread(function()
     end
     local a,b=make(),make()
     await(function()return a.snapshot.scrollback.total>0 and a:input_state().mouse_mode=='normal'end)
+    -- turning focus reporting on is answered at once with the current focus; the
+    -- baseline is taken after that reply, or it lands among the bytes compared
+    await(function()return read(input)=='\27[I'end)
     local pid=a:process_state().pid;local baseline=#read(input)
     a:resize(37,7);assert(not a:event('key',{key='text',text='FORBIDDEN'}));assert(not a:write('FORBIDDEN'))
     assert(not a.timer and a:geometry()==40,'passive view cannot resize or renew control')

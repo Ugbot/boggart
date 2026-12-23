@@ -75,11 +75,13 @@ application.add_thread(function()
     key('Return');await(function()return core.active_view==core.command_view and core.command_view.label=='Attach terminal: 'end)
     text(record.id);await(function()return #core.command_view.suggestions==1 and core.command_view.suggestions[1].record end)
     key('Return');await(function()view=core.active_view;return view:is(View) and view.remote and view.remote:status()=='read-only' and view.state end)
+    await(function()return view.render_context and view.history_rows>0 end) -- the shell's output has arrived
     assert(local_count()==before,'first attached Bmux entry does not spawn a local shell')
     assert(view.owns_terminal and view.render_context and view.remote.native_image and view.history_rows>0)
     assert(view.remote:process_state().pid==record.pid);local pid=record.pid
     local found=false;for _,r in ipairs(ws.toolbar.hits)do if r.item.command=='terminal:attach'then found=true end end;assert(found,'visible Attach toolbar action')
-    await(function()return uv.fs_stat(input)end);local baseline=#read(input)
+    -- the reply to turning focus reporting on is in before anything is compared
+    await(function()return read(input):find('\27[I',1,true)end);local baseline=#read(input)
     key('A');text('FORBIDDEN');tick();tick();assert(#read(input)==baseline and view.cols==80 and view.rows==8,'read-only SDL input/resize has no effect')
     system._test_event{type='focus',focused=1};tick();action(view,'Take control')
     await(function()return view.remote:can_control() and not view.remote.busy and view.cols==view.remote.desired.cols and view.rows==view.remote.desired.rows end)

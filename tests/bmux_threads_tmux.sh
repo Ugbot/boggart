@@ -64,7 +64,9 @@ git -C "$ROOT/repo" push -q -u origin main && git -C "$ROOT/repo" remote set-hea
 # fake gh on PATH
 cat > "$ROOT/bin/gh" <<EOF
 #!/bin/sh
-printf '%s\n' "\$@" > "$ROOT/gh.argv"
+# only the create call is kept: the row's state is read back with "pr view"
+# right after, and once overwrote it before it was checked (BTEST-40)
+[ "\$1 \$2" = "pr create" ] && printf '%s\n' "\$@" > "$ROOT/gh.argv"
 echo "https://github.com/o/r/pull/7"
 EOF
 chmod 755 "$ROOT/bin/gh"
