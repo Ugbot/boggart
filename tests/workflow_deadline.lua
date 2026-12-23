@@ -53,12 +53,19 @@ check(sw.status=='deadline' and sw.result==nil,'pcall in source cannot outlive t
 -- no snapshot or resume in between.
 local uv=require('uv')
 local real=assert(start('parks',{deadline_s=0.05}))
-local keep=uv.new_timer();uv.timer_start(keep,2000,0,function() end)
+local keep=uv.new_timer();uv.update_time();uv.timer_start(keep,2000,0,function() uv.stop() end)
 local seen
-local probe=uv.new_timer()
-uv.timer_start(probe,200,0,function() seen=real:snapshot().status;uv.timer_stop(keep) end)
 -- Read status without the lazy check: the terminal observer records it.
 local observed
+-- The probe waits for the observer rather than firing once at 200 ms: libuv
+-- counts a timer from the loop's cached time, which is old by however long the
+-- checks above took, so a single probe could end the loop before the deadline
+-- timer was due. keep still ends the wait after 2 s.
+local probe=uv.new_timer()
+uv.timer_start(probe,200,20,function()
+  seen=real:snapshot().status
+  if seen=='deadline' and observed then uv.timer_stop(keep);uv.timer_stop(probe) end
+end)
 local watched=assert(start('parks',{deadline_s=0.05,on_terminal=function(state) observed=state.status;return {} end}))
 uv.run('default')
 pcall(uv.close,keep);pcall(uv.close,probe)

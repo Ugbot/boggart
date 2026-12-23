@@ -106,6 +106,31 @@ local function settle(w, quiet_ms)
   return false
 end
 
+-- flush: the file events from before the call have been delivered. Events come
+-- roughly in order, but a busy fseventsd holds them for seconds, so no fixed
+-- wait is long enough. A write outside every repository is watched for instead; it is
+-- repeated because a stream the last new watch restarted can drop one. The
+-- wait after it covers gitwatch's own debounce.
+local mark = root .. "/mark"
+assert(sys.mkdir_p(mark))
+local marks, marked = 0, false
+local mark_ev = uv.new_fs_event()
+uv.fs_event_start(mark_ev, mark, {}, function(e, fname)
+  -- only this call's file: an earlier call's repeat may still arrive
+  if not e and fname and fname:match("([^/\\]+)$") == "m" .. marks then marked = true end
+end)
+uv.unref(mark_ev)
+local function flush()
+  local deadline = uv.hrtime() + 15e9
+  marks, marked = marks + 1, false
+  while not marked and uv.hrtime() < deadline do
+    write(mark .. "/m" .. marks, tostring(uv.hrtime()))
+    wait_for(function() return marked end, 500)
+  end
+  wait_for(function() return false end, 200)
+  return marked
+end
+
 local changes = {}
 local w = GW.new{ poll_ms = 0, on_change = function(cwd, state) changes[#changes + 1] = { cwd = cwd, state = state } end }
 
@@ -131,10 +156,22 @@ wait_for(function() return w:get(repo .. "/sub") end, 15000)
 eq((w:get(repo .. "/sub") or {}).repo, s.repo, "a subdirectory reads its repository's state")
 
 -- ---- settled means idle: the status read does not wake its own watch --------------
-ok(settle(w), "the repository settles")
-local reads = w.reads
-wait_for(function() return false end, 600)
-eq(w.reads, reads, "no reads while nothing changes")
+-- The setup's own writes can still be on their way here, and a read they cause
+-- is right, so they are flushed first. Then one read is asked for and flushed
+-- in turn: whatever it wrote has been reported by the time reads is counted.
+-- A straggler can still slip past a mark, so a try with an extra read is
+-- repeated, up to five times; a read that wakes its own watch adds one to
+-- every try whose events arrive in time.
+local extra
+for _ = 1, 5 do
+  ok(settle(w) and flush() and settle(w), "the repository settles, earlier file events in")
+  local reads = w.reads
+  w:refresh(repo)
+  ok(settle(w) and flush(), "the asked-for read finishes, its file events in")
+  extra = w.reads - reads - 1
+  if extra == 0 then break end
+end
+eq(extra, 0, "no reads while nothing changes, beyond the one asked for")
 
 -- ---- git switch, seen by event with the poll off ------------------------------------
 must(repo, { "checkout", "-q", "--", "main.txt" })
@@ -156,7 +193,9 @@ ok(not (w:get(repo) or {}).dirty, "clean after the changes are dropped")
 -- 100 ms is still wall-clock, and a loaded machine can
 -- deschedule this process past it in any one try, so each switch gets up to
 -- five tries (there and back); a HEAD read that waited on git status misses
--- every one. The ordering check below holds on every try.
+-- every one. The same goes for the order: a status read started by an earlier
+-- write's late event can run across the switch and rightly answer first, so
+-- one try has to show the branch announced before the status.
 local raw_at
 local raw = uv.new_fs_event()
 uv.fs_event_start(raw, repo .. "/.git", {}, function(e, fname)
@@ -176,22 +215,20 @@ local function switch_to(b)
   local ms = seen_at and raw_at and (seen_at - raw_at) / 1e6 or math.huge
   -- t/x has an upstream that only git status reports: announced first
   -- without it, the branch came from HEAD and did not wait for the status
-  if b == "t/x" then
-    local first = changes[seen + 1]
-    ok(first and first.state.branch == "t/x" and first.state.upstream == nil,
-       "switch to t/x: the branch is announced from HEAD before git status")
-  end
-  return ms
+  local first = changes[seen + 1]
+  return ms, b ~= "t/x" or (first and first.state.branch == "t/x" and first.state.upstream == nil)
 end
 for i, b in ipairs({ "t/x", "other", "t/x" }) do
   local from = (w:get(repo) or {}).branch
-  local best = math.huge
+  local best, ordered = math.huge, false
   for _ = 1, 5 do
-    best = math.min(best, switch_to(b))
-    if best < 100 then break end
+    local ms, from_head = switch_to(b)
+    best, ordered = math.min(best, ms), ordered or from_head
+    if best < 100 and ordered then break end
     switch_to(from)
   end
   ok(best < 100, "switch " .. i .. " to " .. b .. " seen in " .. string.format("%.0f", best) .. " ms of the kernel's event, under 100")
+  ok(ordered, "switch " .. i .. " to " .. b .. ": the branch is announced from HEAD before git status")
 end
 uv.close(raw)
 wait_for(function() return (w:get(repo) or {}).upstream == "origin/t/x" end, 15000)
@@ -205,6 +242,7 @@ wait_for(function() return false end, 300)
 wait_for(function() return w:get(wt) end, 15000)
 local before = w:get(wt) or {}
 eq(before.branch, "wtb", "linked worktree branch")
+ok(flush(), "the linked worktree's watches are live")
 write(wt .. "/w.txt", "w\n")
 wait_for(function() return (w:get(wt) or {}).dirty end, 15000)
 ok((w:get(wt) or {}).dirty, "an untracked file in the linked worktree is seen")
@@ -222,6 +260,7 @@ eq(w:get(plain), false, "outside a repository: false")
 -- ---- forget and close -----------------------------------------------------------------
 w:forget(wt)
 eq(#w:tracked(), 3, "forget drops the cwd")
+uv.close(mark_ev)
 w:close()
 eq(w:get(repo), nil, "closed: nothing")
 

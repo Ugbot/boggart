@@ -36,6 +36,18 @@ local function spin(ms, until_fn)
   uv.timer_stop(t); uv.close(t)
 end
 
+-- When the kernel reports the edit to this process at all, marked by a bare
+-- libuv watcher: a busy fseventsd delivers late, or drops an event around the
+-- start of a new watch, and neither is the serve's doing.
+local raw_at
+local dir, base = presets.path():match("^(.*)[/\\]([^/\\]+)$")
+sys.mkdir_p(dir)
+local raw_ev = uv.new_fs_event()
+uv.fs_event_start(raw_ev, dir, {}, function(e, fname)
+  if not e and fname and fname:match("([^/\\]+)$") == base then raw_at = uv.hrtime() end
+end)
+uv.unref(raw_ev)
+
 local before = watch.count()
 local server, url = S.start{ host = "127.0.0.1", port = 0 }
 ok(server ~= nil, "control plane starts: " .. tostring(url))
@@ -51,9 +63,16 @@ ok(not has_preset(body, "live-edit"), "no live-edit preset yet")
 
 -- written by hand, the way an editor or a second process would: not through
 -- this process's presets.save
-local f = assert(io.open(presets.path(), "w"))
-f:write(json.encode({ ["live-edit"] = { url = "http://127.0.0.1:9", wire = "openai", model = "m-live" } }))
-f:close()
+local f
+raw_at = nil
+for _ = 1, 8 do
+  f = assert(io.open(presets.path(), "w"))
+  f:write(json.encode({ ["live-edit"] = { url = "http://127.0.0.1:9", wire = "openai", model = "m-live" } }))
+  f:close()
+  spin(2000, function() return raw_at end)
+  if raw_at then break end
+end
+ok(raw_at, "the kernel reports the edit")
 spin(2000, function() return changed > 0 end)
 ok(changed >= 1, "the edit reaches attached clients as models:changed (" .. changed .. ")")
 body, raw = models(url)
@@ -67,6 +86,7 @@ spin(300)
 ok(changed == after, "and no models:changed after the stop")
 
 bog.events.off(h)
+uv.close(raw_ev)
 os.remove(presets.path())
 io.write(string.format("serve_models_live: %d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)
