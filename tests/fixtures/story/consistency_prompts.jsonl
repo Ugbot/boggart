@@ -1,0 +1,3 @@
+{"id": "ferry", "type": "write", "prompt": "Write a short story about a ferry pilot named Oda who has never learned to swim."}
+{"id": "clock", "type": "continue", "prompt": "Continue: The clock in the square had stopped at nine, and nobody in the town would say why."}
+{"id": "orchard", "type": "expand", "prompt": "Expand into a story: two sisters share an orchard; only one of them knows it is sold."}

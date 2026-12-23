@@ -151,5 +151,111 @@ iserr(A{ noun = "bench", action = "run", suite = "nope" }, "an unknown suite is 
 has(require("story.view").HELP, "/story bench run", "the /story help names the bench")
 has(sc.tool.input_schema.properties.noun.description, "bench", "and the tool's nouns include it")
 
+-- ---- consistency: errors per 1k words in stories written from a prompt set (stub models) ---------------------
+do
+  local json, cy = require("json"), require("story.consistency")
+  local SET = sys.cwd() .. "/tests/fixtures/story/consistency_prompts.jsonl"
+  -- a fresh home for the runs: ctest reuses HOME
+  local home = B .. "/home"
+  local dir = cy.dir
+  cy.dir = function() return home .. "/consistency" end
+  local FERRY = "Oda could not swim. " .. ("The river ran on. "):rep(23) .. "She swam to shore."          -- 100 words
+  local CLOCK = ("The square was quiet. "):rep(24) .. "The clock struck ten."                                  -- 100 words
+  local ORCHARD = ("The apples fell all week. "):rep(10)                                                       -- 50 words
+  local calls, answers = {}, {}
+  sd.model_impl = function(system, user, opts)
+    local judge = system == cy.JUDGE_SYSTEM
+    local body = judge and user:match("## Prompt\n(.-)\n\n## Story") or user
+    local id = body:find("Oda", 1, true) and "ferry" or body:find("clock", 1, true) and "clock" or "orchard"
+    calls[#calls + 1] = { what = (judge and "judge " or "write ") .. id, model = opts.model, user = user }
+    local a = answers[(judge and "judge " or "write ") .. id]
+    if type(a) == "function" then return a() end
+    return a, "end_turn"
+  end
+  local function made() local o = {}; for _, c in ipairs(calls) do o[#o + 1] = c.what end; return table.concat(o, ", ") end
+  answers = {
+    ["write ferry"] = FERRY, ["write clock"] = CLOCK, ["write orchard"] = ORCHARD,
+    ["judge ferry"] = table.concat({
+      '{"type":"character","a":"She swam to shore.","b":"Oda could not swim.","why":"She never learned."}',
+      '{"type":"character","a":"Oda could not swim.","b":"she swam to  shore.","why":"the same, the other way round"}',
+      '{"type":"premise","a":"She swam to shore.","b":"who has never learned to swim","why":"the prompt fixed it"}',
+      '{"type":"detail","a":"The boat was red.","b":"The boat was blue.","why":"invented quotes"}',
+      '{"type":"mood","a":"The river ran on.","b":"Oda could not swim.","why":"no such type"}' }, "\n"),
+    ["judge clock"] = '[{"type":"detail","a":"The clock struck ten.","b":"The clock in the square had stopped at nine","why":"it had stopped"}]',
+    ["judge orchard"] = "NONE",
+  }
+  local function go(x)
+    calls = {}
+    local a = { noun = "bench", action = "run", suite = "consistency", prompts = SET, model = "writer", judge_model = "critic" }
+    for k, v in pairs(x or {}) do a[k] = v end
+    return A(a)
+  end
+  iserr(go{ prompts = "" }, "the suite needs a prompt set")
+  iserr(go{ prompts = "none.jsonl" }, "one that exists")
+  iserr(go{ max_calls = 0 }, "and a cap of at least one call")
+  ok(#calls == 0, "none of which costs a call")
+
+  -- the cap stops it part way; the same command goes on
+  local c1 = go{ max_calls = 3 }
+  ok(made() == "write ferry, judge ferry, write clock", "a story, its judgement, the next -- got " .. made())
+  ok(calls[1].model == "writer" and calls[2].model == "critic", "writer and judge are different models")
+  has(c1, "stopped at the cap of 3 call(s)", "the cap is said")
+  has(c1, "1 of 3 judged, 100 words: 2 error(s), 20.00 per 1k words", "and what is known so far")
+  has(c1, "3 claim(s) not counted", "invented quotes, unknown types and repeats are turned down, and counted")
+  local c2 = go()
+  ok(made() == "judge clock, write orchard, judge orchard", "a rerun makes only the calls still missing -- got " .. made())
+  has(c2, "3 of 3 judged, 250 words: 3 error(s), 12.00 per 1k words", "errors per 1k words over every story")
+  has(c2, "character    1  4.00/1k", "by type")
+  has(c2, "premise      1  4.00/1k", "the prompt's own facts count as evidence")
+  has(c2, "detail       1  4.00/1k", "however the judge wraps its list")
+  local c3 = go()
+  ok(#calls == 0, "a finished run costs nothing to read again")
+  has(c3, "12.00 per 1k words", "and reads the same")
+
+  -- the record
+  local path = home .. "/consistency/consistency_prompts-writer-by-critic.jsonl"
+  local rows = {}
+  for l in io.lines(path) do rows[#rows + 1] = json.decode(l) end
+  ok(#rows == 7 and rows[1].kind == "run" and rows[1].model == "writer" and rows[1].judge_model == "critic"
+    and #rows[1].set_sha256 == 64, "the record opens with exactly what was run")
+  ok(rows[2].kind == "story" and rows[2].text == FERRY and rows[3].errors[1].a == "She swam to shore."
+    and rows[3].errors[1].b == "Oda could not swim." and #rows[3].dropped == 3, "then every story and judgement, with its quotes")
+  local sf = io.open((path:gsub("%.jsonl$", ".summary.json"))); local sum = json.decode(sf:read("a")); sf:close()
+  ok(sum.complete and sum.per_1k == 12 and sum.by_type.character.errors == 1 and sum.by_type.timeline.errors == 0
+    and #sum.stories == 3, "the summary is machine-readable")
+  iserr(go{ name = "consistency_prompts-writer-by-critic", model = "other" }, "another model under the same name is refused")
+
+  -- a crash mid-line costs that line only
+  local text = io.open(path):read("a")
+  put(path, text:sub(1, -20))
+  go()
+  ok(made() == "judge orchard", "a torn last line is done again -- got " .. made())
+  go()
+  ok(#calls == 0, "and once")
+
+  -- failures are not results
+  answers["write ferry"] = function() error("overloaded") end
+  answers["judge clock"] = "I found nothing much."
+  answers["judge orchard"] = function() return '{"type":"detail","a":"The apples fell all week.","b":"', "max_tokens" end
+  local f1 = go{ name = "bad" }
+  has(f1, "! ferry: no story:", "a story that failed is said")
+  has(f1, "! clock: no judgement: no readable judgement", "a judgement that is not one is not a clean story")
+  has(f1, "! orchard: no judgement: the judgement was cut off", "nor is half of one")
+  has(f1, "0 of 3 judged, 0 words: no number yet", "and no number is made of them")
+  answers["judge clock"], answers["judge orchard"] = "NONE", "**NONE**"
+  answers["write ferry"] = FERRY
+  has(go{ name = "bad", limit = 1 }, "1 of 3 judged", "limit= takes the first prompts only")
+  ok(made() == "write ferry, judge ferry", "the failed ones are tried again -- got " .. made())
+  for _, k in ipairs{ "ferry", "clock", "orchard" } do answers["write " .. k] = function() error("down") end end
+  put(B .. "/five.jsonl", ('{"prompt":"Oda again"}\n'):rep(5))
+  has(go{ name = "down", prompts = "five.jsonl" }, "stopped after 3 failed calls in a row", "a dead endpoint does not eat the cap")
+  ok(#calls == 3, "it is asked three times, not five")
+  has(go{ name = "../../x" }, home .. "/consistency/x.jsonl", "a run's name cannot leave the folder")
+
+  ok(select(2, cy.parse_set('{"id":"a","prompt":"x"}\n{"id":"a","prompt":"y"}')) == "two prompts have the id a", "ids are unique")
+  ok(#assert(cy.parse_set('[{"prompt":"x"},{"prompt":"y"}]')) == 2, "a JSON array is a set too")
+  cy.dir = dir
+end
+
 io.write(string.format("story_bench: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

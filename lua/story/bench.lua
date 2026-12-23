@@ -1,7 +1,8 @@
 -- story/bench.lua -- the `story bench` harness (docs/story-model.md, "Measuring
 -- it", milestone M7): numbers that keep the design honest, the same every run.
 --
---   story bench run [suite=detect|prose|slop|degrade|all|judge] [paths=a.md,b.md] [compare="beat=a.md,b.md;para=c.md"]
+--   story bench run [suite=detect|prose|slop|degrade|all|judge|consistency] [paths=a.md,b.md]
+--                   [compare="beat=a.md,b.md;para=c.md"]
 --                   [model=]
 --
 -- detect   FlawedFictions-style injected contradictions. A fixed fixture world
@@ -35,10 +36,13 @@
 -- paragraph-level drafts, one model against another): the writing-unit
 -- question is settled by these numbers, not by taste.
 --
--- Everything except a model-read prose run and judge is deterministic: no
--- model call, no clock, no randomness. ConStory-Bench (consistency errors per
--- thousand words in generated stories) needs its prompt set and a model to
--- write from them and is not run here yet.
+-- consistency  consistency errors per thousand words, by type and with quoted
+--          evidence, in stories a model writes from a prompt-set file, in the
+--          manner of ConStory-Bench (story/consistency.lua). Only on request:
+--          two calls a prompt, capped and resumable.
+--
+-- Everything except a model-read prose run, judge and consistency is
+-- deterministic: no model call, no clock, no randomness.
 local sb = require("story.book")
 local sm = require("story.model")
 local M = {}
@@ -582,12 +586,22 @@ local function bench_judge(a)
   return table.concat(out, "\n")
 end
 
+local function bench_consistency(a)
+  local b = sb.resolve(a.book)
+  local out, e = require("story.consistency").action(a, function(p)
+    return read(p:sub(1, 1) == "/" and p or ((b and b.root or sys.cwd()) .. "/" .. p))
+  end, function(system, model, max_tokens) return model_call({ model = model }, system, max_tokens) end)
+  return out or E(e)
+end
+
 local function bench_run(a)
   local suite = a.suite or "all"
-  if not ({ all = true, detect = true, prose = true, slop = true, degrade = true, judge = true })[suite] then
-    return E("suite must be detect|prose|slop|degrade|all|judge")
+  if not ({ all = true, detect = true, prose = true, slop = true, degrade = true, judge = true,
+            consistency = true })[suite] then
+    return E("suite must be detect|prose|slop|degrade|all|judge|consistency")
   end
   if suite == "judge" then return bench_judge(a) end
+  if suite == "consistency" then return bench_consistency(a) end
   local out = {}
   if suite == "all" or suite == "detect" then
     local r, e = M.run_detect()
@@ -635,13 +649,18 @@ end
 
 M.ACTIONS = { bench = { run = bench_run } }
 M.DEFAULT = { bench = "run" }
-M.DESCRIPTION = "bench run [suite=detect|prose|slop|degrade|all|judge] [paths=a.md,b.md] [compare=\"beat=a.md;para=b.md\"] "
+M.DESCRIPTION = "bench run [suite=detect|prose|slop|degrade|all|judge|consistency] [paths=a.md,b.md] [compare=\"beat=a.md;para=b.md\"] "
   .. "[model=] (the story bench: detector recall on injected contradictions in a fixed fixture, the same written as "
   .. "prose and read back by extraction (an oracle reader, or model= to measure a model's reading), slop tells per 1k "
   .. "words, chapter-over-chapter degradation and shrinkage -- deterministic, no model call -- and judge: a model's "
-  .. "score on a fixed rubric, only when asked)."
+  .. "score on a fixed rubric, only when asked -- and consistency prompts=<file.jsonl> [judge_model=] [max_calls=20] "
+  .. "[limit=] [name=]: a model writes a story per prompt and a judge counts consistency errors by type, with quotes, per "
+  .. "1k words; two calls a prompt, the same command resumes; only when asked)."
 M.PROPS = {
-  suite = { type = "string", description = "bench run: detect|prose|slop|degrade|all|judge" },
+  suite = { type = "string", description = "bench run: detect|prose|slop|degrade|all|judge|consistency" },
+  prompts = { type = "string", description = "bench run suite=consistency: the prompt-set file (JSON lines of {id, prompt})" },
+  judge_model = { type = "string", description = "bench run suite=consistency: the model that judges (default: the writer)" },
+  max_calls = { type = "integer", description = "bench run suite=consistency: model calls this run may make (default 20)" },
   compare = { type = "string", description = "bench run: named groups of files, name=a.md,b.md;name2=c.md" },
 }
 

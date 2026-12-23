@@ -605,6 +605,7 @@ M.HELP = table.concat({
   "    /story edit apply id=ED1           /story edit discard id=ED1   /story draft redo n=7 span=A3 text=\"...\"",
   "    /story detect run                  /story detect fix key=two-holders:E3",
   "    /story bench run suite=detect|prose|slop|degrade|all|judge [compare=\"beat=a.md;para=b.md\"]",
+  "    /story bench run suite=consistency prompts=set.jsonl model=<m> judge_model=<j> max_calls=20",
   "    /story extract run n=7             /story extract import   /story proposal accept group=ch07",
 }, "\n")
 
