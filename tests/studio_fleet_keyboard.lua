@@ -10,7 +10,7 @@ local ok,err=xpcall(function()
   require('core.config').bmux_server=false
   local function frame(n)for _=1,n or 1 do core.redraw=true;registry:poll();coroutine.yield(0)end end
   local function await(check)
-    local deadline=system.get_time()+10
+    local deadline=system.get_time()+45
     repeat frame();if check()then return end until system.get_time()>deadline
     error('Fleet keyboard deadline')
   end

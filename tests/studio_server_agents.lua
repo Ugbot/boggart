@@ -10,7 +10,7 @@ application.add_thread(function()
   local function q(s)return "'"..s:gsub("'","'\\''").."'"end
   local function tick()core.redraw=true;coroutine.yield(0)end
   local function await(check,label)
-    local until_at=system.get_time()+8
+    local until_at=system.get_time()+45
     repeat tick();if check()then return end until system.get_time()>until_at
     error((label or 'joined agent deadline')..'; daemon='..(daemon and daemon:result().out or 'none')
       ..(native_client and native_debug and '\n'..native_debug()..require('json').encode(native_client:process_state())or ''))

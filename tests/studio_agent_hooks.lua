@@ -8,7 +8,7 @@ local ok,err=xpcall(function()
   local function q(s)return "'"..s:gsub("'","'\\''").."'"end
   local function frame()core.redraw=true;registry:poll();coroutine.yield(0)end
   local function await(check)
-    local deadline=system.get_time()+8
+    local deadline=system.get_time()+45
     repeat frame();if check()then return end until system.get_time()>deadline
     error('automatic agent deadline')
   end

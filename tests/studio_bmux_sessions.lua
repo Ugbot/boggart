@@ -10,7 +10,7 @@ application.add_thread(function()
   local function q(s)return "'"..s:gsub("'","'\\''").."'"end
   local function tick()core.redraw=true;coroutine.yield(0)end
   local function await(fn)
-    local deadline=system.get_time()+8
+    local deadline=system.get_time()+45
     repeat tick();if fn()then return end until system.get_time()>deadline
     error('Studio Sessions deadline: '..core.command_view.label..'; '..tostring(joined and joined.session_actions and joined.session_actions.message)
       ..'\n'..(daemon and daemon:result().out or ''))

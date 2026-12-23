@@ -7,7 +7,7 @@ local ok,err=xpcall(function()
     for _=1,n or 2 do core.redraw=true;core.frame_start=system.get_time();core.step();registry:poll()end
   end
   local function until_true(check)
-    local deadline=system.get_time()+8
+    local deadline=system.get_time()+45
     repeat frame(1);if check()then return end;system.wait_event(0.02)until system.get_time()>deadline
     error('agent process deadline')
   end

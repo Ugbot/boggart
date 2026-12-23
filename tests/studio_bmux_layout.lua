@@ -13,7 +13,7 @@ application.add_thread(function()
   local function q(s)return "'"..s:gsub("'","'\\''").."'"end
   local function tick()core.redraw=true;coroutine.yield(0)end
   local function await(check)
-    local until_at=system.get_time()+8
+    local until_at=system.get_time()+45
     repeat tick();if check()then return end until system.get_time()>until_at
     error('Studio layout deadline; current='..tostring(shell.current)..'; session='..tostring(joined and joined.client.status)..'; error='..tostring(joined and joined.error)..'; daemon='..(daemon and daemon:result().out or ''))
   end

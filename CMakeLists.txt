@@ -3016,10 +3016,10 @@ if(TARGET boggart-studio)
     # past a 15 s cap with no hang (studio_terminal_clusters in BTEST-33,
     # studio_terminal_image and studio_terminal_render in BTEST-38). The cap
     # only bounds a hang, so it is set for a loaded machine.
-    set_tests_properties(${_pane_suite} PROPERTIES TIMEOUT 60)
-    if(_pane_suite STREQUAL "studio_agent_hooks" OR _pane_suite STREQUAL "studio_provider_events" OR _pane_suite STREQUAL "studio_fleet_keyboard")
-      set_tests_properties(${_pane_suite} PROPERTIES TIMEOUT 90)
-    endif()
+    # The agent and bmux suites start fresh scripts, which macOS can hold for
+    # over 10 s before their first line when busy; each wait in them allows 45 s
+    # (BTEST-40), so the cap leaves room for several.
+    set_tests_properties(${_pane_suite} PROPERTIES TIMEOUT 180)
   endforeach()
   if(UNIX)
     find_program(BOGGART_TEST_PYTHON3 python3)

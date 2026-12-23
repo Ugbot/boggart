@@ -19,6 +19,9 @@ local function ck(ok, msg) if not ok then fails = fails + 1; io.write("  FAIL: "
 local function eq(a, b, msg) ck(a == b, string.format("%s (got %s, want %s)", msg, tostring(a), tostring(b))) end
 
 local se = require("sessionend")
+-- The made-up session ids below are far above any real row: the store outlives a
+-- run of this suite, and once its real sessions reached 101 they were already
+-- marked ended here and /new appeared to end nothing (BTEST-40).
 local SCHED = bog.sched or require("sched")
 
 -- ---- finish: once, isolation, yielding, event order ------------------------------
@@ -36,24 +39,24 @@ do
   se.register("t_boom", function() error("boom") end)
   local h = bog.events.on("session:end", function(_, d) order[#order + 1] = "event:" .. tostring(d.id) end)
 
-  local r = se.finish(101, "headless")
+  local r = se.finish(9000000101, "headless")
   eq(#calls, 1, "the finisher ran")
-  eq(calls[1], "101:headless", "it got the session id and the reason")
+  eq(calls[1], "9000000101:headless", "it got the session id and the reason")
   eq(r and r.t_flush, "flushed", "its result is returned by name")
   ck(r and type(r.t_boom) == "table" and tostring(r.t_boom.error):find("boom", 1, true),
      "a raising finisher is reported, not propagated")
-  eq(table.concat(order, ","), "finisher,yieldable,event:101",
+  eq(table.concat(order, ","), "finisher,yieldable,event:9000000101",
      "a finisher can yield even off an actor, and session:end follows the finishers")
 
-  local again, why = se.finish(101, "tui")
+  local again, why = se.finish(9000000101, "tui")
   eq(again, nil, "a second finish of the same session does nothing")
   eq(why, "already ended", "and says why")
   eq(#calls, 1, "the finisher still ran once")
 
   eq(select(2, se.finish(nil, "repl")), "no session", "a session with no row has nothing to end")
 
-  se.reopen(101)
-  se.finish(101, "repl")
+  se.reopen(9000000101)
+  se.finish(9000000101, "repl")
   eq(#calls, 2, "a reopened session ends again")
 
   bog.events.off(h)
@@ -65,8 +68,8 @@ end
 do
   local real_ts = package.loaded.threadstore
   package.loaded.threadstore = { get = function(tid)
-    return ({ th_a = { id = "th_a", session_id = 201 }, th_b = { id = "th_b", session_id = 202 },
-              th_c = { id = "th_c", session_id = 203 } })[tid]
+    return ({ th_a = { id = "th_a", session_id = 9000000201 }, th_b = { id = "th_b", session_id = 9000000202 },
+              th_c = { id = "th_c", session_id = 9000000203 } })[tid]
   end }
   local got = {}
   se.register("t_thread", function(id, reason) got[#got + 1] = tostring(id) .. ":" .. reason end)
@@ -80,7 +83,7 @@ do
   eq(#got, 0, "finishers do not run inside the event handler")
   SCHED.run{ should_stop = function() return #got >= 3 end }
   table.sort(got)
-  eq(table.concat(got, ","), "201:thread_archived,202:thread_removed,203:thread_landed",
+  eq(table.concat(got, ","), "9000000201:thread_archived,9000000202:thread_removed,9000000203:thread_landed",
      "archive, remove and land each end the thread's session once")
 
   bog.events.emit("thread:archived", { thread_id = "th_a" })
@@ -90,7 +93,7 @@ do
   bog.events.emit("thread:unarchived", { thread_id = "th_a" })
   bog.events.emit("thread:archived", { thread_id = "th_a" })
   SCHED.run{ should_stop = function() return #got >= 4 end }
-  eq(got[4], "201:thread_archived", "an unarchived thread's session ends again on the next archive")
+  eq(got[4], "9000000201:thread_archived", "an unarchived thread's session ends again on the next archive")
 
   se.unregister("t_thread")
   package.loaded.threadstore = real_ts

@@ -9,7 +9,7 @@ local ok,err=xpcall(function()
     for _=1,n or 1 do core.redraw=true;core.frame_start=system.get_time();core.step();registry:poll()end
   end
   local function await(check)
-    local until_at=system.get_time()+8
+    local until_at=system.get_time()+45
     repeat frame();if check()then return end;system.wait_event(.01)until system.get_time()>until_at
     error('worker Fleet deadline')
   end

@@ -33,7 +33,7 @@ local ok,err=xpcall(function()
     end
   end
   local function until_true(check)
-    local deadline=system.get_time()+5
+    local deadline=system.get_time()+45
     repeat frame(1);if check()then return end;system.wait_event(0.02)until system.get_time()>deadline
     error('native shell deadline')
   end
