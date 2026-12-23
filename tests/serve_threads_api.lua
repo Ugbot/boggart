@@ -303,7 +303,7 @@ local result_ok, err = xpcall(function()
   for _, e in ipairs(type(b) == "table" and b.events or {}) do if seen[e.seq] then dup = true end; seen[e.seq] = true end
   ck(not dup, "no duplicates in a replay")
   local sse = root .. "/a-events.txt"
-  os.execute(string.format("curl -s -N --max-time 3 -H %s %s >%q 2>/dev/null &",
+  os.execute(string.format("curl -s -N --max-time 60 -H %s %s >%q 2>/dev/null &",
     q("Authorization: Bearer " .. token), q(base .. "/threads/" .. A.id .. "/events?since=" .. mid), sse))
   local gl = wait_for(function()
     local st, bb = http("GET", "/threads/events/log?since=0")
@@ -351,7 +351,12 @@ local result_ok, err = xpcall(function()
   local after = {}
   for _, e in ipairs(type(b) == "table" and b.events or {}) do after[e.event] = true end
   ck(after["thread:committed"] and after["thread:pushed"], "thread:committed and thread:pushed on A's log")
-  local stream = read_file(sse) or ""
+  -- the stream stays open while the commit and push run (a loaded machine took
+  -- longer than the old 3 s window); wait for the live frame to land in the file
+  local stream = wait_for(function()
+    local t = read_file(sse) or ""
+    return t:find("event: thread:committed", 1, true) and t
+  end, 300) or read_file(sse) or ""
   ck(stream:find('"type":"replay"', 1, true), "the SSE stream opens with a replay frame")
   ck(stream:find("event: thread:committed", 1, true), "and then carries live events")
 
