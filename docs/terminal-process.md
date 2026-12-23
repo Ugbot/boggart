@@ -140,8 +140,19 @@ same 250 ms grace as POSIX `SIGHUP`/`SIGKILL`, and `ResizePseudoConsole`
 inside the guarded resize. The command is resolved against `cwd` and `PATH`
 as on POSIX. Windows before 10 1809 gets `UV_ENOSYS` from open; the agent
 control channel (`control_fd`) and `foreground_group` return `UV_ENOTSUP`.
-The backend has not run on Windows yet: `pty_windows_compile` cross-compiles
-it with `zig cc` where zig is installed, and `pty_winargs` tests its argv
-quoting and environment-block rules on every platform. Running it is the
-Windows step of `scripts/qualify.ps1` (BTEST-31). No new application
-throughput, idle CPU, RSS or key-to-pixel latency claim follows from these tests.
+
+**Nothing in this backend has run on Windows yet**, so it is unqualified. What
+exists:
+
+- `pty_windows` (`tests/c/pty_windows.c`) is the runtime test: spawn, argv,
+  environment and cwd, output, queued input, resize, exit code, kill, and a
+  parent whose own output is redirected. It is registered only on Windows and
+  has not been run. The Windows step of `scripts/qualify.ps1` (BTEST-31) and
+  the Windows job in `ci.yml` run it along with the rest of ctest.
+- `pty_windows_compile` and `pty_windows_link` run on other hosts where zig is
+  installed. They cross-compile the transport with `zig cc` and link it with
+  the runtime test, the terminal core and libuv for Windows. They show that it
+  builds and links, not that it works.
+- `pty_winargs` tests the argv quoting and environment-block rules everywhere.
+
+No new application throughput, idle CPU, RSS or key-to-pixel latency claim follows from these tests.

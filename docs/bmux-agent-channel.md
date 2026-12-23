@@ -9,8 +9,8 @@ local inherited capability, with no public socket path or TCP listener.
 
 The child calls `agent_channel.adopt_env()` once. It removes
 `BOGGART_AGENT_CHANNEL_FD`, verifies a stream socket and restores CLOEXEC so
-executed tools do not inherit the endpoint. On unsupported Windows PTY builds,
-channel creation returns ENOSYS; this does not implement ConPTY.
+executed tools do not inherit the endpoint. On Windows,
+channel creation returns ENOSYS; the ConPTY backend has no control channel.
 
 `src/bchannel.c` owns native framing and I/O; `src/lchannel.c` exposes
 `send(bytes)`, `receive()`, `state()` and idempotent `close()`. Frames have a

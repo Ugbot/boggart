@@ -29,7 +29,8 @@ bytes and a private, same-user socket and immediate parent directory, using
 fail setup. The caller selects a trusted endpoint; there is no discovery,
 redirect, proxy, TCP fallback or automatic credential forwarding. The portable
 91-byte path limit avoids libuv's historical silent UDS-path truncation.
-Windows transport/ConPTY remains separate roadmap work.
+The client has no Windows transport. The ConPTY process backend is separate and
+has not run on Windows (see [terminal-process](terminal-process.md)).
 
 `client:request(method, path, object_or_encoded_JSON?, callback)` exposes the
 bounded control route subset for create/list/admin operations. The callback is

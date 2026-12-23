@@ -1,10 +1,11 @@
 /* Windows ConPTY transport behind the bpty interface (BMUX-22).
  *
- * Built only on Windows; the POSIX transport lives in bpty.c. No Windows
- * runner exists for this repository, so the file is cross-compiled for a
- * Windows target by the pty_windows_compile test when a cross compiler is
- * available, and its string rules are tested on every platform through
- * bpty_winargs.c. Runtime behaviour is unqualified until a Windows run.
+ * Built only on Windows; the POSIX transport lives in bpty.c. Nothing here has
+ * run on Windows yet, so its runtime behaviour is unqualified. The runtime
+ * test is tests/c/pty_windows.c (ctest pty_windows, Windows only). Elsewhere,
+ * where zig is installed, pty_windows_compile and pty_windows_link cross-compile
+ * this file and link it with that test and libuv. Its string rules are tested
+ * on every platform through bpty_winargs.c.
  *
  * Mapping from the POSIX transport:
  *   forkpty/openpty     -> CreatePseudoConsole over two libuv pipe pairs
@@ -393,6 +394,11 @@ bpty *bpty_open(uv_loop_t *loop,bterm *core,bpty_options options,int *error_out)
   }
   STARTUPINFOEXW startup; memset(&startup,0,sizeof startup);
   startup.StartupInfo.cb=sizeof startup; startup.lpAttributeList=attributes;
+  /* Without this flag CreateProcess hands the child copies of our own standard
+   * handles even with bInheritHandles=FALSE. In a server whose stdout is a file
+   * or pipe the child would then bypass the pseudo console. Null handles make
+   * it open the console it is attached to. */
+  startup.StartupInfo.dwFlags=STARTF_USESTDHANDLES;
   PROCESS_INFORMATION info; memset(&info,0,sizeof info);
   /* bInheritHandles=FALSE: the child must reach the console only through
    * the attribute, never through a stray inherited copy of our pipe ends. */

@@ -1,9 +1,20 @@
 local terminal = require 'terminal'
 local uv = require 'uv'
 if package.config:sub(1,1) == '\\' then
-  local t, err = terminal.open{cmd='cmd.exe'}
-  assert(t == nil and type(err) == 'string') -- BMUX-22 provides ConPTY later.
-  print('Unix PTY unavailable; ConPTY remains BMUX-22')
+  -- ConPTY, reached through the Lua binding. tests/c/pty_windows.c covers the
+  -- transport itself; the rest of this suite needs a POSIX shell.
+  local t, err = terminal.open{cmd='cmd.exe', args={'/d','/c','exit 7'}}
+  if not t and err == 'function not implemented' then
+    print('terminal_process: skipped (no ConPTY before Windows 10 1809)'); os.exit(77)
+  end
+  assert(t, err)
+  local deadline = uv.new_timer() -- bounds a hang only
+  deadline:start(60000,0,function() t:close(); error('terminal process deadline') end)
+  deadline:unref(); uv.run()
+  deadline:stop(); deadline:close(); uv.run('nowait')
+  local p = t:process_state()
+  assert(p.exited and p.eof and not p.error and p.exit_status == 7)
+  t:close(); uv.run()
   return
 end
 local function text(t)

@@ -1340,7 +1340,30 @@ if(NOT WIN32)
       -Wall -Wextra -Werror -I${CMAKE_CURRENT_SOURCE_DIR}/src -I${VENDOR}/libuv/include
       -c ${CMAKE_CURRENT_SOURCE_DIR}/src/bpty_win.c -o ${CMAKE_CURRENT_BINARY_DIR}/bpty_win_check.o)
     set_tests_properties(pty_windows_compile PROPERTIES TIMEOUT 120)
+    # A compile does not show an unresolved symbol. This links the transport,
+    # the terminal core and Windows libuv into the runtime test below. Nothing
+    # runs it here: a pass says it links, not that it works. The two -Wno are
+    # for vendored libuv, which is not warning-clean.
+    file(GLOB _uv_windows_sources CONFIGURE_DEPENDS ${VENDOR}/libuv/src/*.c ${VENDOR}/libuv/src/win/*.c)
+    add_test(NAME pty_windows_link COMMAND ${BOGGART_ZIG} cc -target x86_64-windows-gnu -std=gnu11
+      -Wall -Wextra -Werror -Wno-unused-parameter -Wno-incompatible-pointer-types-discards-qualifiers
+      -DWIN32_LEAN_AND_MEAN -D_CRT_DECLARE_NONSTDC_NAMES=0
+      -Isrc -I${VENDOR}/libuv/include -I${VENDOR}/libuv/src
+      tests/c/pty_windows.c
+      "$<TARGET_PROPERTY:boggart_pty,SOURCES>" "$<TARGET_PROPERTY:boggart_vt,SOURCES>"
+      "$<TARGET_PROPERTY:boggart_unicode,SOURCES>" ${_uv_windows_sources}
+      -lpsapi -luser32 -ladvapi32 -liphlpapi -luserenv -lws2_32 -ldbghelp -lole32 -lshell32
+      -o ${CMAKE_CURRENT_BINARY_DIR}/pty_windows_check.exe
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} COMMAND_EXPAND_LISTS)
+    # A cold zig cache builds the MinGW runtime too.
+    set_tests_properties(pty_windows_link PROPERTIES TIMEOUT 900)
   endif()
+endif()
+if(WIN32)
+  add_executable(pty_windows_test tests/c/pty_windows.c)
+  target_link_libraries(pty_windows_test PRIVATE boggart_pty)
+  add_test(NAME pty_windows COMMAND pty_windows_test)
+  set_tests_properties(pty_windows PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
 endif()
 if(UNIX)
   add_executable(pty_transport_test tests/c/pty_transport.c)

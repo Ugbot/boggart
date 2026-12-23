@@ -880,7 +880,6 @@ void bt_apc_end(bterm *t) {
 }
 
 /* ---- iTerm2 ----------------------------------------------------------- */
-static const char FILE_PREFIX[] = "1337;File=";
 /* One width/height argument as pixels; 0 means auto. */
 static uint32_t iterm_length(const char *v, size_t n, uint32_t cell, uint32_t whole) {
   uint64_t number = 0; size_t i = 0;
