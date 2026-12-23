@@ -165,6 +165,53 @@ bog.sched.run({ should_stop = function() return bog.sched.by_id["front:stream"] 
 ok(where2 == "main", "a turn with its own transport runs on main (" .. tostring(where2) .. ")")
 ok(bog.api.main_turns == main1 + 1, "and is counted as a main turn")
 
+-- ---- a checkpoint that raises stops the turn (BSWARM-106) ----------------------
+-- A caller ends a turn by raising from opts.checkpoint (a parked approval).
+-- On main that stops run_on before its next request; a crossed turn must
+-- stop there too and raise the caller's own error, not run on to an answer.
+bog.api.actor_setup = TOOLS .. [=[
+local round = 0
+return {
+  stream = function(body, sink)
+    round = round + 1
+    if round == 1 then
+      return { role = "assistant", content = { { type = "tool_use", id = "p1",
+        name = "probe", input = { tag = "park" } } } }, "tool_use"
+    end
+    if sink then sink("ran on after the park") end
+    return { role = "assistant", content = { { type = "text", text = "ran on after the park" } } }, "end_turn"
+  end,
+}
+]=]
+bog.new_session(); local SP = bog.session
+local PARKED = { parked = true }
+local errp, textp, saves = nil, {}, 0
+bog.sched.add("front:park", coroutine.create(function()
+  local okr, e = pcall(bog.api.run_on, SP, "write it", function(t) textp[#textp + 1] = t end, {
+    tools = function() return { { name = "probe", description = "fixture",
+      input_schema = { type = "object", properties = { tag = { type = "string" } } } } } end,
+    run_tool = function(name, input) return bog.tools.run(name, input) end,
+    checkpoint = function()
+      saves = saves + 1
+      local last = SP.messages[#SP.messages]
+      for _, b in ipairs(last and type(last.content) == "table" and last.content or {}) do
+        if b.type == "tool_result" then error(PARKED) end
+      end
+    end,
+  })
+  errp = (not okr) and e or "no error"
+end))
+local tp = os.time()
+bog.sched.run({ should_stop = function()
+  return bog.sched.by_id["front:park"] == nil or os.time() - tp > 20
+end })
+ok(errp == PARKED, "run_on raises the checkpoint's own error (" .. tostring(errp) .. ")")
+ok(#textp == 0, "the model was not asked again after the raise (" .. table.concat(textp) .. ")")
+local lastp = SP.messages[#SP.messages]
+ok(#SP.messages == 3 and lastp.role == "user",
+  "the transcript ends on the call's result, as on main (" .. #SP.messages .. ")")
+ok(saves >= 1, "the checkpoint ran on main")
+
 -- ---- an actor that dies before it reports ---------------------------------------
 bog.api.actor_setup = 'error("setup blew up")'
 bog.new_session(); local S3 = bog.session

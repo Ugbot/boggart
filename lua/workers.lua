@@ -503,6 +503,10 @@ end
 --               { kind = "transcript", from =, tail =, save = true } to
 --               on_event, and each model call posts one without save (the
 --               prompt so far), so the owner's copy follows the turn
+--   checkpoint_fn  with live_transcript: fn() run here at each of the
+--               actor's checkpoints, which waits for it (from serve_pending
+--               when inline). If it raises, the actor's turn stops there and
+--               handle.stop_err holds what it raised.
 --   relay       event names the actor posts back for on_event as
 --               { kind = "event", name =, data = } (session_turn re-emits them)
 --   tool_input  true: each { kind = "tool" } event carries the call's input
@@ -964,7 +968,16 @@ if cfg.live_transcript then
     sent = #sess.messages
   end
   run_opts.checkpoint = function()
-    post_tail(true)
+    if cfg.live_checkpoint then
+      -- the owner's checkpoint runs on main before this turn goes on, as it
+      -- would inside run_on there: one that raises (a parked approval ends
+      -- the turn that way) stops this turn before its next request
+      post_tail(false)
+      local r = ask_main("checkpoint", { name = "checkpoint" })
+      if type(r) == "table" and r.err ~= nil then error(r.err, 0) end
+    else
+      post_tail(true)
+    end
     if checkpoint then checkpoint() end
   end
 end
@@ -1025,12 +1038,14 @@ function M.coordinator(prompt, opts)
   -- for the next request, built here (live_offer). main_any: with main_gate,
   -- main_run admits every name, so one loaded mid-turn comes back here too.
   self.offer, self.main_any = opts.offer_fn, opts.main_any == true
+  self.checkpoint = opts.checkpoint_fn
   if self.inline then self.calls = {} end
   local cfg = json.encode({ prompt = prompt, messages = opts.messages, model = opts.model,
     effort = opts.effort, max_rounds = opts.max_rounds, setup = opts.setup,
     main_tools = next(specs) and specs or nil,
     system = opts.system, allow = opts.allow, perm = opts.perm, perm_chain = opts.perm_chain,
     offer = opts.offer, relay = opts.relay, live_transcript = opts.live_transcript,
+    live_checkpoint = (opts.live_transcript and opts.checkpoint_fn ~= nil) or nil,
     live_offer = opts.offer_fn ~= nil or nil,
     tool_input = opts.tool_input or nil, think = opts.think or nil, on_compact = opts.on_compact or nil,
     inbox = opts.inbox, workdir = opts.workdir, main_gate = opts.main_gate == true or nil,
@@ -1058,7 +1073,7 @@ function M.coordinator(prompt, opts)
       end
       if self.closed then return end
       if ev.kind == "call" or ev.kind == "approve" or ev.kind == "provider" or ev.kind == "offer"
-        or ev.kind == "gate" then
+        or ev.kind == "gate" or ev.kind == "checkpoint" then
         return self:serve(ev)
       end
       -- relayed events and transcript tails are the owner's to keep, not a
@@ -1180,6 +1195,15 @@ local function run_call(self, ev)
     end
     return reply(self, ev.cid, { approved = yes, reason = type(why) == "string" and why or nil })
   end
+  if ev.kind == "checkpoint" then
+    -- the owner's checkpoint (live_checkpoint), the transcript it saves
+    -- already in. What it raises stops the actor's turn, and the owner gets
+    -- the error itself back (stop_err), not its text.
+    local okc, e = pcall(self.checkpoint)
+    if okc then return reply(self, ev.cid, {}) end
+    if self.stop_err == nil then self.stop_err = e == nil and "checkpoint failed" or e end
+    return reply(self, ev.cid, { err = tostring(e) })
+  end
   if ev.kind == "offer" then
     local okf, v = pcall(self.offer, ev.what)
     if not okf then io.stderr:write("boggart: building the next request failed: ", tostring(v), "\n") end
@@ -1218,6 +1242,7 @@ function Coord:serve(ev)
   end
   if ev.kind ~= "approve" and ev.kind ~= "provider"
     and not (ev.kind == "offer" and self.offer)
+    and not (ev.kind == "checkpoint" and self.checkpoint)
     and not (self.main_any and type(ev.name) == "string")
     and not (type(ev.name) == "string" and self.main_allowed and self.main_allowed[ev.name]) then
     return reply(self, ev.cid, "Tool error: " .. tostring(ev.name) .. " is not a main-thread tool for this coordinator")
@@ -1543,6 +1568,9 @@ function M.session_turn(S, text, on_text, opts, wopts)
     -- the whole permission story stays here: no gate on the actor
     main_gate = true, main_run = run_tool, inline = true, thread_row = false,
     inbox = inbox, relay = M.RELAY_EVENTS, live_transcript = true,
+    -- each checkpoint the actor's run_on makes runs the caller's here and
+    -- waits for it, so one that raises stops the turn as it does on main
+    checkpoint_fn = opts.checkpoint and function() return opts.checkpoint() end or nil,
     -- the session's own id, so the actor's run_on finds the row it belongs
     -- to instead of creating an empty one (ensure_session)
     session = { id = S.id, token_budget = opts.token_budget or S.token_budget, deadline_at = S.deadline_at,
@@ -1610,6 +1638,9 @@ function M.session_turn(S, text, on_text, opts, wopts)
   -- a failed turn keeps what it got to as well, as run_on's does on main
   if type(c.messages) == "table" then S.messages = c.messages end
   take_state(S, c.state)
+  -- the caller's checkpoint stopped the turn: its own error, as run_on
+  -- raises it on main
+  if c.stop_err ~= nil then error(c.stop_err, 0) end
   if opts.checkpoint then pcall(opts.checkpoint) end
   if c.err then error(c.err, 0) end
   -- run_on's own result: the turn's last assistant message and stop reason
