@@ -19,6 +19,9 @@ production-runtime counterpart is `learning.qualify` (see
 [learning-promotion.md](learning-promotion.md#production-host-qualification)),
 which the registry requires before activation.
 
+The [process learning benchmark](process-benchmark.md) runs this evaluator inside
+the whole cycle, from observed runs to rollback.
+
 ## Dataset and separation
 
 A dataset has `id`, `revision`, `examples` (a dense array, at most 1,024 entries),
