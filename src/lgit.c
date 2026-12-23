@@ -578,9 +578,22 @@ static void gitjob_run(void *p) {
     char commit[80];
     { char *with_parent[] = { "git", "commit-tree", tree, "-p", head, "-m", "boggart checkpoint", NULL };
       char *no_parent[]   = { "git", "commit-tree", tree, "-m", "boggart checkpoint", NULL };
+      /* A checkpoint is boggart's own commit, on a hidden ref: it must not
+       * need the user to have told git who they are. Where git has no
+       * identity and cannot guess one (a container, a CI runner), try again
+       * under ours; a configured identity is never overridden. */
+      char *as_us_parent[] = { "git", "-c", "user.name=boggart", "-c", "user.email=boggart@localhost",
+                               "commit-tree", tree, "-p", head, "-m", "boggart checkpoint", NULL };
+      char *as_us[] = { "git", "-c", "user.name=boggart", "-c", "user.email=boggart@localhost",
+                        "commit-tree", tree, "-m", "boggart checkpoint", NULL };
       char **a = head[0] ? with_parent : no_parent;
       memset(&out, 0, sizeof out);
-      if (git_exec(j->dir, a, NULL, &out, &code) != 0 || code != 0) {
+      if (git_exec(j->dir, a, NULL, &out, &code) == 0 && code != 0) {
+        free(out.data); memset(&out, 0, sizeof out); code = -1;
+        a = head[0] ? as_us_parent : as_us;
+        if (git_exec(j->dir, a, NULL, &out, &code) != 0) code = -1;
+      }
+      if (code != 0) {
         gj_fail(j, "checkpoint commit-tree failed: %s", out.data); free(out.data); return; }
       chomp(&out);
       snprintf(commit, sizeof commit, "%s", out.data ? out.data : "");

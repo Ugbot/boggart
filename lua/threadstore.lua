@@ -808,6 +808,7 @@ function M.collapse_refs(repo, id, keep_sha)
       end
       args[#args + 1] = "-m"; args[#args + 1] = "boggart archive " .. id
       local c, cc = gitrun(repo, args)
+      if cc ~= 0 then c, cc = gitrun(repo, require("ship").as_boggart(args)) end
       if cc == 0 and type(c) == "string" and c:match("^%x+$") then keep = c
       else return 0 end   -- could not keep them reachable: delete nothing
     else
