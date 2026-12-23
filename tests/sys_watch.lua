@@ -41,19 +41,32 @@ local function settle(quiet_ms)
   end, 5000)
 end
 
+-- The kernel may deliver an event seconds late on a loaded machine (FSEvents
+-- did: 1.9 s, BTEST-40). A bare libuv watcher on the same directory records
+-- when it arrived, so the latency check times only what sys.watch adds.
+local HANG_MS = 15000
+local raw_at
+local raw = uv.new_fs_event()
+uv.fs_event_start(raw, dir, {}, function(e, fname)
+  if not e and not raw_at and fname and fname:match("([^/\\]+)$") == "presets.json" then raw_at = uv.hrtime() end
+end)
+uv.unref(raw)
+
 local last
-local wt, err = sys.watch(target, function(p, ev) calls = calls + 1; last = { p = p, ev = ev } end)
+local wt, err = sys.watch(target, function(p, ev) calls = calls + 1; last = { p = p, ev = ev, at = uv.hrtime() } end)
 ok(wt ~= nil, "a watcher opens -- " .. tostring(err))
 ok(watch.count() == 1, "one watcher open")
 -- some kernels deliver the event for the creation above late; let it pass
 settle(150)
-calls = 0
+calls, last, raw_at = 0, nil, nil
 
 -- an in-place write
 w(target, '{"a":1}')
-local ms = wait_for(function() return calls > 0 end, 2000)
+wait_for(function() return calls > 0 and raw_at end, HANG_MS)
 ok(calls >= 1, "a write calls fn")
-ok(ms <= 500, string.format("within 500 ms (%.0f ms)", ms))
+local ms = last and raw_at and (last.at - raw_at) / 1e6
+ok(ms and ms <= 500, string.format("within 500 ms of the kernel's event (%s ms)", ms and string.format("%.0f", ms) or "no event"))
+uv.close(raw)
 ok(last and last.p == target, "fn gets the watched path")
 ok(last and type(last.ev) == "table", "and the merged events")
 
@@ -61,7 +74,8 @@ ok(last and type(last.ev) == "table", "and the merged events")
 settle(200)
 calls = 0
 for i = 1, 5 do w(target, '{"b":' .. i .. '}') end
-wait_for(function() return false end, 300)
+wait_for(function() return calls > 0 end, HANG_MS)
+settle(300)
 -- (fewer calls than writes; a slow machine may split the burst in two)
 ok(calls >= 1 and calls < 5, "a burst of five writes is coalesced -- got " .. calls)
 
@@ -70,13 +84,13 @@ settle(200)
 calls = 0
 w(target .. ".tmp", '{"c":1}')
 os.rename(target .. ".tmp", target)
-wait_for(function() return calls > 0 end, 2000)
+wait_for(function() return calls > 0 end, HANG_MS)
 ok(calls >= 1, "a save by rename calls fn")
 -- and the watch survives it
 settle(200)
 calls = 0
 w(target, '{"d":1}')
-wait_for(function() return calls > 0 end, 2000)
+wait_for(function() return calls > 0 end, HANG_MS)
 ok(calls >= 1, "a write after the rename still calls fn")
 
 -- a sibling in the same directory does not
