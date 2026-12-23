@@ -113,7 +113,9 @@
  * state -- the main thread merely bog_sem_post(kill_sem), the same happens-before
  * edge everything else here rides, so no thread touches another's lua_State and
  * the lua_close race cannot arise. kill() also does the cooperative stop, so a
- * worker blocked in C (recv, sys.exec) is still woken. The honest residual: a
+ * worker blocked in C (recv, sys.exec) is still woken. A worker asleep in
+ * uv.run runs too few instructions per wake to reach the hook, so uv.run is a
+ * safepoint of its own (wk_uv_run). The honest residual: a
  * worker wedged in a C call that runs no VM instructions (a stuck syscall) is
  * not preemptible in-process -- that is the nuclear-teardown case, not this one.
  *
@@ -302,6 +304,7 @@ struct worker {
   lua_Integer ticks;
   int stopped;               /* worker-local latch of stop_sem */
   int killed;                /* worker-local latch: the safepoint hook fired */
+  int armed;                 /* worker-thread only: booted, the safepoints are live */
   int dying;                 /* worker-local: a kill is unwinding; re-raise at
                               * every safepoint until the outer pcall returns */
   int paused;                /* worker-local: set while blocked in the pause gate */
@@ -773,10 +776,7 @@ static void wk_raise_kill(lua_State *L, worker *h) {
  * traffic. Kill unwinds; pause blocks the worker thread here until resumed.
  * Both stop() and kill() post resume_sem, so a paused worker always unblocks on
  * any wind-down path -- there is no teardown that can deadlock on a pause. */
-static void wk_safepoint_hook(lua_State *L, lua_Debug *ar) {
-  (void)ar;
-  worker *h = *(worker **)lua_getextraspace(L);
-  if (!h) return;
+static void wk_safepoint(lua_State *L, worker *h) {
   if (h->dying) wk_raise_kill(L, h);
   /* a thread left on the per-instruction count after the kill unwound (not
    * when a composed Lua hook called us through wk_safepoint_fn: that hook
@@ -797,6 +797,12 @@ static void wk_safepoint_hook(lua_State *L, lua_Debug *ar) {
       wk_raise_kill(L, h);
     }
   }
+}
+
+static void wk_safepoint_hook(lua_State *L, lua_Debug *ar) {
+  (void)ar;
+  worker *h = *(worker **)lua_getextraspace(L);
+  if (h) wk_safepoint(L, h);
 }
 
 /* The safepoint as Lua sees it. Boggart's Lua saves and restores hooks around
@@ -858,6 +864,35 @@ static void wk_bridge_hooks(lua_State *L) {
   lua_pop(L, 1);
 }
 
+/* uv.run as a safepoint. A turn on a worker sleeps in uv.run("once") and runs
+ * a few hundred instructions per wake, so the count hook could be minutes of
+ * sleeping away: kill() woke the loop, the source went straight back to sleep,
+ * and the join held the main loop until the model server hung up. Checked
+ * before the sleep too, for a kill that landed since the last one. Not while
+ * booting: like the hook, it starts with the source. */
+static int wk_uv_run(lua_State *L) {
+  worker *h = (worker *)lua_touserdata(L, lua_upvalueindex(2));
+  if (h->armed) wk_safepoint(L, h);
+  int n = lua_gettop(L);
+  lua_pushvalue(L, lua_upvalueindex(1));
+  lua_insert(L, 1);
+  lua_call(L, n, LUA_MULTRET);
+  if (h->armed) wk_safepoint(L, h);
+  return lua_gettop(L);
+}
+
+static void wk_bridge_uv_run(lua_State *L, worker *h) {
+  luaL_getsubtable(L, LUA_REGISTRYINDEX, LUA_LOADED_TABLE);
+  lua_getfield(L, -1, "uv");
+  if (lua_istable(L, -1)) {
+    lua_getfield(L, -1, "run");
+    lua_pushlightuserdata(L, h);
+    lua_pushcclosure(L, wk_uv_run, 2);
+    lua_setfield(L, -2, "run");
+  }
+  lua_pop(L, 2);
+}
+
 static void worker_main(void *arg) {
   worker *h = (worker *)arg;
 
@@ -911,6 +946,7 @@ static void worker_main(void *arg) {
   boggart_open_libs(L);
   wk_open_self(L, h);
   wk_bridge_hooks(L);
+  wk_bridge_uv_run(L, h);
 
   if (boggart_boot(L, "worker", h->version) != 0) {
     const char *e = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1)
@@ -924,6 +960,7 @@ static void worker_main(void *arg) {
      * only, so nothing crosses a thread but the kill_sem post. */
     *(worker **)lua_getextraspace(L) = h;
     lua_sethook(L, wk_safepoint_hook, LUA_MASKCOUNT, WK_HOOK_COUNT);
+    h->armed = 1;
     lua_pushcfunction(L, traceback);
     int base = lua_gettop(L);
     if (luaL_loadbuffer(L, h->source, h->srclen, "@worker") != LUA_OK) {
@@ -951,8 +988,10 @@ static void worker_main(void *arg) {
    * sys.exec pipes) has already finished or finishes here, then uv_run
    * returns because the only remaining handle -- the wakeup -- is unref'd.
    * onmessage workers: the wakeup is ref'd, so this IS the message loop, and
-   * it exits via uv_stop when stop() arrives. */
-  if (!(h->want_loop && !h->ok)) /* an errored source gets no message loop */
+   * it exits via uv_stop when stop() arrives. A killed worker waits for
+   * nothing it left running (a timer, a pipe): the joiner is blocked on it,
+   * and lua_close closes the handles. */
+  if (!h->killed && !(h->want_loop && !h->ok)) /* an errored source gets no message loop */
     uv_run(loop, UV_RUN_DEFAULT);
   wk_actor_wind_down(h); /* the tick timer and onstop hook, if any */
 
