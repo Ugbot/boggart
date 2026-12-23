@@ -2205,7 +2205,10 @@ add_test(NAME thread_worktree
     GIT_CEILING_DIRECTORIES=${_twt_tmp}
     $<TARGET_FILE:boggart> --eval tests/thread_worktree.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(thread_worktree PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+# The thread suites' TIMEOUTs here and below are hang bounds. They spawn git
+# hundreds of times, and under ctest -j beside an outside VM they ran 3-4x
+# their quiet time with no hang, past 60/120/180 s caps (BTEST-40).
+set_tests_properties(thread_worktree PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
 
 # thread_worktree_modes (BSWARM-89): copy-on-write clone, sparse and
 # submodule checkouts of a thread's worktree. Same isolation as thread_worktree.
@@ -2223,7 +2226,7 @@ add_test(NAME thread_worktree_modes
     GIT_CEILING_DIRECTORIES=${_twm_tmp}
     $<TARGET_FILE:boggart> --eval tests/thread_worktree_modes.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(thread_worktree_modes PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+set_tests_properties(thread_worktree_modes PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 
 # thread_remove (BMUX-139), thread_landed (BMUX-151), thread_bootstrap
 # (BMUX-152): the ends of a managed thread's life, against throwaway repos
@@ -2292,7 +2295,7 @@ add_test(NAME runjob
     BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
     $<TARGET_FILE:boggart> --eval tests/runjob.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(runjob PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+set_tests_properties(runjob PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360)
 
 # runjob idempotency: a repeated idempotency_key / task_id is replayed or
 # joined, never run twice (the e2e "e2e-1" case); retention (BBONE-29).
@@ -2304,7 +2307,7 @@ add_test(NAME runjob_idempotent
     BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
     $<TARGET_FILE:boggart> --eval tests/runjob_idempotent.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(runjob_idempotent PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+set_tests_properties(runjob_idempotent PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360)
 
 # threadops: the thread loop (open, bind, diff, commit/push through perm with the
 # default-branch guard, history, a job's session bound at turn start) against a
@@ -2323,7 +2326,7 @@ add_test(NAME threadops
     GIT_CEILING_DIRECTORIES=${_tops_tmp}
     $<TARGET_FILE:boggart> --eval tests/threadops.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(threadops PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+set_tests_properties(threadops PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
 # BMUX-141: revert turn N safely -- refused while running, over a hand edit
 # (force) or a compaction (files_only); the REPL's /turns and /revert
 add_test(NAME turn_revert
@@ -2339,7 +2342,7 @@ add_test(NAME thread_fork
     GIT_CEILING_DIRECTORIES=${_tops_tmp}
     $<TARGET_FILE:boggart> --eval tests/thread_fork.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(thread_fork PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+set_tests_properties(thread_fork PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 # BMUX-215: .boggart/project.json thread defaults over the user's, the
 # perm_mode that only narrows, and `boggart config explain`
 add_test(NAME project_settings
@@ -2347,7 +2350,7 @@ add_test(NAME project_settings
     GIT_CEILING_DIRECTORIES=${_tops_tmp} BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
     $<TARGET_FILE:boggart> --eval tests/project_settings.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(project_settings PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+set_tests_properties(project_settings PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 # BMUX-140/BMUX-145: per-turn checkpoints (refs + thread_turns rows), exact
 # turn diffs, revert of files and conversation together, and a store reopen.
 add_test(NAME turn_checkpoint
@@ -2355,7 +2358,7 @@ add_test(NAME turn_checkpoint
     GIT_CEILING_DIRECTORIES=${_tops_tmp}
     $<TARGET_FILE:boggart> --eval tests/turn_checkpoint.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(turn_checkpoint PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+set_tests_properties(turn_checkpoint PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
 # BPROJ-24/25: per-turn checkpoints for a plain session (turn:end hook) and
 # the `history` tool over refs/boggart/, against a real throwaway repo.
 add_test(NAME session_checkpoint
@@ -2607,7 +2610,7 @@ if(NOT WIN32)
       BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
       $<TARGET_FILE:boggart> --eval tests/thread_cli.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-  set_tests_properties(thread_cli PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+  set_tests_properties(thread_cli PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360)
   # `boggart thread` mode, plan/accept/reject, questions/answer (BMUX-194/195/197)
   add_test(NAME thread_cli_modes
     COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
@@ -2841,6 +2844,8 @@ set_tests_properties(bmux_ctui bmux_ctui_sidebar bmux_idle_cpu bmux_ctui_history
 # its waits are 30 s hang bounds; 60 s was too short once a loaded machine
 # stretched the whole run (BTEST-33)
 set_tests_properties(bmux_ctui_fleet PROPERTIES TIMEOUT 120)
+# the same for the sidebar's and the agent team's waits (BTEST-40)
+set_tests_properties(bmux_ctui_sidebar bmux_agent_team PROPERTIES TIMEOUT 120)
 set_tests_properties(bmux_server_agents PROPERTIES TIMEOUT 60)
 set_tests_properties(fleet_attach_tui PROPERTIES TIMEOUT 90)
 set_tests_properties(studio_fleet_attach PROPERTIES TIMEOUT 60)

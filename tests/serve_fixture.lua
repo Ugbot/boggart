@@ -51,7 +51,14 @@ return function(name)
     local body, code = s:match("^(.-)::(%d+)%s*$")
     return body or s, tonumber(code)
   end
-  function F.sleep(s) os.execute("sleep " .. s) end
+  -- in process: a shell per 0.1 s poll is itself load on a loaded machine
+  function F.sleep(s) require("uv").sleep(math.floor(s * 1000)) end
+  -- Waits here are bounded by wall time, not a count of polls, and sized for a
+  -- loaded machine (ctest -j8 beside an outside VM, load 20-70): there a poll
+  -- count of 20 s or a 10 s curl ran out with nothing wrong (BTEST-40). A
+  -- passing run returns as soon as its condition holds.
+  local function deadline(secs) return require("uv").hrtime() + secs * 1e9 end
+  local function before(at) return require("uv").hrtime() < at end
   function F.git(dir, args) return (F.sh("git -C " .. q(dir) .. " " .. args):gsub("%s+$", "")) end
 
   F.cwd = (io.popen("pwd"):read("l"))
@@ -105,14 +112,14 @@ return function(name)
     local p = io.popen(string.format("(cd %q && exec %s %q serve --port 0 --model claude-test-local >>%q 2>&1 </dev/null) & echo $!",
       root, F.env, bin, F.out), "r")
     F.pid = tonumber(p:read("l")); p:close()
-    local waited = 0
+    local at = deadline(60)
     F.base, F.token = nil, nil
-    while waited < 200 do
+    while before(at) do
       local log = F.read(F.out) or ""
       F.base = log:match("serving on (http://127%.0%.0%.1:%d+)")
       F.token = log:match("\ntoken: (%x+)") or log:match("^token: (%x+)")
       if F.base and F.token then break end
-      F.sleep(0.1); waited = waited + 1
+      F.sleep(0.1)
     end
     return F.ck(F.base and F.token, "serve came up [" .. F.oneline(F.read(F.out)) .. "]")
   end
@@ -121,18 +128,20 @@ return function(name)
     local auth = "-H " .. q("Authorization: Bearer " .. tostring(F.token))
     local data = body ~= nil and ("-H 'content-type: application/json' --data-binary " .. q(json.encode(body))) or ""
     local raw = F.sh(string.format("curl -s --max-time %d -X %s %s %s -w '\\n%%{http_code}' %s",
-      maxt or 10, method, auth, data, q(F.base .. path)))
+      maxt or 60, method, auth, data, q(F.base .. path)))
     local text, code = raw:match("^(.*)\n(%d%d%d)$")
     local okj, dec = pcall(json.decode, text or "")
     return tonumber(code), okj and dec or text
   end
 
+  -- tries keeps its old reading, tenths of a second, as a floor under 60 s
   function F.wait_for(pred, tries)
-    for _ = 1, tries or 200 do
+    local at = deadline(math.max((tries or 200) / 10, 60))
+    repeat
       local v = pred()
       if v then return v end
       F.sleep(0.1)
-    end
+    until not before(at)
     return nil
   end
 

@@ -319,12 +319,14 @@ do
   local saw_tool = false
   local job = assert(runjob.start(job_opts(srv, { on_event = function(ev) if ev.kind == "tool_call" then saw_tool = true end end })))
   local t0 = uv.now()
-  while not saw_tool and uv.now() - t0 < 15000 do uv.run("once") end
+  -- the waits in this block bound only a failure; 15 s ran out on a loaded
+  -- machine (ctest -j beside an outside VM) with the job healthy (BTEST-40)
+  while not saw_tool and uv.now() - t0 < 60000 do uv.run("once") end
   ok(saw_tool, "the agent reached the bash call")
   -- wait for the tool to start its process: a fixed pause was too short on a
   -- loaded machine, and the check below then failed with the job healthy
   local running = false
-  local until_ = uv.now() + 15000
+  local until_ = uv.now() + 60000
   repeat
     uv.run("nowait")
     running = select(2, sh("pgrep -f " .. q(marker))) == 0
@@ -337,9 +339,11 @@ do
   ok(res == nil and why == "cancelled by test", "a cancelled job reports the reason")
   local crow = require("threadstore").get(job.thread_id)
   eq(crow and crow.owner_pid, nil, "a cancelled job releases the lease")
-  ok(uv.now() - c0 < 4000, "cancel lands within the grace window (" .. (uv.now() - c0) .. " ms)")
+  -- A cancel that missed the tool would wait out its 30 s sleep; 15 s keeps
+  -- that a failure while leaving the grace window room on a loaded machine.
+  ok(uv.now() - c0 < 15000, "cancel lands within the grace window (" .. (uv.now() - c0) .. " ms)")
   local gone = false
-  for _ = 1, 30 do
+  for _ = 1, 150 do
     if select(2, sh("pgrep -f " .. q(marker))) ~= 0 then gone = true; break end
     uv.sleep(100)
   end
@@ -430,7 +434,7 @@ do
     uv.update_time(); took = uv.now() - c0
     local before_verify = partial and partial.result == nil
     if before_verify then budget = budget * 2 end
-  until not before_verify or budget > 32000
+  until not before_verify or budget > 128000
   ok(res == nil and why == "timeout", "past the deadline the job is a timeout: " .. tostring(why))
   -- the verify sleeps 300 s: ending anywhere near the budget means it was cut
   -- off, and the slack leaves room for the teardown on a loaded machine

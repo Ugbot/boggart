@@ -320,7 +320,10 @@ local result_ok, err = xpcall(function()
     local pend = T.push(t.id, { remote = "slow", confirmed = true,
       on_done = function(r, c, w) got = { r = r, c = c, w = w } end })
     uv.update_time()
-    ok(uv.now() - t0 < 1000, "push with on_done returns at once")
+    -- The remote never answers, so a push run on this stack could only come
+    -- back after its timeout, with on_done already called. That is the proof;
+    -- a 1 s wall bound stood in for it and failed on a loaded machine (BTEST-40).
+    ok(got == nil, "push with on_done returns at once (" .. (uv.now() - t0) .. " ms, on_done not yet run)")
     eq(pend and pend.pending, true, "push with on_done is pending")
     ok(T.pushing(t.id), "the push is in flight")
     local _, bcode2 = T.push(t.id, { remote = "slow", confirmed = true, on_done = function() end })
@@ -328,14 +331,17 @@ local result_ok, err = xpcall(function()
     local _, bcode3 = T.commit(t.id, "meanwhile", { confirmed = true, on_done = function() end })
     eq(bcode3, "busy", "so is a commit")
     last_tick, max_gap = uv.now(), 0
-    local took = drive(15000, function() return got ~= nil end)
+    -- the remote holds every connection open: a push that is never killed
+    -- never ends, so these bounds only have to sit well inside the drive
+    local took = drive(60000, function() return got ~= nil end)
     ok(got ~= nil, "on_done ran")
     got = got or {}
     eq(got.c, "internal", "a hung remote fails the push")
     ok(tostring(got.w):find("timed out", 1, true) ~= nil, "and says it timed out (" .. tostring(got.w) .. ")")
     -- ls-remote (ship's default-branch question) and the push each get the timeout
-    ok(took < 9000, "the push was killed near its timeout (" .. took .. " ms)")
-    ok(ticks >= 5 and max_gap < 1000, string.format(
+    ok(took < 30000, "the push was killed near its timeout (" .. took .. " ms)")
+    -- a push on the loop's stack is one gap as long as the whole push
+    ok(ticks >= 5 and max_gap < math.max(1000, took / 2), string.format(
       "the loop kept turning while the push hung (%d ticks, longest gap %d ms of %d)", ticks, max_gap, took))
     ok(not T.pushing(t.id), "nothing in flight after it")
     drive(1500, function() return not alive() end)

@@ -123,7 +123,7 @@ local function start_serve()
     root, env, bin, out), "r")
   pid = tonumber(p:read("l")); p:close()
   local waited = 0
-  while waited < 200 do
+  while waited < 600 do
     local log = read_file(out) or ""
     base = log:match("serving on (http://127%.0%.0%.1:%d+)")
     token = log:match("\ntoken: (%x+)") or log:match("^token: (%x+)")
@@ -137,14 +137,18 @@ local function http(method, path, body, maxt)
   local auth = "-H " .. q("Authorization: Bearer " .. token)
   local data = body ~= nil and ("-H 'content-type: application/json' --data-binary " .. q(json.encode(body))) or ""
   local raw = sh(string.format("curl -s --max-time %d -X %s %s %s -w '\\n%%{http_code}' %s",
-    maxt or 10, method, auth, data, q(base .. path)))
+    maxt or 60, method, auth, data, q(base .. path)))
   local text, code = raw:match("^(.*)\n(%d%d%d)$")
   local okj, dec = pcall(json.decode, text or "")
   return tonumber(code), okj and dec or text
 end
 
+-- Waits and curls are sized for a loaded machine (ctest -j8 beside an outside
+-- VM): a 10 s curl or 20 s of polls ran out there with nothing wrong, and a
+-- DELETE that checkpoints, removes a worktree and drops refs needs more
+-- (BTEST-40). They bound only a failure; a passing run is no slower.
 local function wait_for(pred, tries)
-  for _ = 1, tries or 200 do
+  for _ = 1, math.max(tries or 600, 600) do
     local v = pred()
     if v then return v end
     sleep(0.1)
@@ -187,7 +191,7 @@ local result_ok, err = xpcall(function()
   write_file(A.cwd .. "/b.txt", "b\n")
   -- another conversation's call reaches the model first, as one can under
   -- load: the commit and the PR must still get their own replies (BTEST-35)
-  sh(string.format("curl -s --max-time 10 -X POST -H 'content-type: application/json' --data-binary %s "
+  sh(string.format("curl -s --max-time 60 -X POST -H 'content-type: application/json' --data-binary %s "
     .. "http://127.0.0.1:%d/v1/messages >/dev/null",
     q(json.encode({ model = "claude-test-local", max_tokens = 16, stream = true,
       messages = { { role = "user", content = "another thread's turn, arriving first" } } })), mport or 0))

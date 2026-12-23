@@ -102,8 +102,12 @@ local function cli_json(args, extra)
   local okj, dec = pcall(json.decode, out)
   return rc, okj and dec or nil, out, err
 end
+-- Waits and curls are sized for a loaded machine (ctest -j8 beside an outside
+-- VM): a 10 s curl or 20 s of polls ran out there with nothing wrong, and a
+-- DELETE that checkpoints, removes a worktree and drops refs needs more
+-- (BTEST-40). They bound only a failure; a passing run is no slower.
 local function wait_for(pred, tries)
-  for _ = 1, tries or 100 do
+  for _ = 1, math.max(tries or 600, 600) do
     local v = pred()
     if v then return v end
     sleep(0.1)

@@ -108,7 +108,7 @@ local function start_serve()
   pid = tonumber(p:read("l")); p:close()
   local waited = 0
   base, token = nil, nil
-  while waited < 200 do
+  while waited < 600 do
     local log = read_file(out) or ""
     base = log:match("serving on (http://127%.0%.0%.1:%d+)")
     token = log:match("\ntoken: (%x+)") or log:match("^token: (%x+)")
@@ -123,15 +123,19 @@ local function http(method, path, body, o)
   o = o or {}
   local auth = o.token == false and "" or ("-H " .. q("Authorization: Bearer " .. (o.token or token)))
   local data = body ~= nil and ("-H 'content-type: application/json' --data-binary " .. q(type(body) == "string" and body or json.encode(body))) or ""
-  local raw = sh(string.format("curl -s %s --max-time 10 -X %s %s %s -w '\\n%%{http_code}' %s",
+  local raw = sh(string.format("curl -s %s --max-time 60 -X %s %s %s -w '\\n%%{http_code}' %s",
     o.as_is and "--path-as-is" or "", method, auth, data, q(base .. path)))
   local text, code = raw:match("^(.*)\n(%d%d%d)$")
   local okj, dec = pcall(json.decode, text or "")
   return tonumber(code), okj and dec or text, text
 end
 
+-- Waits and curls are sized for a loaded machine (ctest -j8 beside an outside
+-- VM): a 10 s curl or 20 s of polls ran out there with nothing wrong, and a
+-- DELETE that checkpoints, removes a worktree and drops refs needs more
+-- (BTEST-40). They bound only a failure; a passing run is no slower.
 local function wait_for(pred, tries)
-  for _ = 1, tries or 200 do
+  for _ = 1, math.max(tries or 600, 600) do
     local v = pred()
     if v then return v end
     sleep(0.1)
