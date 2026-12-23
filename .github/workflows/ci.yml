@@ -107,6 +107,8 @@ jobs:
       #                                  XCursor, XRandR, XInput2, XFixes,
       #                                  XScrnSaver). Each one silently off
       #                                  without its -dev package.
+      #   libxtst-dev                    XTEST. SDL 3 stops the configure without
+      #                                  it; SDL 2 never asked for it.
       #   libxkbcommon-dev, libwayland-dev, wayland-protocols
       #                                  SDL_WAYLAND. All three, or it is off.
       #   libdecor-0-dev                 client-side window decorations on
@@ -136,7 +138,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             python3 \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
-            libxfixes-dev libxss-dev libxkbcommon-dev \
+            libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev \
             libwayland-dev wayland-protocols libdecor-0-dev \
             libgl-dev libegl-dev
 
