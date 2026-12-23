@@ -195,7 +195,9 @@ bog.sched.add("front:park", coroutine.create(function()
       saves = saves + 1
       local last = SP.messages[#SP.messages]
       for _, b in ipairs(last and type(last.content) == "table" and last.content or {}) do
-        if b.type == "tool_result" then error(PARKED) end
+        -- as a parked approval does: drop the call's result so the
+        -- transcript ends on the unanswered call, then end the turn
+        if b.type == "tool_result" then SP.messages[#SP.messages] = nil; error(PARKED) end
       end
     end,
   })
@@ -208,8 +210,8 @@ end })
 ok(errp == PARKED, "run_on raises the checkpoint's own error (" .. tostring(errp) .. ")")
 ok(#textp == 0, "the model was not asked again after the raise (" .. table.concat(textp) .. ")")
 local lastp = SP.messages[#SP.messages]
-ok(#SP.messages == 3 and lastp.role == "user",
-  "the transcript ends on the call's result, as on main (" .. #SP.messages .. ")")
+ok(#SP.messages == 2 and lastp.role == "assistant",
+  "the session keeps what the checkpoint left: it ends on the unanswered call (" .. #SP.messages .. ")")
 ok(saves >= 1, "the checkpoint ran on main")
 
 -- ---- an actor that dies before it reports ---------------------------------------

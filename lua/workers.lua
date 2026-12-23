@@ -1635,12 +1635,14 @@ function M.session_turn(S, text, on_text, opts, wopts)
   session_turns[owner] = nil
   c:close()
   if not ok then error(err, 0) end
-  -- a failed turn keeps what it got to as well, as run_on's does on main
-  if type(c.messages) == "table" then S.messages = c.messages end
   take_state(S, c.state)
   -- the caller's checkpoint stopped the turn: its own error, as run_on
-  -- raises it on main
+  -- raises it on main. S.messages stays as that checkpoint left it (it may
+  -- have edited them, as a parked approval drops the call's refusal); the
+  -- actor's copy is the transcript from before the checkpoint ran.
   if c.stop_err ~= nil then error(c.stop_err, 0) end
+  -- a failed turn keeps what it got to as well, as run_on's does on main
+  if type(c.messages) == "table" then S.messages = c.messages end
   if opts.checkpoint then pcall(opts.checkpoint) end
   if c.err then error(c.err, 0) end
   -- run_on's own result: the turn's last assistant message and stop reason
