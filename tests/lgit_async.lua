@@ -148,7 +148,13 @@ do
   sched.run({ should_stop = function() return done == 3 end })
   uv.timer_stop(t); uv.close(t)
   ok(cps == 24, "24 checkpoints across three threads -- " .. cps)
-  ok(maxgap < 100, string.format("loop lag stayed under 100 ms during them (worst %.1f ms)", maxgap))
+  -- 100 ms is the qualification bound, checked when asked for. By default the
+  -- bound is 500 ms: a loaded machine (ctest -j8 beside an outside VM) stretched
+  -- a healthy run past 100 ms (BTEST-40), while checkpoints that held the loop
+  -- hold it for a whole thread's run, 8 checkpoints of ~200 ms each at that
+  -- load, so they still fail.
+  local bound = os.getenv("BOGGART_PERF_BOUNDS") == "1" and 100 or 500
+  ok(maxgap < bound, string.format("loop lag stayed under %d ms during them (worst %.1f ms)", bound, maxgap))
   io.write(string.format("  3-thread checkpoint loop: worst loop lag %.1f ms\n", maxgap))
 end
 
@@ -162,14 +168,17 @@ uv.os_setenv("PATH", fake .. ":" .. old_path)
 local res, ticks, ms = on_actor(function() return git.run(repo, { "status", "--porcelain" }) end, 50)
 ok(res and res[2] == 0, "git status through the slow git")
 ok(ms >= 900, string.format("the slow git took its second (%.0f ms)", ms))
-ok(ticks >= 15, string.format("a 50 ms timer fired %d times during the %.0f ms git status", ticks, ms))
+-- A loop held by the git fires the timer at most once (the work.atomic case
+-- below), so a handful of ticks is the proof; asking for 15 of a possible 20
+-- failed when load delayed the timer itself (BTEST-40).
+ok(ticks >= 5, string.format("a 50 ms timer fired %d times during the %.0f ms git status", ticks, ms))
 
 -- the worktree and query ops leave the loop too
 res, ticks, ms = on_actor(function() return git.current_branch(repo), git.is_repo(repo) end, 50)
 ok(res and res[2] == true, "current_branch and is_repo through the slow git")
-ok(ticks >= 30, string.format("a 50 ms timer fired %d times during current_branch + is_repo (%.0f ms)", ticks, ms))
+ok(ticks >= 10, string.format("a 50 ms timer fired %d times during current_branch + is_repo (%.0f ms)", ticks, ms))
 res, ticks, ms = on_actor(function() return git.worktree_list(repo) end, 50)
-ok(res and res[2] == 0 and ticks >= 15, string.format("worktree_list: %d ticks in %.0f ms", ticks, ms))
+ok(res and res[2] == 0 and ticks >= 5, string.format("worktree_list: %d ticks in %.0f ms", ticks, ms))
 
 -- inside work.atomic the call stays inline: nothing else runs meanwhile
 res, ticks = on_actor(function() return work.atomic(git.run, repo, { "status", "--porcelain" }) end, 50)

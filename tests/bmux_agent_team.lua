@@ -1,6 +1,6 @@
 -- tests/bmux_agent_team.lua -- agent-teams mode end to end (BMUX-57): a Boggart
 -- TUI on screen spawns a swarm; Fleet lists each worker under its parent (Fleet
--- id and thread id) within 2 s, the cTUI opens one split per live worker
+-- id and thread id; within 2 s with BOGGART_PERF_BOUNDS=1), the cTUI opens one split per live worker
 -- without a key press, each split shows the end of its worker's transcript,
 -- and Ctrl-B x on a worker's split cancels that worker.
 -- The server, the TUI, its scheduler and the cTUI are real; only the model is
@@ -19,7 +19,8 @@ local function screen()
   return table.concat(out)
 end
 local function await(check,label,seconds)
-  local deadline=uv.hrtime()+(seconds or 10)*1e9
+  -- bounds a failure only; 10 s ran out on a loaded machine (BTEST-40)
+  local deadline=uv.hrtime()+(seconds or 30)*1e9
   repeat uv.run('nowait');if check()then return end;uv.sleep(1)until uv.hrtime()>deadline
   error((label or 'agent team deadline')..'\n'..screen())
 end
@@ -46,7 +47,9 @@ local ok,why=xpcall(function()
   daemon=proc.start('exec env HOME='..q(dir..'/server')..' BOGGART_HOME='..q(dir..'/server/.boggart')..' '
     ..q(uv.exepath())..' serve --socket '..q(socket),90)
   await(function()local info=uv.fs_lstat(socket);return info and info.type=='socket'end)
-  admin=Native.new{socket=socket};fleet=Fleet.new{socket=socket};layout=Layout.new{socket=socket}
+  -- The clients' 5 s deadline is for an interactive surface; on a loaded
+  -- machine a request past it failed the suite with nothing wrong (BTEST-40).
+  admin=Native.new{socket=socket,timeout_ms=60000};fleet=Fleet.new{socket=socket,timeout_ms=60000};layout=Layout.new{socket=socket,timeout_ms=60000}
   local ready,probing=false,false
   await(function()
     if not ready and not probing then probing=true;admin:request('GET','/health',nil,function(e,v)probing=false;ready=not e and v.ok end)end
@@ -80,8 +83,14 @@ local ok,why=xpcall(function()
       if r.parent==id and r.worker_incarnation~=nil and r.capabilities.stop then team[#team+1]=r end
     end
     return #team==2
-  end,'two live workers listed under the lead',2)
-  assert((uv.hrtime()-t0)/1e9<=2,'workers listed within 2 s')
+  end,'two live workers listed under the lead',30)
+  -- The 2 s listing target is a wall-clock bound across three processes; on a
+  -- loaded machine (ctest -j8 beside an outside VM) it failed with nothing
+  -- wrong (BTEST-40). It is checked when asked for, as mining_jobs does; the
+  -- wait above still fails a roster that never arrives.
+  local listed=(uv.hrtime()-t0)/1e9
+  if os.getenv('BOGGART_PERF_BOUNDS')=='1' then assert(listed<=2,('workers listed within 2 s (%.2f s)'):format(listed))end
+  print(('agent team: workers listed in %.2f s'):format(listed))
   local thread=fleet:find(id).thread_id
   assert(type(thread)=='string','the lead has a thread id')
   for _,r in ipairs(team)do
@@ -146,5 +155,5 @@ if fleet then fleet:close()end
 if admin then admin:close()end
 if daemon and not daemon.done then assert(uv.kill(daemon.pid,'sigterm'));daemon:wait()end
 uv.run('nowait');assert(ok,why);assert(finished)
-print('agent team: swarm rows under the parent within 2 s, splits on spawn, closing a split cancels its worker')
+print('agent team: swarm rows under the parent, splits on spawn, closing a split cancels its worker')
 return 0

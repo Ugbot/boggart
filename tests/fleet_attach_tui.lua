@@ -9,7 +9,8 @@
 --   * a Fleet prompt reaches it: the command is accepted by the TUI's bridge
 --     and its stand-in model answers on the pane's screen
 --   * killed while its pane's shell lives on, it stops syncing and its row
---     leaves within 2 s; a closed pane takes its row with it as well
+--     leaves on the server's next sweep, not by the sync TTL; a closed pane
+--     takes its row with it as well
 --   * BOGGART_BMUX_JOIN=0 or `bmux.join off` keeps a TUI out of Fleet
 --   * the pane socket refuses a sync without the attachment's lease
 if package.config:sub(1,1)=='\\'then return 0 end
@@ -58,6 +59,11 @@ local function screen(c,tid)
 end
 
 local fixture=uv.cwd()..'/tests/fixtures/agent_control_tui.lua'
+-- The departures below must come from the pane closing or the pid's death,
+-- not from the sync TTL backstop. A 2 s wall bound stood in for that and
+-- failed when a loaded machine stretched the sweep (BTEST-40); with the TTL
+-- far past every wait here, a row that leaves at all left for the right reason.
+require('manualfleet').ATTACH_TTL=3600
 local home=dir..'/home';assert(uv.fs_mkdir(home,448))
 local base_env={'HOME='..home,'BOGGART_HOME='..home..'/.boggart','TERM=xterm-256color'}
 local function env(extra)local e={};for _,v in ipairs(base_env)do e[#e+1]=v end;for _,v in ipairs(extra or {})do e[#e+1]=v end;return e end
@@ -106,8 +112,8 @@ local ok,why=xpcall(function()
   -- ---- a closed pane takes its row ----
   local t0=uv.hrtime()
   close(c,t)
-  ck(await(function()return #attached(c)==0 end,5),'the row leaves when its pane closes')
-  ck((uv.hrtime()-t0)/1e9<=2.5,string.format('within 2 s (%.2f s)',(uv.hrtime()-t0)/1e9))
+  ck(await(function()return #attached(c)==0 end,60),'the row leaves when its pane closes')
+  print(string.format('fleet_attach_tui: closed pane row left in %.2f s',(uv.hrtime()-t0)/1e9))
 
   -- ---- killed under a living shell: the sync stops, the row leaves ----
   s,t=request(c,'POST','/terminals',{cmd='/bin/sh',args={'-c',q(uv.exepath())..' --eval '..q(fixture)..'; sleep 60'},
@@ -117,8 +123,8 @@ local ok,why=xpcall(function()
   if ck(row and row.pid,'the second TUI joins')then
     t0=uv.hrtime()
     uv.kill(row.pid,'sigkill')
-    ck(await(function()return #attached(c)==0 end,5),'the row of a killed TUI leaves')
-    ck((uv.hrtime()-t0)/1e9<=2.0,string.format('within 2 s of its exit (%.2f s)',(uv.hrtime()-t0)/1e9))
+    ck(await(function()return #attached(c)==0 end,60),'the row of a killed TUI leaves')
+    print(string.format('fleet_attach_tui: killed TUI row left in %.2f s',(uv.hrtime()-t0)/1e9))
   end
   close(c,t)
 

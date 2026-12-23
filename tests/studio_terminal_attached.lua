@@ -8,8 +8,9 @@ application.add_thread(function()
   local function q(s)return "'"..s:gsub("'","'\\''").."'"end
   local function read(path)local f=io.open(path,'rb');if not f then return ''end;local s=f:read('a');f:close();return s end
   local function tick()core.redraw=true;coroutine.yield(0)end
+  -- a deadline bounds only a failure; short ones ran out on a loaded machine (BTEST-40)
   local function await(check)
-    local deadline=system.get_time()+7
+    local deadline=system.get_time()+30
     repeat tick();if check()then return end until system.get_time()>deadline
     error('attached SDL deadline; view='..tostring(core.active_view:get_name())..'; command='..core.command_view:get_text()..'; remote='..tostring(view and view.remote and view.remote:status())..': '..(daemon and daemon:result().out or ''))
   end

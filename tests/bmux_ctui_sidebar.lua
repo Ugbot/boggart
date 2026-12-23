@@ -21,8 +21,10 @@ local function screen()
   for y=1,rows do for _,c in ipairs(child:row(y).cells)do if c.width>0 then out[#out+1]=c.text end end;out[#out+1]='\n'end
   return table.concat(out)
 end
+-- A deadline only bounds a failure: a passing run leaves as soon as check
+-- holds. 15 s ran out on a loaded machine with no hang (BTEST-40).
 local function await(check,label)
-  local deadline=uv.hrtime()+15e9
+  local deadline=uv.hrtime()+60e9
   repeat uv.run('nowait');if check()then return end;uv.sleep(2)until uv.hrtime()>deadline
   error((label or 'cTUI deadline')..'\n'..screen())
 end
@@ -51,7 +53,9 @@ local ok,why=xpcall(function()
     print('LISTENING');uv.run()
   ]])
   assert(control.start{socket=socket})
-  admin=Client.new{socket=socket};layout=Layout.new{socket=socket};good(function(cb)layout:start(cb)end)
+  -- The clients' 5 s deadline is for an interactive surface; on a loaded
+  -- machine a request past it failed the suite with nothing wrong (BTEST-40).
+  admin=Client.new{socket=socket,timeout_ms=60000};layout=Layout.new{socket=socket,timeout_ms=60000};good(function(cb)layout:start(cb)end)
   command('workspace_create',{title='Checkout'})
   local w=layout:view().workspaces[1];local s=w.surfaces[1]
   local t=request('POST','/terminals',{cmd='/bin/sh',cwd=repo,env={'PT_PORTFILE='..portfile,'GIT_CONFIG_NOSYSTEM=1'},

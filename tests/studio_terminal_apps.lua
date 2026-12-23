@@ -32,7 +32,8 @@ local function content(view)
 end
 
 local function wait_for(check, description, view)
-  local deadline = system.get_time() + 12
+  -- a deadline bounds only a failure; short ones ran out on a loaded machine (BTEST-40)
+  local deadline = system.get_time() + 30
   repeat
     frame()
     if check() then return end

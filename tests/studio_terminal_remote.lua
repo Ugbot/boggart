@@ -6,8 +6,9 @@ application.add_thread(function()
   local original=T.request;local clients,remotes={},{};local daemon,held
   local function q(s)return "'"..s:gsub("'","'\\''").."'"end
   local function read(path)local f=io.open(path,'rb');if not f then return ''end;local s=f:read('a');f:close();return s end
+  -- a deadline bounds only a failure; short ones ran out on a loaded machine (BTEST-40)
   local function await(check,seconds)
-    local deadline=system.get_time()+(seconds or 6)
+    local deadline=system.get_time()+(seconds or 30)
     repeat coroutine.yield(0);if check()then return end until system.get_time()>deadline
     error('remote pane deadline: '..(daemon and daemon:result().out or 'no daemon'))
   end

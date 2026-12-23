@@ -60,8 +60,10 @@ local function screen()
   for y = 1, rows do for _, c in ipairs(child:row(y).cells) do if c.width > 0 then out[#out + 1] = c.text end end; out[#out + 1] = '\n' end
   return table.concat(out)
 end
+-- A deadline only bounds a failure; a passing run leaves as soon as check
+-- holds, so it is sized for a loaded machine, not a quiet one (BTEST-40).
 local function await(check, label)
-  local deadline = uv.hrtime() + 20e9
+  local deadline = uv.hrtime() + 60e9
   repeat pump(); if check() then return end; uv.sleep(10) until uv.hrtime() > deadline
   error((label or 'deadline') .. '\n' .. screen())
 end
@@ -92,7 +94,11 @@ local ok, why = xpcall(function()
     env = { 'HOME=' .. dir .. '/home', 'BOGGART_HOME=' .. dir .. '/home/.boggart', 'TERM=xterm-256color',
       'ANTHROPIC_API_KEY=test-key', 'ANTHROPIC_BASE_URL=http://127.0.0.1:' .. port, 'PATH=' .. (os.getenv('PATH') or '') } })
   await(function() return screen():find('boggart', 1, true) ~= nil or screen():find('%S') ~= nil end, 'the cTUI drew')
-  uv.sleep(300); pump()
+  -- The cTUI turns on bracketed paste as it puts the tty in raw mode. A paste
+  -- written before that met a canonical-mode tty, which keeps only a line's
+  -- worth of a 42 KiB write, so the chip never came; a fixed 300 ms nap was
+  -- not enough on a loaded machine (BTEST-40).
+  await(function() return child:input_state().bracketed_paste end, 'the cTUI took the tty raw')
   -- a big paste is a chip, not composer text; backspace drops it; paste again
   paste(big)
   await(function() return screen():find('[paste-1.txt 42 KiB]', 1, true) ~= nil end, 'the chip is drawn')
@@ -119,7 +125,7 @@ local ok, why = xpcall(function()
   assert(not screen():find('paste-2.txt 42 KiB]', 1, true), 'the chip row cleared once sent')
   -- exactly 32 KiB stays inline: it is in the next prompt as plain text
   paste(string.rep('z', 32768))
-  uv.sleep(200); pump()
+  await(function() return screen():find('zzzzzzzz', 1, true) ~= nil end, 'the 32 KiB paste reached the composer')
   assert(not screen():find('[paste-', 1, true), 'no chip for 32 KiB')
   child:write('\r')
   await(function() return #requests() >= 2 end, 'the second prompt reached the model')

@@ -69,7 +69,7 @@ local ok,err=xpcall(function()
   local start=system.get_time()
   local function until_state(condition)
     repeat frame(); if condition() then return end; system.wait_event(0.05)
-    until system.get_time()-start>5
+    until system.get_time()-start>30 -- a deadline bounds only a failure; short ones ran out on a loaded machine (BTEST-40)
     error('native pane deadline')
   end
   until_state(function() return live.title=='native-pane' end)
