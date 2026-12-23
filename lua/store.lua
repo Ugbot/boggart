@@ -1185,12 +1185,14 @@ end
 
 -- The files to index: git's own list (tracked + untracked-not-ignored) when this
 -- is a repo -- it respects .gitignore and skips build junk for free -- else a
--- bounded recursive walk that skips the usual noise dirs. The git call is
+-- bounded recursive walk that skips the usual noise dirs. fsmonitor is off: it
+-- is a command the repository's config names, and searching code must not run
+-- one. The git call is
 -- pcall'd because proc.run yields, which is only valid under the scheduler; a
 -- --eval/headless context falls through to the walk.
 local function code_file_list()
   local ok, r = pcall(function()
-    return require("proc").run("git ls-files --cached --others --exclude-standard 2>/dev/null", 30)
+    return require("proc").run("git -c core.fsmonitor=false ls-files --cached --others --exclude-standard 2>/dev/null", 30)
   end)
   if ok and r and r.code == 0 and type(r.out) == "string" and r.out:match("%S") then
     local files = {}
