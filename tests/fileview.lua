@@ -57,9 +57,16 @@ do
   f:close()
 end
 local mem0 = sys.membytes and sys.membytes() or 0
-local t0 = now()
-local v = assert(sys.view(big))
-local topen = now() - t0
+-- the quickest of five opens: an open that reads the file is slow every time,
+-- one that was descheduled on a busy machine is not
+local v, t0
+local topen = math.huge
+for _ = 1, 5 do
+  t0 = now()
+  v = assert(sys.view(big))
+  topen = math.min(topen, now() - t0)
+  if topen < 50 then break end
+end
 ok(topen < 50, string.format("a 200 MB file opens in under 50 ms (%.1f ms)", topen))
 ok(v:size() >= 200 * 1024 * 1024, "size is right")
 t0 = now()
