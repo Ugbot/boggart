@@ -39,7 +39,7 @@ The upstream dependency pins are:
 | Source archive | SHA-256 |
 | --- | --- |
 | [libpng 1.6.59](https://download.sourceforge.net/libpng/libpng-1.6.59.tar.xz) | `d80dd2a38a37f803cb9b6ac7b14bd6e74ddc3b654780a8380bdf93523fdb4389` |
-| [zlib 1.3.2](https://zlib.net/zlib-1.3.2.tar.gz) | `bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16` |
+| [zlib 1.3.2](https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz) | `bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16` |
 
 CTest registers `renderer_emoji` using the existing `renderer_clusters_test` executable:
 
