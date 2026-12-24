@@ -60,6 +60,8 @@ local ok,why=xpcall(function()
   -- an interactive shell pane: claude started by hand, then ended
   local shell=assert(T:open{cmd='/bin/sh',args={'-i'},cwd=dir})
   local sentry=assert(T:find(shell.id,shell.generation))
+  -- a shell drops what is typed before its first prompt
+  await(function()return sentry.term:process_state().bytes_read>0 end,'the shell shows a prompt')
   uv.sleep(200);uv.run('nowait')
   control.panes:sweep()
   local before=#rows('claude')

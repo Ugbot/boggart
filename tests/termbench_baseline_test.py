@@ -29,17 +29,20 @@ def load(name):
 ledger = load('ledger')
 
 # The app: answers once its "socket" file exists, and keeps one child process
-# per pane so that its process tree grows as a terminal's does.
+# per pane so that its process tree grows as a terminal's does. The children are
+# listed by hand: `jobs -p` in a substitution prints nothing in dash, and the
+# ones left behind held ctest's pipe open for ten minutes.
 APP = '''#!/bin/sh
 state={state}
-trap 'kill $(jobs -p) 2>/dev/null; exit 0' TERM
+kids=
+trap 'kill $kids 2>/dev/null; exit 0' TERM
 echo $$ > $state/pid
 echo start >> $state/launches
-sleep 600 & have=1
+sleep 600 & have=1; kids=$!
 echo 1 > $state/panes; : > $state/socket
 while :; do
   want=$(cat $state/panes)
-  while [ "$have" -lt "${{want:-0}}" ]; do sleep 600 & have=$((have+1)); done
+  while [ "$have" -lt "${{want:-0}}" ]; do sleep 600 & have=$((have+1)); kids="$kids $!"; done
   sleep 0.05 & wait $!
 done
 '''

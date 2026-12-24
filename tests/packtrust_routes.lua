@@ -253,6 +253,7 @@ for _, t in ipairs(NET) do has(T.refusal(f, t), "needs network", t .. " needs ne
 eq(T.refusal(f, "commit", tools.registry.commit), nil, "with exec declared, commit is allowed")
 eq(L.tool_needs("commit").exec, true, "and an exported skill that commits declares it")
 sys.mkdir_p(ws .. "/.git/hooks")
+sys.mkdir_p(ws .. "/.GIT") -- the same directory, or on a case-sensitive disk one that is there to be asked about
 for _, p in ipairs({ "/.git/hooks/pre-commit", "/.git/config", "/.GIT/config" }) do
   has(call("git_do", { w = ws .. p }), "inside .git", "no hook or config is planted: " .. p)
 end
