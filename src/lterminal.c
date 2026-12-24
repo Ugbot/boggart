@@ -96,6 +96,9 @@ static void state(lua_State *L, bterm_status s) {
   integer(L, "modes", s.modes); integer(L, "cursor_style", s.cursor_style);
   boolean(L, "alternate", s.alternate); boolean(L, "pending_wrap", s.pending_wrap);
   integer(L, "prompts", (lua_Integer)s.prompts);
+  /* Present only while a program has set its own (OSC 12, 11). */
+  if (s.cursor_color) integer(L, "cursor_color", s.cursor_color);
+  if (s.background_color) integer(L, "background_color", s.background_color);
   style(L, &s.pen); lua_setfield(L, -2, "pen");
 }
 /* The userdata roots an immutable image before any table/string allocation.
@@ -162,7 +165,7 @@ static snapshot_image *snapshot_copy(lua_State *L,bool single,size_t index,bool 
     for (size_t x=0;x<image->columns;x++) {
       const lpage_cell *c=&r->cells[x]; snapshot_cell *out=&image->cells[y*image->columns+x];
       *out=(snapshot_cell){0}; out->codepoint=lpage_codepoint(s,c);
-      out->hyperlink=c->hyperlink; out->style=*bterm_style(t,c->style);out->width=c->width;out->flags=c->flags;
+      out->hyperlink=c->hyperlink; out->style=bterm_drawn_style(t,c->style);out->width=c->width;out->flags=c->flags;
       out->text=(size_t)(bytes-(char *)image);
       lgrapheme_value g=lpage_grapheme(s,c);
       for (size_t i=0;i<g.length;i++) bytes+=utf8(g.codepoints[i],bytes);
@@ -912,6 +915,25 @@ static int l_cell_size(lua_State *L) {
   luaL_argcheck(L,h>=0 && h<=4096,3,"cell height must be in 0..4096");
   bterm_set_cell_size(check(L)->term,(uint32_t)w,(uint32_t)h); return 0;
 }
+/* theme{foreground=,background=,cursor=,palette={[0..15]=}}: the 0xRRGGBB
+ * colours the host draws with, so a program that asks (OSC 4, 10, 11, 12) is
+ * told the truth. The palette may be left out. */
+static uint32_t theme_color(lua_State *L,const char *name) {
+  int is_number;lua_Integer v=lua_tointegerx(L,-1,&is_number);lua_pop(L,1);
+  if (!is_number || v<0 || v>0xffffff) luaL_error(L,"theme %s must be a colour in 0..0xffffff",name);
+  return (uint32_t)v;
+}
+static int l_theme(lua_State *L) {
+  check(L);luaL_checktype(L,2,LUA_TTABLE);bterm_theme theme={0};
+  lua_getfield(L,2,"foreground");theme.foreground=theme_color(L,"foreground");
+  lua_getfield(L,2,"background");theme.background=theme_color(L,"background");
+  lua_getfield(L,2,"cursor");theme.cursor=theme_color(L,"cursor");
+  if (lua_getfield(L,2,"palette")==LUA_TTABLE) {
+    theme.palette_set=true;
+    for (int i=0;i<16;i++) { lua_geti(L,-1,i);theme.palette[i]=theme_color(L,"palette entry"); }
+  }
+  bterm_set_theme(check(L)->term,&theme);return 0;
+}
 static int l_source(lua_State *L) {
   lua_createtable(L, 0, 1);
   lua_createtable(L, (int)(sizeof terminal_source_files / sizeof terminal_source_files[0]), 0);
@@ -931,7 +953,7 @@ int luaopen_boggart_terminal(lua_State *L) {
     {"geometry",l_geometry}, {"process_revision",l_process_revision},
     {"watch",l_watch},{"watch_state",l_watch_state},
     {"width",l_width}, {"take",l_take},
-    {"images",l_images}, {"image_data",l_image_data}, {"image",l_image}, {"placeholders",l_placeholders}, {"animate",l_animate}, {"cell_size",l_cell_size},
+    {"images",l_images}, {"image_data",l_image_data}, {"image",l_image}, {"placeholders",l_placeholders}, {"animate",l_animate}, {"cell_size",l_cell_size}, {"theme",l_theme},
     {"clipboard_reply", l_clipboard_reply}, {"usage", l_usage}, {"close", l_close}, {"__gc", l_close}, {"__close", l_close}, {NULL, NULL} };
   luaL_newmetatable(L, TERMINAL_MT); luaL_setfuncs(L, methods, 0); boggart_terminal_input_methods(L); lua_pushvalue(L, -1); lua_setfield(L, -2, "__index"); lua_pop(L, 1);
   lua_newtable(L); lua_pushcfunction(L, l_new); lua_setfield(L, -2, "new");

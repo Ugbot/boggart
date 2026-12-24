@@ -205,4 +205,19 @@ do
   check(ask("\27[?45$p\27[?1045$p") == "\27[?45;2$y\27[?1045;2$y", "DECSTR resets both")
   check(ask("\27Z") == ask("\27[c"), "DECID answers as DA1")
 end
+-- A program's colours (OSC 4, 10-12) and the host theme it is told about.
+do
+  local t <close> = terminal.new(8, 3, 2)
+  t:feed("\27]11;?\7"); check(t:replies() == "", "an unknown background is not guessed")
+  t:theme{foreground=0xe1e1e6, background=0x202028, cursor=0x93ddfa}
+  t:feed("\27]11;?\7"); check(t:replies() == "\27]11;rgb:2020/2020/2828\7", "the host's background is reported")
+  t:feed("\27[31mA"); check(cell(t, 1, 1).style.fg == terminal.COLOR_INDEXED | 1 and t:state().background_color == nil, "host colours change no cell")
+  t:ack_damage(); t:feed("\27]4;1;#010203\7\27]11;#f0f0f0\7\27]12;red\7")
+  check(#t:damage() == 3, "a colour change damages every row")
+  check(cell(t, 1, 1).style.fg == terminal.COLOR_RGB | 0x010203 and cell(t, 3, 8).style.bg == terminal.COLOR_RGB | 0xf0f0f0, "program colours reach the cells read")
+  check(t:state().background_color == terminal.COLOR_RGB | 0xf0f0f0 and t:state().cursor_color == terminal.COLOR_RGB | 0xff0000, "and the state")
+  rejects(function() t:theme{foreground=0, background=0} end)
+  rejects(function() t:theme{foreground=0, background=0, cursor=0, palette={}} end)
+  rejects(function() t:theme{foreground=-1, background=0, cursor=0} end)
+end
 io.write(string.format("terminal: %d passed\n", passed))

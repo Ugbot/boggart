@@ -23,7 +23,7 @@ tg_row *tg_capture(const bterm *term,const lpage_row *source,size_t columns) {
   char *text=(char *)(row->cells+columns);
   for(size_t x=0;x<columns;x++){
     const lpage_cell *in=&source->cells[x];tg_cell *out=&row->cells[x];
-    const lpage_style *style=bterm_style(term,in->style);if(style)out->style=*style;
+    out->style=bterm_drawn_style(term,in->style);
     out->width=in->width;out->flags=in->flags;out->text=(uint32_t)(text-(char *)row);
     lgrapheme_value value=lpage_grapheme(screen,in);
     for(size_t i=0;i<value.length;i++)text+=bunicode_utf8_put(value.codepoints[i],text);

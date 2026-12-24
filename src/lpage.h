@@ -101,6 +101,9 @@ bool lpage_insert_cells(lpage_screen *screen, size_t row, size_t column, size_t 
 bool lpage_delete_cells(lpage_screen *screen, size_t row, size_t column, size_t count, uint32_t blank_style);
 /* Positive count scrolls up. Only an upward scroll of a region starting at row 0
  * may save history; rows below the region stay put. */
+/* Every row, history included, counts as changed: something outside the cells
+ * (a palette) changed how all of them look. */
+void lpage_touch(lpage_screen *screen);
 bool lpage_scroll(lpage_screen *screen, size_t top, size_t bottom, int count,
                   bool save_history, uint32_t blank_style);
 size_t lpage_history_count(const lpage_screen *screen);

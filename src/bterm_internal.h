@@ -34,6 +34,7 @@ enum { BT_DCS_NONE, BT_DCS_DECRQSS, BT_DCS_XTGETTCAP, BT_DCS_SIXEL };
 #define BT_DCS_CAPACITY 1024
 typedef struct bt_notifications bt_notifications;
 typedef struct bt_images bt_images;
+typedef struct bt_colors bt_colors;
 struct bterm {
   lvt_parser parser;
   bt_buffer buffers[2];
@@ -44,6 +45,9 @@ struct bterm {
   bmouse_mode mouse_mode;
   bmouse_format mouse_format;
   bmouse_motion mouse_motion;
+  uint32_t saved_modes; /* XTSAVE, one bit per entry of saved_modes[] (bterm_dispatch.c) */
+  bmouse_mode saved_mouse_mode;
+  bmouse_format saved_mouse_format;
   uint32_t mouse_cell_width, mouse_cell_height;
   uint32_t cell_width, cell_height; /* host-reported, for XTWINOPS */
   bool backarrow, ignore_keypad_numlock, alt_prefix, modify_other_keys_2;
@@ -56,6 +60,8 @@ struct bterm {
   void *event_context;
   bool clipboard_read, clipboard_write;
   bt_notifications *notifications;
+  bt_colors *colors; /* allocated by the first colour set or host theme */
+  bool colors_changed; /* rows still to be marked, bt_colors_flush */
   uint64_t prompts;
   bt_charset charset;
   bool protect; /* new cells are written protected (DECSCA 1 / SPA) */
@@ -87,6 +93,7 @@ void bt_erase_cells(bterm *t, size_t row, size_t column, size_t count, bool sele
 void bt_erase_chars(bterm *t, size_t row, size_t column, size_t count);
 bool bt_erase_protects(bterm *t, bool selective);
 void bt_soft_reset(bterm *t);
+void bt_default_saved_modes(bterm *t);
 void bt_dcs_hook(bterm *t, const lvt_event *event);
 void bt_dcs_put(bterm *t, uint8_t byte);
 void bt_dcs_unhook(bterm *t);
@@ -105,6 +112,12 @@ void bt_csi(bterm *t, const lvt_event *event);
 void bt_checksum(bterm *t, const lvt_event *event);
 void bt_sgr(bterm *t, const lvt_event *event);
 void bt_osc(bterm *t, const lvt_event *event);
+/* Colours, bterm_color.c. True when the OSC was one of theirs. */
+bool bt_osc_color(bterm *t, const uint8_t *data, size_t length, bool bel);
+void bt_colors_reset(bterm *t);
+void bt_colors_flush(bterm *t);
+uint32_t bt_cursor_color(const bterm *t);
+uint32_t bt_background_color(const bterm *t);
 void bt_emit(bterm *t, const bosc_command *command);
 /* Inline images, bterm_image.c. */
 void bt_apc_start(bterm *t);

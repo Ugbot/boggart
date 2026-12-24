@@ -84,10 +84,37 @@ static void erase_left(bterm *t, const bt_cursor *c, bool selective) {
   bt_erase_cells(t, c->y, 0, c->x + 1, selective);
   if (wrapped) lpage_wrap(s, c->y, true);
 }
+/* ED 22 (kitty): move what is on the screen into history, then clear. Only the
+ * rows down to the last one that holds something move, so a nearly empty screen
+ * does not push blank lines. It ignores the margins, the pen and protection.
+ * The cursor goes with its row, or home when that row left the screen, as in
+ * Ghostty. The alternate screen has no history to keep. */
+static bool row_empty(lpage_screen *s, size_t y, size_t columns) {
+  for (size_t x = 0; x < columns; x++) {
+    const lpage_cell *cell = lpage_get(s, y, x);
+    if (lpage_codepoint(s, cell) || cell->flags & (LP_CELL_WIDE_TAIL | LP_CELL_WIDE_HEAD)) return false;
+    const lpage_style *style = cell->style ? lstyle_get(lpage_styles(s), cell->style) : NULL;
+    if (style && style->bg) return false;
+  }
+  return true;
+}
+static void scroll_clear(bterm *t) {
+  lpage_screen *s = bt_active(t)->screen; size_t used = t->rows;
+  while (used && row_empty(s, used - 1, t->columns)) used--;
+  if (used) {
+    if (!lpage_scroll(s, 0, t->rows - 1, (int)used, !t->active, 0)) { t->failed = true; return; }
+    bt_images_scroll(t, 0, t->rows - 1, (int)used, true);
+    bt_cursor *c = &bt_active(t)->cursor;
+    if (c->y >= used) c->y -= used; else c->x = c->y = 0;
+  }
+  for (size_t y = 0; y < t->rows; y++) bt_images_wipe_row(t, y);
+  bt_active(t)->cursor.pending_wrap = false;
+}
 /* selective: DECSED (CSI ? J), which leaves DECSCA-protected cells alone. */
 static void display_erase(bterm *t, unsigned p, bool selective) {
   bt_cursor c = bt_active(t)->cursor;
   if (p == 3) { lpage_clear_history(t->buffers[0].screen); bt_images_clear_history(t); return; }
+  if (p == 22) { scroll_clear(t); return; }
   if (p > 2) return;
   if (p == 0) {
     if (c.y == 0 && c.x == 0) p = 2;
@@ -293,6 +320,35 @@ static unsigned mode_state(const bterm *t, unsigned p, bool private_mode) {
   }
   return t->modes & bit ? 1 : 2;
 }
+/* XTSAVE and XTRESTORE (CSI ? Pm s, CSI ? Pm r): one saved value per private
+ * mode, not a stack. A mode restored without a save goes to its default, as in
+ * Ghostty. Two things follow xterm instead. The mouse modes are one setting
+ * here, so any of them saves and restores the whole setting: restoring 1000,
+ * 1002 and 1003 one after the other would otherwise end with the mouse off.
+ * And 1048 saves and restores the cursor, which is all that mode is. */
+static const uint16_t saved_modes[] = {1, 5, 6, 7, 25, 45, 47, 66, 67, 69, 1004, 1035, 1036, 1045, 1047, 1049, 2004, 2026, 2027};
+static bool mouse_event_mode(unsigned p) { return p == 9 || p == 1000 || p == 1002 || p == 1003; }
+static bool mouse_format_mode(unsigned p) { return p == 1005 || p == 1006 || p == 1015 || p == 1016; }
+static void save_mode(bterm *t, unsigned p) {
+  if (mouse_event_mode(p)) { t->saved_mouse_mode = t->mouse_mode; return; }
+  if (mouse_format_mode(p)) { t->saved_mouse_format = t->mouse_format; return; }
+  if (p == 1048) { bt_save(t); return; }
+  for (size_t i = 0; i < sizeof saved_modes / sizeof *saved_modes; i++) if (saved_modes[i] == p) {
+    if (mode_state(t, p, true) == 1) t->saved_modes |= UINT32_C(1) << i; else t->saved_modes &= ~(UINT32_C(1) << i);
+  }
+}
+static void restore_mode(bterm *t, unsigned p) {
+  if (mouse_event_mode(p)) { t->mouse_mode = t->saved_mouse_mode; t->mouse_motion.valid = false; return; }
+  if (mouse_format_mode(p)) { t->mouse_format = t->saved_mouse_format; t->mouse_motion.valid = false; return; }
+  if (p == 1048) { bt_restore(t); return; }
+  for (size_t i = 0; i < sizeof saved_modes / sizeof *saved_modes; i++)
+    if (saved_modes[i] == p) mode(t, p, true, t->saved_modes >> i & 1);
+}
+/* What a restore without a save goes to: the modes a reset leaves. */
+void bt_default_saved_modes(bterm *t) {
+  t->saved_mouse_mode = t->mouse_mode; t->saved_mouse_format = t->mouse_format;
+  for (size_t i = 0; i < sizeof saved_modes / sizeof *saved_modes; i++) save_mode(t, saved_modes[i]);
+}
 static void report_mode(bterm *t, unsigned p, bool private_mode) {
   char reply[32];
   int n = snprintf(reply, sizeof reply, "\033[%s%u;%u$y", private_mode ? "?" : "", p, mode_state(t, p, private_mode));
@@ -368,6 +424,12 @@ void bt_csi(bterm *t, const lvt_event *e) {
   if (e->final == 'h' || e->final == 'l') {
     if (e->nintermediates && prefix != '?') return;
     for (size_t i = 0; i < e->nparams && !t->failed; i++) mode(t, e->params[i], prefix == '?', e->final == 'h');
+    return;
+  }
+  if ((e->final == 's' || e->final == 'r') && prefix == '?') {
+    if (e->separators) return;
+    for (size_t i = 0; i < e->nparams && !t->failed; i++)
+      if (e->final == 's') save_mode(t, e->params[i]); else restore_mode(t, e->params[i]);
     return;
   }
   if (e->final == 'm') {

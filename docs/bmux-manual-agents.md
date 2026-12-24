@@ -366,8 +366,8 @@ grid holds in whatever monospace font the viewer has, with palette and
 truecolour, bold, italic, faint, underline, strike and inverse, and the cursor;
 `--format ansi` writes the same runs as truecolour SGR lines, as
 `tmux capture-pane -e` does. Neither needs a GUI or a font on the machine. The
-16 base colours are the cTUI's palette; a palette the program changed with
-OSC 4 is not reflected. `wait-for` polls the visible screen (default every
+16 base colours are the cTUI's palette, unless the program set its own with
+OSC 4, 10 or 11. `wait-for` polls the visible screen (default every
 100 ms, `--interval`) until the text or POSIX extended regex appears, exiting
 0, or `--timeout` ms pass (default 10000), exiting 1.
 

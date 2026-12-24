@@ -863,6 +863,11 @@ void lpage_mark(lpage_screen *s, size_t y, uint8_t mark) {
 }
 bool lpage_dirty(const lpage_screen *s, size_t y) { return y < s->rows && (s->damage_all || at(s, y)->dirty); }
 void lpage_damage_all(lpage_screen *s) { s->damage_all = true; }
+void lpage_touch(lpage_screen *s) {
+  for (size_t y = 0; y < s->rows; y++) row_changed(at(s, y));
+  for (size_t i = 0; i < s->history_count; i++) row_changed(s->history[(s->history_head + i) % s->history_capacity]);
+  s->damage_all = true;
+}
 void lpage_ack_damage(lpage_screen *s) {
   s->damage_all = false; for (size_t y = 0; y < s->rows; y++) at(s, y)->dirty = false;
 }

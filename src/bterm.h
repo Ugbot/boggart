@@ -35,6 +35,9 @@ typedef struct {
   uint64_t prompts;
   /* Left/right margins (DECSLRM); 0 and columns-1 unless DECLRMM set them. */
   size_t left, right;
+  /* The program's own cursor and background (OSC 12, 11), LP_COLOR_RGB | rgb,
+   * or 0 while the host's apply. */
+  uint32_t cursor_color, background_color;
 } bterm_status;
 typedef struct {
   bmouse_mode mouse_mode; bmouse_format mouse_format;
@@ -126,6 +129,14 @@ bterm_status bterm_state(const bterm *terminal);
 /* Screen/style borrows expire on mutation. IDs belong to the active screen. */
 const lpage_screen *bterm_screen(const bterm *terminal);
 const lpage_style *bterm_style(const bterm *terminal, uint32_t id);
+/* The colours the host draws with (0xRRGGBB), so OSC 4, 10, 11 and 12 can be
+ * answered. Host state: survives reset/RIS, and changes no cell. palette is
+ * the first 16 when palette_set, otherwise xterm's are reported. */
+typedef struct { uint32_t foreground, background, cursor, palette[16]; bool palette_set; } bterm_theme;
+void bterm_set_theme(bterm *terminal, const bterm_theme *theme);
+/* bterm_style with the colours a program set (OSC 4, 10, 11) put in as RGB:
+ * what a renderer or a copy of the grid should use. */
+lpage_style bterm_drawn_style(const bterm *terminal, uint32_t id);
 const llink_value *bterm_link(const bterm *terminal, uint32_t id);
 /* Inline images (kitty graphics, sixel, iTerm2 OSC 1337 File). The terminal
  * keeps each image's pixels or file bytes and where it was placed; a renderer

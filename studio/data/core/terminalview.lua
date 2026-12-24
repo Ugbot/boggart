@@ -95,7 +95,7 @@ function TerminalView:new(opts)
         if accepted and (kind=='key' or kind=='paste')then self:scroll_to_bottom()end
         return accepted
       end)
-    self:report_cell_size()
+    self:report_cell_size();self:report_theme()
     self.terminal:focus(false); self:sync(true)
   end
 end
@@ -202,6 +202,22 @@ function TerminalView:report_cell_size()
   if w~=self.reported_cw or h~=self.reported_lh then
     self.reported_cw,self.reported_lh=w,h; pcall(t.cell_size,t,w,h)
   end
+end
+-- What a program is told when it asks for the terminal's colours (OSC 4, 10,
+-- 11, 12): vim, delta and others pick a light or dark theme by the background.
+-- An attached pane's program is answered by the server, which has no view.
+function TerminalView:report_theme()
+  local t=self.terminal
+  if self.remote or not t or not t.theme then return end
+  local fg,bg,cursor=COLORS.foreground or style.text,COLORS.background or style.background,COLORS.cursor or style.caret
+  if fg==self.reported_fg and bg==self.reported_bg and cursor==self.reported_cursor and COLORS==self.reported_colors then return end
+  self.reported_fg,self.reported_bg,self.reported_cursor,self.reported_colors=fg,bg,cursor,COLORS
+  local function rgb(c)
+    local function v(n)return common.clamp(math.floor(n+0.5),0,255)end
+    return v(c[1])<<16|v(c[2])<<8|v(c[3])
+  end
+  local palette={};for i=0,15 do palette[i]=rgb(PALETTE[i])end
+  t:theme{foreground=rgb(fg),background=rgb(bg),cursor=rgb(cursor),palette=palette}
 end
 function TerminalView:header_height()return self.remote_header and self.remote_header:height(self.size.x) or 0 end
 function TerminalView:body_height()return math.max(0,self.size.y-self:header_height())end
@@ -666,7 +682,9 @@ function TerminalView:draw_images(ox,oy,first,last)
   self.image_cache=cache
 end
 function TerminalView:draw()
-  self:draw_background(COLORS.background or style.background); core.push_clip_rect(self.position.x,self.position.y,self.size.x,self.size.y)
+  self:report_theme()
+  local own=self.state and self.state.background_color
+  self:draw_background(own and color(own) or COLORS.background or style.background); core.push_clip_rect(self.position.x,self.position.y,self.size.x,self.size.y)
   local header=self:header_height()
   if self.remote_header then self.remote_header:draw(self.position.x,self.position.y,self.size.x)end
   core.push_clip_rect(self.position.x,self.position.y+header,self.size.x,self:body_height())
@@ -683,7 +701,7 @@ function TerminalView:draw()
     local state=self.state; local cursor=state and self.history_rows+state.row
     if state and (state.modes&terminal.CURSOR_VISIBLE)~=0 and not self.dead and cursor>=first and cursor<=last then
       local x=ox+(state.col-1)*self.cw; local y=oy+(cursor-1)*self.lh
-      local base=COLORS.cursor or style.caret
+      local base=state.cursor_color and color(state.cursor_color) or COLORS.cursor or style.caret
       local caret={base[1],base[2],base[3],core.active_view==self and 200 or 90}
       if state.cursor_style==3 or state.cursor_style==4 then renderer.draw_rect(x,y+self.lh-2,self.cw,2,caret)
       elseif state.cursor_style==5 or state.cursor_style==6 then renderer.draw_rect(x,y,2,self.lh,caret)

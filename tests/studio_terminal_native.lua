@@ -12,6 +12,13 @@ local ok,err=xpcall(function()
   local head,used=t:take('é👩‍💻X',3);assert(head=='é👩‍💻' and used==3,'Studio native prefix matches CLI')
   local view=View{terminal=t,send=function(s) captured[#captured+1]=s; return true end}
   view:update() -- before the first RootView layout, retain useful PTY geometry
+  -- OSC 11 is answered with the background this pane is drawn on (BMUX-342)
+  local function asked()t:feed('\27]11;?\7');return t:replies()end
+  local function shown(c)return string.format('\27]11;rgb:%02x%02x/%02x%02x/%02x%02x\7',c[1],c[1],c[2],c[2],c[3],c[3])end
+  assert(asked()==shown(style.background),'a program is told the theme background')
+  View.set_colors{background={250,251,252,255}};view:report_theme()
+  assert(asked()==shown{250,251,252},'a colour change reaches an open pane')
+  View.set_colors(nil);view:report_theme();assert(asked()==shown(style.background))
   local initial_cols,initial_rows=t:geometry()
   assert(initial_cols==80 and initial_rows==24,'an unarranged view cannot shrink its PTY to 1x1')
   local node=core.root_view:get_active_node(); node:add_view(view)

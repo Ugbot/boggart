@@ -219,6 +219,29 @@ CONFORMANCE = [
      + CSI + '4;2H' + CSI + 'EC'),
     ('cbt_to_column_0_joins_nothing', 'ab' + CSI + '1;24H' + 'x' + CSI + '9Z' + '\u200d' + 'y'),
     ('ed_all_clears_pending_wrap', 'x' * 24 + CSI + '2JY'),
+    ('ed_scroll_clear', 'one\r\ntwo\r\nthree' + CSI + '22JX'),
+    ('ed_scroll_clear_full', filled() + CSI + '4;6H' + CSI + '22JX'),
+    ('ed_scroll_clear_blank_screen', CSI + '5;5H' + CSI + '22JX'),
+    ('ed_scroll_clear_background_row', 'a' + CSI + '4;1H' + CSI + '44m' + CSI + '2K' + CSI + '22JX'),
+    ('ed_scroll_clear_spaces_count', 'a\r\n\n  ' + CSI + '1;1H' + CSI + '22JX'),
+    ('ed_scroll_clear_wrapped_last_row', 'x' * 30 + CSI + '22JY'),
+    ('ed_scroll_clear_pending_wrap', 'x' * 24 + CSI + '22JY'),
+    ('ed_scroll_clear_margins', filled() + CSI + '3;5r' + CSI + '4;4H' + CSI + '22JX'),
+    ('ed_scroll_clear_side_margins', filled() + CSI + '?69h' + CSI + '3;10s' + CSI + '22JX'),
+    ('ed_scroll_clear_protected', CSI + '1"q' + 'keep' + CSI + '0"q' + CSI + '?22JX'),
+    ('ed_scroll_clear_alternate', 'main' + CSI + '?1049h' + filled() + CSI + '22JX' + CSI + '?1049lY'),
+    ('ed_scroll_clear_cursor_below', 'one\r\ntwo' + CSI + '6;5H' + CSI + '22JX'),
+    ('ed_scroll_clear_twice', 'one' + CSI + '22Jtwo' + CSI + '22JX'),
+    ('xtsave_autowrap', CSI + '?7l' + CSI + '?7s' + CSI + '?7h' + CSI + '?7r' + 'x' * 30),
+    ('xtsave_several', CSI + '?6;7s' + CSI + '3;6r' + CSI + '?6h' + CSI + '?7l' + CSI + '?6;7r' + 'x' * 30),
+    ('xtsave_origin_homes', CSI + '3;6r' + CSI + '?6h' + CSI + '?6s' + CSI + '?6l' + CSI + '5;5H' + CSI + '?6rX'),
+    ('xtrestore_unsaved_is_default', CSI + '?7l' + CSI + '?7r' + 'x' * 30),
+    ('xtsave_is_not_a_stack', CSI + '?7l' + CSI + '?7s' + CSI + '?7h' + CSI + '?7s' + CSI + '?7l' + CSI + '?7r' + CSI + '?7r'
+     + 'x' * 30),
+    ('xtsave_ris_forgets', CSI + '?7l' + CSI + '?7s' + ESC + 'c' + CSI + '?7r' + 'x' * 30),
+    ('xtsave_decstr_keeps', CSI + '?7l' + CSI + '?7s' + CSI + '!p' + CSI + '?7r' + 'x' * 30),
+    ('xtsave_alternate', 'main' + CSI + '?1049s' + CSI + '?1049h' + 'alt' + CSI + '?1049rX'),
+    ('xtsave_unknown_mode', CSI + '?7;4242s' + CSI + '?7l' + CSI + '?4242;7r' + 'x' * 30),
 ]
 
 
@@ -235,11 +258,11 @@ CSI_FINALS = 'ABCDEFGHJKLMPSTXZ@`abdefghlmnrsu'
 
 
 # What a live search adds. The committed streams predate it and must not change
-# under their recorded results. DEL (an open product decision) and ED 22 (not
-# implemented) are left out, or every search would end on one of them; see
-# docs/terminal-differential.md.
+# under their recorded results. DEL (an open product decision) is left out, or
+# every search would end on it; see docs/terminal-differential.md.
 LIVE = ['\ufe0f', '\ufe0e', '\u2764', '\u231a', '\U0001f1ec', '\U0001f1e7', CSI + '1"q', CSI + '0"q']
 LIVE_MODES = ['?45', '?1045']
+LIVE_SAVED = ['6', '7', '25', '45', '69', '1045', '1049', '6;7', '69;45']
 
 
 def live_token(rng, columns, rows):
@@ -250,8 +273,13 @@ def live_token(rng, columns, rows):
         return CSI + rng.choice(LIVE_MODES) + rng.choice('hhhl')
     if roll < 0.24:
         return rng.choice(['\b' * rng.randint(1, 4), CSI + str(rng.randint(1, columns * 3)) + 'D'])
-    token = fuzz_token(rng, columns, rows).replace('\x7f', '')
-    return '' if token.startswith(CSI + '22') and token.endswith('J') else token
+    if roll < 0.27:
+        return CSI + '?' + rng.choice(LIVE_SAVED) + rng.choice('sr')
+    if roll < 0.28:
+        # On the primary screen: Ghostty's alternate one keeps the rows as history
+        # no one can see, which is not a rule to copy.
+        return CSI + '?1049l' + CSI + '22J'
+    return fuzz_token(rng, columns, rows).replace('\x7f', '')
 
 
 def fuzz_token(rng, columns, rows):

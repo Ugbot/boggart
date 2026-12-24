@@ -365,10 +365,76 @@ static void dcs_requests(void) {
   feed(t, "\033_Ga=q,i=2;AAAA\033\\"); replied(&r, "\033_Gi=2;EINVAL:bad image size\033\\");
   bterm_destroy(t);
 }
+/* BMUX-341: ED 22 keeps what was on the screen, as far as the last used row. */
+static void scroll_clear(void) {
+  bterm *t = bterm_create(6, 4, 10, NULL, NULL); CHECK(t);
+  feed(t, "\033[22J"); CHECK(lpage_history_count(bterm_screen(t)) == 0); /* nothing to keep */
+  feed(t, "one\r\ntwo\033[22JX");
+  CHECK(lpage_history_count(bterm_screen(t)) == 2 && lpage_history(bterm_screen(t), 1)->cells[0].codepoint == 't');
+  row_text(t, 0, "X     "); /* the cursor's row left the screen, so it is home */
+  feed(t, "\033[4;3H\033[22JY"); row_text(t, 0, "      "); row_text(t, 2, "  Y   "); /* its row moved up one */
+  feed(t, "\033[?1049halt\033[22J"); CHECK(lpage_history_count(bterm_screen(t)) == 0); row_text(t, 0, "      ");
+  bterm_destroy(t);
+}
+/* BMUX-341: XTSAVE and XTRESTORE. */
+static void saved_modes(void) {
+  replies r = {0}; bterm *t = bterm_create(10, 5, 0, reply, &r); CHECK(t);
+  feed(t, "\033[?2004h\033[?2004;25s\033[?2004l\033[?25l\033[?2004;25r\033[?2004$p\033[?25$p");
+  expect_replies(&r, "\033[?2004;1$y\033[?25;1$y");
+  /* Never saved: the default, on for autowrap and off for bracketed paste. */
+  feed(t, "\033c\033[?7l\033[?2004h\033[?7;2004r\033[?7$p\033[?2004$p");
+  expect_replies(&r, "\033[?7;1$y\033[?2004;2$y");
+  /* The whole mouse setting comes back, whichever modes are named and in any order. */
+  feed(t, "\033[?1000h\033[?1006h\033[?1000;1002;1003;1006s\033[?1003h\033[?1006l\033[?1000;1002;1003;1006r");
+  CHECK(bterm_input_state(t).mouse_mode == BM_NORMAL && bterm_input_state(t).mouse_format == BM_SGR);
+  feed(t, "\033[?1000l\033[?1000;1002s\033[?1002h\033[?1000;1002r"); CHECK(bterm_input_state(t).mouse_mode == BM_NONE);
+  feed(t, "\033[3;4H\033[?1048s\033[H\033[?1048r"); CHECK(bterm_state(t).y == 2 && bterm_state(t).x == 3);
+  bterm_destroy(t);
+}
+/* BMUX-342: OSC 4, 10, 11, 12 and their resets. */
+static uint32_t drawn_fg(bterm *t, size_t x) { return bterm_drawn_style(t, lpage_get(bterm_screen(t), 0, x)->style).fg; }
+static uint32_t drawn_bg(bterm *t, size_t x) { return bterm_drawn_style(t, lpage_get(bterm_screen(t), 0, x)->style).bg; }
+static void program_colors(void) {
+  replies r = {0}; bterm *t = bterm_create(10, 2, 5, reply, &r); CHECK(t);
+  /* Unknown foreground and background are not guessed; the palette is known. */
+  feed(t, "\033]10;?\033\\\033]11;?\a\033]12;?\a"); replied(&r, "");
+  feed(t, "\033]4;1;?;196;?\a"); replied(&r, "\033]4;1;rgb:cdcd/0000/0000\a\033]4;196;rgb:ffff/0000/0000\a");
+  bterm_theme theme = {.foreground = 0x112233, .background = 0x202028, .cursor = 0xffcc00, .palette_set = true};
+  theme.palette[1] = 0xf77483; bterm_set_theme(t, &theme);
+  feed(t, "\033]10;?;?;?\033\\"); /* one value each for 10, 11 and 12 */
+  replied(&r, "\033]10;rgb:1111/2222/3333\033\\\033]11;rgb:2020/2020/2828\033\\\033]12;rgb:ffff/cccc/0000\033\\");
+  feed(t, "\033]4;1;?\a"); replied(&r, "\033]4;1;rgb:f7f7/7474/8383\a");
+  /* The host's own colours change no cell. */
+  feed(t, "\033[31mA\033[1mB\033[0mC\033[38;2;1;2;3mD\033[0m");
+  CHECK(drawn_fg(t, 0) == (LP_COLOR_INDEXED | 1) && drawn_fg(t, 2) == 0 && bterm_state(t).background_color == 0);
+  uint64_t before = lpage_visible(bterm_screen(t), 0)->revision;
+  feed(t, "\033]4;1;#010203;9;rgb:a/b/c;bad;red\a"); /* stops at the pair it cannot read */
+  CHECK(lpage_visible(bterm_screen(t), 0)->revision != before);
+  CHECK(drawn_fg(t, 0) == (LP_COLOR_RGB | 0x010203) && drawn_fg(t, 1) == (LP_COLOR_RGB | 0xaabbcc)); /* bold red is 9 */
+  CHECK(bterm_style(t, lpage_get(bterm_screen(t), 0, 0)->style)->fg == (LP_COLOR_INDEXED | 1)); /* the cell keeps its index */
+  feed(t, "\033]10;white;#000;rgb:12/34/56\a");
+  CHECK(drawn_fg(t, 2) == (LP_COLOR_RGB | 0xffffff) && drawn_bg(t, 2) == LP_COLOR_RGB && drawn_fg(t, 3) == (LP_COLOR_RGB | 0x010203));
+  CHECK(bterm_state(t).background_color == LP_COLOR_RGB && bterm_state(t).cursor_color == (LP_COLOR_RGB | 0x123456));
+  feed(t, "\033]11;?\a"); replied(&r, "\033]11;rgb:0000/0000/0000\a");
+  /* A colour set twice to the same value is not a change. */
+  before = lpage_visible(bterm_screen(t), 0)->revision; feed(t, "\033]4;1;#010203\a");
+  CHECK(lpage_visible(bterm_screen(t), 0)->revision == before);
+  feed(t, "\033]104;1\a\033]110\a\033]111;\a\033]112\033\\");
+  CHECK(drawn_fg(t, 0) == (LP_COLOR_INDEXED | 1) && drawn_fg(t, 1) == (LP_COLOR_RGB | 0xaabbcc) && drawn_fg(t, 2) == 0);
+  CHECK(bterm_state(t).background_color == 0 && bterm_state(t).cursor_color == 0);
+  feed(t, "\033]104\a"); CHECK(drawn_fg(t, 1) == (LP_COLOR_INDEXED | 1));
+  feed(t, "\033]11;?\a"); replied(&r, "\033]11;rgb:2020/2020/2828\a"); /* back to the host's */
+  feed(t, "\033]11;#fff\a\033c"); CHECK(bterm_state(t).background_color == 0); /* RIS forgets the program's */
+  feed(t, "\033]11;?\a"); replied(&r, "\033]11;rgb:2020/2020/2828\a"); /* and keeps the host's */
+  feed(t, "\033]11;\a\033]11;#12345\a\033]11;rgb:1/2\a\033]11;rgb:1/2/3/4\a\033]11;rgb:12345/1/1\a\033]4;999;red\a\033]13;red\a\033]5;0;?\a");
+  CHECK(bterm_state(t).background_color == 0); replied(&r, "");
+  bterm_destroy(t);
+}
 int main(void) {
   CHECK(!bterm_create(0, 3, 0, NULL, NULL));
   basic(); regions(); styles_and_saves(); alternate_and_replies(); tabs(); fragmentation(); adversarial();
   reports(); side_margins(); charsets(); soft_reset(); selective_erase(); dcs_requests();
+  scroll_clear(); saved_modes(); program_colors();
   bterm *tiny = bterm_create(1, 1, 1, NULL, NULL); CHECK(tiny);
   feed(tiny, "abc\033[999S\033[999T\033[0;0H\033[0mX"); CHECK(bterm_state(tiny).x == 0);
   CHECK(lpage_history_count(bterm_screen(tiny)) == 1); bterm_destroy(tiny);

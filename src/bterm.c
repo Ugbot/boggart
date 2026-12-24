@@ -580,19 +580,20 @@ bterm *bterm_create(size_t columns, size_t rows, size_t history_limit, bterm_rep
   t->columns = columns; t->rows = rows; t->reply = reply; t->reply_context = context;
   t->bottom = rows - 1; t->right = columns - 1; t->modes = BT_AUTOWRAP | BT_CURSOR_VISIBLE | BT_GRAPHEME;
   t->ignore_keypad_numlock = t->alt_prefix = true;
+  bt_default_saved_modes(t);
   t->focused = true; bt_charset_default(&t->charset);
   for (size_t x = 8; x < columns; x += 8) t->tabs[x] = true;
   /* iTerm2 inline images are OSC strings far longer than the parser buffers. */
   lvt_init(&t->parser); t->parser.osc_stream = true; return t;
 }
 void bterm_destroy(bterm *t) {
-  if (t) { lpage_destroy(t->buffers[0].screen); lpage_destroy(t->buffers[1].screen); free(t->notifications); bt_images_free(t); free(t); }
+  if (t) { lpage_destroy(t->buffers[0].screen); lpage_destroy(t->buffers[1].screen); free(t->notifications); free(t->colors); bt_images_free(t); free(t); }
 }
 bool bterm_feed(bterm *t, const uint8_t *bytes, size_t length) {
   if (t->failed) return false;
-  lvt_feed(&t->parser, bytes, length, event, t); return !t->failed;
+  lvt_feed(&t->parser, bytes, length, event, t); bt_colors_flush(t); return !t->failed;
 }
-bool bterm_finish(bterm *t) { if (t->failed) return false; lvt_finish(&t->parser, event, t); return !t->failed; }
+bool bterm_finish(bterm *t) { if (t->failed) return false; lvt_finish(&t->parser, event, t); bt_colors_flush(t); return !t->failed; }
 void bterm_clear_history(bterm *t) {
   if (t->buffers[0].screen) lpage_clear_history(t->buffers[0].screen);
   bt_images_clear_history(t);
@@ -620,6 +621,7 @@ bool bterm_reset(bterm *t) {
   t->mouse_motion.valid = false; t->mouse_cell_width = t->mouse_cell_height = 0;
   t->backarrow = t->modify_other_keys_2 = false;
   t->ignore_keypad_numlock = t->alt_prefix = true;
+  bt_default_saved_modes(t); bt_colors_reset(t);
   bt_charset_default(&t->charset); t->protect = false; t->checksum_flags = t->checksum_default; t->dcs = BT_DCS_NONE; t->dcs_length = 0;
   memset(t->tabs, 0, sizeof t->tabs);
   for (size_t x = 8; x < t->columns; x += 8) t->tabs[x] = true;
@@ -629,7 +631,7 @@ bool bterm_reset(bterm *t) {
 bterm_status bterm_state(const bterm *t) {
   const bt_cursor *c = &t->buffers[t->active].cursor;
   return (bterm_status){ c->x, c->y, t->top, t->bottom, t->modes, t->cursor_style, t->active != 0, c->pending_wrap, t->pen, t->prompts,
-    t->left, t->right };
+    t->left, t->right, bt_cursor_color(t), bt_background_color(t) };
 }
 bool bterm_resize_guarded(bterm *t,size_t columns,size_t rows,bool (*check)(void *),void *context) {
   if (!t || !columns || !rows || columns>4096 || rows>4096) return false;

@@ -33,7 +33,9 @@ bad(function(f)f.changes[1].row.cells[1].style.attrs=-1 end)
 bad(function(f)f.changes[1].index=4 end)
 bad(function(f)f.scrollback={first=1,total=2,rows={}}end)
 bad(function(f)f.state.alternate=not f.state.alternate end)
-assert(replica:apply(delta));assert(replica.view.cursor==2 and replica.view.screen[1].cells[1].text==frame.screen[2].cells[1].text)
+bad(function(f)f.state.background_color='red'end)
+delta.state=copy(delta.state);delta.state.background_color=0x2f0f0f0
+assert(replica:apply(delta));assert(replica.view.state.background_color==0x2f0f0f0 and replica.view.state.cursor_color==nil);assert(replica.view.cursor==2 and replica.view.screen[1].cells[1].text==frame.screen[2].cells[1].text)
 assert(not R.decode(string.rep('[',33)..'0'..string.rep(']',33)))
 local saved_decode=json.decode;json.decode=json.lua_decode
 assert(not R.decode('{"nested":'..string.rep('[',33)..'0'..string.rep(']',33)..'}'))

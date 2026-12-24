@@ -396,6 +396,22 @@
       "ported_files": [
         "src/bterm_placeholder.c"
       ]
+    },
+    {
+      "upstream_path": "src/terminal/color.zig",
+      "sha256": "39985833f57ac86889a238fe0abe4cf25323f7e2491d8dafed0a1e30202c6bb1",
+      "status": "ported",
+      "ported_files": [
+        "src/bterm_color.c"
+      ]
+    },
+    {
+      "upstream_path": "src/terminal/osc/parsers/color.zig",
+      "sha256": "ff0f81c2a47c4e98d081a5fcd86aab831aaa1c810efc6257dc772d43d11e0ba5",
+      "status": "ported",
+      "ported_files": [
+        "src/bterm_color.c"
+      ]
     }
   ],
   "nested_licenses": [

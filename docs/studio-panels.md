@@ -213,6 +213,12 @@ These work in every Studio terminal pane, local or attached (BMUX-26):
   match is selected and scrolled into view. **Cmd+G** steps to the next older
   match and **Cmd+Shift+G** (**Ctrl+Shift+G**) steps back. A local pane scans
   the C grid; an attached pane searches the rows it holds.
+- **Colours.** A program that asks for the terminal's colours (OSC 4, 10, 11
+  and 12) gets the ones the pane is drawn with, so vim, delta and others can
+  pick a light or dark theme. A program may also set them; OSC 104, 110, 111
+  and 112, or a reset, bring yours back. An attached pane shows colours a
+  program sets, but its program gets no answer for the foreground, background
+  and cursor: it runs on the server, which has no theme.
 - **Links.** **Cmd**-click opens an OSC 8 hyperlink's target, or a URL written
   in plain text, even when the application owns the mouse. The pointer becomes
   a hand over a link while Cmd is held. Only `http`, `https`, `mailto` and

@@ -38,6 +38,10 @@ local function state(s,cols,rows)
   object(s);local out={row=number(s.row,1,rows),col=number(s.col,1,cols),top=number(s.top,1,rows),bottom=number(s.bottom,1,rows),
     modes=number(s.modes,0,0xffffffff),cursor_style=number(s.cursor_style,0,0xffffffff),
     alternate=boolean(s.alternate),pending_wrap=boolean(s.pending_wrap),pen=style(s.pen)}
+  -- a program's own cursor and background (OSC 12, 11), absent while the view's apply
+  for _,key in ipairs{'cursor_color','background_color'}do
+    if s[key]~=nil then out[key]=number(s[key],0,0xffffffff)end
+  end
   need(out.top<=out.bottom,'invalid scroll region');return out
 end
 local function process(p,id,generation,cols,rows)

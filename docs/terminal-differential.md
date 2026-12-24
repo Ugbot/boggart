@@ -20,7 +20,7 @@ row soft-wrap, scrollback, cursor position, pending wrap and active screen.
 
 The corpus has three families:
 
-- **conformance**: 150 esctest-style transcripts, one escape family each (cursor
+- **conformance**: 172 esctest-style transcripts, one escape family each (cursor
   movement and clamping, ED/EL/ECH, ICH/DCH/IL/DL, SU/SD and margins, DECOM,
   DECSLRM, tabs, autowrap, save/restore, RIS/DECSTR/DECALN, SGR forms, DECSCA,
   alternate screens, REP, character sets, Unicode width and clusters, invalid
@@ -72,7 +72,7 @@ python3 tools/ghostty/capture_differential.py --binary build/ghostty-oracle/resi
 the native core at once with no recorded exceptions, and keeps the streams in
 the temporary directory when they diverge. Its vocabulary is wider than the
 committed corpus's (reverse wrap, margins, clusters that widen) and leaves out
-DEL and ED 22, which are known to differ (below) and would end every search. After editing the generator,
+DEL, which is known to differ (below) and would end every search. After editing the generator,
 recapture the fixture and update the record in the same change.
 
 A fuzz stream that diverges is a few hundred bytes of noise. Shrink it first:
@@ -90,9 +90,9 @@ minimised without DEL so they cannot drift back into it. The minimiser keeps
 any divergence, not the recorded one, so a short result may show a different
 rule from the one first recorded; check it with the oracle before acting on it.
 
-## State on 2026-12-23
+## State on 2026-12-24
 
-275 cases: 150 conformance, 5 sessions, 120 fuzz. 246 match the oracle exactly,
+297 cases: 172 conformance, 5 sessions, 120 fuzz. 268 match the oracle exactly,
 including every conformance case and all five recorded sessions (vim twice,
 less, tmux, htop). 29 diverge and are recorded, all of them fuzz streams, and
 all of them for one reason: DEL (below).
@@ -167,15 +167,15 @@ Every recorded stream matches once its DEL bytes are removed
 DEL in ground matched all 244 cases of the corpus of the day. Whether to do that is a product decision,
 not a fix, so the core still ignores DEL.
 
-Fresh seeds of the live generator (6,400 streams) find two more differences:
+Fresh seeds of the live generator find one more difference. The generator does
+not use it, so 5,300 fresh streams with ED 22 and XTSAVE in them matched on
+2026-12-24:
 
 | Difference | Example (columns x rows, stream) |
 | --- | --- |
 | OSC 8 URIs: Ghostty keeps any non-empty string, native accepts only RFC 3986 URIs (BMUX-17's validation) | 8x3 `OSC 8;;h BEL x` |
-| ED 22 (`CSI 22 J`, kitty: scroll the screen into history, then clear) is not implemented | any |
 
-The first is a decision: grid parity against keeping validated links. The
-second is a missing feature.
+It is a decision: grid parity against keeping validated links.
 
 ## esctest and vttest
 
@@ -199,16 +199,18 @@ directory. A checkout at another commit is skipped too.
   Its ideal is xterm at VT level 4, and `tests/fixtures/esctest-known.txt`
   records every test that fails (`fail`) or waits for an answer that never comes
   (`silent`, not run). The suite fails when a test joins or leaves the record.
-  At this pin 405 of 640 tests pass or are xterm's own known bugs, 93 fail and
-  142 are silent. The record falls into: controls Ghostty does not have either
+  At this pin 415 of 640 tests pass or are xterm's own known bugs, 111 fail and
+  114 are silent. The record falls into: controls Ghostty does not have either
   (the rectangle operations DECCRA, DECFRA, DECERA, DECSERA, DECCARA and
   DECRARA, columns DECIC and DECDC, DECBI and DECFI, the DEC-only DSRs and
   XTREPORTSGR, which many SGR tests read with); window operations and title
   reports, refused on purpose; answers that name another
   terminal (DA1, DA2, modes DECRQM reports as unknown); Ghostty's rules (CUB
-  and BS pass a left margin, CHA, HPR and VPR honour origin mode); and controls
-  Ghostty has and the core does not: setting and querying colours (OSC 4, 5,
-  10-19, 104, 105), DECCOLM (modes 3 and 40) and saving modes (XTSAVE).
+  and BS pass a left margin, CHA, HPR and VPR honour origin mode, `#fff` in OSC 4
+  and 10-12 is scaled to white where xterm pads it with zeros); colour spaces
+  (CIE, TekHVC, `rgbi:`) and the special colours of OSC 5 and 105, which the core
+  does not have; and DECCOLM (modes 3 and 40), which Ghostty has and the core does
+  not.
 - **vttest** (`conformance_vttest`) is driven by a script that waits for each
   prompt and presses RETURN. Its cursor movement, screen feature and
   insert/delete pages are compared with `tests/fixtures/vttest-screens.txt`,
@@ -226,8 +228,8 @@ needs a reason, and a changed vttest page has to be read again.
 
 - **Zero divergence.** The P1 gate requires an empty record; 29 entries remain,
   all of them DEL (above).
-- **What esctest found missing.** Colour set and query, DECCOLM and XTSAVE
-  (above): Ghostty has them and the core does not.
+- **DECCOLM** (modes 3 and 40, 80/132 columns): Ghostty has it and the core does
+  not. It resizes the grid, which here belongs to the host's layout.
 - **fzf and the Claude Code TUI.** fzf is not installed here, and a recorded
   Claude Code session would carry account and project text into a public
   fixture; both need a recording with scrubbed content.
