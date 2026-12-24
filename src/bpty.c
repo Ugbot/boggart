@@ -53,6 +53,11 @@ struct bpty {
   uv_timer_t kill_timer;
   bterm *core;
   int master, handles;
+  /* macOS only, else -1: our own hold on the slave side. The kernel gives
+   * unread output a short grace after the last slave closes and then drops it,
+   * so a command that exits while this loop is busy would show nothing. Held
+   * until the child has exited and its output has been read (release_slave). */
+  int slave;
   pid_t child;
   bool poll_init, signal_init, timer_init, released;
   bpty_status state;
@@ -83,9 +88,18 @@ static void closed(uv_handle_t *h) {
   t->handles--; freed(t);
 }
 static void close_handle(uv_handle_t *h) { if (!uv_is_closing(h)) uv_close(h,closed); }
+static void close_slave(bpty *t) { if (t->slave>=0) { close(t->slave); t->slave=-1; } }
+/* End of file follows once nothing else holds the terminal. */
+static void release_slave(bpty *t) {
+  if (t->slave<0 || t->child) return;
+  int unread=0;
+  if (!ioctl(t->slave,TIOCOUTQ,&unread) && unread>0) return; /* ready() reads it and asks again */
+  close_slave(t);
+}
 static void stop_io(bpty *t) {
   if (t->poll_init) { uv_poll_stop(&t->poll); close_handle((uv_handle_t *)&t->poll); }
   if (t->master>=0) { close(t->master); t->master=-1; }
+  close_slave(t); /* after the master: closing a slave waits for its output to be read */
   t->queue_head=t->queue_length=0;
 }
 static void kill_deadline(uv_timer_t *h);
@@ -109,6 +123,7 @@ static void reap_mode(bpty *t,int flags) {
     if (WIFEXITED(status)) t->state.exit_status=WEXITSTATUS(status);
     if (WIFSIGNALED(status)) t->state.term_signal=WTERMSIG(status);
   } else if (!t->state.error) t->state.error=UV_ESRCH;
+  release_slave(t);
   changed(t);
   if (t->signal_init) { uv_signal_stop(&t->signal); close_handle((uv_handle_t *)&t->signal); }
   if (t->timer_init) { uv_timer_stop(&t->kill_timer); close_handle((uv_handle_t *)&t->kill_timer); }
@@ -158,6 +173,7 @@ static void ready(uv_poll_t *h,int status,int events) {
       }
       failed(t,uv_translate_sys_error(errno)); return;
     }
+    release_slave(t);
   }
   if ((events&UV_WRITABLE) && t->master>=0) (void)flush(t);
 }
@@ -340,7 +356,8 @@ static int spawn_macos(bpty *t,bpty_options options,const char *command,char **e
 done:
   if (attr_init) posix_spawnattr_destroy(&attr);
   if (actions_init) posix_spawn_file_actions_destroy(&actions);
-  if (slave>=0) close(slave); free(args);
+  if (error && slave>=0) { close(slave); slave=-1; }
+  t->slave=slave; free(args);
   return error>0 ? uv_translate_sys_error(error) : error;
 }
 #endif
@@ -370,7 +387,7 @@ bpty *bpty_open(uv_loop_t *loop,bterm *core,bpty_options options,int *error_out)
   environment[used++]="TERM=xterm-256color"; environment[used++]="COLORTERM=truecolor"; environment[used]=NULL;
   t=calloc(1,sizeof *t); if (!t) { error=UV_ENOMEM; goto done; }
   t->loop=loop; t->registry_next=registry; registry=t;
-  t->master=-1; t->core=core; t->state.exit_status=-1;
+  t->master=t->slave=-1; t->core=core; t->state.exit_status=-1;
   if ((error=uv_signal_init(loop,&t->signal))) goto done;
   t->signal_init=true; t->handles++; t->signal.data=t;
   if ((error=uv_signal_start(&t->signal,child_signal,SIGCHLD))) goto done;

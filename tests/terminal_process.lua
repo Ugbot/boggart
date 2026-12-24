@@ -56,6 +56,17 @@ do
   local events,dropped=t:events(); assert(#events==1 and events[1].text=='native-title' and dropped==0)
   assert(t:replies()=='')
 end
+-- A command that ends while this loop is busy still shows its output. macOS
+-- drops what is unread about 0.7 s after the last slave closes; zsh, the
+-- default shell there, closes it before it exits.
+for _,sh in ipairs{'/bin/sh','/bin/zsh'} do if uv.fs_stat(sh) then
+  local t <close> = assert(terminal.open{cmd=sh,args={'-c',"printf 'LATE-%s' 42"},cols=40,rows=4})
+  uv.sleep(1500); run(t); assert(text(t):find('LATE-42',1,true),sh..': output lost before it was read')
+  -- closing a pane whose output nobody read does not wait for a reader
+  local unread=assert(terminal.open{cmd=sh,args={'-c',"printf 'LATE-%s' 42"}})
+  uv.sleep(100); local start=uv.hrtime(); unread:close()
+  assert(uv.hrtime()-start<500e6,sh..': closing blocked on unread output'); uv.run()
+end end
 do
   local t <close> = shell([[stty raw -echo; printf '\033[6n'; reply=$(dd bs=1 count=6 2>/dev/null | od -An -tx1 | tr -d ' \n'); [ "$reply" = "1b5b313b3152" ] && printf REPLY_OK]])
   run(t); assert(text(t):find('REPLY_OK',1,true) and t:replies()=='')
