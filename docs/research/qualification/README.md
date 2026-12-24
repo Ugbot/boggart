@@ -56,6 +56,8 @@ about a real GPU, window manager, compositor or input device.
 
 ## Records
 
+- [2026-12-24, Linux arm64 container](2026-12-24-linux-7-0-14-linuxkit-44df2f7970.md):
+  partial, no failures. Virtual display, not a physical host.
 - [2026-12-23, Linux arm64 container](2026-12-23-linux-7-0-14-linuxkit-9be1ce30a4.md):
   partial, no failures. Virtual display, not a physical host.
 

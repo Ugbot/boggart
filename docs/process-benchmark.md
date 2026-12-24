@@ -99,6 +99,7 @@ cannot be looked up afterwards.
   setup is not in the learning cost.
 - Restart covers a process exit, not a power loss: the benchmark's databases do
   not wait for the disk.
-- The published run is from macOS on arm64. CI builds and runs `process_e2e` on
-  Linux, macOS and Windows with the other suites, but no Linux or Windows log
-  has been recorded here yet.
+- The published run is from macOS on arm64. `process_e2e` also passed on Linux
+  arm64, in a container, with the Studio window check in the same run
+  ([record](research/qualification/2026-12-24-linux-7-0-14-linuxkit-44df2f7970.md)).
+  No Windows log has been recorded yet.
