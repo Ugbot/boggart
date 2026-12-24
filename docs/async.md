@@ -120,4 +120,6 @@ freeze), or the loop driven by a bounded paint quantum (the throughput throttle)
    (`threadops.begin_turn`/`end_turn` do). Tests: `sys_work`, `lgit_async`.
    File watchers are on the loop too: `sys.watch(path, fn)` (`lua/watch.lua`,
    test `sys_watch`); the serve uses one on `presets.json` to send
-   `models:changed`, closed when it stops (test `serve_models_live`).
+   `models:changed`, closed when it stops (test `serve_models_live`). A watch on
+   a file also stats it every 2 s, because macOS loses events under load; a
+   directory watch does not, so its caller polls if it must not miss one.

@@ -15,6 +15,13 @@
 -- leaves that inode behind, so every later change would be missed. Watching
 -- the directory also sees a file that does not exist yet being created.
 --
+-- Events alone are not enough: a busy fseventsd loses them without a word (44
+-- of 150 changes, at the same moments in four streams, under a load of 60 to
+-- 110). A watch on a file therefore also stats it every POLL_MS and calls fn
+-- for a change no event announced. A directory watch has no such backstop: its
+-- mtime does not show an edit in place, so a caller that must not miss one
+-- polls for itself (lua/gitwatch.lua does).
+--
 -- The handles are unref'd: a watcher never keeps the loop, or the process,
 -- alive on its own. fn runs from a loop callback, so it must not yield; an
 -- error in it is logged, not raised into whatever turned the loop.
@@ -23,6 +30,7 @@ local uv = require("uv")
 local M = {}
 
 M.DEBOUNCE_MS = 30
+M.POLL_MS = 2000
 
 local open = setmetatable({}, { __mode = "k" })
 
@@ -36,6 +44,13 @@ end
 
 local function basename(p) return (p:match("([^/\\]+)[/\\]*$")) or p end
 
+-- What a change to a file alters; false when there is no file.
+local function signature(st)
+  if not st then return false end
+  local m = st.mtime or {}
+  return table.concat({ m.sec or 0, m.nsec or 0, st.size or 0, st.ino or 0 }, ":")
+end
+
 local W = {}
 W.__index = W
 
@@ -43,7 +58,7 @@ function W:close()
   if self.closed then return end
   self.closed = true
   open[self] = nil
-  for _, h in ipairs({ self._ev, self._timer }) do
+  for _, h in pairs({ ev = self._ev, timer = self._timer, poll = self._poll }) do
     if h and not uv.is_closing(h) then pcall(uv.close, h) end
   end
 end
@@ -61,11 +76,13 @@ function M.watch(path, fn, opts)
   local timer = uv.new_timer()
   local w = setmetatable({ path = path, closed = false, _ev = ev, _timer = timer }, W)
   local pending
+  local known = name and signature(uv.fs_stat(path))
 
   local function fire()
     if w.closed or not pending then return end
     local events = pending
     pending = nil
+    if name then known = signature(uv.fs_stat(path)) end
     local ok, err = pcall(fn, path, events)
     if not ok then
       local msg = "sys.watch " .. path .. ": " .. tostring(err)
@@ -85,6 +102,22 @@ function M.watch(path, fn, opts)
   if not ok then
     w:close()
     return nil, "sys.watch: " .. tostring(serr)
+  end
+  if name then
+    local poll = uv.new_timer()
+    w._poll = poll
+    local every = opts.poll_ms or M.POLL_MS
+    uv.timer_start(poll, every, every, function()
+      if w.closed or pending then return end
+      uv.fs_stat(path, function(_, st)
+        if w.closed or pending then return end
+        local now = signature(st)
+        if now == known then return end
+        pending = (now and known) and { change = true } or { rename = true }
+        fire()
+      end)
+    end)
+    uv.unref(poll)
   end
   uv.unref(ev)
   uv.unref(timer)

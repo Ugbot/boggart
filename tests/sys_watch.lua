@@ -59,25 +59,31 @@ ok(watch.count() == 1, "one watcher open")
 -- some kernels deliver the event for the creation above late; let it pass
 settle(150)
 
--- FSEvents opens its stream in the background, and a write before it is live is
--- never reported to anyone; a busy one drops later writes too, about one in
--- eight. So change(i) is made again, but only while the bare watcher has heard
--- nothing either: a change the kernel did report and sys.watch missed still fails.
-local function reported(change)
-  for i = 1, HANG_MS / 1000 do
+-- fseventsd can lose a change outright, and then sys.watch's own stat finds it,
+-- so one change is enough for fn to be called. How fast an event is passed on
+-- can only be timed when there is one: change(i) is made again, a bounded number
+-- of times, until the bare watcher has heard it too.
+local function reported(change, need_event)
+  for i = 1, need_event and 20 or 1 do
     calls, last, raw_at = 0, nil, nil
     change(i)
-    wait_for(function() return calls > 0 and raw_at end, 1000)
-    if calls > 0 or raw_at then break end
+    wait_for(function() return calls > 0 end, HANG_MS)
+    if calls == 0 or not need_event then return end
+    wait_for(function() return raw_at end, 1000)
+    if raw_at then return end
+    settle(200)
   end
-  wait_for(function() return calls > 0 and raw_at end, HANG_MS)
 end
 
 -- an in-place write
-reported(function(i) w(target, '{"a":' .. i .. '}') end)
+reported(function(i) w(target, '{"a":' .. i .. '}') end, true)
 ok(calls >= 1, "a write calls fn")
 local ms = last and raw_at and (last.at - raw_at) / 1e6
-ok(ms and ms <= 500, string.format("within 500 ms of the kernel's event (%s ms)", ms and string.format("%.0f", ms) or "no event"))
+if ms then
+  ok(ms <= 500, string.format("within 500 ms of the kernel's event (%.0f ms)", ms))
+else
+  io.write("note: the kernel reported none of 20 writes; the latency was not measured\n")
+end
 ok(last and last.p == target, "fn gets the watched path")
 ok(last and type(last.ev) == "table", "and the merged events")
 
@@ -101,29 +107,41 @@ reported(function(i) w(target, '{"d":' .. i .. '}') end)
 ok(calls >= 1, "a write after the rename still calls fn")
 uv.close(raw)
 
--- a sibling in the same directory does not. The kernel can report target's own
--- writes seconds late, so this watches a name that never exists, in a directory
--- of its own: any call is the sibling's. A bare watcher says when the kernel has
--- reported the sibling; before that, silence proves nothing.
+-- a sibling in the same directory does not. The events are handed over here
+-- rather than waited for: the kernel may lose the sibling's, and silence would
+-- then prove nothing.
 local quiet = dir .. "/quiet"
 sys.mkdir_p(quiet)
-local sibling_calls, sibling_seen = 0, false
-local qraw = uv.new_fs_event()
-uv.fs_event_start(qraw, quiet, {}, function(e, fname)
-  if not e and fname and fname:match("([^/\\]+)$") == "other.txt" then sibling_seen = true end
-end)
-uv.unref(qraw)
-local qw = assert(sys.watch(quiet .. "/never.json", function() sibling_calls = sibling_calls + 1 end))
-for i = 1, HANG_MS / 1000 do
-  w(quiet .. "/other.txt", "x" .. i)
-  wait_for(function() return sibling_seen end, 1000)
-  if sibling_seen then break end
-end
-wait_for(function() return sibling_seen end, HANG_MS)
-ok(sibling_seen, "the kernel reported the sibling's change")
+local start, deliver = uv.fs_event_start, nil
+uv.fs_event_start = function(_, _, _, cb) deliver = cb; return 0 end
+local qcalls = 0
+local qw = assert(sys.watch(quiet .. "/never.json", function() qcalls = qcalls + 1 end))
+uv.fs_event_start = start
+deliver(nil, "other.txt", { change = true })
 wait_for(function() return false end, 300)
-ok(sibling_calls == 0, "a sibling file's change does not call fn -- got " .. sibling_calls)
-qw:close(); uv.close(qraw)
+ok(qcalls == 0, "a sibling file's change does not call fn -- got " .. qcalls)
+deliver(nil, "never.json", { rename = true })
+wait_for(function() return qcalls > 0 end, HANG_MS)
+ok(qcalls == 1, "the watched name does -- got " .. qcalls)
+qw:close()
+
+-- with no event at all, the stat finds a write, a removal and a new file, each
+-- once, and says nothing while the file is left alone
+local lost = quiet .. "/lost.json"
+w(lost, "1")
+uv.fs_event_start = function() return 0 end
+local lcalls = 0
+local lw = assert(sys.watch(lost, function() lcalls = lcalls + 1 end, { poll_ms = 20 }))
+uv.fs_event_start = start
+wait_for(function() return false end, 200)
+ok(lcalls == 0, "an untouched file is not reported -- got " .. lcalls)
+for i, step in ipairs({ { "write", function() w(lost, "two") end }, { "removal", function() os.remove(lost) end },
+                        { "new file", function() w(lost, "3") end } }) do
+  step[2]()
+  wait_for(function() return lcalls >= i end, HANG_MS)
+  ok(lcalls >= i, "a " .. step[1] .. " no event announced is found -- got " .. lcalls)
+end
+lw:close()
 
 -- an error in fn is logged, not raised into the loop
 local bad = assert(sys.watch(target, function() error("boom") end))

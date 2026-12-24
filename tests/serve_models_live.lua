@@ -36,9 +36,8 @@ local function spin(ms, until_fn)
   uv.timer_stop(t); uv.close(t)
 end
 
--- When the kernel reports the edit to this process at all, marked by a bare
--- libuv watcher: a busy fseventsd delivers late, or drops an event around the
--- start of a new watch, and neither is the serve's doing.
+-- A bare libuv watcher marks when the kernel reports the edit. It may never do
+-- so (a busy fseventsd loses events); the watcher's own stat finds it then.
 local raw_at
 local dir, base = presets.path():match("^(.*)[/\\]([^/\\]+)$")
 sys.mkdir_p(dir)
@@ -69,10 +68,9 @@ for _ = 1, 60 do -- ends a hang; a busy fseventsd has taken more than 16 s
   f = assert(io.open(presets.path(), "w"))
   f:write(json.encode({ ["live-edit"] = { url = "http://127.0.0.1:9", wire = "openai", model = "m-live" } }))
   f:close()
-  spin(2000, function() return raw_at end)
-  if raw_at then break end
+  spin(2000, function() return raw_at or changed > 0 end)
+  if raw_at or changed > 0 then break end
 end
-ok(raw_at, "the kernel reports the edit")
 spin(30000, function() return changed > 0 end)
 ok(changed >= 1, "the edit reaches attached clients as models:changed (" .. changed .. ")")
 body, raw = models(url)
