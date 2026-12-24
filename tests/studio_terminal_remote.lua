@@ -90,6 +90,8 @@ application.add_thread(function()
     end
     baseline=#read(input);assert(a:write('ONCE'));assert(a:write('UNSENT'))
     await(function()return a:status()=='uncertain'end)
+    -- the host acknowledges bytes it handed to the PTY; cat writes them to the file after
+    await(function()return #read(input)>=baseline+4 end)
     assert(a.head>a.tail and not a.timer and read(input):sub(baseline+1)=='ONCE')
     T.request=original;assert(a:retry());await(function()return not a.busy and not a.session.pending end)
     assert(read(input):sub(baseline+1)=='ONCE' and a:status()=='read-only','exact retry does not duplicate effects or reacquire control')
