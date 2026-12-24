@@ -193,7 +193,18 @@ local ok,err=xpcall(function()
   local start=system.get_time(); local got
   repeat frame(); got=ws{action='read',pane=tid}; if got:find('READY-42',1,true) then break end; system.wait_event(0.05)
   until system.get_time()-start>5
-  assert(got:find('READY-42',1,true),'terminal output read back: '..tostring(got))
+  if not got:find('READY-42',1,true) then
+    -- say whether the command never ran, never wrote or was never read
+    local seen={}
+    for _,v in ipairs(core.root_view.root_node:get_children()) do
+      if v.terminal and tostring(v.agent_pane_id)==tid then
+        for k,value in pairs(v.terminal:process_state() or {}) do seen[#seen+1]=k..'='..tostring(value) end
+        local c,r,h=v.terminal:geometry(); seen[#seen+1]=string.format('grid=%dx%d+%d',c,r,h)
+        seen[#seen+1]='error='..tostring(v.spawn_error)
+      end
+    end
+    table.sort(seen); error('terminal output read back: '..tostring(got)..' ['..table.concat(seen,' ')..']',0)
+  end
   ws{action='close',pane=tid}
 
   -- the gate: smart mode asks about every action but list and read
