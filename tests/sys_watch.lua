@@ -101,12 +101,29 @@ reported(function(i) w(target, '{"d":' .. i .. '}') end)
 ok(calls >= 1, "a write after the rename still calls fn")
 uv.close(raw)
 
--- a sibling in the same directory does not
-settle(200)
-calls = 0
-w(dir .. "/other.txt", "x")
+-- a sibling in the same directory does not. The kernel can report target's own
+-- writes seconds late, so this watches a name that never exists, in a directory
+-- of its own: any call is the sibling's. A bare watcher says when the kernel has
+-- reported the sibling; before that, silence proves nothing.
+local quiet = dir .. "/quiet"
+sys.mkdir_p(quiet)
+local sibling_calls, sibling_seen = 0, false
+local qraw = uv.new_fs_event()
+uv.fs_event_start(qraw, quiet, {}, function(e, fname)
+  if not e and fname and fname:match("([^/\\]+)$") == "other.txt" then sibling_seen = true end
+end)
+uv.unref(qraw)
+local qw = assert(sys.watch(quiet .. "/never.json", function() sibling_calls = sibling_calls + 1 end))
+for i = 1, HANG_MS / 1000 do
+  w(quiet .. "/other.txt", "x" .. i)
+  wait_for(function() return sibling_seen end, 1000)
+  if sibling_seen then break end
+end
+wait_for(function() return sibling_seen end, HANG_MS)
+ok(sibling_seen, "the kernel reported the sibling's change")
 wait_for(function() return false end, 300)
-ok(calls == 0, "a sibling file's change does not call fn -- got " .. calls)
+ok(sibling_calls == 0, "a sibling file's change does not call fn -- got " .. sibling_calls)
+qw:close(); uv.close(qraw)
 
 -- an error in fn is logged, not raised into the loop
 local bad = assert(sys.watch(target, function() error("boom") end))

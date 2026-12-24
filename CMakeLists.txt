@@ -2993,7 +2993,7 @@ set(_pane_suites_tail studio_bmux_sidebar studio_chooser studio_present_probe st
 set(_thread_suites studio_threads studio_review studio_timeline studio_thread_from_ticket studio_thread_followups
   studio_thread_asks studio_inbox studio_goals)
 boggart_declare_lua_suites(${_pane_suites} ${_pane_suites_tail} studio_terminal_vim
-  terminal_process_studio studio_terminal_apps studio_bmux_autostart ${_thread_suites})
+  terminal_process_studio studio_default_extensions studio_terminal_apps studio_bmux_autostart ${_thread_suites})
 if(TARGET boggart-studio)
   if(UNIX)
     set(_latency_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/studio_termbench_latency)
