@@ -33,9 +33,19 @@ end
 local function register_double(cap,version,real,double)
  local pinned=double_version(cap,version,double)
  if require('capability').resolve(cap,pinned) then return pinned end
+ -- The real adapter's bound comes along: a policy with a limit refuses a call
+ -- that cannot promise one, so without it qualification would need a looser
+ -- policy than production. A double that reports no usage spent none.
  local descriptor={id=cap,version=pinned,effect=real.effect,target=real.target,
-  input_schema=real.input_schema,output_schema=real.output_schema}
- local ok,why=require('capability').register(descriptor,function(args,execution)return double.call(plain(args),execution)end)
+  input_schema=real.input_schema,output_schema=real.output_schema,bounded=real.bounded,estimate=real.estimate}
+ local ok,why=require('capability').register(descriptor,function(args,execution)
+  local value,meta=double.call(plain(args),execution)
+  if not real.bounded then return value,meta end
+  local out={};for k,v in pairs(meta or {})do out[k]=v end
+  out.usage={};for k,v in pairs(meta and meta.usage or {})do out.usage[k]=v end
+  for metric in pairs(real.bounded)do if out.usage[metric]==nil then out.usage[metric]=0 end end
+  return value,out
+ end)
  if not ok then fail('qualification_double_invalid') end
  return pinned
 end

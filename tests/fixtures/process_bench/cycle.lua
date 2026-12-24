@@ -52,11 +52,11 @@ function M.open(o)
  table.sort(allowed);h.allowed=allowed
  h.authority=invoke.context{ledger=h.ledger,state={mode='auto',guards=false},
   policy=assert(require('policy').compile{{id='process-bench',revision=1,capabilities={allow=allowed},limits={tokens=400}}})}
- -- learning.qualify registers a write double without the real adapter's token
- -- bound, and a token-limited policy refuses unbounded calls. Qualification
- -- therefore runs under the same allow list without the token limit.
- h.qualification_authority=invoke.context{state={mode='auto',guards=false},
-  policy=assert(require('policy').compile{{id='process-bench-qualification',revision=1,capabilities={allow=allowed}}})}
+ -- Qualification runs under the production limits, on a ledger of its own so
+ -- its calls are not counted as production cost.
+ h.qualification_ledger=assert(require('quota').open(db))
+ h.qualification_authority=invoke.context{ledger=h.qualification_ledger,state={mode='auto',guards=false},
+  policy=assert(require('policy').compile{{id='process-bench-qualification',revision=1,capabilities={allow=allowed},limits={tokens=400}}})}
  function h.open_registry(revisions)
   local why
   local registry

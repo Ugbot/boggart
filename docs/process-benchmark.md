@@ -99,9 +99,6 @@ cannot be looked up afterwards.
   setup is not in the learning cost.
 - Restart covers a process exit, not a power loss: the benchmark's databases do
   not wait for the disk.
-- `learning.qualify` registers a write double without the real adapter's token
-  bound, so a policy with a token limit refuses the double. The benchmark
-  qualifies under the same capability list without that limit.
 - The published run is from macOS on arm64. CI builds and runs `process_e2e` on
   Linux, macOS and Windows with the other suites, but no Linux or Windows log
   has been recorded here yet.
