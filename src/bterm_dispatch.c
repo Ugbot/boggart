@@ -327,22 +327,28 @@ static unsigned mode_state(const bterm *t, unsigned p, bool private_mode) {
  * 1002 and 1003 one after the other would otherwise end with the mouse off.
  * And 1048 saves and restores the cursor, which is all that mode is. */
 static const uint16_t saved_modes[] = {1, 5, 6, 7, 25, 45, 47, 66, 67, 69, 1004, 1035, 1036, 1045, 1047, 1049, 2004, 2026, 2027};
+/* Its bit, 0 for a mode that is not saved. Found first and used once: with the
+ * bit tested inside the search loop, GCC 13 at -O3 restored the wrong value. */
+static uint32_t saved_bit(unsigned p) {
+  for (size_t i = 0; i < sizeof saved_modes / sizeof *saved_modes; i++)
+    if (saved_modes[i] == p) return UINT32_C(1) << i;
+  return 0;
+}
 static bool mouse_event_mode(unsigned p) { return p == 9 || p == 1000 || p == 1002 || p == 1003; }
 static bool mouse_format_mode(unsigned p) { return p == 1005 || p == 1006 || p == 1015 || p == 1016; }
 static void save_mode(bterm *t, unsigned p) {
   if (mouse_event_mode(p)) { t->saved_mouse_mode = t->mouse_mode; return; }
   if (mouse_format_mode(p)) { t->saved_mouse_format = t->mouse_format; return; }
   if (p == 1048) { bt_save(t); return; }
-  for (size_t i = 0; i < sizeof saved_modes / sizeof *saved_modes; i++) if (saved_modes[i] == p) {
-    if (mode_state(t, p, true) == 1) t->saved_modes |= UINT32_C(1) << i; else t->saved_modes &= ~(UINT32_C(1) << i);
-  }
+  uint32_t bit = saved_bit(p);
+  if (mode_state(t, p, true) == 1) t->saved_modes |= bit; else t->saved_modes &= ~bit;
 }
 static void restore_mode(bterm *t, unsigned p) {
   if (mouse_event_mode(p)) { t->mouse_mode = t->saved_mouse_mode; t->mouse_motion.valid = false; return; }
   if (mouse_format_mode(p)) { t->mouse_format = t->saved_mouse_format; t->mouse_motion.valid = false; return; }
   if (p == 1048) { bt_restore(t); return; }
-  for (size_t i = 0; i < sizeof saved_modes / sizeof *saved_modes; i++)
-    if (saved_modes[i] == p) mode(t, p, true, t->saved_modes >> i & 1);
+  uint32_t bit = saved_bit(p);
+  if (bit) mode(t, p, true, (t->saved_modes & bit) != 0);
 }
 /* What a restore without a save goes to: the modes a reset leaves. */
 void bt_default_saved_modes(bterm *t) {
