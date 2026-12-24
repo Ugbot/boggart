@@ -2139,6 +2139,8 @@ list(APPEND BOGGART_LUA_SUITES coordinator_actor)
 list(APPEND BOGGART_LUA_SUITES coordinator_swarm)
 # BSWARM-83: spawned children on actors; the no-turn-on-main guard
 list(APPEND BOGGART_LUA_SUITES coordinator_children)
+# BSWARM-107: saved tools load at every start; code tools run for agents on actors
+list(APPEND BOGGART_LUA_SUITES saved_tools_actors)
 # BSWARM-83: grandchildren from a child on an actor; pause/resume reach its actor
 list(APPEND BOGGART_LUA_SUITES coordinator_grandchildren)
 # BSWARM-83: worktree and pack-pinned children on actors

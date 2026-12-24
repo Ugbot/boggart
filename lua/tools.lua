@@ -1505,8 +1505,11 @@ M.render_tool_file = render_tool_file -- export writes the same data file
 
 -- A saved tool's revision id: the hash of its tool file, the same id
 -- lua/toolrevisions.lua names archived copies by, so "the live revision" and
--- "a revision in the list" compare as equal strings.
-local function revision_of(text) return require("workflow").hash(text):sub(1, 12) end
+-- "a revision in the list" compare as equal strings. The hash comes straight
+-- from C, not from workflow.hash (the same SHA-256): saved tools load while
+-- this module does, and workflow requires this module, so going through it
+-- loaded the two in turn until the C stack ran out, at every start.
+local function revision_of(text) return require("hash_c").sha256(text):sub(1, 12) end
 M.revision_of = revision_of
 
 -- The revision now saved under (scope, name), or "none".

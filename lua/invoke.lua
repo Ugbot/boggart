@@ -452,7 +452,10 @@ function M.call(context, name, args, options)
   if sys.memcapable and not sys.memcapable() then
     local binding=bindings[options.registry or loaded_tools]
     local descriptor=binding and binding.resolve(name)
-    if descriptor and (descriptor._body or name=="lua") then
+    -- An actor's stub (workers.lua) runs nothing here: the main thread does,
+    -- under its own allocator, and refuses there if it has none.
+    local stub=descriptor and descriptor._entry and descriptor._entry.on_main==true
+    if descriptor and not stub and (descriptor._body or name=="lua") then
       return nil,failure("host_capability_error","restricted allocator unavailable on this host"),
         {id=name,dispatched=false,status="failed",usage={}}
     end

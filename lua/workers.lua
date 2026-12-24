@@ -724,6 +724,7 @@ for name, d in pairs(cfg.main_tools or {}) do
     input_schema = own and own.input_schema or d.input_schema or { type = "object" },
     effect = own and own.effect or d.effect,
     defer = d.defer,
+    on_main = true, -- nothing runs in this state (invoke.lua's allocator check)
     run = function(input) return call_main(name, input) end,
   }
   bog.tools.register(name, def)
