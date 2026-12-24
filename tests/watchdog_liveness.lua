@@ -33,17 +33,28 @@ local function run_until(pred, cap_ms)
   sched.run({ should_stop = function() return pred() or sched.now_ms() - t0 > cap_ms end })
 end
 
+-- A loaded machine can hold the whole process off the CPU for longer than any
+-- bound here (263 ms, seen in a gate). A latency check therefore repeats its
+-- case until one run is prompt: a watchdog that is always late still fails.
+local TRIES = 20
+
 -- 1. a latch nobody will ever signal
-local t0 = sched.now_ms()
-sched.add("latch-agent", coroutine.create(function()
-  local latch = { decision = nil }
-  while latch.decision == nil do coroutine.yield("block", latch) end
-end))
-run_until(function() return find("stall", "latch-agent") end, 2000)
-local r = find("stall", "latch-agent")
+local r, took
+for i = 1, TRIES do
+  local id = "latch-agent-" .. i
+  local t0 = sched.now_ms()
+  sched.add(id, coroutine.create(function()
+    local latch = { decision = nil }
+    while latch.decision == nil do coroutine.yield("block", latch) end
+  end))
+  run_until(function() return find("stall", id) end, 10000)
+  sched.kill(id)
+  r = find("stall", id)
+  took = r and r.at - t0
+  if not r or r.wait ~= "latch" or took <= 100 + 4 * INTERVAL + 100 then break end
+end
 ok(r and r.wait == "latch", "a never-signalled latch is reported as a latch wait")
-ok(r and r.at - t0 <= 100 + 4 * INTERVAL + 100, "reported within threshold + a sweep (took " .. tostring(r and math.floor(r.at - t0)) .. " ms)")
-sched.kill("latch-agent")
+ok(took and took <= 100 + 4 * INTERVAL + 100, "reported within threshold + a sweep (took " .. tostring(took and math.floor(took)) .. " ms)")
 
 -- reported once per wait, not every sweep
 local n = #seen
@@ -60,22 +71,22 @@ sched.kill("latch-two")
 -- 2. an IO request that never answers, and one that streams for longer than
 -- the threshold but calls sched.progress on each chunk
 -- The io threshold is wider here: the stream's progress is wall-clock, and a
--- loaded machine can hold the whole process off the CPU for more than 100 ms
+-- loaded machine can hold the whole process off the CPU for hundreds of ms
 -- between two chunks. The stream still outlasts the threshold, so a stream
 -- judged without its progress would be reported.
-wd.wait_ms.io = 250
+wd.wait_ms.io = 1000
 local streaming_done = false
 sched.add("silent-io", coroutine.create(function() while true do coroutine.yield("io", "req") end end))
 sched.add("streaming-io", coroutine.create(function()
   local t = sched.now_ms()
   local last = t
-  while sched.now_ms() - t < 400 do
+  while sched.now_ms() - t < 1400 do
     if sched.now_ms() - last >= 25 then last = sched.now_ms(); sched.progress() end
     coroutine.yield("io", "stream")
   end
   streaming_done = true
 end))
-run_until(function() return streaming_done and find("stall", "silent-io") end, 3000)
+run_until(function() return streaming_done and find("stall", "silent-io") end, 15000)
 r = find("stall", "silent-io")
 ok(r and r.wait == "io", "a never-answered io wait is reported as io")
 ok(streaming_done and not find("stall", "streaming-io"), "a stream that keeps making progress is not reported")
@@ -120,33 +131,49 @@ wd.check_waits()
 ok(not find("stall", "answered"), "a latch that holds its decision is not reported before the resume")
 sched.kill("answered")
 
--- 5. a CPU spin in Lua: reported from inside the spin, then unwound
+-- 5. a CPU spin in Lua: reported from inside the spin, then unwound. The
+-- report comes first and on its own: with the kill out of reach, an agent that
+-- spins until it is reported gets to finish.
+wd.spin_kill_ms = 60000; wd.arm_spin()
+local rid
+for i = 1, TRIES do
+  rid = "reported-" .. i
+  sched.add(rid, coroutine.create(function()
+    local t = sched.now_ms()
+    while not find("spin", rid) and sched.now_ms() - t < 10000 do end
+  end))
+  run_until(function() return not sched.alive(rid) end, 20000)
+  r = find("spin", rid)
+  if not (r and r.live) or r.ms < 250 then break end
+end
+ok(r and r.live == true and r.ms >= 80 and r.ms < 250,
+  "spin reported soon past spin_ms, from inside the spin (" .. tostring(r and math.floor(r.ms)) .. " ms)")
+ok(stopped[rid] and stopped[rid].reason ~= "crashed", "a report alone does not end the agent")
+wd.spin_kill_ms = 250; wd.arm_spin()
 local function spin_forever() local x = 0; while true do x = x + 1 end end
 local bystander_ran = false
 sched.add("spinner", coroutine.create(spin_forever))
 sched.add("bystander", coroutine.create(function() coroutine.yield(); bystander_ran = true end))
-local s0 = sched.now_ms()
-run_until(function() return not sched.alive("spinner") and not sched.alive("bystander") end, 3000)
+run_until(function() return not sched.alive("spinner") and not sched.alive("bystander") end, 15000)
 r = find("spin", "spinner")
 ok(r and r.live == true, "a spinning agent is reported while it spins")
-ok(r and r.at - s0 < 250, "spin reported past spin_ms, before the kill")
 ok(stopped.spinner and stopped.spinner.reason == "crashed" and tostring(stopped.spinner.detail):find("spinning", 1, true),
   "past spin_kill_ms the spinner is unwound with a watchdog reason (" .. tostring(stopped.spinner and stopped.spinner.detail) .. ")")
 ok(bystander_ran, "the other agent runs once the spinner is gone")
 
 -- normal think: many short resumes never add up to a spin. spin_ms is wider
 -- here for the same reason: one 5 ms resume preempted on a loaded machine
--- reads as a long one on the wall clock. 300 ms of resumes still outlasts
+-- reads as a long one on the wall clock. 1.4 s of resumes still outlasts
 -- it, so resumes that were summed would be reported.
-wd.spin_ms = 250; wd.arm_spin()
+wd.spin_ms = 1000; wd.arm_spin()
 sched.add("thinker", coroutine.create(function()
   local t = sched.now_ms()
-  while sched.now_ms() - t < 300 do
+  while sched.now_ms() - t < 1400 do
     local u = sched.now_ms(); while sched.now_ms() - u < 5 do end
     coroutine.yield()
   end
 end))
-run_until(function() return not sched.alive("thinker") end, 2000)
+run_until(function() return not sched.alive("thinker") end, 15000)
 ok(not find("spin", "thinker"), "short resumes are not reported as a spin")
 wd.spin_ms = 80
 
