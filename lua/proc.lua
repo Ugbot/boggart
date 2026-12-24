@@ -153,6 +153,18 @@ function Proc:result()
   return r
 end
 
+-- One turn of the loop, for a caller that waits until something is done. Inside
+-- a loop callback no turn can happen and nothing it waits for can arrive: uv.run
+-- answers nil at once, and a wait that ignored that spun for ever (BBONE-210).
+function M.turn(mode)
+  local more, why = uv.run(mode or "once")
+  if more == nil then
+    error("cannot wait inside an event-loop callback (" .. tostring(why)
+      .. "): wait from a coroutine under sched, or take a callback", 0)
+  end
+  return more
+end
+
 -- Blocking wait, for callers not running under the scheduler (the REPL,
 -- one-shot, headless). Still uses the loop rather than a busy spin: "once"
 -- blocks until *something* happens, so an idle child costs no CPU.
@@ -160,8 +172,8 @@ function Proc:wait()
   while not self:_finished() do
     -- "once" would block with nothing to wake it while only the drain window
     -- is left, so take that last stretch in short sleeps.
-    if self.done and (not self.timed_out or self.hard_done) then uv.sleep(10); uv.run("nowait")
-    else uv.run("once") end
+    if self.done and (not self.timed_out or self.hard_done) then uv.sleep(10); M.turn("nowait")
+    else M.turn() end
   end
   self:_drain()
   self:_cleanup()

@@ -472,7 +472,7 @@ local function wait_any(ctx)
   if coroutine.isyieldable() then
     coroutine.yield("proc", ctx.tick)
   else
-    uv.run("once")
+    require("proc").turn()
   end
 end
 

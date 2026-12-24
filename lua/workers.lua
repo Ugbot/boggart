@@ -408,9 +408,9 @@ local function wait_until(pred, timeout_s, drive)
         if pred() then break end
         -- someone still runnable (fresh mail, a plain yield): drain IO without
         -- sleeping, or a ready actor would wait for an unrelated wakeup
-        if sched.count() > 0 and sched.classify() then uv.run("nowait") else uv.run("once") end
+        if sched.count() > 0 and sched.classify() then uv.run("nowait") else require("proc").turn() end
       else
-        uv.run("once")
+        require("proc").turn()
       end
     end
   end

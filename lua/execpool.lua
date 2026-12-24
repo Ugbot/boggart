@@ -128,7 +128,7 @@ local function await(w, until_ms)
       -- something must wake the loop at the deadline when the child is silent
       if not timer then timer = u.new_timer(); timer:start(left + 1, 0, function() end) end
     end
-    if coroutine.isyieldable() then coroutine.yield("proc", w) else u.run("once") end
+    if coroutine.isyieldable() then coroutine.yield("proc", w) else require("proc").turn() end
   end
 end
 
@@ -231,7 +231,7 @@ local function acquire()
       timer = u.new_timer()
       timer:start(math.max(1, w.boot_deadline - u.now() + 1), 0, function() end)
     end
-    if coroutine.isyieldable() then coroutine.yield("proc", w) else u.run("once") end
+    if coroutine.isyieldable() then coroutine.yield("proc", w) else require("proc").turn() end
   end
   if timer then timer:stop(); timer:close() end
   if w.state ~= "idle" or w.dead then

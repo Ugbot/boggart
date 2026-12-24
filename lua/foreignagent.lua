@@ -377,7 +377,7 @@ function M.run(rec, task)
   end
   while h:poll() == "running" do
     drain()
-    if coroutine.isyieldable() then coroutine.yield("proc", h) else require("uv").run("once") end
+    if coroutine.isyieldable() then coroutine.yield("proc", h) else require("proc").turn() end
   end
   drain()
   if pending ~= "" then pending = pending .. "\n"; drain() end

@@ -92,7 +92,7 @@ local function wait(done, timeout_s)
   -- a short repeating tick so a coroutine waiter is resumed promptly
   uv.timer_start(tick, 20, 20, function() end)
   while not done() and not fired do
-    if coroutine.isyieldable() then coroutine.yield("proc", t) else uv.run("once") end
+    if coroutine.isyieldable() then coroutine.yield("proc", t) else require("proc").turn() end
   end
   pcall(uv.timer_stop, t); pcall(uv.close, t)
   pcall(uv.timer_stop, tick); pcall(uv.close, tick)

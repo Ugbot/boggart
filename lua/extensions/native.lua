@@ -173,7 +173,7 @@ function Iso:_await(timeout_ms)
       -- "proc": parked on a child, so the scheduler keeps turning the loop.
       coroutine.yield("proc", self)
     else
-      u.run("once")
+      require("proc").turn()
     end
   end
 end

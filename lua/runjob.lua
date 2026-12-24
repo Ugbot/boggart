@@ -572,8 +572,8 @@ function Job:wait()
     if self.exited and not self.exit_seen then self.exit_seen = uv.now() end
     if self.exit_seen and uv.now() - self.exit_seen > 500 then break end
     if coroutine.isyieldable() then coroutine.yield("proc", self)
-    elseif self.exited then uv.sleep(5); uv.run("nowait")
-    else uv.run("once") end
+    elseif self.exited then uv.sleep(5); require("proc").turn("nowait")
+    else require("proc").turn() end
   end
   self:_close()
   local raw = read_file(self.spec.result_path)
@@ -920,7 +920,7 @@ local function pause_ms(ms)
   local t = uv.new_timer()
   t:start(ms, 0, function() fired = true end)
   while not fired do
-    if coroutine.isyieldable() then coroutine.yield("proc", t) else uv.run("once") end
+    if coroutine.isyieldable() then coroutine.yield("proc", t) else require("proc").turn() end
   end
   if not uv.is_closing(t) then uv.close(t) end
 end

@@ -173,6 +173,23 @@ if not CMD then
   ok(r.out == "parent\n" and uv_hrtime() - t0 < 4e9, "a backgrounded descendant does not hold up the result")
 end
 
+-- ---- a wait inside a loop callback says so instead of spinning (BBONE-210) -----
+do
+  local uv = require("uv")
+  local done, called, why
+  local t = uv.new_timer()
+  t:start(1, 0, function()
+    done, why = pcall(proc.run, { cmd = "echo nested" })
+    called = true
+  end)
+  local t0 = uv_hrtime()
+  while not called and uv_hrtime() - t0 < 20e9 do uv.run("once") end
+  t:close()
+  ok(called and done == false and tostring(why):find("cannot wait inside an event-loop callback", 1, true),
+    "proc.run in a callback raises: " .. tostring(why))
+  ok(proc.run({ cmd = "echo after" }).out:find("after", 1, true), "and the loop still works afterwards")
+end
+
 if bog.db then bog.db:close() end
 sys.rmtree(bog.userdir)
 
