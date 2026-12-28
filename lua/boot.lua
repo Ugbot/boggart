@@ -2035,6 +2035,8 @@ do
     local fixed = modes.apply_core(boggart, bog.mode)
     bog.mode = fixed.mode
     boggart.prompt = fixed.prompt
+    local hint = modes.prompt_hint(boggart)
+    if hint then io.stderr:write(hint, "\n") end
   end
 end
 

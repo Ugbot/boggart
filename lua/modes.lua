@@ -57,7 +57,7 @@ function M.register(name, spec)
   if type(name) ~= "string" or not name:match("^[%w][%w%-_]*$") then
     error("bog.modes: a mode name is one word of letters, digits, - or _ (got " .. tostring(name) .. ")", 2)
   end
-  if builtin(name) then error("bog.modes: '" .. name .. "' is a built-in subcommand", 2) end
+  if builtin(name) then error("bog.modes: '" .. name .. "' is reserved (a built-in subcommand)", 2) end
   if METHODS[name] then error("bog.modes: '" .. name .. "' is reserved", 2) end
   if type(spec) == "function" then spec = { run = spec } end
   if type(spec) ~= "table" or type(spec.run) ~= "function" then
@@ -178,6 +178,35 @@ function M.resolve(b)
   b = b or cli()
   local sub = b.subcommand
   if sub and not builtin(sub) and registry[sub] then return sub end
+end
+
+-- A prompt that starts with a command's name runs the command: `boggart review
+-- the auth code` asks to review the pull request "the". Returns one line saying
+-- how to send it as a prompt when the words read like one -- three or more
+-- plain words after the command's name -- else nil. Commands that take verbs or
+-- free text of their own (`boggart tracker add my new task`) are left alone
+-- unless the first of those words is one no verb is spelled like.
+local TAKES_WORDS = { swarm = true, bmux = true, models = true, tracker = true, story = true,
+  config = true, thread = true, threads = true, export = true, role = true, team = true,
+  auth = true, store = true, keys = true, connect = true, service = true, mcp = true,
+  ctl = true, ssh = true, jail = true, ["extension-host"] = true }
+local PROSE = {}
+for w in ("the a an this that these those my our your all every some to for in on if and how why "
+  .. "what when where which is are it whether"):gmatch("%S+") do PROSE[w] = true end
+
+function M.prompt_hint(b)
+  b = b or cli()
+  local sub, argv = b.subcommand, b.argv or {}
+  if not sub or not builtin(sub) then return nil end
+  local n = 0
+  for i = 2, #argv do
+    if not argv[i]:match("^%a[%a']*[,.?!]?$") then break end
+    n = n + 1
+  end
+  if n < 3 then return nil end
+  if TAKES_WORDS[sub] and not PROSE[argv[2]:lower()] then return nil end
+  return string.format("boggart: '%s' is a command here; to send these words as a prompt: boggart -- %s ...",
+    sub, table.concat(argv, " ", 1, 3))
 end
 
 -- Core modes whose words are the run's own (not a verb's): where an
