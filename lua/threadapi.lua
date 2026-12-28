@@ -1822,7 +1822,7 @@ local function routes(C)
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
     for k in pairs(b) do
-      if k ~= "name" and k ~= "trust" and k ~= "confirm" and k ~= "cols" and k ~= "rows" then
+      if k ~= "name" and k ~= "trust" and k ~= "run" and k ~= "confirm" and k ~= "cols" and k ~= "rows" then
         return err(400, "bad_request", "unsupported field `" .. tostring(k):sub(1, 40) .. "`")
       end
     end
@@ -1830,11 +1830,13 @@ local function routes(C)
     if (b.trust ~= nil and type(b.trust) ~= "boolean") or (b.confirm ~= nil and type(b.confirm) ~= "boolean") then
       return err(400, "bad_request", "`trust` and `confirm` are booleans")
     end
+    if b.run ~= nil and type(b.run) ~= "string" then return err(400, "bad_request", "`run` is the command text shown") end
     local res, code, why, extra = require("threadcmds").run(row, b.name, b)
     if not res then return err(STATUS[code] or 500, code or "internal", tostring(why or code), extra) end
     return ok({ api = M.API, thread_id = row.id, terminal = res.terminal, command = res.command }, 201)
-  end, "run a project command in a terminal in the worktree: {name, trust?, confirm?, cols?, rows?}; "
-    .. "409 untrusted until a person trusts its exact text (trust: true), 428 when perm asks (confirm: true), "
+  end, "run a project command in a terminal in the worktree: {name, trust?, run?, confirm?, cols?, rows?}; "
+    .. "409 untrusted until a person trusts its exact text (trust: true with run, the text they were shown; "
+    .. "409 changed when it reads differently now), 428 when perm asks (confirm: true), "
     .. "403 when perm denies or the thread is in chat or plan mode")
 
   R("GET", "/threads/([^/]+)/terminals", function(_, raw)
