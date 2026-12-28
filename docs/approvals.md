@@ -83,6 +83,12 @@ came from:
   whatever `always` grants are held. Only a path rule in `permissions.lua`
   can allow one. The ask's `summary` and `diff.target` name where such a
   write lands.
+- **integrate** and the other tools that confirm a second step. An `always`
+  lets the call run without an ask, so nobody said yes to that call: when a
+  rule asks about the git commands of an `approve: true` integrate, it is
+  refused with `confirm_required`. The same goes for an ask parked before a
+  restart and answered after it, and for `BOGGART_HEADLESS_POLICY=allow`. See
+  [Integrate](serve-threads-api.md#integrate).
 - **bash** (BMUX-243). What `always` covers is judged on the command's text,
   since the OS jail ([sandbox.md](sandbox.md)) is off in an interactive
   session unless asked for. Under an `always` for `bash` a

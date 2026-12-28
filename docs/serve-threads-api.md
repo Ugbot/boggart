@@ -505,7 +505,19 @@ sits behind the workspace boundary like `commit` and `push` (outside it, the
 call asks in every mode), its approval card reads `<cwd>: <branches> -> <base>
 [apply|plan]`, and only a person's yes to that call counts as `confirm` for
 the base move: in auto mode nobody is asked, so an ask rule on the git commands
-above refuses the move there (`confirm_required`).
+above refuses the move there (`confirm_required`). The same holds wherever the
+yes was not given to this very call while it waited: a parked ask answered
+after a restart and run then, an earlier `always` for `integrate`, and
+`BOGGART_HEADLESS_POLICY=allow` all let the call run, but none of them confirms
+the base move. With `approve: true` and an ask rule on `git merge --ff-only` or
+`git update-ref` such a call answers `confirm_required` and moves nothing; the
+person approves a second, live call, or uses the route with `confirm`. It fails
+closed on purpose.
+
+The route takes any absolute `repo` path on the serve's machine and applies no
+workspace boundary: its caller is a client that holds the serve's token and
+acts for a person, who may name any repository they own. The boundary is for
+the model, whose `integrate` tool has it.
 
 ### Turns
 
