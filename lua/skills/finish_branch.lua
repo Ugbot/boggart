@@ -62,7 +62,9 @@ return {
    green. If tests fail, stop and report the failures. Do not proceed.
 2. Present the integration options for this environment and let the user pick:
    - Merge into the base branch (fast-forward or no-ff).
-   - Open a PR (push the branch, `gh pr create`).
+   - Open a PR: ask the user to run `/pr [title]` (or `boggart thread pr <id>`
+     for a thread). It pushes the branch and opens the PR through the
+     permission gate, and links it to the thread. Do not call gh yourself.
    - Keep the branch; clean up scratch files only.
 3. Execute the choice. In a worktree, offer to remove the worktree after merge.
    Never delete the base branch or force-push it.

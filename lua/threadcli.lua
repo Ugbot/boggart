@@ -1779,9 +1779,11 @@ local function run_op(ctx, id, kind, body)
   elseif op.state == "done" then
     local r = type(op.result) == "table" and op.result or {}
     if kind == "pr" then
-      out(string.format("opened %s (%s -> %s)\n", tostring(r.url), tostring(r.head), tostring(r.base)))
+      out(string.format("%s %s (%s -> %s)\n", r.existing and "updated" or "opened", tostring(r.url), tostring(r.head),
+        tostring(r.base)))
     elseif kind == "merge" then
-      out(string.format("%s #%s (%s, %s)\n", r.merged and "merged" or "queued", tostring(r.number),
+      out(string.format("%s #%s (%s, %s)\n", r.merged and "merged" or r.unknown and
+        "sent the merge, but could not read back its outcome for" or "queued", tostring(r.number),
         tostring(r.method), tostring(r.sha or "?"):sub(1, 12)))
       local cl = type(r.cleanup) == "table" and r.cleanup or nil
       if cl and cl.error then errw("cleanup refused: " .. tostring(cl.error) .. "\n")

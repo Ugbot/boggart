@@ -5,7 +5,9 @@
 # view.json (exit code from view.exit when present); `pr create` prints
 # create.url (default a pull/7 URL); `pr merge` appends its arguments to
 # merge.log and, unless merge.fail exists (printed, exit 1), turns OPEN into
-# MERGED in view.json; `run view` prints runlog.txt; `issue view` prints
+# MERGED in view.json (merge.queue, when present, leaves it OPEN as a merge
+# queue does, and when it is not empty also makes the next `pr view` fail);
+# `run view` prints runlog.txt; `issue view` prints
 # issue.json (exit code from issue.exit when present; tests/thread_from_issue.lua).
 # view.sleep (seconds) makes `pr view` slow, to show the serve keeps answering
 # meanwhile. `pr comment` appends its arguments to comment.log and prints a
@@ -16,7 +18,8 @@
 # prints a review object (tests/review_cmd.lua, BTEAM-13). When view.sh
 # exists, `pr view` runs it instead of printing view.json, so a test can answer
 # from live state (tests/build_cmd.lua: the checks of whatever head was
-# pushed); `pr create` appends its arguments to create.log, one call per line.
+# pushed); `pr create` appends its arguments to create.log, one call per line,
+# and fails printing create.fail when that exists.
 D="${FAKEGH_DIR:?FAKEGH_DIR is not set}"
 echo "$*" >> "$D/calls.log"
 case "$1 $2" in
@@ -28,11 +31,16 @@ case "$1 $2" in
     ;;
   "pr create")
     printf '%s\n' "$*" | tr '\n' ' ' >> "$D/create.log"; echo >> "$D/create.log"
+    if [ -f "$D/create.fail" ]; then cat "$D/create.fail"; exit 1; fi
     if [ -f "$D/create.url" ]; then cat "$D/create.url"; else echo "https://github.com/o/r/pull/7"; fi
     ;;
   "pr merge")
     echo "$*" >> "$D/merge.log"
     if [ -f "$D/merge.fail" ]; then cat "$D/merge.fail"; exit 1; fi
+    if [ -f "$D/merge.queue" ]; then
+      if [ -s "$D/merge.queue" ]; then echo 1 > "$D/view.exit"; fi
+      exit 0
+    fi
     sed 's/"OPEN"/"MERGED"/' "$D/view.json" > "$D/view.tmp" && mv "$D/view.tmp" "$D/view.json"
     ;;
   "pr comment")

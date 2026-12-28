@@ -92,6 +92,7 @@ breaking change gets a new version string, documented here.
 | 409 | `head_moved` | a merge whose reviewed sha is not the PR's head on GitHub |
 | 409 | `not_mergeable` | a merge of a PR that conflicts, is a draft, or GitHub has not called mergeable |
 | 409 | `checks_failed` / `checks_pending` / `changes_requested` | a merge refused by the PR's checks or review (`force` merges anyway) |
+| 429 | `rate_limited` | a manual PR refresh past the 30 gh calls a minute the serve makes |
 | 413 | `too_large` | a prompt over 256 KiB |
 | 428 | `confirm_required` | perm says ask: resend with `"confirm": true` once a person has said yes |
 | 500 | `internal` | git or the store failed |
@@ -281,6 +282,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/threads/:id/pr` | `{title?, body?, base?, remote?, confirm?}` | 202 `{accepted, op}` |
 | GET | `/threads/:id/pr` | `?refresh=1` | 200 `{api, thread_id, pr, prs, watch, poll}` |
 | POST | `/threads/:id/pr/refresh` | | 202 `{accepted, op}`; the op's result is `{pr}` |
+| POST | `/threads/:id/links/unlink` | `{number}` or `{url}` | 200 `{api, thread_id, prs}` |
 | POST | `/threads/:id/pr/watch` | `{on}` | 200 `{api, thread_id, watch}` |
 | POST | `/threads/:id/pr/fix` | `{checks?}` | 202 `{accepted, op}`; the op's result names the turn |
 | POST | `/threads/:id/merge` | `{method?, confirm?, force?, sha?, cleanup?}` | 202 `{accepted, op}` |
@@ -1009,6 +1011,20 @@ closed, the push environment (no prompts) and a 60 s timeout:
   `403` / `428` answers as push.
 - The op's `result` is `{url, number, head, base, sha, title, generated?}`. The link is
   added to the thread's `prs` and the thread emits `thread:pr_opened`.
+- When gh says the branch already has a pull request (one opened elsewhere, or
+  a retry), that one is linked and the result has `existing: true`; the push
+  has updated it.
+- A thread already linked to an open pull request on its branch pushes to it,
+  after reading its state. When gh does not find it, the op fails with
+  `conflict` and nothing is pushed or opened, since gh says the same under the
+  wrong account: check gh, or unlink the pull request and try again.
+- A failed push keeps the code `push` gives it (`conflict` when the remote
+  rejects it, `forbidden` when it is refused).
+
+The same path opens a pull request from a checkout: `/pr [title]` in the REPL
+and the Fleet's `pr` action (`lua/threadops.lua` `pr_here`). In a thread's
+worktree it is the thread's pull request and the link is kept there; elsewhere
+nothing is recorded.
 
 ### After the pull request
 
@@ -1038,18 +1054,30 @@ gives the PR, its checks and its review conversation (`pr.feedback`, below). `GE
 
 A check is `pass`, `fail`, `pending` or `skipped` (check runs and commit
 statuses alike); `summary.state` is `failure` if any failed, else `pending`
-if any run, else `success`, or `none`. `POST /threads/:id/pr/refresh` reads it
-now (a thread with no link looks for a PR on its branch and links it).
+if any run, else `success`, or `none`. Names, URLs, conclusions and branches
+come from the forge without control bytes or escape sequences. `POST
+/threads/:id/pr/refresh` reads it now (a thread with no link looks for a PR on
+its branch and links it). While the serve polls, a refresh within 10 s of the
+last read answers from that read (`cached: true` in the op's result) unless a
+push came between, and a refresh that calls gh counts in the poll's budget:
+past it the answer is `429 rate_limited`.
+
+`POST /threads/:id/links/unlink {number}` (or `{url}`) takes a PR off the
+thread, with `thread:pr_unlinked`. Nothing changes on GitHub, and neither the
+poll nor a refresh links it again; `POST /threads/:id/pr` does.
 
 **The poll.** `boggart serve` polls every thread with a PR link that is not
 removed or landed: at most one gh call in flight per PR and 30 per minute in
 all, a 30 s first interval that doubles while nothing changes (capped at
 120 s while checks run, 10 min otherwise) and resets on a change. A merged or
 closed PR is no longer polled; one that has not changed for 24 h expires
-(every wait has a deadline). A change sends `thread:pr_status` (`{thread_id,
+(every wait has a deadline). An active thread with no PR is looked up by its
+branch on the same schedule, once a remote has the branch, so a PR opened
+outside Boggart is linked too; threads with a PR go first. A change sends `thread:pr_status` (`{thread_id,
 pr, failing, was}`) and `thread:updated`; a merge sends `thread:pr_merged`
 once, settles the thread (see Metadata) and hands it to the landed lifecycle
-(the auto cleanup, when it is on). `?refresh=1`, a new PR and a watch turned on poll at once.
+(the auto cleanup, when it is on). `?refresh=1`, a new PR, a push and a watch
+turned on poll at once, also a PR whose poll had backed off or expired.
 `BOGGART_PR_POLL=0` turns the poll off; `BOGGART_PR_POLL_TICK_S` and
 `BOGGART_PR_POLL_MIN_S` set the tick and the first interval. A CLI command's
 in-process serve does not poll.
@@ -1088,7 +1116,9 @@ A reply sends `thread:pr_replied` (`{thread_id, url, to?}`).
 **Merge.** `POST /threads/:id/merge {method: "squash"|"merge"|"rebase",
 confirm?, force?, sha?, cleanup?}`. perm is asked about `gh pr merge <number>
 --<method>` before anything runs: a deny is `403`, an ask without `confirm`
-is `428`. The op then reads the PR and refuses (the op fails with that code):
+is `428`. With `force` the answer is `428` without `confirm` whatever the
+rules allow: a rule for `gh pr merge` is not a yes to merging past failing
+checks. The op then reads the PR and refuses (the op fails with that code):
 
 - `conflict` when it is merged or closed already, `not_mergeable` when GitHub
   says it conflicts (force does not help);
@@ -1099,8 +1129,12 @@ is `428`. The op then reads the PR and refuses (the op fails with that code):
 
 It then runs `gh pr merge <url> --<method> --match-head-commit <head>`, so a
 push that lands after the read refuses too (`head_moved`). The result is
-`{merged, queued?, number, url, method, sha, status}`; `thread:merged` and,
-when GitHub reports it merged, `thread:pr_merged` follow. With `cleanup:
+`{merged, queued?, unknown?, number, url, method, sha, status}`; `thread:merged`
+(the merge command succeeded) and, when GitHub reports it merged,
+`thread:pr_merged` follow. A PR still open afterwards is in a merge queue
+(`queued`); when it cannot be read back the outcome is `unknown`. Neither is
+taken as merged: the status says `merge: "queued"|"unknown"` until the next
+poll, which is due at once. With `cleanup:
 true` the landed cleanup of `POST /threads/:id/cleanup` runs next (its
 refusals land in `result.cleanup`, the merge stands).
 
@@ -1739,7 +1773,7 @@ is running.
   `thread:pr_opened`, `thread:op_failed`
 - the PR: `thread:pr_status`, `thread:pr_merged`, `thread:merged`,
   `thread:pr_watch`, `thread:pr_fix_sent`, `thread:pr_comment`,
-  `thread:pr_feedback_sent`, `thread:pr_replied`
+  `thread:pr_feedback_sent`, `thread:pr_replied`, `thread:pr_unlinked`
 - `thread:settled` when the serve settles a thread itself (BMUX-191)
 - checkpoints: `thread:checkpoint` (`{thread_id, turn, sha, reused?}`) at each
   turn end, `thread:reverted` (the revert result) after a revert

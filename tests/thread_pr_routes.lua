@@ -344,6 +344,29 @@ local result_ok, err = xpcall(function()
   end, 200)
   http("POST", "/threads/" .. A.id .. "/pr/watch", { on = false })
 
+  -- ---- perm decides the merge route (BMUX-201 #6226, BMUX-274, BMUX-275) ----
+  -- the serve reads its rules at start, so each rule is a restart
+  local function with_rule(verdict)
+    stop_serve()
+    sys.mkdir_p(root .. "/bh/lua/events")
+    write_file(root .. "/bh/lua/events/rules.lua",
+      string.format("require('perm').rules = { bash = { ['gh pr merge*'] = '%s' } }\n", verdict))
+    write_file(out, "")
+    return start_serve()
+  end
+  if not with_rule("deny") then return end
+  s, b = http("POST", "/threads/" .. A.id .. "/merge", { confirm = true })
+  eq(s, 403, "a bash deny on gh pr merge* refuses the merge route even with confirm")
+  if not with_rule("ask") then return end
+  s, b = http("POST", "/threads/" .. A.id .. "/merge", {})
+  eq(s, 428, "under ask, a merge without confirm is 428"); eq(type(b) == "table" and b.code, "confirm_required", "and says so")
+  if not with_rule("allow") then return end
+  s, b = http("POST", "/threads/" .. A.id .. "/merge", { force = true })
+  eq(s, 428, "with gh pr merge* allowed, a forced merge past failing checks still asks")
+  ck(type(b) == "table" and tostring(b.error):find("force", 1, true), "and says it is the force")
+  ck(read_file(D .. "/merge.log") == nil, "no merge ran for any of them")
+  cli = string.format("%s %q thread --url %s --token %s ", env, bin, base, token)
+
   -- ---- merge (BMUX-201) ----
   s, b = http("POST", "/threads/" .. A.id .. "/merge", { method = "octopus", confirm = true })
   eq(s, 400, "an unknown method is 400")
@@ -359,8 +382,8 @@ local result_ok, err = xpcall(function()
   eq(c4, 5, "thread merge with failing checks exits 5 (conflict) [" .. oneline(o4) .. "]")
   ck(o4:find("--force", 1, true), "and says how to merge anyway")
   view({ checks = { BUILD } })
-  s, b = http("POST", "/threads/" .. A.id .. "/merge", { confirm = true, cleanup = true })
-  eq(s, 202, "green merge accepted")
+  s, b = http("POST", "/threads/" .. A.id .. "/merge", { cleanup = true })
+  eq(s, 202, "green merge accepted, with no confirm under the allow rule")
   op = s == 202 and wait_op(A.id, b.op)
   eq(op and op.state, "done", "merged [" .. oneline(op and op.error) .. "]")
   local r = op and type(op.result) == "table" and op.result or {}
@@ -384,6 +407,34 @@ local result_ok, err = xpcall(function()
   eq(s, 404, "merge with no PR is 404")
   s, b = http("POST", "/threads/" .. B.id .. "/pr/fix", {})
   eq(s, 404, "fix with no PR is 404")
+
+  -- ---- a PR opened outside Boggart on the thread's branch (BMUX-198 #6220) ----
+  write_file(B.cwd .. "/c.txt", "c\n")
+  s, b = http("POST", "/threads/" .. B.id .. "/commit", { message = "add c", confirm = true })
+  if s == 202 then wait_op(B.id, b.op) end
+  write_file(D .. "/view.json", json.encode({ number = 8, url = "https://github.com/o/r/pull/8", state = "OPEN",
+    isDraft = false, reviewDecision = "", mergeable = "MERGEABLE", headRefName = B.branch,
+    headRefOid = git(B.cwd, "rev-parse HEAD"), baseRefName = "main", statusCheckRollup = { BUILD } }))
+  git(B.cwd, "push -q origin " .. q(B.branch))      -- not through the serve
+  local function row_of(id)
+    local s2, b2 = http("GET", "/threads")
+    for _, r2 in ipairs(s2 == 200 and b2.threads or {}) do if r2.id == id then return r2 end end
+  end
+  local found = wait_for(function() local r2 = row_of(B.id); return r2 and r2.prs[1] and r2 end)
+  eq(found and found.prs[1].number, 8, "#6220 the poll links the PR opened outside; GET /threads shows its number")
+  s, b = http("POST", "/threads/" .. B.id .. "/links/unlink", {})
+  eq(s, 400, "unlink names a PR")
+  s, b = http("POST", "/threads/" .. B.id .. "/links/unlink", { number = 9 })
+  eq(s, 404, "a PR that is not linked is 404")
+  s, b = http("POST", "/threads/" .. B.id .. "/links/unlink", { number = 8 })
+  eq(s, 200, "#6220 unlink"); eq(type(b) == "table" and type(b.prs) == "table" and #b.prs, 0, "no PR left on the thread")
+  -- a read by branch finds PR 8 again and leaves it off
+  s, b = http("POST", "/threads/" .. B.id .. "/pr/refresh")
+  op = s == 202 and wait_op(B.id, b.op)
+  eq(op and op.code, "not_found", "a refresh does not link it again [" .. oneline(op and op.error) .. "]")
+  local rb = row_of(B.id)
+  ck(rb and #rb.prs == 0 and rb.pr == json.null, "#6220 the row has no PR")
+  eq(count_event(B.id, "thread:pr_unlinked"), 1, "thread:pr_unlinked is logged")
 end, debug.traceback)
 
 stop_serve()

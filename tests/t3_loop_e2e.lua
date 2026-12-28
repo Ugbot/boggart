@@ -134,7 +134,9 @@ end
 -- prints a pull request URL, as `gh pr create` does.
 local GH, GH_ARGV = ROOT .. "/gh.sh", ROOT .. "/gh.argv"
 local PR_URL = "https://github.com/e2e/repo/pull/42"
-write_file(GH, "#!/bin/sh\nprintf '%s\\n' \"$@\" > " .. q(GH_ARGV) .. "\necho " .. PR_URL .. "\n")
+-- Only `pr create` is recorded: the serve's PR poll runs `pr view` on its own.
+write_file(GH, "#!/bin/sh\n[ \"$1 $2\" = 'pr create' ] || exit 1\nprintf '%s\\n' \"$@\" > " .. q(GH_ARGV)
+  .. "\necho " .. PR_URL .. "\n")
 assert(uv.fs_chmod(GH, 448))
 
 local server = { port = 0 }
@@ -446,7 +448,7 @@ local function step_pr()
   if not S.sha then return skip("pr (nothing pushed)", "BTEAM-52") end
   local st = call("POST", "/threads/" .. S.id .. "/pr", { title = "feat: x" })
   eq(st, 428, "a pull request without confirm asks first")
-  eq(read_file(GH_ARGV), nil, "and gh did not run")
+  eq(read_file(GH_ARGV), nil, "and gh pr create did not run")
   local st2, b = call("POST", "/threads/" .. S.id .. "/pr", { title = "feat: x", confirm = true })
   eq(st2, 202, "a confirmed pull request is accepted [" .. oneline(json.encode(b)) .. "]")
   local op = b.op and (b.op.id or b.op) or nil

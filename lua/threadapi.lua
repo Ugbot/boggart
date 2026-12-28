@@ -71,6 +71,7 @@ STATUS.checks_pending = 409
 STATUS.changes_requested = 409
 STATUS.gh_failed = 502
 STATUS.timeout = 504
+STATUS.rate_limited = 429
 STATUS.unavailable = 503
 -- moving a thread to another serve (BMUX-225)
 STATUS.moved = 409
@@ -993,7 +994,7 @@ local send_fix
 -- with the watch on, a new failure at this head goes to the agent.
 local function apply_status(id, st, prev)
   local row = TS().get(id)
-  if not row or type(st) ~= "table" then return end
+  if not row or type(st) ~= "table" or P().unlinked(row, st.url) then return end
   if prev == nil then prev = P().saved(row) end
   local changed = P().fingerprint(prev) ~= P().fingerprint(st)
   local new = P().save(id, st) or row
@@ -1090,13 +1091,21 @@ local function pr_poll_on()
   return not (v == "0" or v == "off" or v == "false" or v == "no")
 end
 
+-- the threads whose PR is read, then the active ones with a branch and no PR,
+-- whose branch is looked up for one opened elsewhere (BMUX-198)
 local function pr_rows()
   local okl, rows = pcall(TS().list, {})
-  local out = {}
+  local out, bare = {}, {}
   for _, r in ipairs(okl and rows or {}) do
-    if r.state ~= "removed" and r.state ~= "landed" and r.state ~= "moved" and #T().prs(r) > 0 then out[#out + 1] = r end
+    if r.state ~= "removed" and r.state ~= "landed" and r.state ~= "moved" then
+      if #T().prs(r) > 0 then out[#out + 1] = r
+      elseif r.branch and r.state ~= "archived" and not (type(r.meta) == "table" and r.meta.settled == true) then
+        r.pr_lookup = true
+        bare[#bare + 1] = r
+      end
+    end
   end
-  return out
+  return table.move(bare, 1, #bare, #out + 1, out)
 end
 
 local function stop_pr_poll()
@@ -3006,7 +3015,7 @@ local function routes(C)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
     local q = query(req)
-    if (q.refresh == "1" or q.refresh == "true") and poller then
+    if (q.refresh == "1" or q.refresh == "true") and poller and not poller:fresh(row.id) then
       poller:wake(row.id)
       pcall(function() poller:tick() end)
     end
@@ -3018,7 +3027,14 @@ local function routes(C)
   R("POST", "/threads/([^/]+)/pr/refresh", function(req, raw)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
+    -- a person's refresh is a gh call like the poll's (BMUX-276): inside the
+    -- TTL of the last read it answers from that, and it counts in the budget
+    local last = poller and poller:fresh(row.id)
+    if not last and poller and not op_of[row.id] and not poller:take() then
+      return op_err("rate_limited", "too many pull request reads in the last minute; try again shortly")
+    end
     return start_op(row, "pr_status", function(on_done)
+      if last then on_done({ pr = pr_out(last), cached = true }); return { pending = true } end
       return require("threadlife").async(function() return P().status(row) end, function(st, c, w)
         if not st then return on_done(nil, c, w) end
         apply_status(row.id, st)
@@ -3027,6 +3043,26 @@ local function routes(C)
       end, "pr_status")
     end, { allow_active = true })
   end, "read the thread's pull request and its checks through gh now (its linked PR, else one on its branch) -> 202 {op}")
+
+  R("POST", "/threads/([^/]+)/links/unlink", function(req, raw)
+    local row, e1, e2, e3 = load(raw)
+    if not row then return e1, e2, e3 end
+    local b = body_table(req)
+    if not b then return err(400, "bad_request", "body must be a JSON object") end
+    local number = math.tointeger(b.number)
+    if (b.url == nil) == (b.number == nil) or (b.url ~= nil and type(b.url) ~= "string")
+      or (b.number ~= nil and not number) then
+      return err(400, "bad_request", "body must be {number} or {url} of a linked pull request")
+    end
+    local new, gone, why = P().unlink(row.id, { url = b.url, number = number })
+    if not new then return op_err(gone, why) end
+    pr_feedback_due[row.id] = nil
+    if poller then poller:forget(row.id) end
+    pr_event("thread:pr_unlinked", row.id, { number = gone.number, url = gone.url })
+    bog.events.emit("thread:updated", { thread = T().public(new) })
+    return ok({ api = M.API, thread_id = row.id, prs = arr(T().prs(new)) })
+  end, "take a pull request off the thread: {number} or {url}; it is not linked again by the poll or a refresh, "
+    .. "and nothing changes on GitHub")
 
   R("POST", "/threads/([^/]+)/pr/watch", function(req, raw)
     local row, e1, e2, e3 = load(raw)
@@ -3078,11 +3114,21 @@ local function routes(C)
     -- the merge is decided by perm as the command it amounts to (BMUX-201)
     local okg, gcode, gwhy = T().gate({ P().merge_command(number, method) }, b.confirm == true)
     if not okg then return op_err(gcode, gwhy) end
+    -- force goes past failing checks and reviews: a rule that allows `gh pr
+    -- merge` is not a yes to that (BMUX-274)
+    if b.force == true and b.confirm ~= true then
+      return op_err("confirm_required", "confirm to merge pull request #" .. tostring(number)
+        .. " past failing or pending checks and requested changes (force)")
+    end
     return start_op(row, "merge", function(on_done)
       return require("threadlife").async(function()
         local res, c, w, full = P().merge(row, { method = method, force = b.force == true, sha = b.sha })
         if full then apply_status(row.id, full) end
-        if poller and full then poller:observe(row.id, full) end
+        if poller and full then
+          poller:observe(row.id, full)
+          -- in a merge queue, or not read back: the poll says how it ends
+          if full.merge then poller:wake(row.id) end
+        end
         if not res then return nil, c, w end
         if b.cleanup == true and res.merged then
           local cr, cc, cw = cleanup_work(TS().get(row.id) or row, { gh = true })
@@ -3335,6 +3381,11 @@ function M.start(opts)
   handles[#handles + 1] = ev.on("thread:pr_opened", function(_, d)
     if poller and type(d) == "table" and type(d.thread_id) == "string" then poller:wake(d.thread_id) end
   end, { desc = "threadapi: poll a new PR", source = "threadapi.lua" })
+  -- a push starts new checks: read them now, also after the poll backed off
+  -- or expired (BMUX-276)
+  handles[#handles + 1] = ev.on("thread:pushed", function(_, d)
+    if poller and type(d) == "table" and type(d.thread_id) == "string" then poller:wake(d.thread_id) end
+  end, { desc = "threadapi: poll a pushed PR", source = "threadapi.lua" })
   handles[#handles + 1] = ev.on("serve:running", on_running, { desc = "threadapi: turn start", source = "threadapi.lua" })
   handles[#handles + 1] = ev.on("serve:done", on_done, { desc = "threadapi: turn end", source = "threadapi.lua" })
   handles[#handles + 1] = ev.on("*", function(name, data)

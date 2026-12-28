@@ -439,7 +439,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "diff, commit or push in a Fleet agent's working directory: {agent_id, generation, action=diff|commit|push, message?, remote?, mode?, confirm?} -> 202 {op}",
+        "summary": "diff, commit, push or open a pull request in a Fleet agent's working directory: {agent_id, generation, action=diff|commit|push|pr, message?, title?, remote?, mode?, confirm?} -> 202 {op}",
         "tags": [
           "fleet"
         ]
@@ -473,7 +473,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "a Fleet diff, commit or push operation: its state and result",
+        "summary": "a Fleet diff, commit, push or pr operation: its state and result",
         "tags": [
           "fleet"
         ]
@@ -4527,6 +4527,40 @@
           }
         },
         "summary": "the thread's transcript: ?before=<message index>&limit=",
+        "tags": [
+          "threads"
+        ]
+      }
+    },
+    "/threads/{thread_id}/links/unlink": {
+      "post": {
+        "operationId": "post_threads_thread_id_links_unlink",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "take a pull request off the thread: {number} or {url}; it is not linked again by the poll or a refresh, and nothing changes on GitHub",
         "tags": [
           "threads"
         ]

@@ -1,4 +1,4 @@
--- fleetops.lua -- diff, commit and push for a Fleet agent, executed by the
+-- fleetops.lua -- diff, commit, push and pr for a Fleet agent, executed by the
 -- server against the agent's own working directory (BMUX-158).
 --
 -- A Fleet row (lua/fleet.lua) is any agent the server knows: a Boggart pane,
@@ -8,19 +8,21 @@
 -- is where the agent works.
 --
 --   start(registry, b, opts) -> op | nil, status, message
---     b = {agent_id, generation, action = diff|commit|push, message?, remote?,
---          mode? = branch|uncommitted, confirm?}
---     opts.scoped: the caller holds a scoped serve token (BMUX-217); commit
---     and push are refused for it
+--     b = {agent_id, generation, action = diff|commit|push|pr, message?, title?,
+--          remote?, mode? = branch|uncommitted, confirm?}
+--     opts.scoped: the caller holds a scoped serve token (BMUX-217); commit,
+--     push and pr are refused for it
 --   get(op_id) -> op | nil
 --
 -- Rules:
 --   * every git call is a proc child with a deadline on a background actor
 --     (ship.run_git / gitdiff), so the serve loop keeps serving; the op's
 --     result is read with get() (every wait has a deadline: ben-2026-11-25-1)
---   * commit and push are refused while the agent is busy (running, starting,
+--   * commit, push and pr are refused while the agent is busy (running, starting,
 --     waiting on an approval or an answer): "agent busy"
---   * commit and push pass the same perm gate as a thread's commit and push
+--   * pr (BTEAM-54) is a thread's pull request path (threadops.pr_here): push,
+--     then `gh pr create`, linked to the thread the cwd belongs to, if any
+--   * commit, push and pr pass the same perm gate as a thread's
 --     (threadops.gate): a deny refuses, an ask needs confirm = true from the
 --     person pressing the key. No approval is parked: the person is the one
 --     asking, and no model call is made
@@ -34,7 +36,7 @@ M.PUSH_TIMEOUT = 120
 M.MAX_MESSAGE = 16384
 
 local BUSY = { starting = true, running = true, waiting_for_approval = true, waiting_for_answer = true }
-local ACTIONS = { diff = true, commit = true, push = true }
+local ACTIONS = { diff = true, commit = true, push = true, pr = true }
 
 local ops, order, seq = {}, {}, 0
 local inflight = {}        -- agent id -> op while a commit or push runs
@@ -71,13 +73,14 @@ local function label_ok(s, n) return type(s) == "string" and #s > 0 and #s <= n 
 -- validate(b) -> true | nil, message
 function M.validate(b)
   if type(b) ~= "table" then return nil, "body must be a JSON object" end
-  if not ACTIONS[b.action] then return nil, "action must be diff, commit or push" end
+  if not ACTIONS[b.action] then return nil, "action must be diff, commit, push or pr" end
   if not label_ok(b.agent_id, 256) then return nil, "agent_id required" end
   if type(b.generation) ~= "number" or b.generation % 1 ~= 0 or b.generation < 1 then return nil, "generation required" end
   local allowed = { agent_id = true, generation = true, action = true, confirm = true }
   if b.action == "diff" then allowed.mode = true; allowed.format = true end
   if b.action == "commit" then allowed.message = true end
-  if b.action == "push" then allowed.remote = true end
+  if b.action == "push" or b.action == "pr" then allowed.remote = true end
+  if b.action == "pr" then allowed.title = true end
   for k in pairs(b) do if not allowed[k] then return nil, "unsupported field `" .. tostring(k) .. "`" end end
   if b.confirm ~= nil and type(b.confirm) ~= "boolean" then return nil, "confirm must be a boolean" end
   if b.mode ~= nil and b.mode ~= "branch" and b.mode ~= "uncommitted" then return nil, "mode must be branch or uncommitted" end
@@ -86,6 +89,7 @@ function M.validate(b)
     if type(b.message) ~= "string" or not b.message:find("%S") then return nil, "a commit needs a `message`" end
     if #b.message > M.MAX_MESSAGE then return nil, "commit message too long" end
   end
+  if b.title ~= nil and not (type(b.title) == "string" and #b.title <= 256) then return nil, "title must be a string of at most 256 bytes" end
   if b.remote ~= nil and not (type(b.remote) == "string" and b.remote:match("^[%w][%w._-]*$") and #b.remote <= 128) then
     return nil, "remote must be a remote name"
   end
@@ -176,7 +180,17 @@ local function run_push(rec, b)
   return { agent_id = rec.id, remote = remote, branch = branch, sha = r.pushed_sha }
 end
 
-local RUN = { diff = run_diff, commit = run_commit, push = run_push }
+local function run_pr(rec, b)
+  local title = b.title and b.title:find("%S") and b.title or nil
+  -- threadops reads git through ship: off the loop, as the other verbs here
+  local r, code, why = require("ship").offloop(require("threadops").pr_here,
+    { cwd = rec.cwd, title = title, remote = b.remote, confirmed = b.confirm == true, agent_id = rec.id })
+  if not r then return nil, code, why end
+  r.agent_id = rec.id
+  return r
+end
+
+local RUN = { diff = run_diff, commit = run_commit, push = run_push, pr = run_pr }
 
 -- start(registry, b, opts) -> op | nil, http status, message
 function M.start(registry, b, opts)

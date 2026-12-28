@@ -74,6 +74,12 @@ ok(#unknown == 0, "no unknowns for a real skill")
 local _, _, unk = skills.resolve({ "diff_notes", "gti_worktree" })
 ok(#unk == 1 and unk[1] == "gti_worktree", "a misspelled skill is reported")
 
+-- ---- finish_branch opens a PR through the gate (BTEAM-54 #5740) -------------
+local fb = skills.load("finish_branch")
+local fbtext = fb and (type(fb.instructions) == "function" and fb.instructions({}) or fb.instructions) or ""
+ok(fbtext:find("/pr [title]", 1, true) and not fbtext:find("gh pr create", 1, true),
+   "finish_branch names /pr, not `gh pr create`")
+
 -- ---- listing ---------------------------------------------------------------
 local byname = {}
 for _, r in ipairs(skills.list()) do byname[r.name] = r.source end

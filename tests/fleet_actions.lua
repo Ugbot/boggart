@@ -1,5 +1,6 @@
 -- tests/fleet_actions.lua -- Fleet diff, commit and push run by the server
--- against the agent's own cwd (BMUX-158), over real HTTP against
+-- against the agent's own cwd (BMUX-158), and a pull request opened from it
+-- (BTEAM-54), over real HTTP against
 -- `boggart serve` (tests/serve_fixture.lua). No model is started: these verbs
 -- never call one.
 --
@@ -31,6 +32,8 @@ local result_ok, err = xpcall(function()
   rec.state = "idle"
   op, st = start({ agent_id = rec.id, generation = 1, action = "commit", message = "x" }, { scoped = true })
   eq(st, 403, "a scoped caller cannot commit")
+  op, st = start({ agent_id = rec.id, generation = 1, action = "pr" }, { scoped = true })
+  eq(st, 403, "nor open a pull request")
   op, st = start({ agent_id = rec.id, generation = 2, action = "diff" })
   eq(st, 409, "a stale generation is refused")
   op, st = start({ agent_id = rec.id, generation = 1, action = "commit" })
@@ -107,6 +110,15 @@ local result_ok, err = xpcall(function()
   p = run({ action = "push", confirm = true })
   eq(p and p.state, "done", "push the work branch [" .. F.oneline(json.encode(p)) .. "]")
   eq(git(F.origin, "rev-parse refs/heads/work"), git(F.repo, "rev-parse HEAD"), "the origin has the work branch")
+
+  -- a pull request from the agent's branch (BTEAM-54)
+  p = run({ action = "pr", title = "My title" })
+  eq(p and p.code, "confirm_required", "pr without confirm asks first")
+  p = run({ action = "pr", title = "My title", confirm = true })
+  eq(p and p.state, "done", "pr with confirm [" .. F.oneline(json.encode(p)) .. "]")
+  eq(p and type(p.result) == "table" and p.result.url, "https://github.com/o/r/pull/7", "the result has the PR's URL")
+  ck((F.read(F.D .. "/create.log") or ""):find("pr create --head work --base main --title My title", 1, true),
+    "gh pr create got the branch, the base and the title")
 
   -- a write-scoped token may not commit
   local out = F.eval([[ local tok = require("servetokens").mint("write", "fleet"); print("TOKEN=" .. tostring(tok)) ]])

@@ -122,12 +122,12 @@ function Client:command(id,generation,action,payload,callback)
   if action=='prompt'and fields.input_revision==nil then fields.input_revision=record.input_revision end
   return self:_mutate('commands',fields,callback)
 end
--- Fleet diff, commit and push (BMUX-158): the server runs them in the
+-- Fleet diff, commit, push and pr (BMUX-158): the server runs them in the
 -- agent's cwd (lua/fleetops.lua). These are not sequence-checked commands:
 -- each is one POST /fleet/ops, then GET /fleet/ops/:id until it ends or the
 -- deadline passes. callback(problem|nil, op) with op.result on success.
 M.OP_POLL_MS=200;M.OP_DEADLINE_MS=180000
-local git_actions={diff=true,commit=true,push=true}
+local git_actions={diff=true,commit=true,push=true,pr=true}
 function Client:git_op(id,generation,action,fields,callback)
   callback=callback or function()end
   if self.closed then callback(problem('Fleet client closed'));return end

@@ -2193,6 +2193,16 @@ function M.commit_repos(row, message, opts)
   end)
 end
 
+-- push_code(err) -> the machine code of a ship.push failure, for push and
+-- every pull request path. A remote that did not answer in time is a failure,
+-- not a policy refusal, even when ship reports it as one (its default branch
+-- is unknown, so it will not push past it).
+local function push_code(err)
+  return ((err:find("timed out", 1, true) or err:find("did not answer", 1, true)) and "internal")
+    or (err:find("rejected", 1, true) and "conflict")
+    or (err:find("^refusing") and "forbidden") or "internal"
+end
+
 -- push(id, {remote='origin', confirmed, on_done}) -> {remote, branch, sha} | nil, code, why
 -- Pushes the thread's branch to the same name on the remote and sets the
 -- upstream. Never forced, never to the default branch (this module's guard,
@@ -2228,13 +2238,7 @@ function M.push(id, opts)
       thread_id = row.id, timeout_s = M.PUSH_TIMEOUT, tag = "threadops:push:" .. row.id }
     if not r then
       err = tostring(err)
-      -- A remote that did not answer in time is a failure, not a policy
-      -- refusal, even when ship reports it as one (its default branch is
-      -- unknown, so it will not push past it).
-      local c = ((err:find("timed out", 1, true) or err:find("did not answer", 1, true)) and "internal")
-        or (err:find("rejected", 1, true) and "conflict")
-        or (err:find("^refusing") and "forbidden") or "internal"
-      return nil, c, "git push: " .. err
+      return nil, push_code(err), "git push: " .. err
     end
     emit("thread:push", { id = row.id, remote = remote, branch = branch, sha = r.pushed_sha })
     changed(ts().get(row.id))
@@ -2280,6 +2284,12 @@ function M.link_pr(id, link)
   list[#list + 1] = link
   while #list > M.PRS_KEPT do table.remove(list, 1) end
   meta.prs = list
+  -- linked on purpose: no longer one the thread was unlinked from
+  if type(meta.prs_unlinked) == "table" then
+    local un = {}
+    for _, u in ipairs(meta.prs_unlinked) do if u ~= link.url then un[#un + 1] = u end end
+    meta.prs_unlinked = #un > 0 and un or nil
+  end
   local new, why = ts().set(id, { meta = meta })
   if not new then return nil, "internal", tostring(why) end
   return changed(new)
@@ -2299,7 +2309,8 @@ local function pr_base(row, remote, base)
 end
 
 -- pr_create(row, branch, remote, opts) -> work | nil, code, why: everything
--- `gh pr create` needs, checked and gated now; work() pushes and opens it
+-- `gh pr create` needs, checked and gated now; work() pushes and opens it.
+-- row.id is nil for a checkout that is no thread's (pr_here).
 local function pr_create(row, branch, remote, opts)
   local base, becode, bewhy = pr_base(row, remote, opts.base)
   if not base then return nil, becode, bewhy end
@@ -2327,7 +2338,9 @@ local function pr_create(row, branch, remote, opts)
       local t, meta = require("threadmsg").pr_text(row.cwd, since, { title = title, thread_title = row.title })
       if t then
         title = title or t.title
-        if not body and t.body ~= "" then body = t.body .. "\n\nBoggart-Thread: " .. row.id end
+        if not body and t.body ~= "" then
+          body = t.body .. (row.id and ("\n\nBoggart-Thread: " .. row.id) or "")
+        end
         generated = type(meta) == "table" and meta.model or "model"
       elseif bog and bog.log then
         pcall(bog.log, "threadops: pr text by fallback: " .. tostring(meta))
@@ -2341,7 +2354,7 @@ local function pr_create(row, branch, remote, opts)
     if not body then
       local stat = git_out(row.cwd, { "diff", "--stat", since .. "..HEAD" }) or ""
       body = (row.title and (row.title .. "\n\n") or "") .. (stat ~= "" and ("```\n" .. stat .. "\n```\n\n") or "")
-        .. "Boggart-Thread: " .. row.id
+        .. (row.id and ("Boggart-Thread: " .. row.id) or "")
       generated = generated or "fallback"
     end
     if #title > 256 then title = title:sub(1, 256) end
@@ -2358,24 +2371,35 @@ local function pr_create(row, branch, remote, opts)
     "gh pr create --head " .. branch .. " --base " .. base }, opts.confirmed,
     { "git push -u " .. remote .. " " .. branch, gh .. " pr create --head " .. branch .. " --base " .. base })
   if not okg then return nil, gcode, gwhy end
+  local tag = "threadops:push:" .. (row.id or branch)
   return function()
     local p, perr = require("ship").push{ cwd = row.cwd, remote = remote, branch = branch,
-      thread_id = row.id, timeout_s = M.PUSH_TIMEOUT, tag = "threadops:push:" .. row.id }
-    if not p then return nil, "internal", "git push: " .. tostring(perr) end
+      thread_id = row.id, agent_id = opts.agent_id, timeout_s = M.PUSH_TIMEOUT, tag = tag }
+    if not p then return nil, push_code(tostring(perr)), "git push: " .. tostring(perr) end
     local title, body, generated = texts()
     local okp, r = pcall(require("proc").run, { argv = { gh, "pr", "create", "--head", branch,
       "--base", base, "--title", title, "--body", body }, cwd = row.cwd,
-      env = require("ship").net_env(row.cwd), timeout_s = M.PR_TIMEOUT, tag = "threadops:push:" .. row.id })
+      env = require("ship").net_env(row.cwd), timeout_s = M.PR_TIMEOUT, tag = tag })
     if not okp then return nil, "internal", "gh could not start: " .. tostring(r) end
     if r.timed_out then return nil, "internal", "gh pr create timed out after " .. M.PR_TIMEOUT .. "s (killed)" end
-    local out = tostring(r.out or ""):gsub("%s+$", "")
-    if r.code ~= 0 then return nil, "internal", "gh pr create failed: " .. (out ~= "" and out:sub(1, 2000) or ("exit " .. tostring(r.code))) end
-    local url = out:match("(https?://%S+/pull/%d+)")
+    -- gh colours what it prints; the link is stored and shown, so only URL
+    -- characters are taken from it
+    local out = require("threadsource").clean(tostring(r.out or "")):gsub("%s+$", "")
+    local url = out:match("(https?://[%w%.%-:]+/[%w%._%-/]+/pull/%d+)")
+    -- gh refuses a second pull request from a branch and names the first (one
+    -- opened elsewhere, or a retry after gh failed): the push updated it
+    local existing = r.code ~= 0 and url ~= nil and out:find("already exists", 1, true) ~= nil
+    if r.code ~= 0 and not existing then return nil, "internal", "gh pr create failed: " .. (out ~= "" and out:sub(1, 2000) or ("exit " .. tostring(r.code))) end
     if not url then return nil, "internal", "gh pr create printed no pull request URL: " .. out:sub(1, 500) end
     local link = { number = math.tointeger(tonumber(url:match("/pull/(%d+)$"))), url = url, state = "open",
       head = branch, base = base, at = os.time(), repo = opts.repo_name }
-    M.link_pr(row.id, link)
-    emit("thread:pr", { id = row.id, url = url, number = link.number, repo = opts.repo_name })
+    if row.id then
+      M.link_pr(row.id, link)
+      emit("thread:pr", { id = row.id, url = url, number = link.number, repo = opts.repo_name })
+    end
+    if existing then
+      return { url = url, number = link.number, head = branch, base = base, sha = p.pushed_sha, existing = true }
+    end
     return { url = url, number = link.number, head = branch, base = base, sha = p.pushed_sha, title = title,
       generated = generated }
   end
@@ -2413,7 +2437,9 @@ function M.pr(id, opts)
   -- state is read again first (gh pr view, with its deadline). Still open:
   -- the push updates that PR and the answer is its link (gh pr create would
   -- only refuse). Merged or closed meanwhile: the new state is kept and a new
-  -- pull request is opened as for any thread.
+  -- pull request is opened as for any thread. A PR gh cannot find is not
+  -- taken as closed: gh says the same under the wrong account, and a second
+  -- PR for the branch would follow (BMUX-282), so nothing is pushed.
   local linked
   for _, p in ipairs(M.prs(row)) do
     if p.state == "open" and (p.head == nil or p.head == branch) then linked = p end
@@ -2425,23 +2451,25 @@ function M.pr(id, opts)
     return run_verb(row.id, "pr", opts, function()
       local TP = require("threadpr")
       local st, scode, swhy = TP.status(row, { target = linked.url or tostring(linked.number) })
-      if not st and scode ~= "not_found" then
+      if scode == "not_found" then
+        return nil, "conflict", "gh does not find the linked pull request #" .. tostring(linked.number) .. " (" .. linked.url
+          .. "): nothing was pushed or opened. Check gh's account; if the pull request is gone, unlink it from the thread and try again"
+      end
+      if not st then
         return nil, scode == "timeout" and "timeout" or "internal",
           "could not read pull request #" .. tostring(linked.number) .. " before pushing: " .. tostring(swhy)
       end
       if st and st.state == "open" and (st.head == nil or st.head == branch) then
         local p, perr = require("ship").push{ cwd = row.cwd, remote = remote, branch = branch,
           thread_id = row.id, timeout_s = M.PUSH_TIMEOUT, tag = "threadops:push:" .. row.id }
-        if not p then return nil, "internal", "git push: " .. tostring(perr) end
+        if not p then return nil, push_code(tostring(perr)), "git push: " .. tostring(perr) end
         emit("thread:push", { id = row.id, remote = remote, branch = branch, sha = p.pushed_sha })
         changed(ts().get(row.id))
         return { url = linked.url, number = linked.number, head = branch, base = linked.base, sha = p.pushed_sha,
           existing = true }
       end
-      -- no longer open (or gone): record that, then open a new one
-      if st then TP.save(row.id, st)
-      else M.link_pr(row.id, { number = linked.number, url = linked.url, state = "closed", head = linked.head,
-        base = linked.base, at = os.time() }) end
+      -- no longer open: record that, then open a new one
+      TP.save(row.id, st)
       local fresh = ts().get(row.id) or row
       local work, wcode, wwhy = pr_create(fresh, branch, remote, opts)
       if not work then return nil, wcode, wwhy end
@@ -2451,6 +2479,37 @@ function M.pr(id, opts)
   local work, wcode, wwhy = pr_create(row, branch, remote, opts)
   if not work then return nil, wcode, wwhy end
   return run_verb(row.id, "pr", opts, work)
+end
+
+-- pr_here({cwd, title?, remote = 'origin', confirmed, agent_id?}) -> as pr():
+-- a pull request from the branch checked out in cwd, for /pr and the Fleet
+-- (BTEAM-54). In a thread's worktree it is that thread's pr(), so the link is
+-- kept on the thread; anywhere else the same guards, gate, push and gh call
+-- run and nothing is recorded. It waits on git and gh: call it in an actor.
+function M.pr_here(o)
+  local remote = o.remote or "origin"
+  if o.title and #o.title > 256 then return nil, "bad_request", "title too long" end
+  local top = git_out(o.cwd or ".", { "rev-parse", "--show-toplevel" })
+  if not top or top == "" then return nil, "conflict", "not a git work tree" end
+  local ship = require("ship")
+  local tid = ship.resolve_thread(top)
+  if tid then return M.pr(tid, { title = o.title, remote = remote, confirmed = o.confirmed }) end
+  local branch = ship.current_branch_any(top)
+  if not branch then return nil, "conflict", "the work tree is not on a branch (detached HEAD)" end
+  local row = { cwd = top, branch = branch }
+  local g = guarded(row, branch, remote)
+  if g then return nil, "forbidden", "a pull request is never opened from " .. g end
+  if not git_out(top, { "remote", "get-url", remote }) then return nil, "not_found", "no remote " .. remote end
+  local base, bcode, bwhy = pr_base(row, remote)
+  if not base then return nil, bcode, bwhy end
+  -- the remote's base when it is known: the local one may be behind or absent
+  row.base_sha = git_out(top, { "merge-base", "HEAD", "refs/remotes/" .. remote .. "/" .. base })
+    or git_out(top, { "merge-base", "HEAD", base })
+  if not row.base_sha then return nil, "conflict", "no " .. base .. " to compare " .. branch .. " with" end
+  local work, wcode, wwhy = pr_create(row, branch, remote, { title = o.title, base = base, confirmed = o.confirmed,
+    agent_id = o.agent_id })
+  if not work then return nil, wcode, wwhy end
+  return work()
 end
 
 -- ---- several repositories: push and pull requests per repository (BMUX-221) ----
@@ -2571,7 +2630,7 @@ function M.pr_repos(row, remote, opts)
       works[#works + 1] = { t = t, work = function()
         local p, perr = require("ship").push{ cwd = t.e.cwd, remote = remote, branch = t.branch,
           thread_id = row.id, timeout_s = M.PUSH_TIMEOUT, tag = "threadops:push:" .. row.id }
-        if not p then return nil, "internal", "git push: " .. tostring(perr) end
+        if not p then return nil, push_code(tostring(perr)), "git push: " .. tostring(perr) end
         return { url = l.url, number = l.number, head = t.branch, base = l.base, sha = p.pushed_sha, existing = true }
       end }
     else

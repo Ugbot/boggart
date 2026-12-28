@@ -69,9 +69,9 @@ function M.install(control)
       or name=='attach/sync'and 'an attached agent\'s agent-control frames in and out, and its heartbeat: {agent_id, lease, seq?, frames} -> {frames}; a repeat of the last seq gets that answer again'
       or 'an attached agent leaves the roster: {agent_id, lease}')
   end
-  -- Fleet diff, commit and push (BMUX-158, lua/fleetops.lua): run by the
+  -- Fleet diff, commit, push and pr (BMUX-158, lua/fleetops.lua): run by the
   -- server against the agent's own cwd, off the loop; the op is polled. A
-  -- scoped serve token (BMUX-217) may diff but never commit or push.
+  -- scoped serve token (BMUX-217) may diff but never commit, push or open a PR.
   route('POST','/fleet/ops',function(host,req)
     local text=req.body or ''
     if #text>65536 or not text:match('^%s*{')then return response(nil,{status=400,message='bounded Fleet action object required'})end
@@ -81,11 +81,11 @@ function M.install(control)
     if not op then return response(nil,{status=status,message=message})end
     host:_changed()
     return response({accepted=true,op=require('fleetops').view(op)},nil,202)
-  end,'diff, commit or push in a Fleet agent\'s working directory: {agent_id, generation, action=diff|commit|push, message?, remote?, mode?, confirm?} -> 202 {op}')
+  end,'diff, commit, push or open a pull request in a Fleet agent\'s working directory: {agent_id, generation, action=diff|commit|push|pr, message?, title?, remote?, mode?, confirm?} -> 202 {op}')
   route('GET','/fleet/ops/([%w_]+)',function(host,req,id)
     local op=require('fleetops').get(id)
     if not op then return response(nil,{status=404,message='unknown Fleet operation'})end
     return response({op=require('fleetops').view(op)})
-  end,'a Fleet diff, commit or push operation: its state and result')
+  end,'a Fleet diff, commit, push or pr operation: its state and result')
 end
 return M

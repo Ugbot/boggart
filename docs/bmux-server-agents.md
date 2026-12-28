@@ -22,7 +22,7 @@ and runtime control are separate grants:
 | `GET /fleet/stream` | `control:GET:/fleet/stream` | Initial and changed snapshots on a dedicated native channel |
 | `POST /fleet/launch` | `control:POST:/fleet/launch` | One native process registration/launch receipt |
 | `POST /fleet/commands` | `control:POST:/fleet/commands` | Generation-checked action receipt |
-| `POST /fleet/ops` | `control:POST:/fleet/ops` | 202 `{accepted, op}`: diff, commit or push in the agent's cwd |
+| `POST /fleet/ops` | `control:POST:/fleet/ops` | 202 `{accepted, op}`: diff, commit, push or pr (a pull request) in the agent's cwd |
 | `GET /fleet/ops/:id` | `control:GET:/fleet/ops/([%w_]+)` | The operation's state and result |
 
 Query parameters are rejected. The existing scheduler `/agents` route remains
