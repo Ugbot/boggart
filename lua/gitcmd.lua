@@ -112,14 +112,13 @@ function M.run(name, arg)
       .. "\n\nDiagnose it and tell me what to do; do not open the pull request another way." }
 
   elseif name == "sync" then
-    -- /sync [remote [branch]]: checked as /push's words are, and quoted
+    -- /sync [remote [branch]]: argv, no shell, with /push's word checks,
+    -- network environment and deadline
     local ws, why = words("sync", arg)
     if not ws then return { text = why } end
-    local cmd = "git pull --rebase"
-    for _, w in ipairs(ws) do cmd = cmd .. " '" .. w .. "'" end
-    local r = sys.exec(cmd, 120)
-    if r.code == 0 then return { text = "synced.\n" .. trim(r.out) } end
-    return { run = "git pull --rebase failed:\n\n" .. trim(r.out)
+    local out, code = ship().run_git(".", { "pull", "--rebase", table.unpack(ws) }, ship().NET_TIMEOUT_S, {})
+    if out and code == 0 then return { text = "synced.\n" .. trim(out) } end
+    return { run = "git pull --rebase failed:\n\n" .. trim(out or code)
       .. "\n\nResolve it (conflicts, a diverged branch, etc.) so the branch is up to date." }
   end
 

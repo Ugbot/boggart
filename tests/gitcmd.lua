@@ -27,7 +27,7 @@ eq(gitcmd.run("status").text, "## main\n M foo.lua", "status returns git output 
 
 -- commit and push go through lua/ship.lua (argv-only git). Stub it so the
 -- slash-command decision logic is tested on its own; tests/ship.lua covers git.
-local real_ship = package.loaded.ship
+local real_ship = require("ship")
 local calls = {}
 local ship_result, ship_err = nil, nil
 package.loaded.ship = {
@@ -74,20 +74,31 @@ eq(#calls, 0, "a refused push never reached ship")
 
 package.loaded.ship = real_ship
 
--- sync failure -> model fallback
-script("CONFLICT (content): Merge conflict in x", 1)
-ok(gitcmd.run("sync").run:find("Resolve"), "sync failure -> { run } for conflict resolution")
-
--- sync goes to git as argv: words are quoted, anything a shell would read is refused
-script("Already up to date.", 0)
-last_cmd = nil
-ok(gitcmd.run("sync", "origin main").text:find("synced"), "sync with a remote and a branch")
-ok(last_cmd and last_cmd:find("'origin' 'main'", 1, true), "sync quotes each word (" .. tostring(last_cmd) .. ")")
-for _, bad in ipairs({ "origin; touch x", "origin $(id)", "a|b", "--exec=id", "a b c" }) do
+-- sync goes to git as argv, not through a shell (cmd.exe would hand git the
+-- quotes); anything a shell would read is refused
+do
+  local real_run, got = real_ship.run_git, nil
+  local out, code = "CONFLICT (content): Merge conflict in x", 1
+  real_ship.run_git = function(dir, args) got = dir .. " " .. table.concat(args, "|"); return out, code end
   last_cmd = nil
-  local r = gitcmd.run("sync", bad)
-  ok(r and r.text and r.text:find("refus") and not r.run, "sync refuses: " .. bad)
-  eq(last_cmd, nil, "and runs nothing: " .. bad)
+  local sf = gitcmd.run("sync").run
+  ok(sf and sf:find("Resolve") and sf:find("CONFLICT", 1, true), "sync failure -> { run } for conflict resolution")
+  eq(got, ". pull|--rebase", "a bare sync pulls the upstream")
+  out, code = nil, "git could not start"
+  sf = gitcmd.run("sync").run
+  ok(sf and sf:find("git could not start", 1, true), "git that cannot start says why")
+  out, code = "Already up to date.", 0
+  local st = gitcmd.run("sync", "origin main").text
+  ok(st and st:find("synced"), "sync with a remote and a branch")
+  eq(got, ". pull|--rebase|origin|main", "each word is one argument, unquoted")
+  eq(last_cmd, nil, "and no shell is run")
+  for _, bad in ipairs({ "origin; touch x", "origin $(id)", "a|b", "--exec=id", "a b c" }) do
+    got = nil
+    local r = gitcmd.run("sync", bad)
+    ok(r and r.text and r.text:find("refus") and not r.run, "sync refuses: " .. bad)
+    eq(got, nil, "and runs nothing: " .. bad)
+  end
+  real_ship.run_git = real_run
 end
 
 -- /diff [ref] [-- paths] reaches git.diff as a ref and a list of paths
