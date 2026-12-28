@@ -840,7 +840,8 @@ it gets), the thread is marked `perm_mode_source: "project"` (`source` on
 call its turns make is judged at the lower of the two modes, read again each
 time. An approval answered `always` in such a thread holds for that tool in
 that thread, as in any other: other tools still ask, and a denied tool, chat
-or plan mode and a path outside the worktree are not covered. A mode a client sets replaces it and clears the
+or plan mode and a path outside the worktree are not covered. It ends with the
+serve process, a change of the thread's mode, or the thread's removal. A mode a client sets replaces it and clears the
 mark. Otherwise a cloned or untrusted repository could raise its own
 threads above the serve, and a prompt injection in it would run commands
 unasked. A client the serve gives scoped capabilities gets `403` for every

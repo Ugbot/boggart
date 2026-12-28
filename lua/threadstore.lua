@@ -1088,6 +1088,9 @@ function M.remove(id, opts)
   end
   pcall(M.release, row.id, me)
   local new = M.set(row.id, { state = opts.state or "removed" }) or row
+  -- its "always" grants in this process end with it (BMUX-261)
+  local tm = package.loaded.threadmode
+  if tm then tm.forget(row.id) end
   return new, report
 end
 

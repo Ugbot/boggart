@@ -26,6 +26,8 @@
 --   BMUX-237  gc and the auto pass hold the thread while they remove it: a
 --             prompt or resume sent mid-removal is refused 409 busy, another
 --             process cannot take its lease, the cleanup finishes
+--   BMUX-261  a removed or cleaned thread's "always" grants go with it: the
+--             table does not grow over open/remove cycles
 -- Skips (77) when git is not on PATH; needs curl and a POSIX system.
 local uv = require("uv")
 if package.config:sub(1, 1) ~= "/" then io.write("thread_lifehard: POSIX only, skipping\n"); os.exit(77) end
@@ -214,6 +216,27 @@ local result_ok, result_err = xpcall(function()
   ok(F.branch_exists(G, C.branch), "... and its branch")
   eq(ts.get(C.id).state ~= "landed", true, "... and C is not marked landed")
   assert(T.unbind())
+
+  -- ---- BMUX-261: a thread's grants end with the thread --------------------------------
+  local function held()
+    local n = 0
+    for _, t in ipairs({ TM.grants, TM.live }) do for _ in pairs(t) do n = n + 1 end end
+    return n
+  end
+  local held0 = held()
+  for i = 1, 4 do
+    local t = assert(ts.create_worktree{ repo = repo, title = "granted " .. i, base = "main" })
+    TM.hooks_for({ thread_id = t.id })
+    ok(TM.grant(t.id, "write"), "an always given in thread " .. i)
+    ok(held() > held0, "... is held while the thread lives")
+    if i % 2 == 0 then
+      eq((http("DELETE", "/threads/" .. t.id)), 200, "DELETE thread " .. i)
+    else
+      land(t, "granted" .. i .. ".txt")
+      ok(life.cleanup(t.id, {}) ~= nil, "cleanup of thread " .. i)
+    end
+    eq(held(), held0, "... and gone once the thread is")
+  end
 
   -- ---- BMUX-255: plan accept that cannot queue ---------------------------------------
   local P = assert(ts.create_worktree{ repo = repo, title = "plan", base = "main" })

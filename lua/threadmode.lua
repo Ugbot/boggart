@@ -60,6 +60,13 @@ function M.grant(id, tool)
   return true
 end
 
+-- forget(id): the thread is gone (threadstore.remove): its grants and its
+-- state go too, so a long-lived serve does not collect them (BMUX-261).
+function M.forget(id)
+  if id == nil then return end
+  M.grants[tostring(id)], M.live[tostring(id)] = nil, nil
+end
+
 local function perm() return require("perm") end
 local function TS() return require("threadstore") end
 
