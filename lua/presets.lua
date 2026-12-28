@@ -147,9 +147,10 @@ end
 --   no answer from <url>            nothing answered within PROBE_S
 --   not an LLM endpoint: <url>      it answered, but not with a model list
 --   model <id> not served at <url>  the list does not have the preset's model
--- A remote endpoint that answers with an error status passes: hosted services
--- do not all publish a list, or want another key for it. A preset with no url
--- (the default cloud endpoint) is not asked.
+-- Only a local server is held to its list. A hosted service may publish none
+-- (an error status passes), list a dated id for an alias that works, or list
+-- one page of several, so there a missing model is true and a note. A preset
+-- with no url (the default cloud endpoint) is not asked.
 M.PROBE_S = 2
 
 function M.check(p)
@@ -162,14 +163,17 @@ function M.check(p)
     timeout = M.PROBE_S, auth = true, wire = wire,
     headers = wire == "anthropic" and { "anthropic-version: 2023-06-01" } or nil })
   if not ok or not status then return nil, "no answer from " .. url end
-  if status ~= 200 and not require("toolsearch").is_local(url) then return true end
+  local is_local = require("toolsearch").is_local(url)
+  if status ~= 200 and not is_local then return true end
   local okj, t = pcall(json.decode, body or "")
-  local rows = okj and type(t) == "table" and status == 200 and (t.data or t.models)
+  -- { data = [...] }, { models = [...] } or the bare array, as catalog reads them
+  local rows = okj and type(t) == "table" and status == 200 and (t.data or t.models or t[1] and t)
   if type(rows) ~= "table" then return nil, "not an LLM endpoint: " .. url end
   if not p.model or p.model == "" then return true end
   for _, m in ipairs(rows) do
     if type(m) == "table" and (m.id == p.model or m.name == p.model) then return true end
   end
+  if not is_local then return true, "note: " .. p.model .. " is not in the model list of " .. url end
   return nil, "model " .. p.model .. " not served at " .. url
 end
 

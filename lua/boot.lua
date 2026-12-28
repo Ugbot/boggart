@@ -796,7 +796,7 @@ local function handle_command(line)
             "; `/endpoint ", rest, "` switches without asking\n")
           return
         end
-        presets.apply(rest); io.write("switched to preset '", rest, "'\n")
+        presets.apply(rest); io.write("switched to preset '", rest, "'\n", why and why .. "\n" or "")
       else bog.set_model(rest) end
       local s = bog.api.status()
       local where = s.is_local and ("local  " .. s.host) or (s.provider .. "  (remote)")

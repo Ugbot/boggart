@@ -1,6 +1,8 @@
 # Endpoints as `/model <preset>` finds them (tests/presets.lua): binds an
 # ephemeral port, prints it, and answers GET <base>/v1/models by the base path:
 #   /llm     a model list with one model, "served-model"
+#   /bare    the same list as a top-level array
+#   /dated   ids that carry a date, first page of more ("has_more")
 #   /page    200 with HTML: some other program's port
 #   /other   a plain 404: a server that has never heard of the path
 # GET /quit stops it; it exits on its own after argv[1] seconds.
@@ -14,6 +16,10 @@ class H(http.server.BaseHTTPRequestHandler):
         code, body = 404, b"404 page not found\n"
         if self.path == "/llm/v1/models":
             code, body = 200, json.dumps({"object": "list", "data": [{"id": "served-model"}]}).encode()
+        elif self.path == "/bare/v1/models":
+            code, body = 200, json.dumps([{"id": "served-model"}]).encode()
+        elif self.path == "/dated/v1/models":
+            code, body = 200, json.dumps({"data": [{"id": "served-model-20250101"}], "has_more": True}).encode()
         elif self.path == "/page/v1/models":
             code, body = 200, b"<html>hello</html>"
         elif self.path == "/quit":
