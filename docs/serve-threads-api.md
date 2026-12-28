@@ -1512,7 +1512,8 @@ summary}`): from then on each request sends the summary, as the first block
 of the first message after the switch, in place of the `at` messages before
 it, followed by every message since. The summary is built from the transcript
 without a model call: the opening request, then the newest messages that fit,
-each clipped, never more than `thread.handoff_tokens` (default 2000;
+each clipped, under a header that marks them as quoted history; a tool result is
+noted without its text, which may be a web page's or a PR's. It is never more than `thread.handoff_tokens` (default 2000;
 characters / 4). It keeps the first request on the new model small whatever
 the old one's window was, and leaves out what another provider could not
 replay (signed reasoning, its tool ids). `GET /threads/:id/history` still
