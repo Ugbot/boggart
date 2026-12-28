@@ -257,6 +257,46 @@ local function out(s) io.stdout:write(s); io.stdout:flush() end
 local RAW = setmetatable({}, { __mode = "k" })
 local function errw(s) io.stderr:write(s); io.stderr:flush() end
 local function isnull(v) return v == nil or v == json.null end
+-- Text a model, a repository or a forge wrote (a title, a name, a reason), as
+-- a terminal may have it: one line, no control bytes or escape sequences.
+-- --json is not touched: JSON escapes them.
+local function plain(s) return (require("threadsource").clean(tostring(s)):gsub("[\t\n]+", " ")) end
+
+-- raw_items(raw, key) -> the source text of each element of the array at the
+-- top-level `key` of the JSON object `raw`; {} when there is none. The events
+-- inside a stream's replay frame are printed from this (BMUX-231).
+function M.raw_items(raw, key)
+  local items, depth, from, inside, last = {}, 0, nil, false, nil
+  local i = 1
+  while true do
+    i = raw:find('["{}%[%],:]', i)
+    if not i then return items end
+    local c = raw:sub(i, i)
+    if c == '"' then
+      local j = i + 1
+      while true do
+        j = raw:find('["\\]', j)
+        if not j then return items end
+        if raw:sub(j, j) == '"' then break end
+        j = j + 2
+      end
+      if depth == 1 then last = raw:sub(i + 1, j - 1) end
+      i = j
+    elseif c == "{" or c == "[" then
+      depth = depth + 1
+      if c == "[" and depth == 2 and last == key then inside, from = true, i + 1 end
+    else
+      if inside and depth == 2 and (c == "," or c == "]") then
+        local item = raw:sub(from, i - 1):match("^%s*(.-)%s*$")
+        if item ~= "" then items[#items + 1] = item end
+        from = i + 1
+        if c == "]" then return items end
+      end
+      if c == "}" or c == "]" then depth = depth - 1 end
+    end
+    i = i + 1
+  end
+end
 local function interactive()
   local okg, k0 = pcall(uv.guess_handle, 0)
   local okg2, k2 = pcall(uv.guess_handle, 2)
@@ -601,7 +641,7 @@ function C.list(ctx, pos)
   for _, t in ipairs(rows) do
     local flag = (not isnull(t.active_turn)) and "*" or ((t.pending_approvals or 0) > 0 and "?" or " ")
     out(string.format("%s %-22s %-8s %-20s %4s  %-28s %s\n", flag, t.id, t.state,
-      diff_text(t.diff), ago(t.last_activity), tostring(t.branch or "-"), tostring(t.title or "")))
+      diff_text(t.diff), ago(t.last_activity), plain(t.branch or "-"), plain(t.title or "")))
   end
   return 0
 end
@@ -627,7 +667,7 @@ local function show_thread(t)
   }
   for _, l in ipairs(lines) do
     if l[1] ~= "forked from" or l[2] ~= nil then
-      out(string.format("%-12s %s\n", l[1], tostring(l[2] == nil and "-" or l[2])))
+      out(string.format("%-12s %s\n", l[1], plain(l[2] == nil and "-" or l[2])))
     end
   end
   if type(t.recent_turns) == "table" and #t.recent_turns > 0 then
@@ -697,11 +737,37 @@ local function prompt_text(ctx, pos, first)
   return text
 end
 
-local function answer_ask(ctx, id, ask)
-  errw(string.format("\napproval: %s %s\n", tostring(ask.tool or "?"), tostring(ask.summary or "")))
-  if not isnull(ask.why) and ask.why then errw("  why: " .. tostring(ask.why) .. "\n") end
+-- tty_line(over) -> a line typed on the terminal ("" at its end), or nil once
+-- over() says nobody wants it any more. The terminal is a uv handle, so the
+-- event stream (and an in-process serve) goes on while the prompt waits.
+local tty_rest = ""
+local function tty_line(over)
+  local h = uv.new_tty(0, true)
+  if not h then return io.read("l") or "" end
+  local eof = false
+  h:read_start(function(rerr, data)
+    if data then tty_rest = tty_rest .. data end
+    if rerr or not data then eof = true end
+  end)
+  local line
+  while true do
+    -- first: an answer typed after the ask was settled is not an answer
+    if over() then tty_rest = ""; break end
+    local a, b = tty_rest:find("\r?\n")
+    if a then line = tty_rest:sub(1, a - 1); tty_rest = tty_rest:sub(b + 1); break end
+    if eof then line = tty_rest; tty_rest = ""; break end
+    coroutine.yield("proc", h)
+  end
+  h:read_stop(); h:close()
+  return line
+end
+
+local function answer_ask(ctx, id, ask, over)
+  errw(string.format("\napproval: %s %s\n", plain(ask.tool or "?"), plain(ask.summary or "")))
+  if not isnull(ask.why) and ask.why then errw("  why: " .. plain(ask.why) .. "\n") end
   errw("approve? [y/N] ")
-  local line = io.read("l") or ""
+  local line = tty_line(over)
+  if not line then errw("\n[approval " .. tostring(ask.request_id) .. " settled elsewhere]\n"); return end
   local decision = line:match("^%s*[yY]") and "approve" or "deny"
   local status, dec = ctx.conn:call("POST", "/threads/" .. esc(id) .. "/approvals/" .. esc(ask.request_id),
     { decision = decision })
@@ -712,9 +778,9 @@ end
 
 -- Show an agent question (BMUX-197); on a terminal, read the answer.
 local function question_text(d)
-  local lines = { "question: " .. tostring(d.prompt or "?") }
+  local lines = { "question: " .. plain(d.prompt or "?") }
   for _, o in ipairs(type(d.options) == "table" and d.options or {}) do
-    lines[#lines + 1] = string.format("  %s) %s", tostring(o.key), tostring(o.label))
+    lines[#lines + 1] = string.format("  %s) %s", tostring(o.key), plain(o.label))
   end
   return table.concat(lines, "\n") .. "\n"
 end
@@ -726,10 +792,11 @@ local function answer_body(text)
   return { text = text }
 end
 
-local function answer_question(ctx, id, d)
+local function answer_question(ctx, id, d, over)
   errw("\n" .. question_text(d))
   errw(d.allow_input and "answer (a letter, or your own words; empty dismisses): " or "answer (a letter): ")
-  local line = io.read("l") or ""
+  local line = tty_line(over)
+  if not line then errw("\n[question " .. tostring(d.id) .. " settled elsewhere]\n"); return end
   local status, dec = ctx.conn:call("POST", "/threads/" .. esc(id) .. "/questions/" .. esc(d.id), answer_body(line))
   if status ~= 200 then
     errw("  could not answer: " .. tostring(type(dec) == "table" and (dec.error or dec.message) or status) .. "\n")
@@ -748,7 +815,9 @@ local function follow_turn(ctx, id, start_turn)
     function(name, ev)
       if name == "message" and ev.type == "replay" then
         ready = true
-        for _, e in ipairs(ev.events or {}) do pending[#pending + 1] = e end
+        -- each event as serve wrote it, so --json prints its [] as []
+        local raws = o.json and RAW[ev] and M.raw_items(RAW[ev], "events") or {}
+        for i, e in ipairs(ev.events or {}) do RAW[e] = raws[i]; pending[#pending + 1] = e end
       else
         pending[#pending + 1] = ev
       end
@@ -770,6 +839,26 @@ local function follow_turn(ctx, id, start_turn)
   local sigint = uv.new_signal()
   pcall(function() sigint:start("sigint", function() interrupted = true end) end)
   local text_open = false
+  -- is a prompt on the terminal out of date: its ask or question settled
+  -- elsewhere or expired, the turn over, or ctrl-c?
+  local function settled(key, value, names)
+    return function()
+      if interrupted then return true end
+      for _, e in ipairs(pending) do
+        local d = type(e.data) == "table" and e.data or {}
+        if names[e.event] and d[key] == value then return true end
+        if e.event == "thread:turn_end" and type(d.turn) == "table" and d.turn.id == tid then return true end
+      end
+      return false
+    end
+  end
+  local function ask_person(d)
+    answer_ask(ctx, id, d, settled("request_id", d.request_id, { ["permission:resolved"] = true }))
+  end
+  local function question_person(d)
+    answer_question(ctx, id, d, settled("id", d.id, { ["question:answered"] = true, ["question:expired"] = true,
+      ["question:resolved"] = true }))
+  end
   local function handle(ev)
     local name, d = ev.event, type(ev.data) == "table" and ev.data or {}
     if o.json then emit_json(ev) end
@@ -778,8 +867,8 @@ local function follow_turn(ctx, id, start_turn)
       return
     end
     if o.json then
-      if name == "permission:ask" and o.ask_interactive then answer_ask(ctx, id, d) end
-      if name == "question:asked" and o.ask_interactive then answer_question(ctx, id, d) end
+      if name == "permission:ask" and o.ask_interactive then ask_person(d) end
+      if name == "question:asked" and o.ask_interactive then question_person(d) end
       return
     end
     if name == "turn:text" and type(d.text) == "string" then
@@ -793,14 +882,14 @@ local function follow_turn(ctx, id, start_turn)
       errw("[error] " .. tostring(d.message or "") .. "\n")
     elseif name == "permission:ask" then
       if text_open then out("\n"); text_open = false end
-      if o.ask_interactive then answer_ask(ctx, id, d)
+      if o.ask_interactive then ask_person(d)
       else
         errw(string.format("[approval needed] %s %s\n  answer with: boggart thread approve %s %s  (or deny)\n",
-          tostring(d.tool or "?"), tostring(d.summary or ""), id, tostring(d.request_id)))
+          plain(d.tool or "?"), plain(d.summary or ""), id, tostring(d.request_id)))
       end
     elseif name == "question:asked" then
       if text_open then out("\n"); text_open = false end
-      if o.ask_interactive then answer_question(ctx, id, d)
+      if o.ask_interactive then question_person(d)
       else
         errw("[question] " .. question_text(d) .. "  answer with: boggart thread answer " .. id .. " <key|text>\n")
       end
@@ -822,8 +911,8 @@ local function follow_turn(ctx, id, start_turn)
       ctx.conn:call("POST", "/threads/" .. esc(id) .. "/cancel", { turn = tid })
     end
     if #pending > 0 then
-      local batch = pending; pending = {}
-      for _, ev in ipairs(batch) do if not result then handle(ev) end end
+      -- one at a time: what is still in `pending` tells a prompt it is stale
+      handle(table.remove(pending, 1))
     elseif closed or not stream then
       -- the stream ended: ask the thread directly
       local st, b = ctx.conn:call("GET", "/threads/" .. esc(id))
@@ -1168,8 +1257,8 @@ function C.children(ctx, pos)
   if ctx.o.json then emit_json(body); return 0 end
   if #(body.children or {}) == 0 then out("(no child threads)\n") end
   for _, c in ipairs(body.children or {}) do
-    out(string.format("%s\t%s\t%s\t%s%s\n", tostring(c.id), tostring(c.state), tostring(c.name),
-      tostring(c.outcome), c.branch and ("\t" .. c.branch .. (c.diff_stat and (" " .. c.diff_stat) or "")) or ""))
+    out(string.format("%s\t%s\t%s\t%s%s\n", tostring(c.id), tostring(c.state), plain(c.name),
+      tostring(c.outcome), c.branch and ("\t" .. plain(c.branch) .. (c.diff_stat and (" " .. plain(c.diff_stat)) or "")) or ""))
   end
   return 0
 end
@@ -1222,7 +1311,8 @@ function C.approvals(ctx, pos)
   if ctx.o.json then emit_json(body); return 0 end
   if #(body.approvals or {}) == 0 then out("no pending approvals\n"); return 0 end
   for _, a in ipairs(body.approvals) do
-    out(string.format("%s  %s  %s\n", tostring(a.request_id), tostring(a.tool), tostring(a.summary or "")))
+    out(string.format("%s  %s  %s%s\n", tostring(a.request_id), plain(a.tool), plain(a.summary or ""),
+      (isnull(a.why) or a.why == "") and "" or ("  why: " .. plain(a.why))))
   end
   return 0
 end

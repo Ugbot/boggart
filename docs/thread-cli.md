@@ -32,7 +32,8 @@ serve, and picks the serve in this order:
    token keeps it in `$BOGGART_HOME/serve/<port>.token` while it runs. The CLI
    tries each one, newest first, on the loopback host recorded in `<port>.host`,
    and uses the first that answers `GET /health`. A serve bound to a
-   non-loopback address is not found this way.
+   non-loopback address is not found this way, nor is one on a unix socket:
+   name it with `--socket` or `BOGGART_SERVE_SOCKET`.
 4. Otherwise, **in-process**. The CLI starts the serve core in its own process:
    the same routes (`lua/threadapi.lua`), the same job loop
    (`lua/serveloop.lua`, which `boggart serve` also runs) and the same parked-ask
@@ -135,6 +136,18 @@ refuse (403, exit 4). A worktree that was moved off the thread's branch (onto
 conflict` (exit 5), not by the guard. `pr` on a branch with no commits since
 its base is `409 conflict` too ("nothing to propose").
 
+## At a terminal
+
+An ask or a question of the turn being streamed is answered at the prompt.
+When it is settled first (another client answers, it expires, the turn ends or
+is cancelled) the prompt goes away and the stream goes on. `approvals <id>`
+lists each pending ask with `why:` it was raised. Text a model, a repository or
+a forge wrote is printed without control bytes; `--json` carries it escaped.
+
+`thread` and `threads` are reserved as the first word of `boggart`: they are
+this command, never the start of a prompt. Put a prompt that begins with one of
+them in quotes.
+
 ## `boggart config`: thread defaults
 
 `boggart config` reads and sets the defaults a new thread opens with
@@ -164,7 +177,8 @@ Every command takes `--json`:
   `{"error", "code", "status"}`.
 - `prompt` (and `new --prompt`) writes one JSON object per line. The first is
   `{"type": "accepted", "thread_id", "turn"}`. Each event envelope follows as
-  the stream delivers it (`{seq, epoch, at, event, thread_id, data}`). The last
+  the stream delivers it (`{seq, epoch, at, event, thread_id, data}`), byte for
+  byte, replayed ones included. The last
   line is `{"type": "result", "turn"}`.
 - `commit`, `push` and `pr` write `{"api", "op"}` with the finished op; for
   `pr`, `op.result` is `{url, number, head, base, sha, title}`.
