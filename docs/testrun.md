@@ -713,7 +713,7 @@ A gate verdict has to come from Boggart's own code. Every `--mode gate` run is g
 - each step starts with a private HOME and no `BOGGART_HOME`, so a Boggart that a test starts has a fresh home with no
   overlay (this holds in loop mode too);
 - Lua under `<BOGGART_HOME>/lua` can change the runner itself. A `.lua` file there that differs from the baked-in copy
-  makes `harness.state` `overlaid` and turns a pass into inconclusive; a fail stays a fail. The check is made when the
+  (outside dot directories such as `tools/.revisions`, which are never loaded) makes `harness.state` `overlaid` and turns a pass into inconclusive; a fail stays a fail. The check is made when the
   verdict is, so a file written during the run counts. `BOGGART_SAFE=1 boggart test --mode gate` loads no overlay and is golden;
 - while the run is going, tools that change what Boggart runs next (`define_tool`, `define_skill`, `on_event`,
   `reload` and the rest of `golden.SELFMOD`) are refused in that process.

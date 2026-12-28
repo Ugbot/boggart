@@ -35,7 +35,8 @@ local function walk(dir, rel, out, depth)
   for _, name in ipairs(sys.listdir(dir) or {}) do
     local p, r = dir .. "/" .. name, rel .. name
     local kind = sys.stat(p)
-    if kind == "dir" and depth < 16 then walk(p, r .. "/", out, depth + 1)
+    -- a dot directory is never on a load path (tools/.revisions is history)
+    if kind == "dir" and depth < 16 and name:sub(1, 1) ~= "." then walk(p, r .. "/", out, depth + 1)
     elseif kind == "file" and name:match("%.lua$") then out[#out + 1] = { path = p, module = r:gsub("%.lua$", "") } end
   end
   return out

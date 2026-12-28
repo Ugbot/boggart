@@ -122,6 +122,13 @@ do
   ok(b.harness_digest == a.harness_digest, "the same binary gives the same digest")
 
   assert(sys.mkdir_p(home .. "/lua"))
+  -- a tool's kept revisions are history: no loader reads a dot directory
+  sys.mkdir_p(home .. "/lua/tools/.revisions/t_1")
+  local rev = assert(io.open(home .. "/lua/tools/.revisions/t_1/000001-aa.lua", "w"))
+  rev:write("return {}\n"); rev:close()
+  local r = gate("test", "--profile", "pass", "--mode", "gate", "--json")
+  ok(r.status == "pass" and r.harness.state == "golden",
+     "a tool's revision history is not an overlay: " .. tostring(r.reasons and r.reasons[1]))
   local mod = home .. "/lua/zz_overlay_fixture.lua"
   local f = assert(io.open(mod, "w")); f:write("return {}\n"); f:close()
   local v
