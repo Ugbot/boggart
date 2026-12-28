@@ -35,14 +35,15 @@ carries all of it between machines over HTTP. Team artifacts and the
 | Slack | `lua/slack.lua`, [slack.md](slack.md) | `tests/slack.lua` | BTEAM-33 done, BTEAM-85 open (Telegram, DingTalk) |
 | `boggart review <pr>` | `lua/prreview.lua`, [review.md](review.md) | `tests/review_cmd.lua` | BTEAM-13 in progress |
 | `boggart build <issue>` | `lua/build.lua`, [build.md](build.md) | `tests/build_cmd.lua` | BTEAM-14 in progress |
+| the CI home: review and build as ephemeral jobs | `examples/ci/boggart.yml`, [review.md](review.md#in-ci) | `tests/ci_home.lua` | BTEAM-15 done |
 | webhook signatures on `/hooks` | `lua/control.lua` (`hook_signature_ok`) | `tests/control.lua` | BTEAM-12 done |
 | GitHub credentials | `lua/githubauth.lua` | `tests/github_auth.lua` | BTEAM-55 done |
 | `boggart connect` | `lua/connect.lua` | `tests/connect.lua` | BTEAM-21 done |
 
 Still open, each with its own ticket:
 
-- **GitHub client and CI/daemon homes**: a native `lua/github.lua` (BTEAM-11),
-  the CI home (BTEAM-15) and the daemon home (BTEAM-16).
+- **GitHub client and the daemon home**: a native `lua/github.lua` (BTEAM-11)
+  and the daemon home (BTEAM-16).
 - **Sync and the hub**: the station sync-engine port (BTEAM-23), the hosted
   hub on Postgres (BTEAM-26), and team folders beyond one repository
   (BTEAM-73).

@@ -1798,6 +1798,9 @@ list(APPEND BOGGART_LUA_SUITES bb)
 # BTEST-36: bb.lua again under a clock that ticks a second per read (a loaded run)
 list(APPEND BOGGART_LUA_SUITES bb_slow_clock)
 list(APPEND BOGGART_LUA_SUITES principals)
+# ci_home: the shipped CI workflow (examples/ci/boggart.yml) runs commands and
+# options this binary has, and carries its state in artifacts (BTEAM-15)
+list(APPEND BOGGART_LUA_SUITES ci_home)
 list(APPEND BOGGART_LUA_SUITES handoff)
 # BTEAM-33: the Slack surface: signed deliveries, bot identity, summons, progress, handoff accept
 list(APPEND BOGGART_LUA_SUITES slack)
