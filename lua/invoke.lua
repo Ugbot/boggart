@@ -608,6 +608,10 @@ function M.call(context, name, args, options)
     if not descriptor then return nil, failure('tool_not_found','unknown tool: '..tostring(name)) end
     receipt.version=descriptor.version; receipt.target=descriptor.target; receipt.effect=descriptor.effect
     dispatched_descriptor=descriptor
+    -- no self-modification while a gate test run is going (testrun.golden)
+    local golden=package.loaded["testrun.golden"]
+    local held=golden and golden.refusal(descriptor.legacy_name or name)
+    if held then return nil,failure('permission_error',held) end
     if descriptor.validate_input then
       local valid,why=descriptor.validate_input(args)
       if valid~=true then return nil,failure("input_validation",why) end

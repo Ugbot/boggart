@@ -57,13 +57,13 @@ profile "infra" { labels = { "ok" }, sandbox = "required" }
 mf:close()
 
 local SECRET = "fake-secret-value-0451"
-local function boggart(args, cwd)
+local function boggart(args, cwd, safe)
   local argv = { uv.exepath() }
   for _, a in ipairs(args) do argv[#argv + 1] = a end
   local r = proc.run{
     argv = argv, cwd = cwd or proj, timeout_s = 120,
     env = { PATH = os.getenv("PATH") or "/usr/bin:/bin", HOME = home, BOGGART_HOME = home, BOGGART_DEFAULT_EXTENSIONS = "",
-            FAKE_API_KEY = SECRET },
+            FAKE_API_KEY = SECRET, BOGGART_SAFE = safe and "1" or nil },
   }
   return r.out or "", r.code
 end
@@ -103,6 +103,51 @@ for _, c in ipairs({ { "pass", "pass", 0 }, { "fail", "fail", 1 }, { "none", "in
      c[1], c[2], v and tostring(v.status) or out:sub(1, 200)))
   ok(v and testrun.validate(v), "profile " .. c[1] .. ": the printed verdict validates against schema 1")
   ok(v and v.sandbox == "none", "profile " .. c[1] .. ": sandbox none")
+end
+
+-- Golden mode (BTEST-19): a gate run says which code judged it, and an overlay
+-- module costs it its pass.
+do
+  local function gate(...)
+    local out, code = boggart({ ... })
+    local okd, v = pcall(json.decode, out)
+    return okd and type(v) == "table" and v or { harness = {} }, code, out
+  end
+  local a, code, out = gate("test", "--profile", "pass", "--mode", "gate", "--json")
+  ok(code == 0 and a.status == "pass", "a gate run with no overlay passes: " .. out:sub(1, 300))
+  ok(a.harness.golden == true and a.harness.state == "golden", "and is golden")
+  ok(type(a.harness_digest) == "string" and a.harness_digest:match("^%x+$") and #a.harness_digest == 64,
+     "with a harness digest (" .. tostring(a.harness_digest) .. ")")
+  local b = gate("test", "--profile", "pass", "--mode", "gate", "--json")
+  ok(b.harness_digest == a.harness_digest, "the same binary gives the same digest")
+
+  assert(sys.mkdir_p(home .. "/lua"))
+  local mod = home .. "/lua/zz_overlay_fixture.lua"
+  local f = assert(io.open(mod, "w")); f:write("return {}\n"); f:close()
+  local v
+  v, code, out = gate("test", "--profile", "pass", "--mode", "gate", "--json")
+  ok(v.harness.state == "overlaid" and v.harness.golden == false, "an overlay module: harness overlaid: " .. out:sub(1, 300))
+  ok(v.status == "inconclusive" and code == 2, "and the gate is inconclusive (exit " .. tostring(code) .. ")")
+  ok(v.reasons and tostring(v.reasons[1]):find("zz_overlay_fixture.lua", 1, true), "naming the file")
+  ok(testrun.validate(v), "in a valid schema 1 record")
+  v, code = gate("test", "--profile", "fail", "--mode", "gate", "--json")
+  ok(v.status == "fail" and code == 1, "a fail is still a fail")
+  v, code = gate("test", "--profile", "pass", "--json")
+  ok(v.status == "pass" and v.harness.state == "overlaid", "loop mode passes and says overlaid")
+  out, code = boggart({ "test", "--profile", "pass", "--mode", "gate", "--json" }, nil, true)
+  ok(code == 0 and json.decode(out).harness.state == "golden",
+     "safe mode loads no overlay, so its gate counts: " .. out:sub(1, 300))
+  os.remove(mod)
+
+  -- self-modification is refused while a gate runs, and only then
+  local golden = require("testrun.golden")
+  local tools = require("tools")
+  local def = { name = "golden_probe", description = "x", lua = "return 'x'" }
+  local during = golden.run(function() return tools.run("define_tool", def) end)
+  ok(tostring(during):find("gate test run", 1, true) and not tools.registry.golden_probe,
+     "define_tool is refused during a gate run: " .. tostring(during))
+  ok(not pcall(golden.run, function() error("x") end) and golden.refusal("define_tool") == nil,
+     "and allowed again after one, even one that raised")
 end
 
 -- The human summary on a failing run names the suite and points at verdict.json.
@@ -146,7 +191,11 @@ end
 
 -- No manifest anywhere up the tree: exit 2, nothing run.
 do
-  local out, code = boggart({ "test" }, home)
+  -- outside the checkout: Boggart's own boggart.tests.lua is above build/
+  local bare = os.tmpname() .. "_no_manifest"
+  assert(sys.mkdir_p(bare))
+  local out, code = boggart({ "test" }, bare)
+  sys.rmtree(bare)
   ok(code == 2 and out:find("no boggart.tests.lua", 1, true), "no manifest: exit 2 naming the file")
 end
 

@@ -247,9 +247,13 @@ function M.git_state(root)
   return sha, st ~= nil and st:match("%S") ~= nil or nil
 end
 
-local function harness()
+-- overlay: the files testrun.golden found, in either mode; only a gate run
+-- without any is golden.
+local function harness(mode, overlay)
   local version = bog and bog.version or "unknown"
-  return { name = "boggart", version = tostring(version), lua = _VERSION, golden = false }
+  local golden = mode == "gate" and #overlay == 0
+  return { name = "boggart", version = tostring(version), lua = _VERSION, golden = golden,
+           state = #overlay > 0 and "overlaid" or golden and "golden" or "loop" }
 end
 
 local function step_entry(kind, spec, step, j, lits, redact)
@@ -324,6 +328,8 @@ function M.make(plan, res, opts)
   local profile = plan.profile or {}
   local policy = { no_tests = profile.no_tests, require_trust = profile.require_trust, flaky = profile.flaky }
 
+  local golden = require("testrun.golden")
+  local overlay = golden.overlay()
   local v = {
     schema = M.SCHEMA,
     run_id = res.run_id or json.null,
@@ -336,8 +342,8 @@ function M.make(plan, res, opts)
     manifest_digest = plan.manifest_digest or json.null,
     manifest_source = plan.manifest_source or "inline",
     plan_digest = plan.plan_digest or json.null,
-    harness = harness(),
-    harness_digest = json.null,
+    harness = harness(res.mode or "loop", overlay),
+    harness_digest = golden.digest(),
     sandbox = "none",
     network_enforced = false,
     toolchain = { os = (plan.cell and plan.cell.os) or (plan.host and plan.host.os) or json.null, lua = _VERSION },
@@ -449,6 +455,12 @@ function M.make(plan, res, opts)
       end
     end
     status = any.fail and "fail" or any.infra and "infra" or any.inconclusive and "inconclusive" or "pass"
+  end
+  if v.mode == "gate" and status == "pass" and #overlay > 0 then
+    status = "inconclusive"
+    reason(string.format("run: harness overlaid: %d Lua file%s under the data directory change%s this Boggart (%s), "
+      .. "so its pass proves nothing; run the gate with BOGGART_SAFE=1", #overlay,
+      #overlay == 1 and "" or "s", #overlay == 1 and "s" or "", overlay[1]))
   end
   reasons = redact.deep(reasons, lits)
   if #reasons > M.MAX_REASONS then

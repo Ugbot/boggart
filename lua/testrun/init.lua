@@ -69,8 +69,18 @@ M.EXIT = verdict.EXIT
 --   opts.last_green, opts.sha, opts.dirty, opts.literals: see testrun.verdict
 -- info = { res, paths = {verdict, junit, jsonl} | nil, write_error, summary,
 --          evidence_id, evidence_error }
+-- A gate run is golden (testrun.golden): self-modifying tools are refused
+-- until its verdict is made, and an overlay makes a pass inconclusive.
+local test
 function M.test(p, opts)
   opts = opts or {}
+  if opts.mode == "gate" then
+    return require("testrun.golden").run(function() return test(p, opts) end)
+  end
+  return test(p, opts)
+end
+
+function test(p, opts)
   if opts.mode == "gate" and p.manifest_source == "inferred" then
     -- The verdict is inconclusive whatever runs (testrun.verdict), so nothing
     -- is started, and nothing is written: there is no run to point at.
