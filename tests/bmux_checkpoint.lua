@@ -14,6 +14,13 @@ assert(imported.agents[1].resume_id==42 and imported.terminals[1].lines[2]=='ðŸ‘
 assert(C.decode(encoded).terminals[1].launch=='shell'and C.decode(encoded).agents[1].launch=='boggart',
   'import demotes copied recipes without changing source bytes or resume/history references')
 assert(decoded.layout.workspaces[1].surfaces[1].zoomed_pane_id~=json.null)
+-- the jail an agent was launched in is kept (BSWARM-36), and only in the
+-- launch's own shape
+local jailed=json.decode(encoded)
+jailed.agents[1].sandbox={mode='workspace-write',network='deny',write_roots={'/tmp/w'},tmp=false}
+local kept=assert(C.validate(jailed)).agents[1].sandbox
+assert(kept~=jailed.agents[1].sandbox and kept.mode=='workspace-write'and kept.network=='deny'and kept.write_roots[1]=='/tmp/w'and kept.tmp==false)
+assert(assert(C.decode(assert(C.encode(jailed)))).agents[1].sandbox.write_roots[1]=='/tmp/w','a sandbox round trip')
 local calls=0
 local function reject(change)
   local bad=json.decode(encoded);change(bad);calls=calls+1
@@ -55,6 +62,9 @@ for _,change in ipairs{
   function(c)c.agents[1].request={id='stale-approval'}end,
   function(c)c.agents[1].launch='boggart';c.agents[1].resume_id=nil end,
   function(c)c.agents[1].provider='custom'end,
+  function(c)c.agents[1].sandbox={mode='locked'}end,
+  function(c)c.agents[1].sandbox={mode='read-only',wrte_roots={'/'}}end,
+  function(c)c.agents[1].sandbox='read-only'end,
   function(c)c.agents[1].resume_id='42'end,
   function(c)c.terminals[2].launch='shell'end,
   function(c)c.agents[3]=c.agents[1]end,

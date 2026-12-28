@@ -36,7 +36,7 @@ function M.apply(control,doc)
       if a.launch=='boggart'and t and directory(t.cwd)and bog.store.thread_load(a.resume_id)then
         local thread=a.thread_id and require('threadstore').get(a.thread_id)
         local r,why=fleet:_launch{provider='boggart',name=a.name,resume_id=a.resume_id,cwd=t.cwd,cols=t.cols,rows=t.rows,history=t.history,
-          thread_id=thread and thread.state~='removed'and a.thread_id or nil,identity=identity}
+          thread_id=thread and thread.state~='removed'and a.thread_id or nil,sandbox=a.sandbox,identity=identity}
         if not r then entry=preview(t,why.message);rec=fleet:saved(a,entry,why.message)
         else
           local s=fleet.sessions[r.agent_id];entry,rec=s.entry,s.rec

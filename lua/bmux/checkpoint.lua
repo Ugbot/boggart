@@ -28,7 +28,7 @@ end
 local function unique(set,id)need(not set[id],'duplicate checkpoint identity');set[id]=true end
 local terminal_keys={id=true,generation=true,cwd=true,cols=true,rows=true,history=true,launch=true,program=true,lines=true}
 local agent_keys={id=true,generation=true,provider=true,name=true,terminal_id=true,terminal_generation=true,launch=true,resume_id=true,thread_id=true,
-  structured=true,mode=true,provider_session=true,cwd=true,cost_usd=true}
+  structured=true,mode=true,provider_session=true,cwd=true,cost_usd=true,sandbox=true}
 local function validate(input)
   object(input,{v=true,layout=true,terminals=true,agents=true});need(input.v==1,'unsupported checkpoint version')
   local layout,why=Snapshot.validate(input.layout);need(layout,why and why.message)
@@ -76,6 +76,15 @@ local function validate(input)
     need(a.cost_usd==nil or a.structured and type(a.cost_usd)=='number'and a.cost_usd==a.cost_usd and a.cost_usd>=0 and a.cost_usd<1e9,
       'invalid saved agent cost')
     copy.cost_usd=a.cost_usd
+    -- the jail a terminal agent was launched in (BSWARM-36): held to the
+    -- launch's own shape, so nothing saved starts it in a weaker one
+    if a.sandbox~=nil then
+      need(not a.structured and require('bmux.agentcommands').sandbox(a.sandbox),'invalid saved agent sandbox')
+      copy.sandbox={}
+      for k,v in pairs(a.sandbox)do
+        if type(v)=='table'and v~=json.array then copy.sandbox[k]={table.unpack(v)}else copy.sandbox[k]=v end
+      end
+    end
     if a.terminal_id~=nil then
       local t=terminals[a.terminal_id]
       need(t and a.terminal_generation==t.generation,'dangling saved agent terminal')

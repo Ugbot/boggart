@@ -94,6 +94,14 @@ local ok,err=xpcall(function()
   local okd,errd=pcall(frame,3);renderer.draw_text=draw_text;assert(okd,errd)
   local shown=false;for _,t in ipairs(drawn)do shown=shown or tostring(t):find('~$0.12',1,true)~=nil end
   assert(shown,'the Fleet roster shows the row\'s spend')
+  -- the jail an agent runs in is on its line and in its detail (BSWARM-36)
+  assert(SV.jail{sandbox={mode='read-only',network='deny'}}=='read-only, network deny'and SV.jail{sandbox={mode='off'}}==nil
+    and SV.jail{}==nil and SV.jail{sandbox='workspace-write'}=='workspace-write','jail text')
+  stopped.sandbox={mode='read-only',network='deny'};drawn={}
+  renderer.draw_text=function(font,t,...)drawn[#drawn+1]=t;return draw_text(font,t,...)end
+  okd,errd=pcall(frame,3);renderer.draw_text=draw_text;assert(okd,errd)
+  shown=false;for _,t in ipairs(drawn)do shown=shown or tostring(t):find('read-only, network',1,true)~=nil end
+  assert(shown,'the Fleet shows the row\'s jail')
   local failed,failed_view=launcher.launch{provider='custom',name='Missing agent',cmd='/not/a/real/agent'}
   assert(failed.state=='failed' and failed.error and failed_view.spawn_error,'failed launches remain visible')
   local literal,literal_view=launcher.launch{provider='custom',name='Literal argv',cmd='/usr/bin/printf',args={'%s','literal $HOME `nothing` "quote";'}}

@@ -19,7 +19,8 @@ Native terminal records preserve their old ID/generation as mapping keys, an
 absolute cwd, geometry/history capacity, optional informational program name,
 plain history lines and a `shell`/`saved` recipe. Agent records preserve provider,
 name, old identity/generation, optional terminal pair, numeric resume ID and
-thread ID, with a `boggart`/`saved` recipe. A restore registers each agent
+thread ID, with a `boggart`/`saved` recipe, and the `sandbox` a jailed agent was
+launched with, in the launch request's own shape. A restore registers each agent
 under its old ID at the next generation (BMUX-143). A Boggart recipe requires an owned terminal and
 resume ID. An agent's terminal cannot also have a shell recipe. Layout aliases
 can refer to one resource; dangling and duplicate-owner references fail.
