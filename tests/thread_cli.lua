@@ -85,6 +85,8 @@ write_file(root .. "/script.json", json.encode({
   { text = "made p1" },
   { tool_use = { id = "toolu_p2", name = "write", input = { path = "p2.txt", content = "p2\n" } } },
   { text = "made p2" },
+  -- 2c. an answer with terminal escapes, one cut in two by the stream
+  { drip = { parts = { "safe \27]0;ow", "ned\7text \27[2", "Jdone\27[31m!\n", "tail \27[" }, gap = 0.3 } },
   { hang = true },                -- a turn left running, for 409 turn_active and cancel
 }))
 local srv = io.popen(string.format("python3 %q %q 170 %q",
@@ -346,6 +348,35 @@ sys.stdout.write(buf.decode("utf-8", "replace") + "\n::%d\n" % rc)
     rc, out = cli(args, S)
     ck(rc == 0 and out:find("eviltitle", 1, true) and not out:find("[\27\7]"), args .. " prints a clean title [" .. oneline(out) .. "]")
   end
+  -- and so does the answer itself, also when an escape spans two deltas
+  rc, out = cli("prompt " .. tostring(Pt.id) .. " escapes", S)
+  ck(rc == 0 and out:find("safe text done!\ntail", 1, true) and not out:find("[\27\7]") and not out:find("owned", 1, true),
+    "a streamed answer is printed without escapes [" .. string.format("%q", out) .. "]")
+  rc, out = cli("history " .. tostring(Pt.id), S)
+  ck(rc == 0 and out:find("safe text done!", 1, true) and not out:find("[\27\7]"), "history too [" .. oneline(out) .. "]")
+  rc, j = cli_json("history " .. tostring(Pt.id), S)
+  ck(json.encode(j or {}):find("owned", 1, true), "--json keeps what the model wrote")
+  -- a patch is a terminal's text only on a terminal: a pipe gets git's bytes
+  write_file(tostring(Pt.cwd) .. "/esc.txt", "crlf\r\n\27[31mred\n")
+  rc, out = cli("diff " .. tostring(Pt.id), S)
+  ck(rc == 0 and out:find("+crlf\r\n+\27[31mred", 1, true), "a piped patch keeps its bytes [" .. string.format("%q", out) .. "]")
+  local dtty = io.popen(string.format("cd %q && %s %s python3 %q %q '' %q thread diff %s 2>&1 </dev/null", repo, env, S,
+    root .. "/at_tty.py", root .. "/asked3", bin, tostring(Pt.id)), "r")
+  out = dtty:read("a"); dtty:close()
+  ck(out:find("+red", 1, true) and not out:find("\27", 1, true), "on a terminal it has no escapes [" .. string.format("%q", out) .. "]")
+  -- the cleaner: whatever the cut, the pieces read as the whole does
+  local src = require("threadsource")
+  local evil = "a\27[31mb\27]8;;http://x\27\\c\27]0;t\7d\xC2\x9Be\xE2\x80\xAEf\27Pq\27\\g\xC3\xA9\r\nh"
+  local cut_ok = true
+  for a = 0, #evil do
+    for b = a, #evil do
+      local f = src.cleaner()
+      if f(evil:sub(1, a)) .. f(evil:sub(a + 1, b)) .. f(evil:sub(b + 1)) .. f() ~= src.clean(evil) then cut_ok = false end
+    end
+  end
+  ck(cut_ok, "the stream cleaner agrees with clean() at every cut")
+  local f = src.cleaner()
+  ck(#(f("x\27]" .. ("y"):rep(10000)) .. f("z")) > 10000, "a sequence that never ends is not held for good")
   -- the events of a replay frame are printed as serve wrote them (BMUX-231)
   local items = require("threadcli").raw_items(
     '{"type":"replay","gap":{"events":[9]},"n":"a],\\"b","events":[{"a":[],"s":"x,]}\\\\"}, {"b":{"events":[1,2]}}],"z":[3]}', "events")

@@ -59,6 +59,25 @@ function M.clean(s, max)
   return s
 end
 
+-- cleaner() -> f(piece) -> what clean() leaves of it, for text that arrives in
+-- pieces: an escape sequence cut by the end of one is held for the next. f()
+-- gives what is still held. A sequence longer than HELD_MAX is not waited for.
+local HELD_MAX = 4096
+local CUT = { "\27$", "\27%[[0-?]*[ -/]*$", "\27[%]PX^_][^\7\27]*\27?$", "\xC2$", "\xE2[\x80\x81]?$" }
+function M.cleaner()
+  local held = ""
+  return function(piece)
+    local s = held .. (piece or "")
+    local cut = #s + 1
+    if piece then
+      for _, p in ipairs(CUT) do cut = math.min(cut, s:find(p) or cut) end
+      if #s - cut >= HELD_MAX then cut = #s + 1 end
+    end
+    held = s:sub(cut)
+    return M.clean(s:sub(1, cut - 1))
+  end
+end
+
 -- one line: control bytes and newlines gone
 local function line(s, max) return (M.clean(s, max):gsub("%s*\n%s*", " ")) end
 
