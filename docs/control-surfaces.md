@@ -337,9 +337,12 @@ one.
 
 **`/model <preset>` asks before it switches.** It requests the endpoint's
 `/v1/models` (2 seconds) and stays where it is when there is `no answer from
-<url>`, when the answer is not a model list (`not an LLM endpoint`), or when the
-preset's model is `not served at <url>`. A remote endpoint that answers with an
-error status is accepted, since not every hosted service publishes a list.
+<url>`, when the answer is not a model list (`not an LLM endpoint`), or when a
+local server's list does not have the preset's model (`not served at <url>`). A
+remote endpoint that answers with an error status is accepted, since not every
+hosted service publishes a list, and so is a model its list does not have, with
+a note: the list may be one page of several, or name only the dated id behind an
+alias.
 `/endpoint <preset>` switches without asking.
 
 **Presets from another program.** `boggart config set presets.catalog <file>`

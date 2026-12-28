@@ -76,6 +76,8 @@ if python() then
     page   = { url = at .. "/page", wire = "openai", model = "served-model" },
     other  = { url = at .. "/other", wire = "anthropic", model = "served-model" },
     closed = { url = "http://127.0.0.1:1", wire = "openai", model = "served-model" },
+    bare   = { url = at .. "/bare", wire = "openai", model = "served-model" },
+    alias  = { url = at .. "/dated", wire = "openai", model = "served-model" },
   }
   local function switch(name)
     local out, write = {}, io.write
@@ -95,11 +97,26 @@ if python() then
     eq(auth.model(), "before-model", name .. ": the model is unchanged")
     eq(auth.base_url(), "http://127.0.0.1:9", name .. ": the endpoint is unchanged")
   end
-  for _, name in ipairs({ "good", "v1" }) do
+  for _, name in ipairs({ "good", "v1", "bare" }) do
     auth.set("model", "before-model")
     switch(name)
     eq(auth.model(), "served-model", name .. ": a served model is switched to")
   end
+  -- A hosted endpoint's list is not the last word on what it serves: an alias
+  -- of a dated id, or a model on a later page, is switched to with a note. The
+  -- fixture is on this machine, so it is called remote here.
+  auth.set("model", "before-model")
+  ck(switch("alias"):find("not served at", 1, true), "a local server is held to its list")
+  eq(auth.model(), "before-model", "and the model is unchanged")
+  local ts = require("toolsearch")
+  local is_local = ts.is_local
+  ts.is_local = function() return false end
+  local said = switch("alias")
+  eq(auth.model(), "served-model", "a hosted endpoint's alias is switched to")
+  ck(said:find("served-model is not in the model list", 1, true), "and the user is told (said: " .. said .. ")")
+  auth.set("model", "before-model")
+  ck(switch("page"):find("not an LLM endpoint", 1, true), "a hosted page that is not a list is still refused")
+  ts.is_local = is_local
   pcall(http.request, { url = at .. "/quit", method = "GET", timeout = 5 })
   srv:close()
   auth.clear("base_url")

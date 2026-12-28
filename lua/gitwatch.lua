@@ -3,7 +3,9 @@
 -- sidebar and anything else that shows "where is this pane in git".
 --
 --   local w = require('gitwatch').new{ on_change = function(cwd, state) end }
---   w:get(cwd)      -> state | false (not a repository) | nil (still reading)
+--   w:get(cwd, wrap?) -> state | false (not a repository) | nil (still reading)
+--                      wrap: a command (a jail) this repository's git runs
+--                      through from now on
 --   w:refresh(cwd)  -- read it again now (a turn ended, a pane exited)
 --   w:forget(cwd)   -- stop tracking; the repo's watches close with its last cwd
 --   w:close()
@@ -20,10 +22,11 @@
 -- for what the platform's watch cannot see (inotify is not recursive), and
 -- can be turned off with poll_ms = 0.
 --
--- git runs on libuv's threadpool (git.start), never on the loop, and with
--- --no-optional-locks so reading the status does not rewrite the index,
--- which would wake our own watch and loop forever. At most one read per
--- repository is in flight; a change during it queues exactly one more.
+-- git runs on libuv's threadpool (git.start), never on the loop, and through
+-- git.read, which does not rewrite the index (that would wake our own watch
+-- and loop forever) and starts nothing the repository's config names: the
+-- reads happen by themselves, in directories agents write. At most one read
+-- per repository is in flight; a change during it queues exactly one more.
 local uv = require('uv')
 
 local M = {}
@@ -88,8 +91,8 @@ function M.new(opts)
 end
 
 -- run git off the loop; done(out, code) on the loop when it finishes
-function W:_run(dir, args, done)
-  local okj, job = pcall(self.git.start, 'run', dir, args)
+function W:_run(dir, args, done, wrap)
+  local okj, job = pcall(self.git.start, 'read', dir, args, { wrap = wrap })
   if not okj or not job then done(nil, -1); return end
   self.jobs[#self.jobs + 1] = { job = job, done = done }
   if not self.ticker then
@@ -125,11 +128,15 @@ function W:_emit_repo(top)
   for cwd in pairs(r.cwds) do self:_emit(cwd, r.state) end
 end
 
-function W:get(cwd)
+function W:get(cwd, wrap)
   if self.closed or type(cwd) ~= 'string' or cwd == '' then return nil end
   local c = self.cwds[cwd]
+  if c and wrap then
+    c.wrap = wrap
+    if c.repo then self.repos[c.repo].wrap = wrap end
+  end
   if not c then
-    c = { resolving = true }
+    c = { resolving = true, wrap = wrap }
     self.cwds[cwd] = c
     self:_resolve(cwd)
     return nil
@@ -161,6 +168,7 @@ function W:_resolve(cwd)
       self:_poll_start()
     end
     r.cwds[cwd] = true
+    r.wrap = c.wrap or r.wrap
     if r.state then self:_emit(cwd, r.state) else self:_read(top) end
   end)
 end
@@ -245,17 +253,17 @@ function W:_read(top)
     if changed and r.state then self:_emit_repo(top) end
     if r.again then r.again = false; self:_read(top) end
   end
-  self:_run(top, { '--no-optional-locks', 'status', '--porcelain=v2', '--branch' }, function(out, code)
+  self:_run(top, { 'status', '--porcelain=v2', '--branch' }, function(out, code)
     if not out or code ~= 0 then finish(nil); return end
     local state = M.parse(out)
     state.repo = top
     if not state.head then state.added, state.removed = 0, 0; finish(state); return end
-    self:_run(top, { '--no-optional-locks', 'diff', '--numstat', 'HEAD' }, function(dout, dcode)
+    self:_run(top, { 'diff', '--numstat', 'HEAD' }, function(dout, dcode)
       if dout and dcode == 0 then state.added, state.removed = M.numstat(dout)
       else state.added, state.removed = 0, 0 end
       finish(state)
-    end)
-  end)
+    end, r.wrap)
+  end, r.wrap)
 end
 
 function W:refresh(cwd)

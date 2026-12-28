@@ -2306,6 +2306,15 @@ add_test(NAME gitwatch
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(gitwatch PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
 
+# gitplant: git run in a directory an agent can write starts none of the
+# programs the repository's config, attributes or hooks name. As gitwatch.
+add_test(NAME gitplant
+  COMMAND ${CMAKE_COMMAND} -E env ${_gw_env} GIT_CONFIG_NOSYSTEM=1
+    GIT_CEILING_DIRECTORIES=${_gw_tmp}
+    $<TARGET_FILE:boggart> --eval tests/gitplant.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(gitplant PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+
 # thread_worktree: managed threads (worktree + branch + row + turn-0 + project
 # root) against a real throwaway repo (BMUX-138). Same isolation as gitws.
 set(_twt_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/thread_worktree)

@@ -2153,9 +2153,14 @@ function M.context_config()
 end
 
 -- Windows providers have stated while refusing a request (M.context_refusal),
--- by model, in kv learned.context. Kept apart from config.context, which is
--- the user's own table and is never written here: a config.context entry
--- overrides a learned one.
+-- by endpoint host and model, in kv learned.context: { [host] = { [model] =
+-- { window =, at = } } }. The same model id can have another window at another
+-- provider, and a provider can raise one, so an entry counts only for the
+-- endpoint that stated it and only for LEARNED_TTL_S; a wrong one costs a
+-- refused request to learn again. Kept apart from config.context, which is the
+-- user's own table and is never written here: a config.context entry overrides
+-- a learned one.
+M.LEARNED_TTL_S = 30 * 86400
 function M.learned_context()
   local raw = bog.store and bog.store.kv_get and bog.store.kv_get("learned.context")
   if not raw then return {} end
@@ -2163,11 +2168,33 @@ function M.learned_context()
   return ok and type(t) == "table" and t or {}
 end
 
-local function learn_context(model, limit)
+-- The host:port a route's requests go to; "default" is the built-in endpoint.
+local function endpoint_host(route)
+  local url = route and route.url or auth.base_url()
+  if not url or url == "" then return "default" end
+  return ((url:match("^%a[%w+.-]*://([^/?#]+)") or url):lower():gsub("^.*@", ""))
+end
+
+local function learn_context(route, model, limit)
   if not (model and bog.store and bog.store.kv_set) then return end
-  local t = M.learned_context()
-  t[model] = limit
+  local t, host = M.learned_context(), endpoint_host(route)
+  if type(t[host]) ~= "table" then t[host] = {} end   -- an older build kept model = window here
+  t[host][model] = { window = limit, at = os.time() }
   pcall(bog.store.kv_set, "learned.context", json.encode(t))
+end
+
+-- The window learned for a model at the endpoint `route` goes to. With no
+-- route (a session that has not run a turn yet) the endpoint is not known, and
+-- the smallest window any of them stated is the safe figure.
+local function learned_window(route, model)
+  if not model then return nil end
+  local only, least = route and endpoint_host(route), nil
+  for host, models in pairs(M.learned_context()) do
+    local e = (not only or host == only) and type(models) == "table" and models[model]
+    local n = type(e) == "table" and tonumber(e.window)
+    if n and os.time() - (tonumber(e.at) or 0) < M.LEARNED_TTL_S and (not least or n < least) then least = n end
+  end
+  return least
 end
 
 -- Point boggart at a provider: endpoint and model in one action, because
@@ -2249,8 +2276,9 @@ end
 --      window raised by a served request -- see run_on); it describes the
 --      session's model, so it applies only to that model;
 --   2. config.context in the store, for the model (the user's own table);
---   3. the window the provider stated when it refused a request (learned);
---   4. a local server's self-reported window (llama.cpp /props);
+--   3. a local server's self-reported window (llama.cpp /props), when the
+--      requests go to it: it says what it was started with this time;
+--   4. the window the provider stated when it refused a request (learned);
 --   5. the model catalog's window for the model;
 --   6. M.CONTEXT, the built-in fallback table;
 --   7. config.context.default, then M.CONTEXT.default.
@@ -2266,10 +2294,11 @@ function M.context_window(sess, route)
   -- an explicit user override always wins
   if same and sess.context_limit then return sess.context_limit, "this session" end
   if cfg and cfg[model] then return cfg[model], "config.context" end
-  local learned = model and tonumber(M.learned_context()[model])
-  if learned then return learned, "learned from the provider" end
-  local n = M.local_context()               -- a local server's real, self-reported window
-  if n then return n, "the local server" end
+  local at = route or sess.resolved_route
+  local n = M.local_context()
+  if n and (not at or endpoint_host(at) == endpoint_host()) then return n, "the local server" end
+  n = learned_window(at, model)
+  if n then return n, "learned from the provider" end
   n = catalog_context(model)
   if n then return n, "the model catalog" end
   if M.CONTEXT[model] then return M.CONTEXT[model], "built in" end
@@ -2478,7 +2507,11 @@ end
 -- request once more.
 local function learn_window(sess, route, body, opts, err)
   local model = body.model
-  learn_context(model, err.window)
+  learn_context(route, model, err.window)
+  -- A server that refuses at less than its /props said was restarted since it
+  -- was asked: ask again.
+  local base = auth.base_url()
+  if base and props_cache[base] and endpoint_host(route) == endpoint_host() then props_cache[base] = nil; fetch_props() end
   -- A session's or the user's own larger number was wrong about this model;
   -- the session is corrected, config.context is left as the user wrote it.
   if M.context_limit(sess) > err.window then sess.context_limit = err.window end

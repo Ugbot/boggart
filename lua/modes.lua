@@ -120,6 +120,7 @@ M.flags = flags
 -- parse(argv, from, specs) -> result | nil, err
 --   result.args       positional words, in order
 --   result.positions  their indexes in argv
+--   result.ended      the index of the `--` that ended the flags, if any
 --   result.flags      declared flags: name -> value (true for a boolean)
 --   result.unknown    flags nobody declared, as written
 --   result.consumed   set of argv indexes taken as a flag's value
@@ -134,6 +135,7 @@ function M.parse(argv, from, specs, core)
   while i <= n do
     local a = argv[i]
     if a == "--" then
+      r.ended = i
       for j = i + 1, n do r.args[#r.args + 1] = argv[j]; r.positions[#r.positions + 1] = j end
       break
     elseif a:sub(1, 1) == "-" and #a > 1 then
@@ -234,7 +236,12 @@ function M.apply_core(b, mode)
     local skip = (mode == "swarm") and 1 or 0   -- argv[1] is the word "swarm"
     out.prompt = nil
     for k, pos in ipairs(r.positions) do
-      if pos > skip then out.prompt = r.args[k]; break end
+      if pos > skip then
+        -- after `--` the prompt is every word that is left, joined with
+        -- spaces: what C does when it is C that reaches the `--`
+        out.prompt = r.ended and pos > r.ended and table.concat(r.args, " ", k) or r.args[k]
+        break
+      end
     end
     if not out.prompt and mode == "oneshot" then out.mode = "repl" end
   end

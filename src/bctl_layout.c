@@ -131,11 +131,19 @@ static void caller(const char *socket,cJSON *snapshot,scope *mine) {
 }
 static int same(const char *a,const char *b){return a && b && !strcmp(a,b);}
 enum {WORKSPACE=1,SURFACE=2,PANE=3};
-/* What was not named is where the caller runs, then what is selected. */
+/* The workspace that holds a surface: no two surfaces of a host share an id. */
+static const char *workspace_of(cJSON *snapshot,const char *surface) {
+  cJSON *w;cJSON_ArrayForEach(w,cJSON_GetObjectItemCaseSensitive(snapshot,"workspaces"))
+    if(by_id(cJSON_GetObjectItemCaseSensitive(w,"surfaces"),surface))return str(w,"id");
+  return NULL;
+}
+/* What was not named is where the caller runs, then what is selected. A named
+ * surface names its workspace too. */
 static int resolve(const char *socket,cJSON *snapshot,const options *o,int depth,scope *s) {
   memset(s,0,sizeof *s);
   scope mine={0};if(!o->workspace || !o->surface || !o->pane)caller(socket,snapshot,&mine);
-  s->workspace_id=o->workspace ? o->workspace : mine.workspace_id ? mine.workspace_id : str(snapshot,"selected_workspace_id");
+  s->workspace_id=o->workspace ? o->workspace : o->surface ? workspace_of(snapshot,o->surface) : NULL;
+  if(!s->workspace_id)s->workspace_id=mine.workspace_id ? mine.workspace_id : str(snapshot,"selected_workspace_id");
   s->workspace=by_id(cJSON_GetObjectItemCaseSensitive(snapshot,"workspaces"),s->workspace_id);
   if(!s->workspace) {
     if(o->workspace)fprintf(stderr,"bmux: no workspace %s (see `boggart ctl tree`)\n",o->workspace);

@@ -15,7 +15,7 @@
 --                                       on_done(res | nil, why) hears the end
 --
 -- The shapes are review.lua's (files, added, removed, patch, truncated), so a
--- client cannot tell which path answered. Every child gets ship.git_env(): no
+-- client cannot tell which path answered. Every child gets ship.quiet_env(): no
 -- inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE.
 local M = {}
 
@@ -32,7 +32,7 @@ local function git(cwd, args, env)
   for _, a in ipairs(GLOBAL) do argv[#argv + 1] = a end
   for _, a in ipairs(args) do argv[#argv + 1] = a end
   local okp, r = pcall(require("proc").run, { argv = argv, cwd = cwd, timeout_s = M.TIMEOUT_S,
-    env = env or require("ship").git_env() })
+    env = env or require("ship").quiet_env() })
   if not okp then return nil, "git could not start: " .. tostring(r) end
   if r.timed_out then return nil, "git " .. tostring(args[1]) .. " timed out after " .. M.TIMEOUT_S .. "s (killed)" end
   if r.code ~= 0 then return nil, ((r.out or "") ~= "" and r.out or ("git exited " .. tostring(r.code))) end
@@ -59,7 +59,7 @@ function M.snapshot(cwd)
   snap_seq = snap_seq + 1
   local idx = gitpath .. "-" .. tostring(require("uv").os_getpid()) .. "-d" .. snap_seq
   os.remove(idx)
-  local env = require("ship").git_env()
+  local env = require("ship").quiet_env()
   env.GIT_INDEX_FILE = idx
   local tree, why
   local head = git(cwd, { "rev-parse", "--verify", "-q", "HEAD" })

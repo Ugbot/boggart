@@ -311,7 +311,7 @@ local function refresh_dirty(id)
     .. (os_ and (os_.files .. ":" .. os_.added .. ":" .. os_.removed) or "-")
   sched.add("threadapi:dirty:" .. id .. ":" .. dirty_seq, coroutine.create(function()
     local base = row.base_sha or row.base or "HEAD"
-    local okd, d = pcall(proc.run, { cmd = diff_script(base), cwd = row.cwd, timeout_s = 60, env = require("ship").git_env() })
+    local okd, d = pcall(proc.run, { cmd = diff_script(base), cwd = row.cwd, timeout_s = 60, env = require("ship").quiet_env() })
     local n, sum
     if okd and type(d) == "table" and d.code == 0 then n, sum = parse_diff_summary(d.out) end
     if n then
@@ -321,11 +321,11 @@ local function refresh_dirty(id)
     else
       -- the tree cannot be staged (an unreadable file): git status still says
       -- whether it is dirty; no diff is better than one from another moment
-      local okr, r = pcall(proc.run, { argv = { "git", "--no-optional-locks", "-C", row.cwd, "status",
-        "--porcelain", "-z", "--untracked-files=all" }, timeout_s = 30, env = require("ship").git_env() })
-      if okr and type(r) == "table" and r.code == 0 then
+      local okr, out, code = pcall(git.read, row.cwd, { "status", "--porcelain", "-z", "--untracked-files=all" },
+        { timeout_s = 30 })
+      if okr and out and code == 0 then
         n = 0
-        for _ in (r.out or ""):gmatch("[^%z]+") do n = n + 1 end
+        for _ in out:gmatch("[^%z]+") do n = n + 1 end
         dirty[id], diffsum[id] = { dirty = n > 0, files = n, at = os.time() }, nil
       end
     end

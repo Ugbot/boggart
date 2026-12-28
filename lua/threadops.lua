@@ -898,14 +898,14 @@ M.PRE_REVERT_KEEP = 5         -- pre-revert-<k> refs kept per thread; older ones
 
 local run_verb                -- defined with commit and push below
 
--- every revert git step gets a scrubbed environment (ship.git_env: no
+-- every revert git step gets a scrubbed environment (ship.quiet_env: no
 -- GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, ...), or a serve started with one of
 -- them set would reset and clean another directory (BMUX-237, BMUX-130)
 local function rgit(cwd, args, env)
   keep_lease()
   local argv = { "git" }
   for _, v in ipairs(args) do argv[#argv + 1] = v end
-  env = env or require("ship").git_env()
+  env = env or require("ship").quiet_env()
   local okp, r = pcall(require("proc").run, { argv = argv, cwd = cwd, env = env, timeout_s = M.REVERT_GIT_TIMEOUT_S })
   if not okp then return nil, "git could not start: " .. tostring(r) end
   if r.timed_out then return nil, "git " .. tostring(args[1]) .. " timed out (killed)" end
@@ -923,7 +923,7 @@ local function snapshot_async(cwd)
   snap_seq = snap_seq + 1
   local idx = gitpath .. "-" .. tostring(uv.os_getpid()) .. "-" .. snap_seq
   os.remove(idx)
-  local env = require("ship").git_env()
+  local env = require("ship").quiet_env()
   env.GIT_INDEX_FILE = idx
   local tree, why
   local head = rgit(cwd, { "rev-parse", "--verify", "-q", "HEAD" })
@@ -1706,7 +1706,7 @@ function M.reject(id, opts)
     local argv = { "git", "--literal-pathspecs", "-c", "core.quotepath=false",
       "-c", "diff.noprefix=false", "-c", "diff.mnemonicprefix=false" }
     for _, v in ipairs(args) do argv[#argv + 1] = v end
-    local okp, r = pcall(require("proc").run, { argv = argv, cwd = cwd, env = require("ship").git_env(),
+    local okp, r = pcall(require("proc").run, { argv = argv, cwd = cwd, env = require("ship").quiet_env(),
       timeout_s = M.REVERT_GIT_TIMEOUT_S })
     if not okp then return nil, "git could not start: " .. tostring(r) end
     if r.timed_out then return nil, "git " .. tostring(args[1]) .. " timed out (killed)" end

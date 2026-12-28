@@ -525,7 +525,7 @@ function M.create_worktree(o)
   local branch = o.branch or (prefix .. M.slug(title) .. "-" .. id:sub(-6))
 
   local warn
-  local dirty, dcode = gitrun(o.repo, { "--no-optional-locks", "status", "--porcelain" })
+  local dirty, dcode = git.read(o.repo, { "status", "--porcelain" })
   if dcode == 0 and type(dirty) == "string" and dirty ~= "" then
     warn = "source checkout " .. repo .. " has uncommitted changes; they are not carried into the worktree"
   end
@@ -776,11 +776,12 @@ function M.unpushed(row, ref)
   return #list, list
 end
 
--- --no-optional-locks: a read-only status must not take index.lock to refresh
--- the stat cache, or a person or the model running `git add` in the same
--- worktree at that moment fails with "index.lock exists".
+-- git.read: a read-only status must not take index.lock to refresh the stat
+-- cache, or a person or the model running `git add` in the same worktree at
+-- that moment fails with "index.lock exists"; nor run what the worktree's
+-- config names.
 function M.dirty_files(cwd)
-  local out, code = gitrun(cwd, { "--no-optional-locks", "status", "--porcelain", "--untracked-files=all" })
+  local out, code = git.read(cwd, { "status", "--porcelain", "--untracked-files=all" })
   if code ~= 0 or type(out) ~= "string" then return nil, out end
   local n = 0
   for _ in out:gmatch("[^\n]+") do n = n + 1 end
