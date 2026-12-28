@@ -197,6 +197,95 @@ function M.replace(list)
   return save(out)
 end
 
+-- ---- a batch of rules from a program (BBONE-144) --------------------------------
+
+M.UPDATE_MAX = 100            -- rules one policy.update may carry
+M.FIELD_MAX = 256             -- bytes in a rule's scope, provider or tool
+
+local function clears(v) return v == nil or v == "default" or v == "clear" end
+
+-- batch(rules) -> the rules in canonical form (clear = true for one that
+-- removes its entry), or nil and why. The whole batch is judged before any
+-- of it is written, and the approval ask is written from the same form.
+local function batch(rules)
+  if type(rules) ~= "table" or #rules < 1 or #rules > M.UPDATE_MAX then
+    return nil, "policy.update takes a list of 1 to " .. M.UPDATE_MAX .. " rules"
+  end
+  for k in pairs(rules) do
+    if math.type(k) ~= "integer" or k < 1 or k > #rules then
+      return nil, "policy.update takes a plain list of rules"
+    end
+  end
+  local out = {}
+  for i, e in ipairs(rules) do
+    if type(e) ~= "table" then return nil, "rule " .. i .. ": a rule is a table" end
+    local clear = clears(e.verdict)
+    local n, why = M.normalize(clear
+      and { scope = e.scope, provider = e.provider, tool = e.tool, verdict = "ask" } or e)
+    if not n then return nil, string.format("rule %d: %s", i, why) end
+    for _, f in ipairs({ "scope", "provider", "tool" }) do
+      if #n[f] > M.FIELD_MAX or n[f]:find("%c") then
+        return nil, string.format("rule %d: %s is too long or holds a control character", i, f)
+      end
+    end
+    n.clear = clear or nil
+    out[i] = n
+  end
+  return out
+end
+
+-- describe_update(rules) -> what a person approving it reads: every rule,
+-- none cut, the ones that open something first.
+function M.describe_update(rules)
+  local list, why = batch(rules)
+  if not list then return why end
+  local order, lines = { allow = 1, ask = 3, block = 4 }, {}
+  local function rank(e) return e.clear and 2 or order[e.verdict] end
+  for i, e in ipairs(list) do e.at = i end
+  table.sort(list, function(a, b)
+    if rank(a) ~= rank(b) then return rank(a) < rank(b) end
+    return a.at < b.at
+  end)
+  for i, e in ipairs(list) do
+    lines[i] = string.format("%s %s/%s (%s)", e.clear and "clear" or e.verdict, e.provider, e.tool, e.scope)
+  end
+  return string.format("%d rule%s: %s", #list, #list == 1 and "" or "s", table.concat(lines, "; "))
+end
+
+-- update(rules) -> {applied, entries} | nil, why. Each rule sets one entry,
+-- or removes it with the verdict default. All of them or none: the batch is
+-- validated first and written as one value, compared against the one it was
+-- worked out from, so an edit made meanwhile in another process is kept.
+function M.update(rules)
+  local list, why = batch(rules)
+  if not list then return nil, why end
+  local store = kv()
+  if not store then return nil, "no store open: the policy table cannot be saved" end
+  for _ = 1, 10 do
+    local raw = store.kv_get(M.KEY)
+    local out, at = {}, {}
+    for _, e in ipairs((M.decode(raw))) do out[#out + 1] = e; at[key_of(e)] = #out end
+    for _, e in ipairs(list) do
+      local k = key_of(e)
+      local entry = not e.clear
+        and { scope = e.scope, provider = e.provider, tool = e.tool, verdict = e.verdict } or false
+      if at[k] then out[at[k]] = entry
+      elseif entry then out[#out + 1] = entry; at[k] = #out end
+    end
+    local kept = {}
+    for _, e in ipairs(out) do if e then kept[#kept + 1] = e end end
+    sort_entries(kept)
+    local new = require("json").encode({ version = 1, entries = kept })
+    local ok, won = pcall(store.kv_compare_set, M.KEY, raw, new)
+    if not ok then return nil, tostring(won) end
+    if won then
+      cache.raw, cache.entries, cache.checked = new, kept, os.time()
+      return { applied = #list, entries = M.list() }
+    end
+  end
+  return nil, "the policy table kept changing; try again"
+end
+
 -- ---- resolution ----------------------------------------------------------
 
 local function literal_len(s) return #(s:gsub("[%*%?]", "")) end

@@ -368,6 +368,8 @@ function M.summarise(name, input)
     return string.format("%s: %s -> %s%s", cwd, list ~= "" and list or "(no branches)",
       tostring(input.base or "?"), input.approve == true and " [apply]" or " [plan]")
   end
+  -- a change to the standing per-tool rules: every rule it would write
+  if name == "policy.update" then return require("toolpolicy").describe_update(input.rules) end
   -- the ship tools act on a repository: their subject is where they run
   if M.CWD_TOOLS[name] then
     local cwd = input.cwd
@@ -1660,6 +1662,8 @@ M.CONFIG_PREFIX = "config."
 local SQL_MUTATORS = { "insert", "update", "delete", "replace", "drop", "alter", "create", "attach", "upsert" }
 function M.writes_config(name, input)
   if type(input) ~= "table" then return false end
+  -- the persisted per-tool table is a config.* key (lua/toolpolicy.lua)
+  if name == "policy.update" then return true end
   if name == "kv" then
     if input.op ~= "set" and input.op ~= "del" then return false end
     local key = type(input.key) == "string" and input.key or ""

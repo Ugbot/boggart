@@ -146,6 +146,70 @@ eq(#tp.list(), 0, "PUT {entries=[]} empties it")
 ok(control.mode_changing({ method = "POST", path = "/permissions/tools" }), "writing the table is authority-changing for a scoped client")
 ok(not control.mode_changing({ method = "GET", path = "/permissions/tools" }), "reading it is not")
 
+-- ---- policy.get / policy.update inside a program (BBONE-144) ---------------------
+do
+  local invoke = require "invoke"
+  bog.project = "global"
+  assert(tp.replace({}))
+  local asks, answer = {}, true
+  local st = auto()
+  local run = perm.wrap_run(bog.tools.run, st, { on_ask = function(rec)
+    asks[#asks + 1] = rec; rec.decision = answer and "approve" or "reject"
+  end })
+  local function prog(code) return tostring(run("lua", { code = code })) end
+
+  eq(prog("local p = policy.get(); return #p.entries .. '|' .. p.max_rules"), "0|100", "policy.get reads the empty table")
+  eq(#asks, 0, "reading asks nobody")
+  local two = [[return tostring(policy.update{ { provider = "mcp:github", tool = "delete_*", verdict = "block" },
+    { tool = "bash", verdict = "allow" } }.applied)]]
+  eq(prog(two), "2", "policy.update applies the batch, in auto mode too")
+  eq(#asks, 1, "after one ask")
+  eq(asks[1] and asks[1].name, "policy.update", "for policy.update")
+  eq(asks[1] and asks[1].summary, "2 rules: allow */bash (global); block mcp:github/delete_* (global)",
+    "that lists every rule, the opening ones first")
+  eq(#tp.list(), 2, "both rules are in the table")
+  eq((perm.decide("mcp__github__delete_repo", {}, auto())), "deny", "and bind")
+  eq(prog("return policy.get().entries[1].tool"), "bash", "policy.get sees them")
+
+  answer = false
+  ok(prog([[return policy.update{ { tool = "bash", verdict = "default" } }.applied]]):find("permission_error", 1, true),
+    "a refused update is a permission error")
+  eq(#tp.list(), 2, "and changes nothing")
+  answer = true
+  st.tool_policy["policy.update"] = "allow"
+  local before = #asks
+  eq(prog([[return tostring(policy.update{ { tool = "bash", verdict = "default" } }.applied)]]), "1", "default removes an entry")
+  eq(#asks, before + 1, "an 'always' for policy.update still asks")
+  eq(#tp.list(), 1, "the entry is gone")
+
+  ok(prog([[return policy.update{ { tool = "read", verdict = "ask" }, { tool = "list", verdict = "maybe" } }.applied]])
+    :find("rule 2: verdict must be", 1, true), "one bad rule fails the batch by number")
+  eq(#tp.list(), 1, "and none of it is written")
+  ok(prog("return policy.update({}).applied"):find("1 to 100", 1, true), "an empty batch is refused")
+  local many = [[local t = {}; for i = 1, %d do t[i] = { tool = "t" .. i, verdict = "ask" } end
+    return tostring(policy.update(t).applied)]]
+  ok(prog(many:format(101)):find("1 to 100", 1, true), "101 rules are refused")
+  eq(#tp.list(), 1, "and written nowhere")
+  eq(prog(many:format(100)), "100", "100 are taken")
+  eq(#tp.list(), 101, "in one write")
+
+  -- an edit another process made since this one last read the table survives
+  assert(tp.replace({ { tool = "mine", verdict = "ask" } }))
+  bog.store.kv_set(tp.KEY, json.encode({ version = 1, entries = {
+    { scope = "global", provider = "*", tool = "mine", verdict = "ask" },
+    { scope = "global", provider = "*", tool = "theirs", verdict = "block" } } }))
+  assert(tp.update({ { tool = "added", verdict = "ask" } }))
+  eq(#tp.list(), 3, "an update works from the stored table, not a cached copy")
+
+  -- nobody to ask: refused; and an agent's allow set must name it
+  local head = { mode = "auto", tool_policy = {} }
+  ok(tostring(invoke.string(invoke.context({ state = head }), "lua",
+    { code = [[return policy.update{ { tool = "x", verdict = "allow" } }.applied]] })):find("permission_error", 1, true),
+    "with nobody to ask, policy.update is refused")
+  ok(tostring(invoke.string(invoke.context({ state = head, allow = { lua = true } }), "lua",
+    { code = "return #policy.get().entries" })):find("not permitted", 1, true), "an allow set without policy.get refuses it")
+end
+
 -- restore
 bog.store.kv_set(tp.KEY, saved_raw or "")
 tp.invalidate()
