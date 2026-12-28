@@ -412,6 +412,13 @@ function UI:actions(row)
   end
   return out
 end
+-- text from a repository (a path, a patch line, a branch): no control bytes
+local clean=require('bmux.threadview').clean_text
+-- A wrapped terminal reports only that its process is alive, mid-turn or not,
+-- so the server's busy check cannot refuse for it: the person is told instead.
+local function maybe_busy(row)
+  return row.state=='alive'and clean(row.name)..' does not report its turns and may be working now. 'or ''
+end
 local function op_problem(why)
   return (why and why.message or 'request failed')..(why and why.code and (' ('..why.code..')')or '')
 end
@@ -422,16 +429,16 @@ function UI:git_diff(row)
     if why then self:note('Diff failed: '..op_problem(why));return end
     local r=op.result or {};local lines={}
     for _,f in ipairs(type(r.files)=='table'and r.files or {})do
-      lines[#lines+1]={text=tostring(f.status or 'M')..' '..tostring(f.path or '?')..'  +'..tostring(f.added or 0)..' -'..tostring(f.removed or 0),color='ffd43b'}
+      lines[#lines+1]={text=clean(tostring(f.status or 'M')..' '..tostring(f.path or '?'))..'  +'..tostring(f.added or 0)..' -'..tostring(f.removed or 0),color='ffd43b'}
     end
     if #lines==0 then lines[1]={text='No uncommitted changes in '..tostring(row.cwd),color='6b6b72'}end
     lines[#lines+1]={text='',color='e1e1e6'}
     for line in (type(r.patch)=='string'and r.patch or ''):gmatch('([^\n]*)\n?')do
       if #lines>5000 then break end
       local c=line:sub(1,1)
-      lines[#lines+1]={text=line,color=line:sub(1,2)=='@@'and '74c0fc'or c=='+'and '8ce99a'or c=='-'and 'ff8787'or 'c8c8d0'}
+      lines[#lines+1]={text=clean(line),color=line:sub(1,2)=='@@'and '74c0fc'or c=='+'and '8ce99a'or c=='-'and 'ff8787'or 'c8c8d0'}
     end
-    self.diff={title=row.name..' | '..tostring(r.branch or '?')..' | uncommitted',lines=lines,top=1}
+    self.diff={title=clean(row.name..' | '..tostring(r.branch or '?'))..' | uncommitted',lines=lines,top=1}
     self.mode='diff';self.message=nil;self.app.message=nil;self.app.dirty=true
   end)
 end
@@ -439,7 +446,7 @@ function UI:git_commit(row)
   self:edit('Commit message for '..row.name..' ('..tostring(row.cwd)..')',function(message)
     if not message:find('%S')then self:note('A commit needs a message');return end
     self.editor=nil
-    self.confirm={text='Commit every change in '..tostring(row.cwd)..'? (y confirms, Escape cancels)',run=function()
+    self.confirm={text=maybe_busy(row)..'Commit every change in '..tostring(row.cwd)..'? (y confirms, Escape cancels)',run=function()
       self.confirm=nil;self:note('Committing...')
       self.client:git_op(row.remote_id,row.generation,'commit',{message=message,confirm=true},function(why,op)
         if self.closed then return end
@@ -451,7 +458,7 @@ function UI:git_commit(row)
   end)
 end
 function UI:git_push(row)
-  self.confirm={text='Push '..row.name..'\'s branch from '..tostring(row.cwd)..' to origin? (y confirms, Escape cancels)',run=function()
+  self.confirm={text=maybe_busy(row)..'Push '..clean(row.name)..'\'s branch from '..tostring(row.cwd)..' to origin? (y confirms, Escape cancels)',run=function()
     self.confirm=nil;self:note('Pushing...')
     self.client:git_op(row.remote_id,row.generation,'push',{confirm=true},function(why,op)
       if self.closed then return end

@@ -628,7 +628,7 @@ M.route("GET", "/agents", function()
       skills = a.skills, turns = a.turns,
     }
   end
-  return ok({ agents = out })
+  return ok({ agents = #out > 0 and out or json.array })
 end, "the live fleet roster: the scheduler's agents, as GET /fleet's swarm rows")
 
 -- Cancelling a queued job. The serve loop (lua/serveloop.lua) asks cancel_requested

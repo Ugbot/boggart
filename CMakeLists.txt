@@ -2900,6 +2900,9 @@ list(APPEND BOGGART_BMUX_SUITES terminal_flood)
 list(APPEND BOGGART_BMUX_SUITES terminal_burst)
 # bmux_fleet_sections: extensions add cTUI Fleet sections through a registry (BMUX-340)
 list(APPEND BOGGART_BMUX_SUITES bmux_fleet_sections)
+# bmux_fleet_git: the cTUI Fleet diff paints clean text; commit and push warn on
+# a row that reports no turns (BMUX-308, BMUX-309)
+list(APPEND BOGGART_BMUX_SUITES bmux_fleet_git)
 foreach(suite IN LISTS BOGGART_BMUX_SUITES)
   add_test(NAME ${suite}
     COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite}

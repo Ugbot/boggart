@@ -199,7 +199,8 @@ function M.start(registry, b, opts)
     if inflight[rec.id] then return nil, 409, "a " .. inflight[rec.id].kind .. " is already running for this agent" end
   end
   seq = seq + 1
-  local o = { id = "fop_" .. seq, kind = b.action, agent_id = rec.id, state = "running", started_at = os.time() }
+  -- the tag keeps an id from before a restart from naming another op
+  local o = { id = "fop_" .. require("perm").process_tag() .. "_" .. seq, kind = b.action, agent_id = rec.id, state = "running", started_at = os.time() }
   keep(o)
   if b.action ~= "diff" then inflight[rec.id] = o end
   -- a copy of what the verb needs: the row may change while git runs

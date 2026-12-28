@@ -93,10 +93,13 @@ checkout is touched only when it is where the agent works.
 | `push` | `remote?` = origin, `confirm?` | remote, branch, sha |
 
 Every git call is a proc child with a deadline on a background actor; the
-route answers 202 and the result is read from `GET /fleet/ops/:id`. Commit and
+route answers 202 and the result is read from `GET /fleet/ops/:id` (ids are
+unique to the serve process; the newest 50 are kept). Commit and
 push are refused with 409 "agent busy" while the agent is starting, running or
 waiting on an approval or an answer, and while another commit or push for it
-runs. They pass the same perm gate as a thread's commit and push: a deny
+runs. A wrapped terminal that reports only `alive` cannot be told busy from
+idle, so it is not refused: the bmux confirm says the agent may be working
+(BMUX-309). They pass the same perm gate as a thread's commit and push: a deny
 refuses, an ask fails the op with code `confirm_required` until the person
 confirms (`confirm: true`); no approval is parked and no model is called. A
 commit stages everything in the cwd and carries `Boggart-Agent: <agent id>`
