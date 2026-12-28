@@ -17,8 +17,8 @@
 #
 # usage: tests/bmux_threads_tmux.sh <boggart binary>   (run from the source root)
 # Exits 77 when tmux, git, python3 or curl is missing. Everything it starts runs
-# under its own tmux -L socket and a private /tmp/t3-tm.* root, and is stopped
-# on exit.
+# under its own tmux -L socket and a private /tmp/t3-tm.* root; both are gone
+# on exit, passed or failed (a failure prints the screen and the serve log).
 set -u
 BIN=${1:-${BOGGART_TEST_BIN:-}}
 [ -n "$BIN" ] && [ -x "$BIN" ] || { echo "bmux_threads_tmux: no boggart binary"; exit 77; }
@@ -36,8 +36,11 @@ cleanup() {
   [ -n "$SERVE_PID" ] && kill -TERM "$SERVE_PID" >/dev/null 2>&1
   [ -n "$MODEL_PID" ] && kill -TERM "$MODEL_PID" >/dev/null 2>&1
   wait >/dev/null 2>&1
+  echo 'sys.rmtree(os.getenv("T3_TM_ROOT"))' > "$ROOT/sweep.lua"
+  T3_TM_ROOT="$ROOT" BOGGART_HOME="$ROOT/home/.boggart" "$BIN" --eval "$ROOT/sweep.lua" >/dev/null 2>&1 < /dev/null
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 fail() { echo "FAIL bmux_threads_tmux: $*"; echo "---- screen"; screen; echo "---- serve log"; tail -40 "$ROOT/serve.log"; exit 1; }
 screen() { tmux -L "$TMUX_L" capture-pane -p -t t3 2>/dev/null; }
 keys() { tmux -L "$TMUX_L" send-keys -t t3 "$@"; }
