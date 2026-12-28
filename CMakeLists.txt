@@ -2913,8 +2913,10 @@ set_tests_properties(terminal_history PROPERTIES TIMEOUT 60)
 set_tests_properties(terminal_input_events PROPERTIES TIMEOUT 60)
 set_tests_properties(terminal_flood PROPERTIES TIMEOUT 60)
 set_tests_properties(terminal_burst PROPERTIES TIMEOUT 60)
-set_tests_properties(bmux_thread_followups PROPERTIES TIMEOUT 120)
-set_tests_properties(bmux_thread_repos PROPERTIES TIMEOUT 120)
+# Ran out twice at 120 s with the machine at load 200, every wait still inside
+# its own 30 s deadline (BMUX-317).
+set_tests_properties(bmux_thread_followups PROPERTIES TIMEOUT 300)
+set_tests_properties(bmux_thread_repos PROPERTIES TIMEOUT 300)
 set_tests_properties(bmux_prompt_marks PROPERTIES TIMEOUT 60)
 add_test(NAME terminal_transport_shutdown
   COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/terminal_transport_shutdown
