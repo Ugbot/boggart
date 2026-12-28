@@ -335,6 +335,19 @@ local result_ok, result_err = xpcall(function()
     -- git stays slow: the refusals below read no git, so they answer at once
     local ps, pb = request("POST", "/threads/" .. id .. "/prompt", { text = "sneak in" })
     ok(busy(ps, pb), "... a prompt meanwhile is 409 busy (" .. tostring(ps) .. " " .. body_text(pb) .. ")")
+    -- the hold is an op a client can look up while it lasts (BMUX-310)
+    local _, tb = request("GET", "/threads/" .. id)
+    local held_op = type(tb) == "table" and tb.thread and tb.thread.op or {}
+    if held_op ~= json.null and held_op.guard then
+      local gs, gb = request("GET", "/threads/" .. id .. "/ops/" .. held_op.id)
+      if not op_done() then
+        eq(gs, 200, "... the guard op resolves")
+        eq(type(gb) == "table" and gb.op and gb.op.guard, true, "... and says it is a guard hold")
+      end
+    end
+    if not op_done() then
+      eq(held_op ~= json.null and held_op.guard, true, "... the thread's op is marked guard while the guards run")
+    end
     ok(not op_done(), "... answered while the " .. rc[1] .. "'s guards still ran")
     local ds, db = request("DELETE", "/threads/" .. id .. "?force=1&discard=1")
     ok(busy(ds, db), "... a DELETE meanwhile is 409 busy (" .. tostring(ds) .. " " .. body_text(db) .. ")")
@@ -363,6 +376,15 @@ local result_ok, result_err = xpcall(function()
   s, b = request("POST", "/threads/" .. id .. "/commit", { message = "after refusal", confirm = true })
   ok(s == 202, "... and the hold is gone: a commit is admitted (" .. tostring(s) .. " " .. body_text(b) .. ")")
   if s == 202 then wait_op(id, b.op.id) end
+
+  -- a cleanup's claim resolves too, for as long as it holds the thread
+  do
+    local release = assert(api.claim(id, "cleanup"))
+    local _, tb = request("GET", "/threads/" .. id)
+    eq(tb.thread.op.kind, "cleanup", "a claimed thread shows the op")
+    eq((request("GET", "/threads/" .. id .. "/ops/" .. tb.thread.op.id)), 200, "... and its id resolves")
+    release()
+  end
 
   local D = assert(ts.create_worktree{ repo = repo, title = "to delete", base = "main" })
   write(D.cwd .. "/scratch.txt", "x\n")

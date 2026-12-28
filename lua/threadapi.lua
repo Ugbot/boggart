@@ -145,7 +145,7 @@ local function op_view(o)
   if not o then return nil end
   return { id = o.id, kind = o.kind, thread_id = o.thread_id, state = o.state,
     started_at = o.started_at, ended_at = o.ended_at, result = o.result,
-    error = o.error, code = o.code }
+    error = o.error, code = o.code, guard = o.guard }
 end
 
 -- ---- the event log -------------------------------------------------------------
@@ -883,7 +883,7 @@ local function claim(id, kind, guard)
   local oid
   if guard then oid = "guard_" .. tostring(kind) else op_seq = op_seq + 1; oid = "op_" .. op_seq end
   local o = { id = oid, kind = kind or "cleanup", thread_id = id, state = "running",
-    started_at = os.time() }
+    started_at = os.time(), guard = guard or nil }
   op_of[id] = o
   return function()
     if op_of[id] == o then op_of[id] = nil end
@@ -3152,6 +3152,8 @@ local function routes(C)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
     local o = ops[oid]
+    -- a hold (an op's guards, a DELETE or cleanup) is an op only while it lasts
+    if not o and op_of[row.id] and op_of[row.id].id == oid then o = op_of[row.id] end
     if not o or o.thread_id ~= row.id then return err(404, "not_found", "no operation " .. oid) end
     return ok({ api = M.API, op = op_view(o) })
   end, "a commit or push operation's state and result")

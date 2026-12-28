@@ -371,7 +371,8 @@ repository, keep the thread unless discarded or forced; each worktree gets a
 `final` checkpoint and goes. Another repository's branch goes when the
 thread never committed there (its tip is still `base_sha`; compare-and-delete)
 or when `?delete_branch=1` asks (by the first repository's rule: `-D` when
-forced or fully pushed, else `-d`); otherwise it is kept, since the landing
+forced or when the branch itself, not whatever is checked out, is fully
+pushed, else `-d`); otherwise it is kept, since the landing
 judged is the first repository's. Each is reported in `repos[]` with
 `branch_deleted` (and `branch_kept` when it stays). `POST /threads/:id/push
 {repo?}` and `POST /threads/:id/pr {repo?}` act per repository the same way:
@@ -964,6 +965,10 @@ the route answers `202 {op}` and the result arrives as:
   running|done|failed, started_at, ended_at?, result?, error?, code?}`. A
   commit's `result` is `{sha, branch, files, message}`, a push's is `{remote,
   branch, sha}`.
+- While a route's guards still read git, the thread's `op` is a hold: `guard:
+  true` and an id `guard_<kind>`. A DELETE or a cleanup holds the thread the
+  same way, under an `op_N`. A hold's id resolves only while it lasts; then
+  the op the route answered with has the state, or the refusal was the answer.
 - Op ids are taken only once an op has started, so a refusal (`428`, `403`)
   uses none.
 - the event `thread:committed`, `thread:pushed` or `thread:pr_opened`
