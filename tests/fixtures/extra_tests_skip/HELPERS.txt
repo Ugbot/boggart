@@ -1,0 +1,2 @@
+# not a suite (docs/extending.md)
+skip_helper.lua

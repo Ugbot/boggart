@@ -230,6 +230,30 @@ ok(c3 ~= 0 and o3:find("gone.lua", 1, true) ~= nil, "a HELPERS.txt entry with no
 write(root .. "/tests/HELPERS.txt", "dummy_unregistered.lua\n")
 assert(run({ cmake, "-S", root, "-B", root .. "/b" }) == 0)
 
+-- An extra test directory (BOGGART_EXTRA_TESTS) gets the same check against
+-- its own HELPERS.txt (BBENCH-20).
+local xroot = root .. "/x"
+for _, d in ipairs({ xroot, xroot .. "/extra" }) do assert(uv.fs_mkdir(d, 448)) end
+write(xroot .. "/CMakeLists.txt", ([[
+cmake_minimum_required(VERSION 3.20)
+project(xreg NONE)
+include("%s/cmake/TestRegistration.cmake")
+enable_testing()
+add_test(NAME listed COMMAND "%s" --version)
+boggart_check_extra_suites(${CMAKE_CURRENT_SOURCE_DIR}/extra)
+]]):format(slash(src), slash(bin)))
+write(xroot .. "/extra/listed.lua", "return 0\n")
+write(xroot .. "/extra/silent.lua", "return 0\n")
+local x1, xo1 = run({ cmake, "-S", xroot, "-B", xroot .. "/b" })
+ok(x1 ~= 0 and xo1:find("silent.lua", 1, true) ~= nil and not xo1:find("listed.lua", 1, true),
+  "an unlisted suite in an extra directory fails configure by name", xo1)
+write(xroot .. "/extra/HELPERS.txt", "silent.lua # shared\n")
+local x2, xo2 = run({ cmake, "-S", xroot, "-B", xroot .. "/b" })
+ok(x2 == 0, "its HELPERS.txt accounts for it", xo2)
+write(xroot .. "/extra/HELPERS.txt", "silent.lua\ngone.lua\n")
+local x3, xo3 = run({ cmake, "-S", xroot, "-B", xroot .. "/b" })
+ok(x3 ~= 0 and xo3:find("gone.lua", 1, true) ~= nil, "and an entry with no file fails there too", xo3)
+
 -- run from a shell that exports an endpoint: the home suite must not see it
 local c4, o4 = run({ cmake, "-E", "env", "ANTHROPIC_BASE_URL=http://127.0.0.1:9",
   ctest, "--test-dir", root .. "/b", "--output-on-failure" })

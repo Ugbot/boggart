@@ -146,7 +146,8 @@ static void line_erase(bterm *t, unsigned p, bool selective) {
   c->pending_wrap = false;
 }
 /* DECSTR: undo the modes and state a program may have left behind without
- * touching the screen, the cursor position or host-owned settings. Ghostty
+ * touching the screen (nor its rows' prompt marks), the cursor position or
+ * host-owned settings. Ghostty
  * (like xterm) resets autowrap to its default, on, rather than VT510's off,
  * and also clears side margins, cursor style and modifyOtherKeys. */
 void bt_soft_reset(bterm *t) {

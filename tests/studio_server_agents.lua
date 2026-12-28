@@ -33,7 +33,7 @@ application.add_thread(function()
     click(hit.x+hit.w/2,hit.y+hit.h/2);tick()
   end
   local function remote(id)return joined.agents.source:find(id)end
-  local fleet
+  local fleet,SG
   local function show_fleet(row)
     shell.switch('fleet');fleet=require('core.swarmview').ensure();fleet.selected=row.id
     for _=1,3 do tick()end
@@ -54,7 +54,7 @@ application.add_thread(function()
   end
   local ok,why=xpcall(function()
     core.project_dir=system.absolute_path('.')
-    local dir=assert(uv.fs_mkdtemp('/tmp/bmux-studio-agents-XXXXXX'));local socket=dir..'/sock'
+    SG=dofile('tests/scratch_guard.lua')('sagt','/tmp');local dir=SG.root;local socket=dir..'/sock'
     assert(uv.fs_mkdir(dir..'/home',448))
     daemon=proc.start('exec env HOME='..q(dir..'/home')..' BOGGART_HOME='..q(dir..'/home/.boggart')..' '
       ..q(launcher.boggart_command())..' serve --socket '..q(socket),90)
@@ -212,6 +212,7 @@ application.add_thread(function()
   if local_view and local_view.terminal then local_view:try_close(function()end)end
   if admin then admin:close()end
   if daemon and not daemon.done then daemon:kill('sigkill');daemon:wait()end
+  if SG then local left=SG.finish();if ok and #left>0 then ok,why=false,table.concat(left,'; ')end end
   if not ok then io.stderr:write(tostring(why),'\n');rawset(_G,'STUDIO_BOOT_FAILED',true)end
   application.quit(true)
 end)

@@ -77,6 +77,18 @@ return function(name)
     .. "ANTHROPIC_API_KEY=test-key BOGGART_GH=%q FAKEGH_DIR=%q",
     root .. "/home", root .. "/bh", F.cwd .. "/tests/fixtures/fake_gh.sh", F.D)
 
+  -- ctest kills a suite that times out, and finish() never runs. This shell
+  -- outlives the suite: when it is gone, whatever serve it still had is
+  -- stopped, and anything whose command line names the root (the stand-in
+  -- model). The root stays, with its logs. It is spelt in two halves here so
+  -- that pkill does not match this shell.
+  F.pidfile = root .. "/serve.pid"
+  os.execute(string.format("(trap '' HUP INT; while kill -0 %d 2>/dev/null; do sleep 1; done; "
+    .. "d=%s; d=\"$d\"%s; [ -d \"$d\" ] || exit 0; p=$(cat \"$d/serve.pid\" 2>/dev/null); "
+    .. "[ -n \"$p\" ] && kill -TERM $p 2>/dev/null; pkill -TERM -f \"$d/\" 2>/dev/null; "
+    .. "sleep 5; [ -n \"$p\" ] && kill -KILL $p 2>/dev/null; pkill -KILL -f \"$d/\" 2>/dev/null) "
+    .. ">/dev/null 2>&1 </dev/null &", require("uv").os_getpid(), q(root:sub(1, #root - 4)), q(root:sub(-4))))
+
   -- the scratch repository: main with one commit, pushed to a bare origin
   F.origin, F.repo = root .. "/origin.git", root .. "/repo"
   F.sh("git init -q --bare -b main " .. q(F.origin))
@@ -105,6 +117,7 @@ return function(name)
     while waited < 80 and os.execute(string.format("kill -0 %d 2>/dev/null", F.pid)) do F.sleep(0.1); waited = waited + 1 end
     os.execute(string.format("kill -KILL %d 2>/dev/null", F.pid))
     F.pid = nil
+    F.write(F.pidfile, "")
   end
 
   function F.start_serve()
@@ -112,6 +125,7 @@ return function(name)
     local p = io.popen(string.format("(cd %q && exec %s %q serve --port 0 --model claude-test-local >>%q 2>&1 </dev/null) & echo $!",
       root, F.env, bin, F.out), "r")
     F.pid = tonumber(p:read("l")); p:close()
+    F.write(F.pidfile, tostring(F.pid or ""))
     local at = deadline(60)
     F.base, F.token = nil, nil
     while before(at) do

@@ -136,9 +136,18 @@ inactive when its named session is started explicitly and joined again.
 
 **Ctrl-B a** opens the server agent launcher: Boggart TUI, resume a Boggart
 session, Codex, Claude Code or a custom executable with quoted literal arguments.
-Profiles run in the server's working directory. An empty host gets its first
+Resume lists the sessions of the server's threads (`GET /threads`) by title,
+branch and state; Enter opens the picked one in its thread's directory. One
+whose turn is running or that another process holds is marked `[in use]` and is
+refused, since two drivers would interleave turns in one transcript; the last
+entry takes a typed session ID, for a session no thread names.
+Other profiles run in the server's working directory. An empty host gets its first
 workspace automatically. **Ctrl-B f** opens Fleet, showing the server's common
 roster across providers, including workers, foreign processes and Boggart TUIs started by hand in a pane (provider `attached`, BMUX-162; see bmux-manual-agents.md).
+
+A live agent whose directory is in a git repository shows its branch, changed
+files, commits ahead/behind and diff size (`⎇ main ● 3 ↑1 +12 -3`), kept current
+by the server from file events (`lua/gitwatch.lua`, BMUX-44).
 
 Use Up/Down or j/k to select a row. Pointer clicks select rows and activate the
 displayed actions; the wheel changes selection. Available actions follow the
@@ -307,7 +316,7 @@ child. A `qN` badge counts follow-ups queued for the thread's next turns.
 | --- | --- |
 | Up/Down or `j`/`k` | Select a thread (the sidebar) |
 | Enter | Show the selected thread's turn pane (narrow windows: open the pane) |
-| `n` | New thread: title, repository (absolute path), base (blank: HEAD) |
+| `n` | New thread: title, repository (absolute path), then the base (blank: HEAD) with any of `branch=NAME`, `model=ID` and `provider=NAME` after it on the same line, e.g. `main model=claude-opus-4-5`; what is left out is the server's choice |
 | `/` | Filter the thread list: title, branch, `#PR`, message text; `"a phrase"` matches exactly; blank clears. The server answers (`GET /threads?q=`), so `boggart thread list --q` lists the same threads |
 | `p` | Prompt the thread; its asks park for you to answer. Up in the empty composer recalls the previous prompt; a paste over 32 KiB becomes an attachment (shown as a chip in the title) instead of inline text; `@thread:<id>` and `#42` in the text are references (docs/serve-threads-api.md) |
 | `a` / `r` | Approve / deny the oldest parked ask |

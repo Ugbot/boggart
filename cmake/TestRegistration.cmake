@@ -45,6 +45,15 @@
 #       A HELPERS, LIVE, GATE, SLOW, FRESH or declared name with no file fails too, so the
 #       lists cannot rot.
 
+#
+#   boggart_read_helpers(<file> <out>)
+#       The file names a helpers list names; empty when there is no such file.
+#
+#   boggart_check_extra_suites(<dir>)
+#       The same check for a BOGGART_EXTRA_TESTS directory, after its suites
+#       are registered: each <dir>/*.lua is a registered test, a declared name
+#       or in <dir>/HELPERS.txt, else configure fails and names it (BBENCH-20).
+
 function(boggart_declare_lua_suites)
   set_property(GLOBAL APPEND PROPERTY BOGGART_DECLARED_LUA_SUITES ${ARGN})
 endfunction()
@@ -75,6 +84,51 @@ function(_boggart_fresh_home name home labels)
   set_property(TEST "${name}" APPEND PROPERTY FIXTURES_REQUIRED "${name}_home")
 endfunction()
 
+function(boggart_read_helpers file out)
+  set(_names)
+  if(file AND EXISTS "${file}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}")
+    file(STRINGS "${file}" _lines)
+    foreach(_line IN LISTS _lines)
+      string(REGEX REPLACE "#.*$" "" _line "${_line}")
+      string(STRIP "${_line}" _line)
+      if(NOT _line STREQUAL "")
+        list(APPEND _names "${_line}")
+      endif()
+    endforeach()
+  endif()
+  set(${out} "${_names}" PARENT_SCOPE)
+endfunction()
+
+function(boggart_check_extra_suites dir)
+  boggart_read_helpers("${dir}/HELPERS.txt" _helpers)
+  get_property(_declared GLOBAL PROPERTY BOGGART_DECLARED_LUA_SUITES)
+  file(GLOB _files LIST_DIRECTORIES false CONFIGURE_DEPENDS RELATIVE "${dir}" "${dir}/*.lua")
+  list(SORT _files)
+  set(_problems)
+  foreach(_h IN LISTS _helpers)
+    if(NOT EXISTS "${dir}/${_h}")
+      list(APPEND _problems "  ${_h}: listed in ${dir}/HELPERS.txt but there is no such file")
+    endif()
+  endforeach()
+  foreach(_file IN LISTS _files)
+    string(REGEX REPLACE "\\.lua$" "" _name "${_file}")
+    if(_file IN_LIST _helpers)
+      if(TEST "${_name}")
+        list(APPEND _problems "  ${_file}: listed as a helper but also registered as test ${_name}")
+      endif()
+    elseif(NOT TEST "${_name}" AND NOT _name IN_LIST _declared)
+      list(APPEND _problems "  ${_file}: not registered as a test and not listed in ${dir}/HELPERS.txt")
+    endif()
+  endforeach()
+  if(_problems)
+    list(JOIN _problems "\n" _text)
+    message(FATAL_ERROR "Lua test registration (${dir}):\n${_text}\n"
+      "Add each suite to suites.cmake, or list a file that is not a suite in HELPERS.txt, both in that directory. "
+      "See docs/extending.md, \"Extra test directories\".")
+  endif()
+endfunction()
+
 function(boggart_finish_lua_suites)
   cmake_parse_arguments(PARSE_ARGV 0 _bf "" "TESTS_DIR;HELPERS;HOMES" "LIVE;GATE;SLOW;FRESH")
   if(NOT _bf_TESTS_DIR)
@@ -84,18 +138,7 @@ function(boggart_finish_lua_suites)
   file(GLOB _files LIST_DIRECTORIES false CONFIGURE_DEPENDS RELATIVE "${_dir}" "${_dir}/*.lua")
   list(SORT _files)
 
-  set(_helpers)
-  if(_bf_HELPERS AND EXISTS "${_bf_HELPERS}")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_bf_HELPERS}")
-    file(STRINGS "${_bf_HELPERS}" _lines)
-    foreach(_line IN LISTS _lines)
-      string(REGEX REPLACE "#.*$" "" _line "${_line}")
-      string(STRIP "${_line}" _line)
-      if(NOT _line STREQUAL "")
-        list(APPEND _helpers "${_line}")
-      endif()
-    endforeach()
-  endif()
+  boggart_read_helpers("${_bf_HELPERS}" _helpers)
   get_property(_declared GLOBAL PROPERTY BOGGART_DECLARED_LUA_SUITES)
 
   set(_problems)

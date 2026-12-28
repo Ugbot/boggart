@@ -243,6 +243,20 @@ do
   eq(note({ paths = { 'c', 'd' }, hunks = {}, safety_ref = 'r' }), 'Discarded 2 file(s); previous state at r', 'files only')
 end
 
+-- the New thread form's last line (BMUX-149): a base, then named options
+do
+  local fields = require('bmux.tuithreads').new_thread_fields
+  local f = fields('main branch=fix/demo model=claude-test-local provider=anthropic')
+  eq(f.base, 'main', 'base'); eq(f.branch, 'fix/demo', 'branch='); eq(f.model, 'claude-test-local', 'model=')
+  eq(f.provider, 'anthropic', 'provider=')
+  eq(next(fields('  ')), nil, 'a blank line leaves everything to the server')
+  f = fields('model=m'); eq(f.model, 'm', 'a model without a base'); eq(f.base, nil, 'no base')
+  eq(fields('topic=x').base, 'topic=x', 'a ref may hold an =')
+  local none, why = fields('main other'); eq(none, nil, 'a second bare word is refused')
+  ck(why and why:find('not other', 1, true), 'and named [' .. tostring(why) .. ']')
+  eq(fields('model='), nil, 'an empty value is refused')
+end
+
 -- line_at: what the diff panel's cursor line anchors to (BMUX-160, BMUX-211)
 do
   local patch = table.concat({

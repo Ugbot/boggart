@@ -435,7 +435,10 @@ end
 -- missing directory still cannot be resolved (BMUX-154: the e2e loop's
 -- scripted write of src/x.txt in a fresh worktree was refused here).
 do
-  local base=bog.userdir..'/canonical-'..tostring(os.time())
+  -- the allowed root sits in a directory of this run's own, so a write that
+  -- escapes it lands there, not in the home the next run looks at
+  local run=assert(require('uv').fs_mkdtemp(bog.userdir..'/canonical-XXXXXX'))
+  local base=run..'/root'
   local nested=base..'/a/b/new.txt'
   assert(sys.mkdir_p(base))
   local basepolicy=assert(require('policy').compile{{id='bmux154-create',revision=1,
@@ -471,5 +474,6 @@ do
   check(not denied(ok_rel) and require('util').read_file(real..'/c/d/rel.txt')=='rel\n','doubled slash in a plain new path still writes ('..tostring(ok_rel)..')')
   live_state.headless=saved_headless
   check(sys.stat(base..'/x.txt')==nil,'and nothing was written')
+  sys.rmtree(run)
 end
 print('invoke BRAIN-35: '..passed..' checks passed')

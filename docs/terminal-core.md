@@ -193,8 +193,9 @@ and the one-character SS2/SS3 invoke them into GL. Only 0x00-0xff is remapped.
 DECSC/DECRC save the designations and RIS restores UTF-8. DECSTR (`CSI ! p`)
 resets cursor visibility, IRM, DECOM, DECAWM (to on, as Ghostty and xterm do),
 DECCKM, DECKPAM, DECLRMM, reverse wrap, all margins, the pen, protection, charsets, cursor
-style and modifyOtherKeys, and forgets the saved cursor; the screen, cursor
-position and other modes stay. DECSCA (`CSI 1 " q`) and SPA/EPA (`ESC V`/`ESC
+style and modifyOtherKeys, and forgets the saved cursor; the screen with its
+rows' prompt marks, the cursor position and other modes stay. DECALN (`ESC # 8`)
+writes every row and drops the marks. DECSCA (`CSI 1 " q`) and SPA/EPA (`ESC V`/`ESC
 W`) write protected cells. DECSED/DECSEL (`CSI ? J`/`CSI ? K`) skip them, and
 after SPA so do ED, EL and ECH until a DECSCA or reset. DCS answers DECRQSS
 (`m`, ` q`, `r`, and `s` with DECLRMM; anything else gets `ESC P 0 $ r`) and

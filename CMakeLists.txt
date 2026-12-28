@@ -1137,6 +1137,9 @@ set_tests_properties(roles_bundles PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_
 # and kept across restarts (real binary on a unix socket, stand-in model API).
 add_test(NAME serve_persist COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/serve_persist BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/serve_persist.lua)
 set_tests_properties(serve_persist PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
+# serve_fixture_orphan: a killed suite on tests/serve_fixture.lua leaves no serve (BMUX-293)
+add_test(NAME serve_fixture_orphan COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/serve_fixture_orphan BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/serve_fixture_orphan.lua)
+set_tests_properties(serve_fixture_orphan PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 300)
 # The whole thread loop end to end (BMUX-154): temp repo + bare remote, thread
 # worktree, a scripted turn against the stand-in Messages API, review, commit,
 # push, a serve restart. Steps whose module or route is not built yet print
@@ -1376,6 +1379,16 @@ if(WIN32)
   target_link_libraries(pty_windows_test PRIVATE boggart_pty)
   add_test(NAME pty_windows COMMAND pty_windows_test)
   set_tests_properties(pty_windows PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
+endif()
+if(APPLE)
+  # The FSEvents drop patch in vendored libuv (BTEST-43). It compiles that file
+  # into the test to call its stream callback, so libuv's own copy is not linked.
+  add_executable(fsevents_drop_test tests/c/fsevents_drop.c)
+  target_include_directories(fsevents_drop_test PRIVATE ${VENDOR}/libuv/include ${VENDOR}/libuv/src)
+  target_compile_definitions(fsevents_drop_test PRIVATE _DARWIN_UNLIMITED_SELECT=1 _DARWIN_USE_64_BIT_INODE=1)
+  target_link_libraries(fsevents_drop_test PRIVATE uv_a)
+  add_test(NAME fsevents_drop COMMAND fsevents_drop_test)
+  set_tests_properties(fsevents_drop PROPERTIES TIMEOUT 60)
 endif()
 if(UNIX)
   add_executable(pty_transport_test tests/c/pty_transport.c)
@@ -2949,8 +2962,10 @@ set_tests_properties(terminal_history PROPERTIES TIMEOUT 60)
 set_tests_properties(terminal_input_events PROPERTIES TIMEOUT 60)
 set_tests_properties(terminal_flood PROPERTIES TIMEOUT 60)
 set_tests_properties(terminal_burst PROPERTIES TIMEOUT 60)
-set_tests_properties(bmux_thread_followups PROPERTIES TIMEOUT 120)
-set_tests_properties(bmux_thread_repos PROPERTIES TIMEOUT 120)
+# Ran out twice at 120 s with the machine at load 200, every wait still inside
+# its own 30 s deadline (BMUX-317).
+set_tests_properties(bmux_thread_followups PROPERTIES TIMEOUT 300)
+set_tests_properties(bmux_thread_repos PROPERTIES TIMEOUT 300)
 set_tests_properties(bmux_prompt_marks PROPERTIES TIMEOUT 60)
 add_test(NAME terminal_transport_shutdown
   COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/terminal_transport_shutdown
@@ -3227,6 +3242,7 @@ boggart_apply_sanitizer(boggart_core boggart boggart-extra-test boggart-studio a
 # exactly like the core ones: `boggart --eval <abs path>`, HOME=testhome/<name>,
 # from the core source directory. An optional <dir>/suites.cmake appends the
 # names to register to BOGGART_EXTRA_SUITE_NAMES (default: every <dir>/*.lua);
+# a *.lua that is neither registered nor named in <dir>/HELPERS.txt fails configure;
 # an optional <dir>/tests.cmake is included after registration to set
 # properties (TIMEOUT, SKIP_RETURN_CODE, RUN_SERIAL, ...). Both see the
 # directory as BOGGART_EXTRA_TEST_DIR. BOGGART_EXTRA_LUA_PATH is a ;-separated
@@ -3259,9 +3275,13 @@ foreach(_extra_dir IN LISTS BOGGART_EXTRA_TESTS)
   if(NOT _extra_listed)
     file(GLOB _extra_files CONFIGURE_DEPENDS "${_extra_dir}/*.lua")
     list(SORT _extra_files)
+    boggart_read_helpers("${_extra_dir}/HELPERS.txt" _extra_helpers)
     foreach(_file IN LISTS _extra_files)
+      get_filename_component(_base "${_file}" NAME)
       get_filename_component(_name "${_file}" NAME_WE)
-      list(APPEND BOGGART_EXTRA_SUITE_NAMES ${_name})
+      if(NOT _base IN_LIST _extra_helpers)
+        list(APPEND BOGGART_EXTRA_SUITE_NAMES ${_name})
+      endif()
     endforeach()
   endif()
   foreach(suite IN LISTS BOGGART_EXTRA_SUITE_NAMES)
@@ -3285,6 +3305,7 @@ foreach(_extra_dir IN LISTS BOGGART_EXTRA_TESTS)
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   endforeach()
   include("${_extra_dir}/tests.cmake" OPTIONAL)
+  boggart_check_extra_suites("${_extra_dir}")
 endforeach()
 unset(BOGGART_EXTRA_TEST_DIR)
 unset(BOGGART_EXTRA_SUITE_NAMES)

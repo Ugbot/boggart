@@ -2209,8 +2209,10 @@ if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.
   bog.try(bog.llmstation.autostart)
   -- Opt-in: with GESTALT_URL set and its daemon answering, expose
   -- graph/SQL/lineage tools so deep data questions are computed, not guessed.
-  -- Unset, this sends nothing and logs nothing.
-  bog.try(bog.gestalt.register)
+  -- Unset, this sends nothing and logs nothing. `boggart thread` talks to
+  -- a serve and runs no tool itself; without one it is the serve, and
+  -- registers then (threadcli.start_local).
+  if bog.mode ~= "thread" then bog.try(bog.gestalt.register) end
   -- Opt-in: out-of-process plugins over ZMQ (docs/zmq-plugins.md). Each
   -- endpoint in kv config.plugins.zmq gets a ROUTER; a plugin's tools join
   -- the registry when it says hello. Nothing configured, nothing bound.
