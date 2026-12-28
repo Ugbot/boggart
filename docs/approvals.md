@@ -188,8 +188,10 @@ came from:
   unless `--sandbox` puts it in one ([sandbox.md](sandbox.md)), a program the
   command starts (a build, a script) can still open what it likes. That is why a command needs an `always` for every new tool it
   reaches for, and why `auto` mode, which never asks, is a separate choice.
-  A `bash` rule in `permissions.lua` (`["git *"] = "allow"`) names its
-  commands and is applied as written.
+  A `bash` rule in `permissions.lua` names its commands: its allow is not
+  held to the paths they name, but it has to cover every command on the line,
+  and it says nothing about a `cwd` outside the workspace
+  ([policy.md](policy.md), "Rules of your own").
 
 The workspace the guards judge against (BMUX-244): a thread turn's workspace
 is its worktree, and only that. A relative path resolves from it, a thread's

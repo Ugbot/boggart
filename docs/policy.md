@@ -316,14 +316,36 @@ states):
 
 ```lua
 return {
-  bash = { ["git push *"] = "deny", ["git *"] = "allow" },
+  bash = {
+    ["git push *"] = "deny",
+    ["git status*"] = "allow", ["git diff *"] = "allow", ["make test"] = "allow",
+  },
   edit = { ["src/**"] = "allow", ["~/.ssh/**"] = "deny" },
 }
 ```
 
-A `bash` rule says nothing about where. A `cwd` outside the workspace is
-judged as a `write` in that directory, links followed: it asks unless a
-`write` rule allows it (`write = { ["~/other/**"] = "allow" }`).
+A `bash` pattern names a command, and one line can run several
+(`a && b; c | d`, a subshell, a new line), so it is matched against each:
+
+- An `allow` has to cover every command on the line. If one is left over, the
+  catch-all (`["*"]`) or the mode decides the call.
+- A `deny` or an `ask` applies when any command matches it, or the line as a
+  whole does. Extra spaces, quotes, redirections, `VAR=x`, `command`, `env`
+  and the like, and git's options before the subcommand
+  (`git -C dir push`) do not get around it, and `git push *` includes a plain
+  `git push`.
+- A line whose text does not say what runs never gets an `allow` from a
+  pattern: an unclosed quote, `$'...'`, a `{a,b}` list, or a `$` or backtick
+  that the shell will expand. `bash = "allow"`, or a `["*"]` allow with no
+  `deny` or `ask` beside it, still covers everything.
+- A `bash` rule says nothing about where. A `cwd` outside the workspace is
+  judged as a `write` in that directory, links followed: it asks unless a
+  `write` rule allows it (`write = { ["~/other/**"] = "allow" }`).
+
+A broad allow is still broad. `["git *"]` also covers `git -c`, aliases and
+hooks, which can run any program, and a rule reads the command and not what
+the program goes on to do: `sh -c`, `xargs` or a script can run what a `deny`
+names. The [jail](sandbox.md) is what holds those.
 
 A thread's commit, push and pull request are judged as the `bash` commands they
 stand for (`git push ...`, `gh pr create ...`), so a rule that denies one makes
@@ -331,6 +353,7 @@ stand for (`git push ...`, `gh pr create ...`), so a rule that denies one makes
 data directory, never from the project. If it is there and does not load,
 Boggart says so on stderr and every call asks until it is fixed. `--safe` does
 not load it, like the rest of the overlay. Restart to apply a change.
+ctest: `perm_bash_rules`.
 
 ### Skill trust
 
