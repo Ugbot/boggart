@@ -630,7 +630,7 @@ end
 -- Poller.new{list = fn() -> rows, busy = fn(id), on_status = fn(id, st, prev, changed),
 --   on_error = fn(id, code, why), now = fn() -> seconds, spawn = fn(work, done)}
 -- A row with pr_lookup = true has no PR yet: its branch is looked up instead
--- (lookup), and finding none only backs off. List those after the linked ones.
+-- (lookup), and finding none only backs off, with no deadline. List those after the linked ones.
 -- tick() starts the polls that are due. Each PR has {interval, next_at,
 -- last_change, inflight, state}; a PR that is merged or closed, or has not
 -- changed for WATCH_DEADLINE_S, is no longer polled (state stopped|expired)
@@ -734,7 +734,9 @@ function Poller:done(id, st, code, why, lookup)
     if st.state == "merged" or st.state == "closed" then e.state = "stopped" end
     if self.o.on_status then pcall(self.o.on_status, id, st, prev, changed) end
   end
-  if e.state == "polling" and now - e.last_change >= M.WATCH_DEADLINE_S then e.state = "expired" end
+  -- a thread with no PR yet has nothing that could change: it is looked up,
+  -- at the longest interval, for as long as it is listed
+  if not lookup and e.state == "polling" and now - e.last_change >= M.WATCH_DEADLINE_S then e.state = "expired" end
   e.next_at = now + e.interval
   if e.again then e.again = nil; self:wake(id) end
 end
