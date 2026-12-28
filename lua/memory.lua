@@ -13,6 +13,26 @@ local function here()
 end
 M.scope = here
 
+-- Where a memory is filed: "project" (the default) is this project, "org" is
+-- global, "crew" is a team the acting principal is in. With no team named, the
+-- only one it is in. -> project | nil (global); or false, why.
+M.SCOPES = { "project", "crew", "org" }
+local function filed(scope, team)
+  if scope == nil then scope = team and "crew" or "project" end
+  if scope == "project" then return here() end
+  if scope == "org" then return nil end
+  if scope ~= "crew" then return false, "scope must be project, crew or org" end
+  local A = require("access")
+  if team == nil then
+    local mine = A.teams()
+    if #mine ~= 1 then return false, "scope crew needs a team" end
+    team = mine[1]
+  end
+  if not A.valid_team(team) then return false, "not a team name: '" .. tostring(team) .. "'" end
+  if not A.visible(nil, { teams = { team } }) then return false, "not a member of team " .. team end
+  return bog.store.crew_project(team)
+end
+
 function M.list()
   local out = {}
   for _, row in ipairs(bog.store.mem_list(here())) do
@@ -22,7 +42,8 @@ function M.list()
     -- `is_global`, not `global`: Lua 5.5 made `global` a keyword, so it cannot
     -- be a bare key in a table constructor.
     out[#out + 1] = { title = row.title, preview = preview, body = row.body,
-                      project = row.project, is_global = (row.project == nil) }
+                      project = row.project, is_global = (row.project == nil),
+                      scope = row.scope, team = row.team }
   end
   return out
 end
@@ -43,8 +64,12 @@ end
 -- explicit act -- the opposite default would recreate exactly the bleed
 -- projects exist to stop.
 -- opts.tier and opts.importance weigh it for recall (lua/recall.lua).
+-- opts.scope and opts.team file it elsewhere (see `filed`); -> nil, why when
+-- the acting principal may not write there.
 function M.remember(title, body, opts)
-  local res = bog.store.mem_put(title, body, here(), opts)
+  local where, why = filed(opts and opts.scope, opts and opts.team)
+  if where == false then return nil, why end
+  local res = bog.store.mem_put(title, body, where, opts)
   -- Consolidation rides on writes: a store that is written to is a store in
   -- use, and the sweep is two indexed deletes.
   pcall(function() require("recall").sweep() end)
@@ -57,6 +82,7 @@ M.RECALL_BYTES = 12000
 
 -- opts.peek: look without counting it as a use (a skill's own probe), so
 -- it neither promotes a memory nor keeps it fresh. opts.now: the clock (tests).
+-- opts.scope: only memories of that scope.
 function M.recall(query, opts)
   opts = opts or {}
   local R = require("recall")
@@ -66,11 +92,18 @@ function M.recall(query, opts)
   local sites = bog.ladder_sites
   local reordered = sites and sites.recall_order and sites.recall_order(query, rows)
   if reordered then rows = reordered end
+  if opts.scope then
+    local kept = {}
+    for _, r in ipairs(rows) do if r.scope == opts.scope then kept[#kept + 1] = r end end
+    rows = kept
+  end
   local parts, used, rest, shown = {}, 0, {}, {}
   for _, r in ipairs(rows) do
     local head = "# " .. r.title
     if r.project == nil and not (require("project").is_global()) then
       head = head .. "   (global)"
+    elseif r.team then
+      head = head .. "   (crew " .. r.team .. ")"
     end
     local text = head .. "\n" .. (r.body or "")
     if #parts == 0 or used + #text <= M.RECALL_BYTES then
@@ -89,8 +122,13 @@ function M.recall(query, opts)
   return table.concat(parts, "\n\n---\n\n")
 end
 
--- Forget within this project; global memories are only forgotten from global.
-function M.forget(title) return bog.store.mem_del(title, here()) end
+-- Forget within this project; global memories are only forgotten from global,
+-- and a crew's only by naming the team, from inside it.
+function M.forget(title, team)
+  local where, why = filed(nil, team)
+  if where == false then return false, why end
+  return bog.store.mem_del(title, where)
+end
 
 -- The explicit promotion: move a memory from this project into global, where
 -- every project can read it.
@@ -113,6 +151,9 @@ M.tools = {
             .. "procedural (how things are done). Memories recalled often move up a tier." },
         importance = { type = "number", description = "0..1, default 0.5. 0.8 or more is never "
           .. "forgotten by consolidation." },
+        scope = { type = "string", enum = M.SCOPES, description = "Who recalls it: this project "
+          .. "(the default), crew (the members of a team, in any project) or org (everyone, in any project)." },
+        team = { type = "string", description = "The team of a crew memory; needed when you are in several." },
       },
       required = { "title", "body" },
     },
@@ -125,7 +166,9 @@ M.tools = {
       if a.importance ~= nil and (not imp or imp < 0 or imp > 1) then
         return "Tool error: importance must be a number from 0 to 1"
       end
-      M.remember(a.title, a.body or "", { tier = a.tier, importance = imp })
+      local done, why = M.remember(a.title, a.body or "",
+        { tier = a.tier, importance = imp, scope = a.scope, team = a.team })
+      if not done then return "Tool error: " .. tostring(why) end
       return "Remembered: " .. a.title
     end,
   },
@@ -134,10 +177,11 @@ M.tools = {
       .. "recency and importance. With no query, returns all of them.",
     input_schema = {
       type = "object",
-      properties = { query = { type = "string", description = "Optional full-text query." } },
+      properties = { query = { type = "string", description = "Optional full-text query." },
+        scope = { type = "string", enum = M.SCOPES, description = "Only memories of this scope." } },
     },
     run = function(a)
-      local text = M.recall(a.query, { peek = a.peek == true })
+      local text = M.recall(a.query, { peek = a.peek == true, scope = a.scope })
       if text == "" then return "(no matching memories)" end
       return text
     end,
@@ -146,11 +190,14 @@ M.tools = {
     description = "Delete a stored memory by its exact title.",
     input_schema = {
       type = "object",
-      properties = { title = { type = "string" } },
+      properties = { title = { type = "string" },
+        team = { type = "string", description = "For a crew memory: its team." } },
       required = { "title" },
     },
     run = function(a)
-      if M.forget(a.title or "") then return "Forgot: " .. tostring(a.title) end
+      local gone, why = M.forget(a.title or "", a.team)
+      if gone then return "Forgot: " .. tostring(a.title) end
+      if why then return "Tool error: " .. why end
       return "Tool error: no memory titled " .. tostring(a.title)
     end,
   },

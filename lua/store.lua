@@ -938,7 +938,8 @@ end
 -- ---- memory, scoped ---------------------------------------------------------
 --
 -- The resolution rule, in one place: a read returns THIS project's rows first,
--- then `global`'s underneath, and never another project's. A row with a NULL
+-- then the memories of the crews the reader is in, then `global`'s underneath,
+-- and never another project's. A row with a NULL
 -- project is global, which is why no migration was needed -- every memory that
 -- existed before projects did is already correctly classified.
 local function proj_or_global(p)
@@ -986,8 +987,31 @@ end
 -- The columns recall scores on, with every memory read.
 local MEM_COLS = "m.id AS id, m.title AS title, m.body AS body, m.project AS project, "
   .. "m.tier AS tier, m.importance AS importance, m.hits AS hits, m.accessed AS accessed, "
-  .. "m.updated AS updated"
+  .. "m.updated AS updated, CASE WHEN m.project IS NULL THEN 'org' "
+  .. "WHEN m.project GLOB 'crew:*' THEN 'crew' ELSE 'project' END AS scope"
 M.MEM_COLS = MEM_COLS
+
+-- A crew memory belongs to a team instead of a project (BTEAM-27): its project
+-- is "crew:<team>", so titles stay unique per team and an older Boggart, which
+-- knows no crews, never reads it as global.
+local CREW = "crew:"
+function M.crew_project(team) return CREW .. team end
+
+-- The one scoped read. A row is in scope when it is the project's own, a
+-- crew's, or global, in that order: the ranking rule expressed once, in SQL,
+-- rather than in every caller. Which crews' rows the acting principal may see
+-- is the access rule's to say (lua/access.lua). '' matches no project.
+local function mem_rows(cols, from, where, args, project, order)
+  args[#args + 1] = proj_or_global(project) or ""
+  local rows = bog.db:query("SELECT " .. cols .. " FROM " .. from .. " WHERE " .. where
+    .. " AND (m.project=? OR m.project IS NULL OR m.project GLOB 'crew:*') "
+    .. "ORDER BY (m.project IS NULL), (m.project GLOB 'crew:*'), " .. order, args)
+  return require("access").filter(nil, rows, function(row)
+    if row.scope ~= "crew" then return {} end
+    row.team = row.project:sub(#CREW + 1)
+    return { teams = { row.team } }
+  end)
+end
 
 -- mem_touch(ids, at, promote) -- a recall used these memories: count the hit,
 -- stamp the time, and move a memory up a tier once its hits reach the
@@ -1048,16 +1072,7 @@ function M.mem_promote(title, project)
 end
 
 function M.mem_list(project)
-  local p = proj_or_global(project)
-  -- ORDER BY (project IS NULL): own rows sort before global ones, which is the
-  -- ranking rule expressed once, in SQL, rather than in every caller.
-  if p then
-    return bog.db:query(
-      "SELECT " .. MEM_COLS .. " FROM memory m WHERE (m.project=? OR m.project IS NULL) "
-      .. "ORDER BY (m.project IS NULL), m.updated DESC", { p })
-  end
-  return bog.db:query(
-    "SELECT " .. MEM_COLS .. " FROM memory m WHERE m.project IS NULL ORDER BY m.updated DESC")
+  return mem_rows(MEM_COLS, "memory m", "1=1", {}, project, "m.updated DESC")
 end
 
 -- Turn free text into a safe FTS5 MATCH expression: quote each word token and
@@ -1070,13 +1085,10 @@ local function fts_query(q)
   return table.concat(toks, " OR ")
 end
 
--- Rows carry `rank` (FTS5 bm25: lower is a better match) when the query went
--- through the index, so recall can weigh relevance against recency.
 -- mem_by_ids(ids, project) -> rows: the memories with these ids that a
--- recall in project may see (its own and global), for hits the vector arm of
--- recall (lua/recall.lua) found that full-text search did not.
+-- recall in project may see (its own, its crews' and global), for hits the
+-- vector arm of recall (lua/recall.lua) found that full-text search did not.
 function M.mem_by_ids(ids, project)
-  local p = proj_or_global(project)
   local want = {}
   for _, id in ipairs(ids or {}) do
     local n = math.tointeger(tonumber(id))
@@ -1084,45 +1096,24 @@ function M.mem_by_ids(ids, project)
   end
   if #want == 0 then return {} end
   local marks = string.rep("?,", #want):sub(1, -2)
-  if p then
-    want[#want + 1] = p
-    return bog.db:query("SELECT " .. MEM_COLS .. " FROM memory m WHERE m.id IN (" .. marks .. ") "
-      .. "AND (m.project=? OR m.project IS NULL)", want)
-  end
-  return bog.db:query("SELECT " .. MEM_COLS .. " FROM memory m WHERE m.id IN (" .. marks .. ") "
-    .. "AND m.project IS NULL", want)
+  return mem_rows(MEM_COLS, "memory m", "m.id IN (" .. marks .. ")", want, project, "m.id")
 end
 
+-- Rows carry `rank` (FTS5 bm25: lower is a better match) when the query went
+-- through the index, so recall can weigh relevance against recency.
+-- Own-project hits rank above crew and global ones, and relevance within each.
+-- A global hit still surfaces (that is the point of global) but never outranks
+-- something this project actually knows.
 function M.mem_search(query, project)
-  local p = proj_or_global(project)
   if not query or query:match("^%s*$") then return M.mem_list(project) end
   local fq = fts_query(query)
   if not fq then
     local like = "%" .. query .. "%"
-    if p then
-      return bog.db:query(
-        "SELECT " .. MEM_COLS .. " FROM memory m WHERE (m.body LIKE ? OR m.title LIKE ?) "
-        .. "AND (m.project=? OR m.project IS NULL) ORDER BY (m.project IS NULL), m.updated DESC",
-        { like, like, p })
-    end
-    return bog.db:query(
-      "SELECT " .. MEM_COLS .. " FROM memory m WHERE (m.body LIKE ? OR m.title LIKE ?) "
-      .. "AND m.project IS NULL ORDER BY m.updated DESC", { like, like })
+    return mem_rows(MEM_COLS, "memory m", "(m.body LIKE ? OR m.title LIKE ?)", { like, like },
+      project, "m.updated DESC")
   end
-  -- Rank own-project hits above global ones, and relevance within each. A
-  -- global hit still surfaces (that is the point of global) but never outranks
-  -- something this project actually knows.
-  if p then
-    return bog.db:query(
-      "SELECT " .. MEM_COLS .. ", f.rank AS rank FROM memory_fts f "
-      .. "JOIN memory m ON m.id = f.rowid WHERE memory_fts MATCH ? "
-      .. "AND (m.project=? OR m.project IS NULL) ORDER BY (m.project IS NULL), f.rank",
-      { fq, p })
-  end
-  return bog.db:query(
-    "SELECT " .. MEM_COLS .. ", f.rank AS rank FROM memory_fts f "
-    .. "JOIN memory m ON m.id = f.rowid WHERE memory_fts MATCH ? AND m.project IS NULL "
-    .. "ORDER BY f.rank", { fq })
+  return mem_rows(MEM_COLS .. ", f.rank AS rank", "memory_fts f JOIN memory m ON m.id = f.rowid",
+    "memory_fts MATCH ?", { fq }, project, "f.rank")
 end
 
 -- ---- skill search (FTS5) ---------------------------------------------------

@@ -47,8 +47,8 @@ Still open, each with its own ticket:
 - **Sync and the hub**: the station sync-engine port (BTEAM-23), the hosted
   hub on Postgres (BTEAM-26), and team folders beyond one repository
   (BTEAM-73).
-- **Memory**: tiers and scopes in the schema (BTEAM-27), the consolidation
-  job (BTEAM-29), and memory as moot artifacts (BTEAM-30).
+- **Memory**: the consolidation job (BTEAM-29), and memory as moot artifacts
+  (BTEAM-30). Crew and org scopes are built ([memory](memory.md#scopes)).
 - **Presence**: a live, token-by-token shared transcript (BTEAM-32) and chat
   surfaces beyond Slack (BTEAM-85).
 - **Studio**: roles and teams in the Library view (BTEAM-76), and the

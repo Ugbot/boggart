@@ -33,8 +33,26 @@ three in episodic to semantic. Consolidation runs on each `remember`: working
 and episodic memories whose recency has fallen under 0.01 (about 6.6
 half-lives) are forgotten unless their importance is 0.8 or more. Semantic and
 procedural memories are never swept. The own-project-first rule still holds:
-scores order rows within the project and within global, never global above
-the project's own.
+scores order rows within the project, within crews and within global, never
+global above the project's own.
+
+## Scopes
+
+`remember` files a memory in one of three scopes, and `recall` can be asked for
+one of them:
+
+| scope | who recalls it |
+|---|---|
+| project | work in this project; the default, and every project memory written before scopes |
+| crew | the members of `team`, in any project ([teams](team.md#teams)) |
+| org | everyone who uses this store, in any project; the same as global |
+
+Only a member can write, recall or forget a crew memory; a principal in one
+team need not name it. A crew has its own titles, so its memory never
+overwrites a project's. Results come in the order project, crew, org. Scope is
+read from where a memory is filed (a crew's under the project `crew:<team>`),
+so no old row changes. Crew memories stay in this store: they do not travel
+with the team's artifacts. Test: `tests/recall_scoring.lua` (section 9).
 
 **The vector arm.** Full text finds a memory only by the words it shares
 with the query. An extension can register a vector arm,
@@ -48,8 +66,7 @@ that errors or answers nothing leaves recall as full text alone. Test:
 Not built yet: an arm that ships with boggart. LLM Station's
 `semantic_search` indexes a workspace's code, not memory rows, so it cannot
 score memories until it can embed arbitrary text or index the memory table.
-Also open: scopes beyond project/global (crew, org) and shared memories as
-team artifacts.
+Also open: shared memories as team artifacts.
 
 ## Host integration
 
