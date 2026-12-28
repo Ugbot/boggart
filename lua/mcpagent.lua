@@ -226,7 +226,7 @@ tool {
     if ctx.transport ~= "http" then
       return tool_error("host_capability_error", "only `boggart serve` has an approval inbox; use its /mcp endpoint")
     end
-    local res, code, why = require("approvals").decide(tostring(a.id or ""), a.decision)
+    local res, code, why = require("approvals").decide(tostring(a.id or ""), a.decision, ctx.decided_by)
     if not res then return tool_error(require("toolresult").kind_for(code), tostring(code) .. ": " .. tostring(why)) end
     return result(res, "decided " .. tostring(a.id))
   end,

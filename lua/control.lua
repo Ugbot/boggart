@@ -1144,6 +1144,7 @@ end, "MCP code mode (Streamable HTTP): exec, wait, cancel, end_task, show_requir
 M.route("POST", "/mcp", function(req)
   local ctx = mcp_context()
   if ctx.code_mode then return mcp_code_post(req, ctx) end
+  ctx.decided_by = require("approvals").decider(req)   -- for boggart_approve, which answers inside this call
   local r = require("mcpserve").handle_line(req.body or "", ctx, nil)
   if r == nil then return 202, "", { content_type = "application/json" } end
   local sc = type(r.result) == "table" and not r.result.isError and r.result.structuredContent

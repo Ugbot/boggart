@@ -149,7 +149,7 @@ M.EVENTS = {
   ["model:usage"]      = "{ session, model, provider, route, attempt, stop, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens }  one per model response; nil = not reported",
   ["tool:refused"]     = "{ session, name, reason }  a permission gate refused the call; it never ran",
   ["permission:ask"]   = "{ session, request_id, tool, summary, input, why, agent_id, diff? }  a gated call is parked on an approval",
-  ["permission:resolved"] = "{ session, request_id, decision }  decision = approve | reject | expired",
+  ["permission:resolved"] = "{ session, request_id, decision, decided_by? }  decision = approve | reject | expired",
   ["context:compacted"] = "{ session, before, after, mode, outline_bytes }  chars before/after; mode = summary|graph",
   ["graph:compacted"]  = "{ session, compaction, steps, spans, records, outline_bytes, outline_lines, dropped }  graph memory collapsed a stretch",
   ["graph:expand"]     = "{ session, id, by, bytes }  a collapsed record was expanded; by = model|harness",

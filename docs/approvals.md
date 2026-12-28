@@ -169,11 +169,18 @@ seconds. Times and ids are the server's.
 
 On the bus, and so on `GET /events`: `approval:new {id, thread_id?, item}`
 once per item, and `approval:resolved {id, decision, reason, outcome,
-thread_id?}` once per item, whether it was answered, expired, cancelled or
+thread_id?, decided_by?}` once per item, whether it was answered, expired, cancelled or
 answered elsewhere (an agent's own pane). Thread asks also appear on the
 thread's own log (`permission:ask`, `thread:approval_decided`,
 `thread:approval_expired`, `thread:approval_applied`,
 `thread:approval_deferred`).
+
+`decided_by` is `{principal?, token?}`: who answered. The serve's own token is
+the person running the serve; a paired token is the principal it is bound to,
+with the token's id (never the token). It is also in the answer to the POST, in
+`thread:approval_decided` and `thread:approval_applied`, and is kept when the
+decision is applied by a later serve. An ask that expired, was cancelled or was
+answered in an agent's own pane has none.
 
 ## Headless policy
 

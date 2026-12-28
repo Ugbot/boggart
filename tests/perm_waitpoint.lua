@@ -246,11 +246,14 @@ replays={}
 live_row('perm:later.1',{tag='gone',pid=dead_pid,host=host})
 live_row('perm:later.2',{tag='gone',pid=dead_pid,host=host})
 approvals.set_replayer(nil)
-res=approvals.decide('perm:later.1','allow')
+local ana={principal='human:ana',token='tk_ana'}
+res=approvals.decide('perm:later.1','allow',ana)
 eq(res and res.outcome,'decided','without a serve loop an allow is recorded')
 res=approvals.decide('perm:later.2','deny')
 eq(res and res.outcome,'decided','and so is a deny')
-eq(json.decode(store.kv_get('approval:perm:later.1')).state,'decided','the row says decided')
+local kept=json.decode(store.kv_get('approval:perm:later.1'))
+eq(kept.state,'decided','the row says decided')
+eq((kept.decided_by or{}).principal,'human:ana','... and by whom, not by which process')
 res,code=approvals.decide('perm:later.1','deny')
 eq(code,'stale_request','a decided row is not decided again')
 eq(#replays,0,'nothing ran yet')
@@ -263,6 +266,8 @@ eq(count('thread:approval_decided',function(d)return d.request_id=='perm:later.2
 approvals.recover()
 eq(#replays,1,'once')
 approvals.replayed(replays[1],true,'ok')
+eq(count('thread:approval_applied',function(d)return d.request_id=='perm:later.1'and(d.decided_by or{}).principal=='human:ana'end),1,
+  'the outcome names who allowed it')
 
 -- a stopping process keeps its waitpoints
 rec=perm.request('write',{path='keep.txt',content='k\n'})

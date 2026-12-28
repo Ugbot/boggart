@@ -2604,13 +2604,15 @@ local function routes(C)
       if p.id == rid then found = p end
     end
     if not found then return err(404, "not_found", "no pending ask " .. rid .. " in thread " .. row.id) end
-    local res, code, why = require("approvals").decide(rid, decision == "approve" and "allow"
-      or decision == "reject" and "deny" or "always")
+    local A = require("approvals")
+    local res, code, why = A.decide(rid, decision == "approve" and "allow"
+      or decision == "reject" and "deny" or "always", A.decider(req))
     if not res then
       return err(code == "stale_request" and 409 or code == "unsupported" and 501 or 400,
         code == "stale_request" and "conflict" or code, tostring(why))
     end
-    return ok({ api = M.API, request_id = rid, decision = decision, outcome = res.outcome, job = res.job })
+    return ok({ api = M.API, request_id = rid, decision = decision, outcome = res.outcome, job = res.job,
+      decided_by = res.decided_by })
   end, "answer a pending ask: {decision: approve|deny}")
 
   -- ---- permission mode, plan, questions (BMUX-194, BMUX-195, BMUX-197) ----

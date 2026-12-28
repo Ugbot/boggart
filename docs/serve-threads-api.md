@@ -1743,7 +1743,8 @@ is running.
   (batched a few times a second, at most 64 KB a call) and a bash
   `tool:result` carries `exit_code` (BMUX-223)
 - approvals: `permission:ask`, `permission:resolved`,
-  `thread:approval_decided`, `thread:approval_expired`
+  `thread:approval_decided` (with `decided_by`, docs/approvals.md),
+  `thread:approval_expired`
 - modes, plans, questions: `thread:mode`, `thread:plan`, `question:asked`,
   `question:answered`, `question:expired`, `question:resolved`
 - git: `thread:op_started`, `thread:committed`, `thread:pushed`,
