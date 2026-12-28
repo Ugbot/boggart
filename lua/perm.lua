@@ -2230,7 +2230,20 @@ end
 -- must not supply its own rules. Safe mode loads no overlay, this file
 -- included. A file that is there and does not load is reported, and every call
 -- asks until it is fixed: a deny that fell away in silence is worse.
+--
+-- Read once per process: a reload (which the model can call) builds this
+-- module again and gets the same rules back, so rewriting the file cannot take
+-- a deny out of a running session.
 function M.load_rules()
+  if bog and type(bog.user_rules) == "table" then
+    M.rules = bog.user_rules
+    return M.rules
+  end
+  local mod, err = M.read_rules()
+  if bog then bog.user_rules = M.rules end
+  return mod, err
+end
+function M.read_rules()
   if not (bog and bog.userdir) or bog.safe_mode then return nil end
   local path = bog.userdir .. "/lua/permissions.lua"
   if sys.stat(path) == nil then return nil end
@@ -2242,7 +2255,7 @@ function M.load_rules()
     return mod
   end
   io.stderr:write("boggart: ", path, ": ", ok and "does not return a table" or tostring(mod),
-    "; every tool call asks until it is fixed\n")
+    "; every tool call asks until it is fixed and Boggart is restarted\n")
   M.rules = { ["*"] = "ask" }
   return nil, tostring(mod)
 end

@@ -352,8 +352,10 @@ stand for (`git push ...`, `gh pr create ...`), so a rule that denies one makes
 `POST /threads/:id/push` answer 403 `forbidden`. The file is read only from the
 data directory, never from the project. If it is there and does not load,
 Boggart says so on stderr and every call asks until it is fixed. `--safe` does
-not load it, like the rest of the overlay. Restart to apply a change.
-ctest: `perm_bash_rules`.
+not load it, like the rest of the overlay. Restart to apply a change:
+`/reload`, the `reload` tool and a worker started later keep the rules the
+process began with, so rewriting the file cannot take a `deny` out of a running
+session. ctests: `perm_bash_rules`, `serve_overlay_rules`.
 
 ### Skill trust
 

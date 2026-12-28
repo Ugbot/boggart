@@ -670,6 +670,10 @@ if bog.perm and type(cfg.floor) == "table" then
   for k, v in pairs(cfg.floor) do g[k] = v end
   g.hydrated, g.process_local = true, true
 end
+-- the rules its owner loaded, not what the file says by now (perm.load_rules)
+if bog.perm and type(cfg.user_rules) == "table" then
+  bog.user_rules, bog.perm.rules = cfg.user_rules, cfg.user_rules
+end
 -- bash and sys.exec here run under the sandbox the owner is under
 require("jail").inherit(cfg.sandbox)
 local run_opts = {}
@@ -1060,7 +1064,7 @@ function M.coordinator(prompt, opts)
     live_offer = opts.offer_fn ~= nil or nil,
     tool_input = opts.tool_input or nil, think = opts.think or nil, on_compact = opts.on_compact or nil,
     inbox = opts.inbox, workdir = opts.workdir, main_gate = opts.main_gate == true or nil,
-    floor = perm_floor(), sandbox = require("jail").carry(),
+    floor = perm_floor(), user_rules = plain_copy(require("perm").rules, 0), sandbox = require("jail").carry(),
     child_roots = opts.workdir and package.loaded.perm and package.loaded.perm.child_roots or nil,
     session = opts.session, run_id = opts.run_id, parent_id = opts.parent_id,
     otlp = require("otlp").carry(),
