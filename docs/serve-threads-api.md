@@ -1563,14 +1563,17 @@ confirmed an equal copy (lua/threadmove.lua):
   manifest's own sha256 is the bundle's identity. No token, key or
   environment goes in. The thread is not changed and stays usable. Refused
   (409) while a turn, an op, an approval, a question or a queued follow-up is
-  on it, for a child thread, and for an unmanaged one.
+  on it, for a child thread, and for an unmanaged one. An export (and a staged
+  upload) first removes bundles and staged copies nothing was written to for 24
+  hours, so a move that was never confirmed does not keep its transcript.
 - `POST /threads/import {bundle, sha256, repo, title?, branch?}` on the
   target -> `202 {op}`, then `GET /threads/open/:op`. Every file is checked
   against the manifest (`hash_mismatch` otherwise); `repo` must be a clone that
   already has the merge base and the base (`conflict`: fetch its origin
   first). The commits are fetched, a managed thread is made on the same branch
   (or `branch`) at the same HEAD, the uncommitted edits are applied to its
-  worktree (unstaged) and the transcript becomes its session. Its thread diff
+  worktree (unstaged) and the transcript becomes its session. A permission mode
+  the thread brings is capped at the target serve's own. Its thread diff
   (the worktree against merge-base(base_sha, HEAD), as `GET /diff` shows it)
   must hash the same as the source's, or the import is undone
   (`diff_mismatch`). Turn 0 is the moved state; earlier turn checkpoints are
