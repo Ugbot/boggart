@@ -78,6 +78,35 @@ package.loaded.ship = real_ship
 script("CONFLICT (content): Merge conflict in x", 1)
 ok(gitcmd.run("sync").run:find("Resolve"), "sync failure -> { run } for conflict resolution")
 
+-- sync goes to git as argv: words are quoted, anything a shell would read is refused
+script("Already up to date.", 0)
+last_cmd = nil
+ok(gitcmd.run("sync", "origin main").text:find("synced"), "sync with a remote and a branch")
+ok(last_cmd and last_cmd:find("'origin' 'main'", 1, true), "sync quotes each word (" .. tostring(last_cmd) .. ")")
+for _, bad in ipairs({ "origin; touch x", "origin $(id)", "a|b", "--exec=id", "a b c" }) do
+  last_cmd = nil
+  local r = gitcmd.run("sync", bad)
+  ok(r and r.text and r.text:find("refus") and not r.run, "sync refuses: " .. bad)
+  eq(last_cmd, nil, "and runs nothing: " .. bad)
+end
+
+-- /diff [ref] [-- paths] reaches git.diff as a ref and a list of paths
+do
+  local real_diff, got = git.diff, nil
+  git.diff = function(dir, ref, paths) got = { dir, ref, paths }; return "" end -- luacheck: ignore
+  gitcmd.run("diff", "HEAD~1 -- src/a.lua lua/b.lua")
+  ok(got and got[2] == "HEAD~1" and type(got[3]) == "table" and table.concat(got[3], ",") == "src/a.lua,lua/b.lua",
+    "/diff HEAD~1 -- src/a.lua lua/b.lua passes the ref and both paths")
+  got = nil
+  gitcmd.run("diff", "-- src/a.lua")
+  ok(got and got[2] == "HEAD" and got[3] and got[3][1] == "src/a.lua", "/diff -- path is against HEAD")
+  for _, bad in ipairs({ "a b", "--stat", "HEAD --", "HEAD --stat -- x" }) do
+    got = nil
+    ok(gitcmd.run("diff", bad).text:find("usage", 1, true) and got == nil, "/diff refuses: " .. bad)
+  end
+  git.diff = real_diff -- luacheck: ignore
+end
+
 -- unknown command
 eq(gitcmd.run("nope"), nil, "an unknown git command returns nil")
 

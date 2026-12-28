@@ -200,10 +200,10 @@ M.commands = {
                        args = { "on", "off" } },
   -- common git tasks: run directly, fall back to the model on failure
   { name = "status",   help = "git status (short)" },
-  { name = "diff",     help = "git diff of the working tree" },
+  { name = "diff",     help = "git diff of the working tree: [ref] [-- path...]" },
   { name = "commit",   help = "stage all + commit (with a message, or let the model write one)" },
   { name = "push",     help = "git push; hands a rejection to the agent to resolve" },
-  { name = "sync",     help = "git pull --rebase; hands conflicts to the agent" },
+  { name = "sync",     help = "git pull --rebase [remote [branch]]; hands conflicts to the agent" },
   { name = "quit",     help = "exit" },
   { name = "wq",       help = "save and exit; in the TUI, prints `boggart --tui --resume <id>` to reopen here" },
 }
