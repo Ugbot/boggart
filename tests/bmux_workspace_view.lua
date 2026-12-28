@@ -205,7 +205,36 @@ do
   eq(View.pr_text(row), 'PR #12 ..', "pending checks")
   src:suspend()
   eq(src.threads, nil, "suspended, the threads are dropped with the rest")
+  -- closed between a look's end and the draw it asked for, then opened again:
+  -- the first draw looks at once, for nothing else may ever draw
+  local before = #asked
+  src:tick()
+  eq(#asked, before + 2, "reopened, the sidebar looks at its first draw")
+  eq(src:model().rows[1].pr and src:model().rows[1].pr.number, 12, "...and has its rows back")
+  src:tick()
+  eq(#asked, before + 2, "the draw a look asked for does not look again")
   src:close()
+  -- a look that fails is tried again, though nothing draws in between
+  local fails, tries = 1, 0
+  local flaky = { client = { status = 'live', revision = 1, view = app.client.view, transport = {
+    request = function(self, method, path, body, cb)
+      if path:find('^/terminals') then
+        tries = tries + 1
+        if fails > 0 then fails = fails - 1; cb({ message = 'deadline' }); return end
+      end
+      transport.request(self, method, path, body, cb)
+    end } } }
+  local uv = require('uv')
+  local retry = Meta.new(flaky, { poll_ms = 0, retry_ms = 5 })
+  retry:tick()
+  eq(tries, 1, "the first look fails")
+  flaky.dirty = false
+  local deadline = uv.hrtime() + 30e9
+  repeat uv.run('nowait'); if flaky.dirty then flaky.dirty = false; retry:tick() end; uv.sleep(1)
+  until tries > 1 or uv.hrtime() > deadline
+  eq(tries, 2, "a failed look is tried again")
+  eq(retry:model().rows[1].pr and retry:model().rows[1].pr.number, 12, "the retry fills the row")
+  retry:close()
 end
 
 local none = View.lines(View.model(nil), 30)

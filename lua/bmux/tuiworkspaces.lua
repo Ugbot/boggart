@@ -19,6 +19,7 @@ local uv = require('uv')
 local GitWatch = require('gitwatch')
 local M = {}
 M.REFRESH_MS = 1000
+M.RETRY_MS = 2000
 M.PAGE = 64
 M.MAX_PAGES = 8
 
@@ -44,6 +45,26 @@ function S:suspend()
   self.git:close(); self:_git()
   self.records, self.procs, self.last, self.revision, self.threads = {}, {}, nil, nil, nil
   self.fetching, self.epoch = false, (self.epoch or 0) + 1
+  -- closed after a look and before the draw it asked for: left set, this made
+  -- the reopened sidebar skip its only look, and an idle one showed no branch
+  -- until something else drew
+  self.drawn_own = false
+  self:_later_stop()
+end
+
+-- one draw, `ms` from now; asking again while one is due changes nothing
+function S:_later(ms)
+  if self.trailing or self.closed then return end
+  self.trailing = uv.new_timer()
+  uv.timer_start(self.trailing, ms, 0, function()
+    self:_later_stop()
+    if not self.closed then self.app.dirty = true end
+  end)
+end
+
+function S:_later_stop()
+  if self.trailing and not uv.is_closing(self.trailing) then uv.close(self.trailing) end
+  self.trailing = nil
 end
 
 -- meta(terminal_id) for bmux.workspaceview
@@ -81,7 +102,13 @@ function S:_fetch(offset, acc, pages)
   local epoch = self.epoch
   transport:request('GET', '/terminals?offset=' .. offset .. '&limit=' .. M.PAGE, nil, function(why, page)
     if self.closed or self.epoch ~= epoch then return end
-    if why or type(page) ~= 'table' then self.fetching = false; return end
+    if why or type(page) ~= 'table' then
+      -- a busy server can miss the request's deadline; an idle screen would
+      -- never ask again by itself
+      self.fetching, self.last = false, nil
+      self:_later(self.opts.retry_ms or M.RETRY_MS)
+      return
+    end
     for _, rec in ipairs(page.terminals or {}) do if type(rec) == 'table' and rec.id then acc[rec.id] = rec end end
     local nxt = page.next_offset
     if type(nxt) == 'number' and pages < M.MAX_PAGES then self:_fetch(nxt, acc, pages + 1); return end
@@ -132,13 +159,7 @@ function S:tick()
   if self.last and now - self.last < M.REFRESH_MS and revision == self.revision then
     -- the trailing edge: one later look, so the last burst's result shows
     -- even when nothing draws after it
-    if not self.trailing then
-      self.trailing = uv.new_timer()
-      uv.timer_start(self.trailing, M.REFRESH_MS - (now - self.last), 0, function()
-        uv.close(self.trailing); self.trailing = nil
-        if not self.closed then self.app.dirty = true end
-      end)
-    end
+    self:_later(M.REFRESH_MS - (now - self.last))
     return
   end
   if self.app.client.status ~= 'live' then return end
@@ -149,8 +170,7 @@ end
 function S:close()
   if self.closed then return end
   self.closed = true
-  if self.trailing and not uv.is_closing(self.trailing) then uv.close(self.trailing) end
-  self.trailing = nil
+  self:_later_stop()
   self.git:close()
 end
 

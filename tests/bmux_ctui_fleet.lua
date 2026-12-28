@@ -310,6 +310,7 @@ local ok,why=xpcall(function()
   good(function(cb)fleet:command(id,row.generation,'prompt',{text='approval'},cb)end)
   await(function()return row.request end)
   local first_request=row.request.id;local approve
+  await(function()local r=fleet:find(id);return r.request and r.request.id==first_request and r.capabilities.approve end)
   for _,item in ipairs(ui:actions(row))do if item.key=='a'then approve=item.run end end
   assert(approve)
   good(function(cb)fleet:command(id,row.generation,'approve',{request_id=first_request,decision='reject'},cb)end)
@@ -318,6 +319,9 @@ local ok,why=xpcall(function()
   await(function()return row.request and row.request.id~=first_request end)
   seq=ui.client.sequence;approve()
   assert(ui.client.sequence==seq and ui.message=='Approval request expired','saved approval cannot transfer to a new request')
+  -- `row` is the probe's record; `fleet` is another client and hears of the
+  -- request on its own stream, later on a loaded machine
+  await(function()local r=fleet:find(id);return r.request and r.request.id==row.request.id and r.capabilities.approve end)
   good(function(cb)fleet:command(id,row.generation,'approve',{request_id=row.request.id,decision='approve'},cb)end)
   await(function()return fleet:find(id).state=='idle'end)
   -- Lose one real launch acknowledgement, then activate the launcher's actual
