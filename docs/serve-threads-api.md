@@ -151,7 +151,8 @@ dot segment gets `400`, never a file or another route.
   or `removed` (threadstore).
 - `sid` is the session that holds the transcript. It is absent until the first
   turn.
-- `dirty` is `null` until it is first known. It comes from a `git status` run
+- `dirty` is `null` until it is first known. It is counted, together
+  with `diff`, from one throwaway staging of the worktree, so the two agree. That runs
   in a background `proc` child, never on the request, and is refreshed after
   each open, turn, commit, push and GET of the thread. `dirty_at` says when it
   was measured. It counts uncommitted changes only, so it drops to `false`
@@ -544,7 +545,10 @@ transcript is repaired and saved, and the turn ends `cancelled`. `POST
 `POST /prompt {sid}` whose session belongs to a thread is that thread's prompt:
 it goes through the same checks (`409 turn_active`, `409 busy`, `409 conflict`)
 and shows up as the thread's `active_turn`. Its asks resolve headlessly, as a
-`sid` job's always did, unless the body says `"approvals": "park"`.
+`sid` job's always did, unless the body says `"approvals": "park"`. That is
+the one difference from `POST /prompt {thread}` and `POST
+/threads/:id/prompt`, which park by default: a client that knows the thread
+uses the thread route.
 
 `sid` (or its alias `session`) is a session id or `"new"`, which starts a
 session. The reply carries the `session_id` when the body picked one (a thread's

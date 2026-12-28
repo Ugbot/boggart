@@ -18,7 +18,7 @@
 -- table (one active turn per thread), commit/push operations in flight, a
 -- per-thread event log with sequence numbers (so a client can reconnect with
 -- ?since= and miss nothing), and a cached dirty flag refreshed off the loop by
--- a proc child (`git status`), never on a request's stack.
+-- a proc child, never on a request's stack.
 local json = require("json")
 local M = {}
 
@@ -237,8 +237,9 @@ end
 
 -- ---- dirty and diff: git in proc children, off the request -------------------
 -- Two cached facts per thread, refreshed after each turn and op, on open, on
--- a read, and for every thread when serve starts:
---   dirty  uncommitted changes against HEAD (`git status`)
+-- a read, and for every thread when serve starts. Both are read from one
+-- staging of the worktree, so they never disagree about its files (BMUX-230):
+--   dirty  uncommitted changes against HEAD
 --   diff   the branch's change against base_sha, the way GET /threads/:id/diff
 --          counts it: the working tree, untracked files included, against
 --          merge-base(base_sha, HEAD), so it survives a commit (BMUX-144).
@@ -247,19 +248,28 @@ local function shq(v) return "'" .. tostring(v):gsub("'", "'\\''") .. "'" end
 local function diff_script(base)
   return table.concat({
     "set -e",
-    "mb=$(git merge-base " .. shq(base) .. " HEAD)",
+    "mb=$(git merge-base " .. shq(base) .. " HEAD 2>/dev/null) || mb=-",   -- no common base: dirty only
     "idx=$(mktemp \"${TMPDIR:-/tmp}/boggart-idx.XXXXXX\")",
     "trap 'rm -f \"$idx\"' EXIT",
     "real=$(git rev-parse --git-path index)",
     "if [ -f \"$real\" ]; then cp \"$real\" \"$idx\"; else rm -f \"$idx\"; GIT_INDEX_FILE=\"$idx\" git read-tree HEAD; fi",
     "GIT_INDEX_FILE=\"$idx\" git add -A",
     "printf '%s\\n' \"$mb\"",
-    "GIT_INDEX_FILE=\"$idx\" git -c core.quotepath=off diff --cached --numstat -z --no-renames \"$mb\"",
+    "GIT_INDEX_FILE=\"$idx\" git diff --cached --numstat -z --no-renames HEAD",
+    "printf '\\0'",             -- an empty record ends the first list
+    "[ \"$mb\" = - ] || GIT_INDEX_FILE=\"$idx\" git diff --cached --numstat -z --no-renames \"$mb\"",
   }, "\n")
 end
+-- parse_diff_summary(out) -> uncommitted files, {files, added, removed,
+-- merge_base} (nil without a common base) | nil
 local function parse_diff_summary(out)
-  local mb, rest = (out or ""):match("^(%x+)\n(.*)$")
+  local mb, rest = (out or ""):match("^([%x%-]+)\n(.*)$")
   if not mb then return nil end
+  local cut = rest:sub(1, 1) == "\0" and 1 or (rest:find("\0\0", 1, true) or #rest) + 1
+  local uncommitted = 0
+  for _ in rest:sub(1, cut - 1):gmatch("[^%z]+") do uncommitted = uncommitted + 1 end
+  if mb == "-" then return uncommitted end
+  rest = rest:sub(cut + 1)
   local files, added, removed = 0, 0, 0
   for rec in rest:gmatch("[^%z]+") do
     local a, r = rec:match("^([%d%-]+)\t([%d%-]+)\t")
@@ -269,7 +279,7 @@ local function parse_diff_summary(out)
       removed = removed + (tonumber(r) or 0)
     end
   end
-  return { files = files, added = added, removed = removed, merge_base = mb }
+  return uncommitted, { files = files, added = added, removed = removed, merge_base = mb }
 end
 M.parse_diff_summary = parse_diff_summary
 
@@ -288,20 +298,23 @@ local function refresh_dirty(id)
   local before_key = (od and tostring(od.dirty) .. ":" .. od.files or "-") .. "|"
     .. (os_ and (os_.files .. ":" .. os_.added .. ":" .. os_.removed) or "-")
   sched.add("threadapi:dirty:" .. id .. ":" .. dirty_seq, coroutine.create(function()
-    local okr, r = pcall(proc.run, { argv = { "git", "--no-optional-locks", "-C", row.cwd, "status",
-      "--porcelain", "-z", "--untracked-files=all" }, timeout_s = 30, env = require("ship").git_env() })
-    if okr and type(r) == "table" and r.code == 0 then
-      local n = 0
-      for _ in (r.out or ""):gmatch("[^%z]+") do n = n + 1 end
-      dirty[id] = { dirty = n > 0, files = n, at = os.time() }
-    end
     local base = row.base_sha or row.base or "HEAD"
     local okd, d = pcall(proc.run, { cmd = diff_script(base), cwd = row.cwd, timeout_s = 60, env = require("ship").git_env() })
-    if okd and type(d) == "table" and d.code == 0 then
-      local sum = parse_diff_summary(d.out)
-      if sum then
-        sum.base_sha, sum.at = base, os.time()
-        diffsum[id] = sum
+    local n, sum
+    if okd and type(d) == "table" and d.code == 0 then n, sum = parse_diff_summary(d.out) end
+    if n then
+      dirty[id] = { dirty = n > 0, files = n, at = os.time() }
+      if sum then sum.base_sha, sum.at = base, os.time() end
+      diffsum[id] = sum
+    else
+      -- the tree cannot be staged (an unreadable file): git status still says
+      -- whether it is dirty; no diff is better than one from another moment
+      local okr, r = pcall(proc.run, { argv = { "git", "--no-optional-locks", "-C", row.cwd, "status",
+        "--porcelain", "-z", "--untracked-files=all" }, timeout_s = 30, env = require("ship").git_env() })
+      if okr and type(r) == "table" and r.code == 0 then
+        n = 0
+        for _ in (r.out or ""):gmatch("[^%z]+") do n = n + 1 end
+        dirty[id], diffsum[id] = { dirty = n > 0, files = n, at = os.time() }, nil
       end
     end
     -- a changed answer is news: clients holding the row refetch it

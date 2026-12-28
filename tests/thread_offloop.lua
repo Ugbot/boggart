@@ -134,6 +134,63 @@ local result_ok, result_err = xpcall(function()
   control_up = true
   local api = require("threadapi")
 
+  -- ---- dirty and diff are one snapshot (BMUX-230) ----------------------------------
+  -- the thread changes right after a refresh's first git step: that refresh may
+  -- see the change or not, but not in one of the two answers only
+  do
+    local snap = assert(ts.create_worktree{ repo = repo, title = "snapshot", base = "main" })
+    local bin1, armed = F.real .. "/racebin", F.real .. "/race-armed"
+    sys.mkdir_p(bin1)
+    local real1, path1 = (sh("command -v git")), os.getenv("PATH")
+    write(bin1 .. "/git", "#!/bin/sh\n" .. q(real1) .. " \"$@\"\nrc=$?\nif [ -f " .. q(armed) .. " ]; then rm -f "
+      .. q(armed) .. "; echo x > " .. q(snap.cwd .. "/r1.txt") .. "; echo x > " .. q(snap.cwd .. "/r2.txt") .. "; fi\nexit $rc\n")
+    sh("chmod +x " .. q(bin1 .. "/git"))
+    uv.os_setenv("PATH", bin1 .. ":" .. path1)
+    -- one refresh, then one read: a read answers from the last refresh (and
+    -- starts another, which would hide a split answer from a second read)
+    local function refreshed()
+      api.refresh_dirty(snap.id)
+      ok(drive(60000, function() return sched.count() == 0 end), "the refresh ended")
+      local _, tb = request("GET", "/threads/" .. snap.id)
+      local t = type(tb) == "table" and tb.thread or {}
+      drive(60000, function() return sched.count() == 0 end)
+      return t
+    end
+    drive(60000, function() return sched.count() == 0 end)
+    write(armed, "")
+    local t1 = refreshed()
+    eq(sys.stat(armed), nil, "the files changed during the refresh")
+    eq(t1.dirty_files, t1.diff.files, "dirty and diff count one snapshot")
+    eq(t1.dirty, t1.diff.files > 0, "... and agree on whether there is a change")
+    -- a commit is in the diff and leaves the tree clean
+    F.commit_in(snap, "r3.txt", "x\n", "all of it")
+    t1 = refreshed()
+    eq(t1.dirty, false, "a committed thread is clean"); eq(t1.dirty_files, 0, "... with no dirty files")
+    eq(t1.diff.files, 3, "... and its diff has what it committed")
+    uv.os_setenv("PATH", path1)
+  end
+
+  -- ---- who answers a prompt's asks, by route (BMUX-230) ------------------------------
+  do
+    local seen
+    local h_ = bog.events.on("serve:prompt", function(_, ev) seen = ev end, { desc = "test" })
+    local function approvals_of(body, path)
+      local t = assert(ts.create_worktree{ repo = repo, title = "asks", base = "main" })
+      local sid = bog.store.sess_create("asks", "m")
+      ts.set(t.id, { session_id = sid })
+      if body.sid then body.sid = sid end
+      if body.thread then body.thread = t.id end
+      seen = nil
+      eq((request("POST", path or "/prompt", body)), 202, "a prompt is accepted")
+      eq(seen and seen.thread_id, t.id, "... as the thread's turn")
+      return seen and seen.approvals
+    end
+    eq(approvals_of({ text = "x", thread = true }), "park", "POST /prompt {thread} parks its asks")
+    eq(approvals_of({ text = "x", sid = true }), "headless", "POST /prompt {sid} answers them by policy")
+    eq(approvals_of({ text = "x", sid = true, approvals = "park" }), "park", "... unless it says park")
+    bog.events.off(h_)
+  end
+
   -- slow git: every git call (proc children and the C capability alike)
   -- sleeps first, so a handler that waited on git would stall the loop
   local realgit = (sh("command -v git"))
