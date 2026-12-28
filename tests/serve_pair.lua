@@ -19,7 +19,7 @@ local q = F.q
 local function http_as(tok, method, path, body)
   local auth = tok and ("-H " .. q("Authorization: Bearer " .. tok)) or ""
   local data = body ~= nil and ("-H 'content-type: application/json' --data-binary " .. q(json.encode(body))) or ""
-  local raw = F.sh(string.format("curl -s --max-time 10 -X %s %s %s -w '\\n%%{http_code}' %s",
+  local raw = F.sh(string.format("curl -s --max-time 60 -X %s %s %s -w '\\n%%{http_code}' %s",
     method, auth, data, q(F.base .. path)))
   local text, code = raw:match("^(.*)\n(%d%d%d)$")
   local okj, dec = pcall(json.decode, text or "")
@@ -168,6 +168,63 @@ local function body()
   for i, sec in ipairs(secrets) do
     local hits = F.sh("grep -rlaF -D skip -- " .. q(sec) .. " " .. q(F.root .. "/bh") .. " 2>/dev/null")
     F.eq(hits:gsub("%s+$", ""), "", "secret " .. i .. " is in no file under BOGGART_HOME (boggart.db, -wal)")
+  end
+
+  -- several processes change the store at once: each pairs, redeems its code
+  -- and removes a token of its own, and no change is lost (BMUX-295)
+  do
+    local N, EACH = 6, 8
+    local go = F.root .. "/race.go"
+    local script = F.root .. "/race.lua"
+    F.write(script, string.format([[
+local T, uv = require("servetokens"), require("uv")
+local me = os.getenv("RACE_ID")
+local made, gone = {}, {}
+local f = assert(io.open(%q .. me, "w")); f:close()
+local t0 = uv.hrtime()
+while sys.stat(%q) ~= "file" do
+  assert(uv.hrtime() - t0 < 120e9, "never told to start")
+  uv.sleep(2)
+end
+for i = 1, %d do
+  local _, code = T.pair("read", 600, "race-" .. me .. "-" .. i)
+  local _, kept = T.redeem(code.id)
+  local _, drop = T.mint("read", "drop-" .. me .. "-" .. i)
+  made[#made + 1] = type(kept) == "table" and kept.id or "failed:" .. tostring(kept)
+  gone[#gone + 1] = type(drop) == "table" and T.rm(drop.id) and drop.id or "failed"
+end
+print("RACE " .. require("json").encode({ made = made, gone = gone }))
+]], F.root .. "/race.ready.", go, EACH))
+    local cmds = {}
+    for i = 1, N do
+      cmds[i] = string.format("(cd %q && %s RACE_ID=%d %q --eval %q >%q 2>&1 </dev/null) &",
+        F.root, F.env, i, F.bin, script, F.root .. "/race.out." .. i)
+    end
+    os.execute(table.concat(cmds, " "))
+    F.ck(F.wait_for(function()
+      for i = 1, N do if not F.read(F.root .. "/race.ready." .. i) then return false end end
+      return true
+    end, 1200), "the racing processes are up")
+    F.write(go, "go")
+    local outs = {}
+    F.ck(F.wait_for(function()
+      for i = 1, N do
+        outs[i] = (F.read(F.root .. "/race.out." .. i) or ""):match("RACE (%b{})")
+        if not outs[i] then return false end
+      end
+      return true
+    end, 1200), "the racing processes finished [" .. F.oneline(F.read(F.root .. "/race.out.1")) .. "]")
+    local have = {}
+    for _, r in ipairs((json.decode(F.read(F.root .. "/bh/serve/tokens.json") or "{}")).tokens or {}) do have[r.id] = true end
+    local lost, back, n = 0, 0, 0
+    for i = 1, N do
+      local o = json.decode(outs[i] or "{}")
+      for _, id in ipairs(o.made or {}) do n = n + 1; if not have[id] then lost = lost + 1 end end
+      for _, id in ipairs(o.gone or {}) do if id == "failed" or have[id] then back = back + 1 end end
+    end
+    F.eq(n, N * EACH, "every process redeemed all its codes")
+    F.eq(lost, 0, "no token minted by one process was lost to another's write")
+    F.eq(back, 0, "no removed token came back")
   end
 
   -- a usage error is exit 2

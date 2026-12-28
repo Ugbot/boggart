@@ -203,9 +203,9 @@ local client_context, scoped_client, client_binding
 local deferred=require("trigger_authority")
 -- A sensitive route's real response, kept out of the invocation record (see
 -- M.route). invoke copies its arguments, so the runner cannot key it by the
--- request; dispatch opens a slot for the one synchronous call it makes and
--- reads it back (saved and restored, should a route ever dispatch inside one).
-local withheld
+-- request; dispatch names a slot per call and reads it back, so two sensitive
+-- calls in flight at once (a handler that yields) never see each other's.
+local withheld, withheld_seq = {}, 0
 invocation.bind(route_registry, function(id)
   local r=route_by_id[id]
   return r and {id=id,version="1",effect=r.method=="GET" and "read" or "write"}
@@ -213,7 +213,7 @@ end, function(id,a)
   local r=assert(route_by_id[id])
   local res=table.pack(r.fn(a.req,table.unpack(a.captures)))
   if not r.sensitive then return res end
-  if withheld then withheld.res=res end
+  if withheld[a.slot] then withheld[a.slot].res=res end
   return table.pack(res[1],'{"withheld":"sensitive response"}',{content_type="application/json"})
 end,nil,nil,true)
 
@@ -319,14 +319,18 @@ local function dispatch(req)
         end
         local id="control:"..r.method..":"..r.pattern:sub(2,-2)
         route_by_id[id]=r
-        local outer, slot = withheld, {}
-        withheld = slot
+        local slot, slot_id = {}, nil
+        if r.sensitive then
+          withheld_seq = withheld_seq + 1
+          slot_id = withheld_seq
+          withheld[slot_id] = slot
+        end
         local route_was = M.in_route
         M.in_route = r.method .. " " .. r.pattern:sub(2, -2)
-        local okc,result,why=pcall(invocation.call,client_context,id,{req=req,captures=caps},{registry=route_registry,
+        local okc,result,why=pcall(invocation.call,client_context,id,{req=req,captures=caps,slot=slot_id},{registry=route_registry,
           observed_input={method=req.method,path=req.path,bytes=req.body and #req.body or 0}})
         M.in_route = route_was
-        withheld = outer
+        if slot_id then withheld[slot_id] = nil end
         if not okc then error(result, 0) end
         local held=slot.res
         if why then return err(why.code=="permission_error" and 403 or 500,why.message) end
@@ -337,6 +341,8 @@ local function dispatch(req)
   end
   return err(404, "no route for " .. req.method .. " " .. req.path)
 end
+
+M.dispatch = dispatch         -- tests: a request without the listener
 
 -- The synchronous-git probe (BMUX-237): the C `git` capability runs git on
 -- its own private loop, so a call to it from a route handler holds the whole

@@ -59,7 +59,8 @@ breaking change gets a new version string, documented here.
   never a secret, and `boggart serve tokens rm <id>` revokes one: its next
   request is `401`, other tokens keep working. Tokens are kept in
   `$BOGGART_HOME/serve/tokens.json` (0600) as SHA-256 hashes, compared in
-  constant time, re-read whenever the file changes, and never logged or
+  constant time, re-read whenever the file changes, changed by one process at a
+  time (`tokens.lock` beside it), and never logged or
   recorded (the `/pair` answer is kept out of the invocation record). They
   work on any listener of that home that has a token of its own.
   Three more kinds live in the same file for a team hub
