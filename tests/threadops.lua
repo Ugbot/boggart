@@ -155,7 +155,11 @@ local result_ok, err = xpcall(function()
 
   st.mode = "auto"
   do local f = assert(io.open(t.cwd .. "/c.txt", "w")); f:write("c\n"); f:close() end
+  -- the co-author is the model the thread's turns run on (BTEAM-62)
+  ts.set(t.id, { model = "thread-model-9" })
   ok(T.commit(t.id, "Add c") ~= nil, "auto mode commits without confirmation")
+  ok(sh("git -C " .. q(t.cwd) .. " log -1 --format=%B"):find("Co-Authored-By: Boggart (thread-model-9)", 1, true),
+    "the commit names the thread's model")
 
   -- ---- no message: the utility model writes it from the diff (BMUX-193) ----------
   do

@@ -965,8 +965,12 @@ style of the repository's recent subjects, and an optional body. When no
 model answers, the subject is made from the changed files ("Update a.txt").
 `result.generated` names the model, or `fallback`.
 
-Every commit carries the trailer `Boggart-Thread: <id>`. A push is never
-forced and sets the upstream.
+Every commit carries the trailer `Boggart-Thread: <id>`, once, and a
+`Co-Authored-By` line naming the thread's model (the setting `commit.coauthor`
+changes it, and empty turns it off). A `Boggart-Thread`, `Boggart-Agent` or
+`Boggart-Session` trailer a caller hands to `lua/ship.lua` is dropped: those
+three come from the thread, agent and session the commit is made for. A push
+is never forced and sets the upstream.
 
 ### Pull requests
 

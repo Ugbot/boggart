@@ -313,6 +313,24 @@ ok(not table.concat(trailers.for_commit{ model = "m", thread_id = "x\nForged: y"
 eq(trailers.append_block("feat: y\n", { "Boggart-Thread: t-2" }), "feat: y\n\nBoggart-Thread: t-2",
    "fallback block follows a blank line")
 
+-- exactly one line per key in what ship asks git for: git itself collapses
+-- identical neighbours, so the finished commit proves nothing. A caller's own
+-- thread, agent or session line is dropped, whatever it says (BTEAM-62)
+put("dup.txt")
+local dplan = ship.commit{ cwd = trepo, message = "x", thread_id = "t-1", agent_id = "a-1", session_id = 4, plan = true,
+  trailers = { "Boggart-Thread: t-1", "boggart-thread: t-2", "Boggart-Agent: a-9", "Boggart-Session=9", "Fixes: #3" } }
+local dargv = dplan and dplan.argv[#dplan.argv] or {}
+local function asked(key)
+  local n = 0
+  for i, a in ipairs(dargv) do if a == "--trailer" and dargv[i + 1]:lower():find("^" .. key .. "[:=]") then n = n + 1 end end
+  return n
+end
+for _, k in ipairs({ "boggart%-thread", "boggart%-agent", "boggart%-session", "fixes" }) do
+  eq(asked(k), 1, "one " .. k:gsub("%%", "") .. " trailer in the argv")
+end
+ok(table.concat(dargv, "\n"):find("Boggart-Thread: t-1", 1, true), "and it is the resolved thread")
+os.remove(trepo .. "/dup.txt")
+
 -- acceptance 1: thread + session + a Co-Authored-By line
 put("a.txt")
 local t1, t1err = ship.commit{ cwd = trepo, message = "feat: x", thread_id = "t-1", session_id = 4 }

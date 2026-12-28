@@ -2108,7 +2108,7 @@ function M.commit(id, message, opts)
       if not msg then return nil, "conflict", generated end
     end
     local r, err = require("ship").commit{ cwd = row.cwd, message = (msg:gsub("%s+$", "")),
-      thread_id = row.id }
+      thread_id = row.id, model = row.model }
     if not r then
       err = tostring(err)
       return nil, err == "nothing to commit" and "conflict" or "internal", err
@@ -2156,7 +2156,8 @@ function M.commit_repos(row, message, opts)
       -- no message: each repository's own change gets its own (BMUX-193)
       local msg = message
       if not msg then msg = M.write_commit_message(c.e.cwd) or "Update files" end
-      local r, err = require("ship").commit{ cwd = c.e.cwd, message = (msg:gsub("%s+$", "")), thread_id = row.id }
+      local r, err = require("ship").commit{ cwd = c.e.cwd, message = (msg:gsub("%s+$", "")), thread_id = row.id,
+        model = row.model }
       if r then
         first = first or r
         committed[#committed + 1] = c.e.name
