@@ -35,6 +35,8 @@
 --   BMUX-264  a removal that fails after it took the lease leaves `updated`
 --             alone (the idle clock of gc); another live process that takes
 --             the lease while the checks run stops the removal
+--   BMUX-292  a child stopped from a route or an event handler has its tree
+--             settled off the loop, and stays busy until that is done
 -- Skips (77) when git is not on PATH; needs curl and a POSIX system.
 local uv = require("uv")
 if package.config:sub(1, 1) ~= "/" then io.write("thread_lifehard: POSIX only, skipping\n"); os.exit(77) end
@@ -254,7 +256,7 @@ local result_ok, result_err = xpcall(function()
     ok(TM.grant(t.id, "write"), "an always given in thread " .. i)
     ok(held() > held0, "... is held while the thread lives")
     if i % 2 == 0 then
-      eq((http("DELETE", "/threads/" .. t.id)), 200, "DELETE thread " .. i)
+      ok(ts.remove(t.id, { force = true, delete_branch = true }) ~= nil, "removal of thread " .. i)
     else
       land(t, "granted" .. i .. ".txt")
       ok(life.cleanup(t.id, {}) ~= nil, "cleanup of thread " .. i)
@@ -555,6 +557,32 @@ local result_ok, result_err = xpcall(function()
   eq(ts.get(Q1.id).owner_pid, q_pid, "... and the lease is still the other process's")
   ts.release(Q1.id, q_pid)
   if q_h then pcall(uv.process_kill, q_h, "sigkill") end
+
+  -- ---- BMUX-292: a stopped child's git work is off the loop ----------------------------
+  local K, ship = require("threadkids"), require("ship")
+  local KP = assert(ts.create_worktree{ repo = repo, title = "has a child", base = "main" })
+  K.by_agent[990001] = { thread_id = KP.id, agent_id = 990001 }
+  local kid = assert(K.prepare{ parent_id = 990001, name = "stopped", task = "write", worktree = true })
+  K.started(kid, { id = 990002 })
+  write(kid.workdir .. "/half.txt", "half\n")
+  local off_loop
+  ts.dirty_files = function(cwd, ...)
+    if cwd == kid.workdir and off_loop == nil then off_loop = ship.is_offloop() end
+    return real_dirty(cwd, ...)
+  end
+  K.finished(990002, "stopped", "the parent's turn ended")
+  local kr = ts.get(kid.thread_id)
+  eq(kr.meta.child.outcome, "stopped", "the child's row says stopped at once")
+  ok(K.busy(kid.thread_id) ~= nil, "... and the child is busy until its tree is settled")
+  eq(api.claim(kid.thread_id, "test"), nil, "... so nothing removes it meanwhile")
+  drive(60000, function() return K.busy(kid.thread_id) == nil end)
+  ts.dirty_files = real_dirty
+  K.by_agent[990001] = nil
+  eq(off_loop, true, "its git ran off the loop")
+  kr = ts.get(kid.thread_id)
+  eq(kr.state, "idle", "a stopped child with edits ends idle")
+  eq(kr.meta.child.uncommitted, 1, "... its uncommitted edit counted")
+  eq(sys.stat(kid.workdir .. "/half.txt"), "file", "... and kept")
 
   -- ---- BMUX-253: a reused pid does not keep a job's row running ---------------------
   local okh, host = pcall(uv.os_gethostname)

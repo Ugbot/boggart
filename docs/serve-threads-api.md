@@ -625,7 +625,8 @@ queued text, `DELETE .../queue/:qid` drops one and `POST
 .../queue/:qid/send-now` steers it into the running turn (or starts it as the
 next turn when nothing is active). Without `delivery` the old contract holds.
 The queue is kept on the thread row (`meta.queued`), so it survives a drain
-and a restart (BSWARM-63); nothing is sent from it while the serve drains. The
+and a restart (BSWARM-63); nothing is sent from it while the serve drains.
+Archiving, deleting or cleaning up the thread empties it. The
 thread's log keeps `thread:followup_queued`, `thread:followup_sent`,
 `thread:followup_removed`, `thread:followup_edited`, `thread:followup_blocked`
 and `thread:steered`. The thread object carries `queued`, the queue's length.
@@ -663,7 +664,9 @@ every child it started, with their processes; a turn that ends stops the
 children it never awaited. `POST /threads/<child>/cancel` stops one child and
 tells its parent's `await` at once. While a child's agent runs, DELETE,
 archive, cleanup (gc's too) and every op on the child answer `409 turn_active`:
-cancel it first. A child is not prompted directly (`409
+cancel it first. A stopped child's row has its `outcome` at once; its git work
+(diff stat, giving an unused tree back) follows off the serve loop, and until it
+is done the child still answers 409. A child is not prompted directly (`409
 child_thread`); its events, history and approvals are under its own id. A
 child's ask is the parent turn's ask (it parks, is bounded and expires the
 same way) and carries `agent` (the child's name), `agent_id` and

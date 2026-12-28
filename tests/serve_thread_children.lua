@@ -19,6 +19,8 @@
 --      runs, its worktree untouched, and work once it is stopped (BMUX-285)
 --   6. a child parked on an ask and stopped on its own (cancelled, or its
 --      parent's turn ending) takes the ask out of the inbox (BMUX-286)
+--   7. follow-ups queued for a thread go when it is archived or deleted
+--      (BMUX-292)
 local json = require("json")
 local F = dofile("tests/serve_fixture.lua")("serve_thread_children")
 local ck, eq = F.ck, F.eq
@@ -101,6 +103,8 @@ F.start_model({ routes = {
   { match = "KID-G", replies = {
     { tool_use = { id = "toolu_g1", name = "write", input = { path = "golf.txt", content = "g\n" } } },
     { text = "golf wrote" } } },
+
+  { match = "QUEUE-HOLDER", replies = { { hang = true } } },
 
   { match = "PARENT-STEER", replies = {
     { wait = 3, tool_use = { id = "toolu_s1", name = "list", input = { path = "." } } },
@@ -254,6 +258,26 @@ F.finish(xpcall(function()
   eq(asks_of("golf"), 0, "golf's ask leaves the inbox with the turn")
   local G = by_name(children(Y.id), "golf")
   eq(G and G.outcome, "stopped", "golf was stopped with the turn")
+
+  -- ---- 7: a queue does not outlive its thread --------------------------------
+  for _, how in ipairs({ "archive", "delete" }) do
+    local H = open("queue holder " .. how, "auto")
+    eq((F.http("POST", "/threads/" .. H.id .. "/prompt", { text = "QUEUE-HOLDER " .. how })), 202, "prompt the queue holder")
+    eq((F.http("POST", "/threads/" .. H.id .. "/prompt", { text = "never run", delivery = "queue" })), 202, "queue a follow-up")
+    eq((F.http("POST", "/threads/" .. H.id .. "/cancel", {})), 202, "cancel its turn")
+    ck(idle(H.id) ~= nil, "the turn is cancelled")
+    eq((thread(H.id) or {}).queued, 1, "the follow-up is still queued")
+    if how == "archive" then
+      eq((F.http("PATCH", "/threads/" .. H.id, { archived = true })), 200, "archive the thread")
+      eq((thread(H.id) or {}).queued, 0, "its queue is empty")
+      eq((F.http("PATCH", "/threads/" .. H.id, { archived = false })), 200, "unarchive it")
+      eq((thread(H.id) or {}).queued, 0, "and stays empty")
+    else
+      eq((F.http("DELETE", "/threads/" .. H.id .. "?discard=1&force=1")), 200, "delete the thread")
+      eq((thread(H.id) or {}).queued, 0, "its queue is empty")
+    end
+    ck(has_event(H.id, "thread:followup_removed"), "the log says the follow-up was removed")
+  end
 
   -- ---- 4: steer and queue follow-ups --------------------------------------
   local S = open("steering", "auto")

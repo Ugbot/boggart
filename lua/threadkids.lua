@@ -25,6 +25,12 @@ local M = {}
 
 M.by_agent = {}       -- agent id -> kid {agent_id, thread_id, parent_thread, name, workdir}
 M.by_thread = {}      -- child thread id -> kid
+M.settling = {}       -- child thread id -> kid whose tree is being settled
+-- True while a serve runs (threadapi.start): a child stopped from a route or
+-- an event handler has its tree settled by a scheduler actor of its own, so
+-- the git work does not hold the loop. False, and on a serve that is
+-- stopping, it is settled in place: nobody would run the actor.
+M.detached = false
 
 local function TS() return require("threadstore") end
 local function emit(name, data)
@@ -127,6 +133,7 @@ end
 -- repository and with no row (BMUX-285).
 function M.busy(tid)
   if M.by_thread[tid] then return "its agent is still running; cancel it first" end
+  if M.settling[tid] then return "its worktree is still being settled; try again shortly" end
   return nil
 end
 
@@ -197,25 +204,61 @@ local function settle_tree(kid, row, outcome)
   return info
 end
 
--- finished(agent_id, outcome, why, extra) -> info | nil. outcome: ok | failed |
+-- The second half of an ending: the tree is settled (git), then the row gets
+-- what came of it. -> info
+local function settle(kid, outcome)
+  local info = {}
+  local row = TS().get(kid.thread_id)
+  if row then
+    local okt, r = pcall(settle_tree, kid, row, outcome)
+    if okt then info = r
+    else log("threadkids: settling child " .. kid.thread_id .. " failed: " .. tostring(r)) end
+  end
+  M.settling[kid.thread_id] = nil
+  row = TS().get(kid.thread_id)
+  if not row then return info end
+  if kid.workdir then
+    local meta = type(row.meta) == "table" and row.meta or {}
+    meta.child = meta.child or {}
+    for k, v in pairs(info) do meta.child[k] = v end
+    pcall(TS().set, kid.thread_id, { state = info.uncommitted and "idle" or row.state, meta = meta })
+    row = TS().get(kid.thread_id) or row
+  end
+  emit("thread:child_ended", { thread_id = kid.parent_thread, child = M.view(row) })
+  emit("thread:updated", { thread = require("threadops").public(row) })
+  return info
+end
+local function settle_detached(kid, outcome)
+  if not (kid.workdir and M.detached) then return settle(kid, outcome) end
+  kid.settler = nil
+  require("threadlife").async(function() return settle(kid, outcome) end, function() end, "child_settle")
+  return {}
+end
+
+-- finished(agent_id, outcome, why, extra, own) -> info | nil. outcome: ok | failed |
 -- cancelled | stopped. Called once per child, from thread._run (ok/failed)
 -- or the actor-stopped handler (cancelled/stopped). extra: a foreign child's
--- { usage = {input, output, cost_usd}, stop }, kept on the row.
-function M.finished(agent_id, outcome, why, extra)
+-- { usage = {input, output, cost_usd}, stop }, kept on the row. own: called
+-- in the child's own actor (thread._run), which settles the tree itself and
+-- gets the commit and diff stat back; for any other caller a worktree child
+-- of a serve is settled by an actor of its own (M.detached), after this
+-- returns. The row's outcome is written before either.
+function M.finished(agent_id, outcome, why, extra, own)
   local kid = M.by_agent[agent_id]
-  if not kid or kid.ended then return nil end
-  kid.ended = true
+  if not kid then
+    -- stopped while its own actor was settling the tree: settled again
+    for _, k in pairs(M.settling) do
+      if not own and k.settler ~= nil and k.settler == agent_id then settle_detached(k, k.outcome); break end
+    end
+    return nil
+  end
+  if kid.ended then return nil end
+  kid.ended, kid.outcome = true, outcome
   M.by_agent[agent_id] = nil
   M.by_thread[kid.thread_id] = nil
   M.release_root(kid)
   local row = TS().get(kid.thread_id)
   if not row then return nil end
-  local okt, info = pcall(settle_tree, kid, row, outcome)
-  if not okt then
-    log("threadkids: settling child " .. kid.thread_id .. " failed: " .. tostring(info))
-    info = {}
-  end
-  row = TS().get(kid.thread_id) or row
   local meta = type(row.meta) == "table" and row.meta or {}
   meta.child = meta.child or {}
   meta.child.outcome, meta.child.ended = outcome, os.time()
@@ -224,13 +267,15 @@ function M.finished(agent_id, outcome, why, extra)
     meta.child.usage = type(extra.usage) == "table" and extra.usage or nil
     meta.child.stop = extra.stop
   end
-  for k, v in pairs(info) do meta.child[k] = v end
-  local state = row.state
-  if state == "running" then state = (kid.workdir and info.uncommitted) and "idle" or "done" end
-  pcall(TS().set, kid.thread_id, { state = state, meta = meta })
-  row = TS().get(kid.thread_id) or row
-  emit("thread:child_ended", { thread_id = kid.parent_thread, child = M.view(row) })
-  emit("thread:updated", { thread = require("threadops").public(row) })
+  if kid.workdir then M.settling[kid.thread_id] = kid end
+  pcall(TS().set, kid.thread_id, { state = row.state == "running" and "done" or row.state, meta = meta })
+  local info
+  if own then
+    kid.settler = agent_id
+    info = settle(kid, outcome)
+  else
+    info = settle_detached(kid, outcome)
+  end
   info.thread_id, info.branch = kid.thread_id, kid.branch
   return info
 end

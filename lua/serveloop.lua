@@ -215,8 +215,13 @@ function M.start(opts)
           if S and rec.session ~= nil and tostring(rec.session) == tostring(S.id) then return true end
           return (rec.asked_at or 0) >= turn_t0
         end
+        -- stopping: no actor started now would be run to its end
+        local function settle_in_place()
+          if h.stopping or h.draining then require("threadkids").detached = false end
+        end
         while not turn.done do
           if h.stopping or control.cancel_requested(job.id) then
+            settle_in_place()
             -- a cancel, or the daemon stopping (SIGTERM, POST /shutdown):
             -- a turn parked on an ask must not keep the process alive
             cancelled = true
@@ -256,6 +261,7 @@ function M.start(opts)
         -- The turn is over: a child it spawned and never awaited is stopped
         -- with it (BMUX-206). It could report to nobody, and it would go on
         -- writing while the next job binds another thread's checkout.
+        settle_in_place()
         if not cancelled then M.stop_children(turn_actor, "the parent's turn ended") end
         control.forget_job(job.id)
         control.running_job = nil

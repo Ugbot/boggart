@@ -657,6 +657,18 @@ local function fu_take(tid, qid)
   return nil
 end
 
+-- fu_clear(tid): the thread was archived or removed: what was queued for it
+-- will not run, now or after an unarchive or a restart (BMUX-292)
+local function fu_clear(tid)
+  local list = followups[tid]
+  if not list then return end
+  followups[tid] = nil
+  fu_save(tid)
+  for _, it in ipairs(list) do
+    record(tid, "thread:followup_removed", { thread_id = tid, item = fu_view(it) })
+  end
+end
+
 -- steer(row, text) -> true | nil, code, why: into the running turn
 local function steer(row, text)
   local t = active[row.id]
@@ -970,6 +982,7 @@ local function cleanup_work(row, b)
     return nil, code, why
   end
   dirty[row.id], diffsum[row.id] = nil, nil
+  if not opts.dry_run then fu_clear(row.id) end
   bog.events.emit("thread:updated", { thread = T().public(new) })
   return { state = new.state, landed = rep.landed, checkpoint = rep.checkpoint,
     branch_deleted = rep.branch_deleted, refs_collapsed = rep.refs_collapsed, dry_run = b.dry_run == true }
@@ -1271,10 +1284,12 @@ local function routes(C)
       if res then o.state, o.result = "done", res
       else o.state, o.code, o.error = "failed", c or "internal", tostring(w or c) end
       for _, t in ipairs(res and res.cleaned or {}) do
+        if b.dry_run ~= true then fu_clear(t.id) end
         local row = TS().get(t.id)
         if row then bog.events.emit("thread:updated", { thread = T().public(row) }) end
       end
       for _, t in ipairs(res and res.removed or {}) do
+        if b.dry_run ~= true then fu_clear(t.id) end
         local row = TS().get(t.id)
         if row then bog.events.emit("thread:updated", { thread = T().public(row) }) end
       end
@@ -1868,6 +1883,7 @@ local function routes(C)
         if not u then return op_err(c, w) end
       end
       fields.state, archived_change = "archived", "thread:archived"
+      fu_clear(row.id)
     elseif b.archived == false and row.state == "archived" then
       fields.state, archived_change = "idle", "thread:unarchived"
     end
@@ -1945,6 +1961,7 @@ local function routes(C)
           end
         end
         dirty[row.id], diffsum[row.id] = nil, nil
+        fu_clear(row.id)
         local purged = require("threadattach").purge(row.id)
         bog.events.emit("thread:removed", { thread_id = row.id,
           branch_kept = (not report.branch_deleted) and row.branch or nil,
@@ -3228,6 +3245,7 @@ function M.auto_tick()
     M.last_auto = o
     for _, t in ipairs(res and res.cleaned or {}) do
       dirty[t.id], diffsum[t.id] = nil, nil
+      fu_clear(t.id)
       local row = TS().get(t.id)
       if row then
         bog.events.emit("thread:cleaned", { thread_id = t.id, auto = true, how = t.how })
@@ -3324,6 +3342,7 @@ function M.start(opts)
   diffsum = {}
   last_activity, sid_cache, logs, global_log, seq, running_job = {}, {}, {}, {}, 0, nil
   epoch = (serve and serve.token and serve.token(6)) or tostring(os.time())
+  K().detached = true
   -- queued follow-ups the rows kept across the restart (BSWARM-63)
   fu_restore()
   local okl, rows = pcall(TS().list, { state = "running" })
@@ -3393,6 +3412,7 @@ end
 function M.stop()
   for _, h in ipairs(handles) do pcall(bog.events.off, h) end
   handles = {}
+  K().detached = false
   M.stop_auto_cleanup()
   stop_pr_poll()
   pr_fixing = {}
