@@ -177,5 +177,44 @@ else
   ck(not cg.register_backend("local", dofile("tests/ctxgraph_fakebackend.lua")()), "a tier name cannot be a backend")
 end
 
+-- Another connection (the journal writer, another process) commits between a
+-- batch's first read and its first write. A batch that began as a reader fails
+-- there at once with "database is locked", without waiting out busy_timeout;
+-- one that holds the write lock from the start makes the other side wait.
+if not (only and only ~= "") then
+  local sq = require("ctxgraph.sqlite")
+  local sid = "990003"
+  dofile("tests/ctxgraph_fresh.lua")({ sid })
+  local path
+  for _, r in ipairs(bog.db:query("PRAGMA database_list")) do if r.name == "main" then path = r.file end end
+  local other = assert(db.open(path))
+  other:run("PRAGMA busy_timeout=0")
+  local tried, took
+  local plain = rec("s/" .. sid .. "/step/1", "step", "raced", 1)
+  -- `type` is read after put_one's SELECT and before its INSERT
+  local racing = setmetatable({}, { __index = function(_, k)
+    if k == "type" and not tried then
+      tried = true
+      took = other:run("INSERT OR REPLACE INTO ctx_meta(session, key, value) VALUES (?,?,?)", { "990004", "race", "1" })
+    end
+    return plain[k]
+  end })
+  local okp, perr = pcall(sq.put_nodes, sid, { racing })
+  ck(tried, "the other writer ran in the middle of the batch")
+  ck(okp, "a batch survives another writer: " .. tostring(perr))
+  ck(not took, "the batch held the write lock from its start")
+  eq(#sq.scan(sid), 1, "the record landed")
+  -- inside a caller's transaction the batch nests, and rolls back with it
+  assert(bog.db:exec("BEGIN IMMEDIATE"))
+  ck(pcall(sq.put_nodes, sid, { rec("s/" .. sid .. "/step/2", "step", "nested", 2) }), "a batch nests in a transaction")
+  eq(#sq.scan(sid), 2, "the nested record is visible inside it")
+  assert(bog.db:exec("ROLLBACK"))
+  eq(#sq.scan(sid), 1, "the caller's rollback takes it back")
+  ck(not pcall(sq.put_nodes, sid, { rec("s/" .. sid .. "/step/3", "step", "half", 3), { id = {} } }), "a bad record fails")
+  eq(#sq.scan(sid), 1, "a failed batch leaves nothing")
+  other:close()
+  dofile("tests/ctxgraph_fresh.lua")({ sid, "990004" })
+end
+
 if fails == 0 then io.write("ok  ctxgraph_backend: the port's contract holds\n")
 else io.write(string.format("FAIL ctxgraph_backend: %d check(s) failed\n", fails)); os.exit(1) end

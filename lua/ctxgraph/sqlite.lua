@@ -124,13 +124,25 @@ local function put_one(c, sid, r)
   end
 end
 
--- One savepoint per batch: a compaction writes its records atomically or not
--- at all, and a savepoint nests inside whatever transaction the caller holds.
+-- One transaction per batch: a compaction writes its records atomically or not
+-- at all. BEGIN IMMEDIATE takes the write lock before put_one's first SELECT:
+-- a transaction that starts as a reader cannot become a writer once another
+-- connection (the journal writer, another process) has committed, and SQLite
+-- then fails it at once, without waiting out busy_timeout. Inside a caller's
+-- transaction BEGIN is not allowed, and a savepoint nests instead.
 local function batch(c, fn)
-  assert(c:exec("SAVEPOINT ctxgraph"))
+  local nested = false
+  local began, berr = c:exec("BEGIN IMMEDIATE")
+  if not began then
+    if not tostring(berr):find("within a transaction", 1, true) then error(berr, 0) end
+    assert(c:exec("SAVEPOINT ctxgraph"))
+    nested = true
+  end
   local ok, err = pcall(fn)
-  if ok then assert(c:exec("RELEASE ctxgraph"))
-  else c:exec("ROLLBACK TO ctxgraph"); c:exec("RELEASE ctxgraph"); error(err, 0) end
+  if ok then ok, err = c:exec(nested and "RELEASE ctxgraph" or "COMMIT") end
+  if ok then return end
+  if nested then c:exec("ROLLBACK TO ctxgraph"); c:exec("RELEASE ctxgraph") else c:exec("ROLLBACK") end
+  error(err, 0)
 end
 
 function M.put_nodes(sid, records)
