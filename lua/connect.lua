@@ -261,13 +261,18 @@ function V.prompt(ctx, pos)
   if text == "-" then text = io.read("a") end
   if type(text) ~= "string" or text:match("^%s*$") then errw("boggart connect: prompt needs text\n"); return 2 end
   local deadline = ctx.o.timeout or 600
-  local job, done, posted_err
+  local job, item, done, posted_err
   local t0 = os.time()
   -- serve:done may come before POST /prompt has answered with the job id:
   -- every done is kept by id and matched once the id is known.
-  local seen = {}
+  -- A prompt queued behind an older one (`item`) has no job until the turn
+  -- that sends it starts and names it.
+  local seen, jobs = {}, {}
   local state = tail(ctx, function(name, d)
     if name == "serve:done" and type(d) == "table" and d.id ~= nil then seen[d.id] = d end
+    if name == "thread:turn_start" and type(d) == "table" and type(d.turn) == "table" and d.turn.item then
+      jobs[tostring(d.thread_id) .. " " .. tostring(d.turn.item)] = d.turn.id
+    end
     return false
   end, deadline, function()
     local body = { text = text }
@@ -275,7 +280,9 @@ function V.prompt(ctx, pos)
     local b, code = call(ctx, "POST", "/prompt", body)
     if not b then posted_err = code; return end
     job = b.id
+    if type(b.item) == "table" then item = tostring(b.thread_id) .. " " .. tostring(b.item.id) end
   end, function()
+    job = job or (item and jobs[item])
     if job and seen[job] then done = seen[job]; return true end
     return posted_err ~= nil
   end)

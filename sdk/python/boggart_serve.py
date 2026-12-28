@@ -99,7 +99,9 @@ class Serve:
 
     def prompt(self, text, sid=None, thread=None, approvals=None):
         """Queue a turn (POST /prompt): {accepted, id}. Watch /events, or use
-        a thread and wait_idle, to see it end."""
+        a thread and wait_idle, to see it end. A thread that held an older
+        prompt answers {accepted, delivery: "queue", item} instead: the turn
+        that sends it carries item's id as its `item`."""
         body = {"text": text}
         if sid is not None:
             body["sid"] = sid

@@ -266,7 +266,8 @@ local function body()
   b = type(b) == "table" and b or {}
   F.eq(b.delivery, "queue", "... and queued behind the stored one")
   F.eq(type(b.item) == "table" and b.item.text, "newer E2 prompt", "... as the item it reports")
-  F.ck(type(b.turn) == "table" and b.turn.id == b.id, "... with the stored prompt's turn")
+  F.ck(type(b.running) == "table" and type(b.running.id) == "string" and b.id == nil and b.turn == nil,
+    "... with the stored prompt's turn as `running`, not as its own")
   F.ck(settled(E2), "both of E2's prompts ran")
   local first
   for l in (F.read(F.reqlog) or ""):gmatch("[^\n]+") do

@@ -338,17 +338,18 @@ function M.start(opts)
     end
     -- Any other job still queued never started: it is answered (its thread's
     -- turn list says so) rather than dropped without a word (BSWARM-55).
-    -- On a drain (BSWARM-63) a thread's prompt goes with it, so threadapi
-    -- can keep it on the thread for the next serve instead of losing it.
-    local drained = h.stop_reason == "shutdown" and h.stop_reason or nil
+    -- However the loop was stopped, a thread's prompt goes with it (BSWARM-63),
+    -- so threadapi can keep it on the thread for the next serve instead of
+    -- losing it; one a person cancelled while it waited is just cancelled.
+    local drained = h.stop_reason or "shutdown"
     for _, job in ipairs(queue) do
-      pcall(control.forget_job, job.id)
-      local thread_job = drained and job.thread_id and not job.workflow_job and not job.replay
+      local thread_job = not control.cancel_requested(job.id) and job.thread_id and not job.workflow_job and not job.replay
       bog.events.emit("serve:done", { id = job.id, ok = false, cancelled = true,
         thread_id = job.thread_id, text = "", result = "the serve stopped before this turn started",
         interrupted = thread_job and drained or nil, unstarted = thread_job and true or nil,
         prompt = thread_job and job.text or nil, approvals = thread_job and job.approvals or nil,
         resume = thread_job and job.resume or nil })
+      pcall(control.forget_job, job.id)
     end
     for i = #queue, 1, -1 do queue[i] = nil end
     -- Stopping: a thread push still talking to its remote dies with the

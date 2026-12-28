@@ -2196,8 +2196,17 @@
                     "accepted": {
                       "type": "boolean"
                     },
+                    "delivery": {
+                      "type": "string"
+                    },
                     "id": {
                       "type": "string"
+                    },
+                    "item": {
+                      "type": "object"
+                    },
+                    "running": {
+                      "type": "object"
                     },
                     "thread_id": {
                       "type": "string"
@@ -2210,7 +2219,7 @@
                 }
               }
             },
-            "description": "queued in a thread"
+            "description": "queued in a thread; behind an older prompt the thread held: delivery \"queue\", item and running, no id or turn"
           },
           "400": {
             "content": {
@@ -5276,8 +5285,17 @@
                     "accepted": {
                       "type": "boolean"
                     },
+                    "delivery": {
+                      "type": "string"
+                    },
                     "id": {
                       "type": "string"
+                    },
+                    "item": {
+                      "type": "object"
+                    },
+                    "running": {
+                      "type": "object"
                     },
                     "thread_id": {
                       "type": "string"
@@ -5290,7 +5308,7 @@
                 }
               }
             },
-            "description": "the turn is queued"
+            "description": "the turn is queued; or, with delivery \"queue\", the prompt waits as item and the turn that sends it carries that item's id"
           },
           "401": {
             "description": "no or a wrong bearer token"

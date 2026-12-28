@@ -860,8 +860,9 @@ function UI:prompt(row)
     self.client:prompt(row.id, text, function(why, value)
       if self.closed then return end
       if why then self:note('Prompt refused: ' .. problem_text(why)); return end
-      if delivery then
-        local how = type(value) == 'table' and value.delivery or delivery
+      -- also without a delivery: the thread may hold an older prompt
+      local how = type(value) == 'table' and value.delivery or delivery
+      if how then
         self:note(how == 'steer' and ('Steered into the running turn of ' .. row.title)
           or ('Queued for the next turn of ' .. row.title .. '; Q lists the queue'))
         self:refresh(); return

@@ -1900,7 +1900,9 @@ back to the front of the thread's stored queue and the mark says `unstarted`,
 so a resume (or resume on start) sends that prompt as the next turn rather
 than a continuation (BSWARM-63). If a new prompt is sent instead, the stored one
 still runs first: the answer is 202 with `delivery: "queue"`, the new prompt's
-`item`, and the stored prompt's `turn` (BSWARM-64). Other queued jobs end `cancelled`. The process exits when that is done;
+`item`, and the stored prompt's turn as `running`; there is no `id` or `turn`,
+since the new prompt has none yet (BSWARM-64). The turn that sends a queued item
+carries `item`, its id, in every turn object. Other queued jobs end `cancelled`. The process exits when that is done;
 past `BOGGART_SERVE_DRAIN_TIMEOUT` seconds (default 20) it kills any child
 process still running and exits anyway. A second signal exits at once.
 With `BOGGART_SERVE_RESUME_ON_START=1` the next serve continues each thread a drain cut off, under the same thread

@@ -714,12 +714,17 @@ local function prompt(s, params)
     local t0 = clock()
     while stream and not (ready or closed) and clock() - t0 < 15 do coroutine.yield("proc", stream) end
     -- 2. the turn; a turn still ending from a cancel holds the thread briefly
-    local turn
+    local turn, item
     local deadline = clock() + M.TURN_RETRY_S
     while true do
       if p.cancel then return { stopReason = "cancelled" } end
       local st, b = api("POST", "/threads/" .. esc(tid) .. "/prompt", { text = text, approvals = "park", attachments = files })
-      if st == 202 then turn = b.turn; break end
+      if st == 202 then
+        -- queued behind a prompt the thread held from before a restart: no
+        -- turn of its own until the one that sends the item is queued
+        if b.delivery == "queue" and type(b.item) == "table" then turn, item = {}, b.item.id else turn = b.turn end
+        break
+      end
       if (st == 400 or st == 413) and type(b) == "table" then
         -- an attachment refused (too big, too many, bad base64): the client's to fix
         fail(INVALID, tostring(b.error or b.code), { status = st, code = b.code })
@@ -765,9 +770,20 @@ local function prompt(s, params)
       update(s, u)
     end
     local result, last_stop, turn_error
+    -- the turn that sends the queued prompt; a cancel already asked for reaches it
+    local function mine(t)
+      turn, item, p.turn_id, last_stop, turn_error = t, nil, t.id, nil, nil
+      if p.cancel then api("POST", "/threads/" .. esc(tid) .. "/cancel", { turn = t.id }) end
+    end
     local function handle(ev)
       local name, d = ev.event, type(ev.data) == "table" and ev.data or {}
-      if name == "thread:turn_end" and type(d.turn) == "table" and d.turn.id == turn.id then
+      if item and name == "thread:turn_queued" and type(d.turn) == "table" and d.turn.item == item then
+        mine(d.turn)
+      elseif item and name == "thread:turn_end" and type(d.turn) == "table"
+        and (d.turn.state == "cancelled" or d.turn.state == "interrupted") then
+        result = { id = item, state = d.turn.state == "cancelled" and "cancelled" or "failed",
+          error = "the turn before it was " .. d.turn.state .. "; the prompt is still queued" }
+      elseif name == "thread:turn_end" and type(d.turn) == "table" and d.turn.id == turn.id then
         result = d.turn
       elseif name == "turn:text" and type(d.text) == "string" and d.text ~= "" then
         update(s, { sessionUpdate = "agent_message_chunk", content = { type = "text", text = d.text } })
@@ -805,6 +821,13 @@ local function prompt(s, params)
         for _, ev in ipairs(batch) do if not result then handle(ev) end end
       else
         local now = clock()
+        if p.cancel and item and not p.dropped then
+          -- cancelled while it waited: it is taken off the queue, and the
+          -- older turn in front of it stops too
+          p.dropped = true
+          api("DELETE", "/threads/" .. esc(tid) .. "/queue/" .. esc(item))
+          api("POST", "/threads/" .. esc(tid) .. "/cancel", {})
+        end
         if p.cancel and now - (p.cancel_at or now) >= M.CANCEL_GRACE_S then
           -- the turn is being torn down; ACP wants the answer now
           result = { id = turn.id, state = "cancelled" }
@@ -831,7 +854,11 @@ local function prompt(s, params)
           local st2, b2 = api("GET", "/threads/" .. esc(tid))
           if st2 == 200 and type(b2.thread) == "table" then
             local at = b2.thread.active_turn
-            if isnull(at) or at.id ~= turn.id then
+            if item then
+              if not isnull(at) and at.item == item then mine(at) end
+              for _, r in ipairs(b2.thread.recent_turns or {}) do if item and r.item == item then mine(r) end end
+            end
+            if isnull(at) or (at.id ~= turn.id and not item) then
               if closed or not stream or (p.row_ended_at and now - p.row_ended_at >= M.APPROVAL_POLL_S) then
                 for _, r in ipairs(b2.thread.recent_turns or {}) do if r.id == turn.id then result = r end end
                 result = result or { id = turn.id, state = "failed", error = "the turn's end was not seen" }
