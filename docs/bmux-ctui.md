@@ -306,7 +306,7 @@ child. A `qN` badge counts follow-ups queued for the thread's next turns.
 | --- | --- |
 | Up/Down or `j`/`k` | Select a thread (the sidebar) |
 | Enter | Show the selected thread's turn pane (narrow windows: open the pane) |
-| `n` | New thread: title, repository (absolute path), base (blank: HEAD) |
+| `n` | New thread: title, repository (absolute path), then the base (blank: HEAD) with any of `branch=NAME`, `model=ID` and `provider=NAME` after it on the same line, e.g. `main model=claude-opus-4-5`; what is left out is the server's choice |
 | `/` | Filter the thread list: title, branch, `#PR`, message text; `"a phrase"` matches exactly; blank clears. The server answers (`GET /threads?q=`), so `boggart thread list --q` lists the same threads |
 | `p` | Prompt the thread; its asks park for you to answer. Up in the empty composer recalls the previous prompt; a paste over 32 KiB becomes an attachment (shown as a chip in the title) instead of inline text; `@thread:<id>` and `#42` in the text are references (docs/serve-threads-api.md) |
 | `a` / `r` | Approve / deny the oldest parked ask |

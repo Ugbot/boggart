@@ -588,27 +588,50 @@ local function accepted(self, what)
   end
 end
 
+-- new_thread_fields(line) -> { base=?, branch=?, model=?, provider=? } | nil, why
+-- The base line of the New thread form: a ref, then any of branch=NAME,
+-- model=ID and provider=NAME, each left to the server when not given.
+function M.new_thread_fields(line)
+  local out = {}
+  for word in (line or ''):gmatch('%S+') do
+    local key, value = word:match('^(%l+)=(.*)$')
+    if key == 'branch' or key == 'model' or key == 'provider' then
+      if value == '' then return nil, key .. '= needs a value' end
+      out[key] = value
+    elseif out.base then return nil, 'expected branch=, model= or provider=, not ' .. word
+    else out.base = word end
+  end
+  return out
+end
+
 function UI:new_thread()
   local sel = self:selected()
-  self:edit('New thread: title', function(title)
-    if not title:find('%S') then self:note('A thread needs a title'); return end
-    self:edit('New thread: repository (absolute path)', function(repo)
-      self:edit('New thread: base (blank: HEAD of the repository)', function(base)
-        local fields = { title = title, repo = repo }
-        if base:find('%S') then fields.base = base:match('^%s*(.-)%s*$') end
-        self.editor = nil; self:note('Opening thread ' .. title .. '...')
-        self.client:create(fields, function(why, value)
-          if self.closed then return end
-          if why then self:note('New thread refused: ' .. problem_text(why)); return end
-          local t = type(value) == 'table' and value.thread or {}
-          self.last_repo = repo
-          self.selected_id = t.id; self.pane = 'turn'
-          self:note('Thread ' .. tostring(t.title) .. ' on ' .. tostring(t.branch) .. (value.warning and ('; ' .. tostring(value.warning)) or ''))
-          self:refresh()
-        end)
-      end)
+  local title, repo
+  local function last(line)
+    local fields, bad = M.new_thread_fields(line)
+    if not fields then self:ask_base(last, line); self:note('New thread: ' .. bad); return end
+    fields.title, fields.repo = title, repo
+    self.editor = nil; self:note('Opening thread ' .. title .. '...')
+    self.client:create(fields, function(why, value)
+      if self.closed then return end
+      if why then self:note('New thread refused: ' .. problem_text(why)); return end
+      local t = type(value) == 'table' and value.thread or {}
+      self.last_repo = repo
+      self.selected_id = t.id; self.pane = 'turn'
+      self:note('Thread ' .. tostring(t.title) .. ' on ' .. tostring(t.branch) .. (value.warning and ('; ' .. tostring(value.warning)) or ''))
+      self:refresh()
+    end)
+  end
+  self:edit('New thread: title', function(text)
+    if not text:find('%S') then self:note('A thread needs a title'); return end
+    title = text
+    self:edit('New thread: repository (absolute path)', function(path)
+      repo = path; self:ask_base(last)
     end, self.last_repo or (sel and sel.repo) or '')
   end)
+end
+function UI:ask_base(submit, line)
+  self:edit('New thread: base (blank: HEAD of the repository), then branch= model= provider= if wanted', submit, line)
 end
 
 -- ---- start a thread from a ticket (BMUX-167) -----------------------------------------

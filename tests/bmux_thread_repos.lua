@@ -88,6 +88,20 @@ local ok, err = xpcall(function()
 
   ui = Threads.new({ opts = { socket = socket }, dirty = false })
   ui:open()
+
+  -- n: the New thread form posts title, repository, base, branch and model
+  -- (BMUX-149); a line it cannot read posts nothing and keeps the form open
+  key('n'); paste('demo'); special('enter')
+  ui.editor.input:_set(A); special('enter')
+  paste('main nonsense'); special('enter')
+  ck(ui.editor and ui.editor.title:find('base', 1, true) and tostring(ui.message):find('nonsense', 1, true),
+    'an unknown word is named and the form stays [' .. tostring(ui.message) .. ']')
+  ui.editor.input:_set('main branch=fix/demo model=claude-test-local'); special('enter')
+  local function demo() for _, t in ipairs(ui.threads) do if t.title == 'demo' then return t end end end
+  if await(demo, 'the new thread is listed') then
+    eq(demo().branch, 'fix/demo', 'on the branch asked for'); eq(demo().base, 'main', 'from the base asked for')
+    eq(demo().model, 'claude-test-local', 'with the model asked for')
+  end
   local function row() for _, r in ipairs(ui.rows) do if r.id == tid then return r end end end
   await(function() ui:refresh(); return row() end, 'the row is listed')
   ui.selected_id = tid
