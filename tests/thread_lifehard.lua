@@ -30,6 +30,9 @@
 --             table does not grow over open/remove cycles
 --   BMUX-263  the op a gc, auto cleanup or DELETE removal shows on the thread
 --             is found at GET ops/:op, running and then done or failed
+--   BMUX-264  a removal that fails after it took the lease leaves `updated`
+--             alone (the idle clock of gc); another live process that takes
+--             the lease while the checks run stops the removal
 -- Skips (77) when git is not on PATH; needs curl and a POSIX system.
 local uv = require("uv")
 if package.config:sub(1, 1) ~= "/" then io.write("thread_lifehard: POSIX only, skipping\n"); os.exit(77) end
@@ -438,8 +441,8 @@ local result_ok, result_err = xpcall(function()
       end
       return real_dirty(cwd, ...)
     end
-    ts.lease = function(id, pid, ttl)
-      local r, e = real_lease(id, pid, ttl)
+    ts.lease = function(id, pid, ttl, ...)
+      local r, e = real_lease(id, pid, ttl, ...)
       if removing and id == t.id and r and sleeper and pid ~= sleeper and not seen.lease_probe then
         local other = real_lease(id, sleeper, 30)
         seen.lease_probe = other == nil and "refused" or "taken"
@@ -491,6 +494,48 @@ local result_ok, result_err = xpcall(function()
   ok(krep ~= nil, "the gc op finished")
   ok(seenk.prompt ~= nil, "the prompt was sent while gc was removing K")
   check_mid(seenk, K, "gc")
+
+  -- ---- BMUX-264: a failed removal is not use; a lease taken meanwhile stops it ---------
+  local Q1 = assert(ts.create_worktree{ repo = repo, title = "removal fails", base = "main" })
+  local old = os.time() - 30 * 86400
+  assert(bog.db:run("UPDATE threads SET updated=? WHERE id=?", { old, Q1.id }))
+  -- the branch moves while the checks run: refused after the lease was taken
+  local q_head, lease_seen = head_of(G, Q1.branch), nil
+  local real_dirty, real_lease = ts.dirty_files, ts.lease
+  ts.lease = function(id, ...)
+    local r, e = real_lease(id, ...)
+    if id == Q1.id and r then
+      lease_seen = ts.lease_live(Q1.id) and true or false
+      F.commit_in(Q1, "q1.txt", "q1\n", "Q1 moves under the removal")
+    end
+    return r, e
+  end
+  local q1, q1code = ts.remove(Q1.id, { landed = true, expect_head = q_head })
+  ts.lease = real_lease
+  eq(lease_seen, true, "the removal had taken the lease")
+  eq(q1, nil, "a removal whose branch moved is refused")
+  eq(q1code, "head_moved", "... code head_moved")
+  eq(ts.get(Q1.id).updated, old, "... and `updated` is what it was")
+  ok(not ts.lease_live(Q1.id), "... and the lease is let go")
+  -- another live process takes the lease while the checks run
+  local q_h, q_pid = uv.spawn("sleep", { args = { "600" } }, function() end)
+  assert(q_pid, "spawned a stand-in process")
+  started[#started + 1] = q_pid
+  local taken
+  ts.dirty_files = function(cwd, ...)
+    if cwd == Q1.cwd and not taken then taken = real_lease(Q1.id, q_pid, 600) and true or false end
+    return real_dirty(cwd, ...)
+  end
+  local q2, q2code, q2why = ts.remove(Q1.id, { force = true, discard = true })
+  ts.dirty_files = real_dirty
+  eq(taken, true, "the other process took the lease during the checks")
+  eq(q2, nil, "the removal is refused")
+  eq(q2code, "in_use", "... code in_use (" .. tostring(q2why) .. ")")
+  eq(sys.stat(Q1.cwd), "dir", "... the worktree is intact")
+  eq(F.read(Q1.cwd .. "/q1.txt"), "q1\n", "... with its files")
+  eq(ts.get(Q1.id).owner_pid, q_pid, "... and the lease is still the other process's")
+  ts.release(Q1.id, q_pid)
+  if q_h then pcall(uv.process_kill, q_h, "sigkill") end
 
   -- ---- BMUX-253: a reused pid does not keep a job's row running ---------------------
   local okh, host = pcall(uv.os_gethostname)

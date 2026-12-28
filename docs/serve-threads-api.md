@@ -1417,7 +1417,9 @@ code when the thread was kept after all; the newest 50 such ops are kept),
 and a prompt, a resumed turn or an op on it answers `409 busy` until the
 removal ends (`POST /threads/:id/cleanup` holds it the same way, as an op).
 The removal also holds the thread's lease, so a run job in another process
-cannot take it meanwhile. The branch head is judged again just before the
+cannot take it meanwhile; one that took it while the removal was still checking
+keeps the thread (`in_use`). A removal that fails leaves `updated` as it was, so
+it does not restart the idle time `older_than_days` counts. The branch head is judged again just before the
 branch is deleted with `git branch -D`, which refuses a branch that is checked
 out in any worktree, so a user's own checkout of it is never broken.
 
