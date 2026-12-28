@@ -133,7 +133,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "answer a pending approval: {decision: allow|deny|always}; 409 stale_request when it is no longer pending",
+        "summary": "answer a pending approval: {decision: allow|deny|always|block, scope?: thread|process|project|global}; 409 stale_request when it is no longer pending",
         "tags": [
           "approvals"
         ]

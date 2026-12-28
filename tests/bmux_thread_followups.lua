@@ -65,6 +65,27 @@ local ok, err = xpcall(function()
   ui.rows = rows
   special('enter')
   eq(ui.selected_id, 't_bbb', 'Enter on a child ask opens the child thread')
+
+  -- a lasting answer takes two presses; Tab between them moves the rule
+  local sent = {}
+  ui.client = { decide_inbox = function(_, id, decision, cb, scope)
+    sent[#sent + 1] = table.concat({ id, decision, tostring(scope) }, ' ')
+  end }
+  ui.inbox = { { id = 'a1', source = 'serve', tool = 'write', summary = 'x', thread_id = 't_aaa',
+    decisions = { 'allow', 'deny', 'always', 'block' }, scopes = { 'thread', 'project', 'global' } },
+    { id = 'a2', source = 'fleet', tool = 'write', decisions = { 'allow', 'deny' } } }
+  ui.inbox_index, ui.inbox_open = 1, true
+  key('B')
+  ck(ui.message == 'Press B again to block every write call, in this thread (Tab: elsewhere)', 'B says what a second B does [' .. tostring(ui.message) .. ']')
+  key('B'); eq(sent[1], 'a1 block thread', 'B B blocks in the thread')
+  key('B'); special('tab'); special('tab')
+  ck(tostring(ui.message):find('everywhere', 1, true), 'Tab moves the rule [' .. tostring(ui.message) .. ']')
+  key('B'); eq(sent[2], 'a1 block global', 'and the next B sends that scope')
+  key('A'); special('tab'); key('A'); eq(sent[3], 'a1 always project', 'the same for A')
+  key('A'); key('B'); eq(#sent, 3, 'A then B only arms B')
+  key('j'); key('k'); key('B'); eq(#sent, 3, 'moving away disarms')
+  key('j'); key('B'); key('B'); eq(#sent, 3, 'an ask that takes no block is not sent one')
+  ck(tostring(ui.message):find('This approval takes: allow, deny', 1, true), 'and the screen says what it takes [' .. tostring(ui.message) .. ']')
   ui = nil
 
   -- a repo and the stand-in model: the first turn runs until the test has

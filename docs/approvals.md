@@ -16,19 +16,23 @@ item's thread or its agent's Fleet row.
 `GET /approvals` lists every pending ask, oldest first. `?thread=<id>` narrows
 it to one thread. An idle serve answers `{"approvals":[]}`.
 
-`POST /approvals/:id` with `{"decision": "allow" | "deny" | "always"}` answers
-one (`approve` and `reject` are accepted too). The answer is
-`{id, source, decision, outcome}`. An id that is no longer pending (answered,
+`POST /approvals/:id` with `{"decision": "allow" | "deny" | "always" | "block"}`
+answers one (`approve` and `reject` are accepted too). `block` denies the call
+and every later call of that tool. `always` and `block` take a `scope`, one of
+the item's `scopes` (see "Where a rule is kept"). The answer is
+`{id, source, decision, outcome, scope?, rule_error?}`; `rule_error` says the
+call was answered but the rule could not be saved. An id that is no longer pending (answered,
 expired, cancelled, or never seen) is `409 {"code":"stale_request"}`. `always`
 is refused (`400 unsupported_decision`) where it means nothing: a Fleet agent,
 an ask parked before a restart that has no thread, and an orphan answered from
-a process with no serve loop take allow or deny.
+a process with no serve loop take allow or deny. `block` and `scope` are for an
+ask parked in the serve that answers it; elsewhere they are refused the same way.
 
 ## Items
 
 ```
 { id, source, thread_id, agent_id, job, tool, summary, diff, why,
-  created, deadline, state, orphaned?, decisions }
+  created, deadline, state, orphaned?, decisions, scopes? }
 ```
 
 - `source: "serve"`: an ask parked by this serve process, from a thread turn,
@@ -63,6 +67,20 @@ a process with no serve loop take allow or deny.
   `thread_id` (a plain serve job's ask) has nowhere to run any more, so its
   `decisions` are `["deny"]` and `allow` is refused with
   `400 unsupported_decision`.
+
+### Where a rule is kept
+
+| `scope` | `always` / `block` holds for |
+|---|---|
+| `thread` | the thread the ask came from, until the serve stops or the thread's mode changes; the default for a thread's ask |
+| `process` | this serve process, for an ask that came from no thread; the default there |
+| `project` | the current project, saved; offered only while a project is current |
+| `global` | every project, saved |
+
+The two saved scopes write an entry in the per-tool table
+([policy.md](policy.md), "The persisted per-tool table"), where it can be seen
+and cleared. A saved block outranks any `always`. In the bmux inbox `A` and `B`
+are pressed twice, and Tab between the presses changes the scope.
 
 ### What `always` covers
 

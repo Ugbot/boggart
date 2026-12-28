@@ -8,7 +8,7 @@
 -- and one door over all of them:
 --
 --   GET  /approvals            every pending ask, newest last
---   POST /approvals/:id        {decision: allow|deny|always}
+--   POST /approvals/:id        {decision: allow|deny|always|block, scope?}
 --
 -- Item: {id, source, thread_id, agent_id, tool, summary, diff, why, created,
 -- deadline, state, orphaned}. Sources:
@@ -301,9 +301,32 @@ end
 local orphans = {}            -- request id -> waitpoint row whose owner is gone
 local refresh_orphans
 
+-- Where a standing answer ("always" or "block") can be kept, the default
+-- first: the place the ask came from, for as long as this serve holds it
+-- (thread, or process when it came from none), or the persisted per-tool table
+-- (lua/toolpolicy.lua) for the current project or for everything.
+local function current_project()
+  local ok, P = pcall(require, "project")
+  local name = ok and P.current() or nil
+  if name and name ~= P.GLOBAL then return name end
+end
+local function scopes_for(thread_id)
+  local out = { thread_id and "thread" or "process" }
+  if current_project() then out[#out + 1] = "project" end
+  out[#out + 1] = "global"
+  return out
+end
+
+-- the thread an ask in this process belongs to, or nil
+local function ask_thread(rec)
+  local st = type(rec.perm_state) == "table" and rec.perm_state or nil
+  return rec.thread_id or thread_of_session(rec.session) or (st and st.thread_id) or nil
+end
+
 local function serve_item(p)
   local rec = perm().pending[p.request_id] or {}
   return {
+    scopes = scopes_for(ask_thread(rec)),
     id = p.request_id, source = "serve",
     thread_id = nn(rec.thread_id or thread_of_session(p.session)),
     agent_id = nn(rec.agent_id or (rec.serve_job and "serve") or nil),
@@ -311,7 +334,7 @@ local function serve_item(p)
     agent = nn(rec.agent_name), child_thread_id = nn(rec.child_thread),
     job = nn(rec.serve_job), tool = p.tool, summary = p.summary, diff = nn(p.diff), why = nn(p.why),
     created = nn(rec.created), deadline = nn(rec.deadline), state = "pending",
-    decisions = { "allow", "deny", "always" },
+    decisions = { "allow", "deny", "always", "block" },
   }
 end
 
@@ -481,48 +504,81 @@ function M.replayed(row, okr, result, not_started, extra)
   end
 end
 
--- decide(id, decision) -> result | nil, code, message.
--- decision: allow | deny | always (approve/reject accepted as synonyms).
-local DECISION = { allow = "allow", approve = "allow", deny = "deny", reject = "deny", always = "always" }
-function M.decide(id, decision)
+-- Keep an answered ask's "always" or "block" where `scope` says. -> true, or
+-- nil and why it could not be kept (the call itself is answered by then).
+local function keep_rule(tool, d, scope, thread, st)
+  local verdict = d == "block" and "deny" or "allow"
+  if scope == "project" or scope == "global" then
+    local TP = require("toolpolicy")
+    local provider, short = TP.provider_of(tool)
+    local e, why = TP.set({ scope = scope == "project" and current_project() or TP.GLOBAL,
+      provider = provider, tool = short, verdict = verdict })
+    if not e then return nil, why end
+  elseif thread then
+    -- An ask from a thread (its turn, a sub-agent of it, a resumed turn)
+    -- changes that thread only (BMUX-246), never the process: other
+    -- threads keep asking. Any other ask changes the state it came from.
+    require("threadmode").grant(thread, tool, verdict)
+  else
+    st = st or perm().state()
+    st.tool_policy = st.tool_policy or {}
+    st.tool_policy[tool] = verdict
+  end
+  return true
+end
+
+-- decide(id, decision, scope) -> result | nil, code, message.
+-- decision: allow | deny | always | block (approve/reject accepted as
+-- synonyms). always allows this call and the tool's later ones; block refuses
+-- this call and the tool's later ones. scope says where that is kept, one of
+-- the item's `scopes`, and only goes with those two; the default is the place
+-- the ask came from.
+local DECISION = { allow = "allow", approve = "allow", deny = "deny", reject = "deny", always = "always",
+  block = "block" }
+function M.decide(id, decision, scope)
   local d = DECISION[decision or ""]
-  if not d then return nil, "bad_request", "`decision` must be allow, deny or always" end
+  if not d then return nil, "bad_request", "`decision` must be allow, deny, always or block" end
+  if scope ~= nil and d ~= "always" and d ~= "block" then
+    return nil, "bad_request", "`scope` goes with always or block"
+  end
   local P = perm()
   local rec = P.pending[id]
   if rec then
     if rec.decision ~= nil then return nil, "stale_request", "approval " .. id .. " was already decided" end
-    local okr, why = P.resolve(id, d == "deny" and "reject" or "approve")
+    local st = type(rec.perm_state) == "table" and rec.perm_state or nil
+    local tid = rec.thread_id or thread_of_session(rec.session)
+    local offered = scopes_for(ask_thread(rec))
+    if scope ~= nil then
+      local found = false
+      for _, s in ipairs(offered) do if s == scope then found = true end end
+      if not found then return nil, "bad_request", "`scope` for this ask is one of: " .. table.concat(offered, ", ") end
+    end
+    local okr, why = P.resolve(id, (d == "deny" or d == "block") and "reject" or "approve")
     if not okr then return nil, "stale_request", tostring(why) end
     -- The grant follows a successful resolve, never precedes it (BMUX-235):
     -- an ask that went stale meanwhile grants nothing. It answers this call
     -- (invoke tolerates a tool_policy that only widened while the call
     -- waited, BMUX-240) and covers this tool's later calls inside the
     -- workspace; outside it they still ask (perm.decide).
-    local tid = rec.thread_id or thread_of_session(rec.session)
-    if d == "always" then
-      -- An ask from a thread (its turn, a sub-agent of it, a resumed turn)
-      -- widens that thread only (BMUX-246), never the process: other
-      -- threads keep asking. Any other ask widens the state it came from.
-      local st = type(rec.perm_state) == "table" and rec.perm_state or nil
-      local thread = tid or (st and st.thread_id)
-      if thread then
-        require("threadmode").grant(thread, rec.name or rec.tool)
-      else
-        st = st or P.state()
-        st.tool_policy = st.tool_policy or {}
-        st.tool_policy[rec.name or rec.tool] = "allow"
-      end
+    local kept, unkept = true, nil
+    if d == "always" or d == "block" then
+      kept, unkept = keep_rule(rec.name or rec.tool, d, scope, ask_thread(rec), st)
     end
     if tid then
       emit("thread:approval_decided", { thread_id = tid, request_id = id,
-        decision = d == "deny" and "reject" or "approve" })
+        decision = (d == "deny" or d == "block") and "reject" or "approve" })
     end
-    return { id = id, source = "serve", decision = d, outcome = "resolved" }
+    return { id = id, source = "serve", decision = d, outcome = "resolved",
+      scope = (d == "always" or d == "block") and (scope or offered[1]) or nil,
+      rule_error = not kept and tostring(unkept) or nil }
   end
   -- A waitpoint: always the row as it is in the store now, never a copy read
   -- earlier, since another serve on this home may have settled or claimed it.
   local row = type(id) == "string" and id:sub(1, 6) ~= "fleet:" and wp.get(id) or nil
   if row then
+    if d == "block" or scope ~= nil then
+      return nil, "unsupported_decision", "an ask parked before a restart takes no block and no scope"
+    end
     local state = row.state or "pending"
     if state ~= "pending" then
       orphans[id] = nil
@@ -569,7 +625,9 @@ function M.decide(id, decision)
   orphans[id] = nil
   local f = fleet_items()[id]
   if f then
-    if d == "always" then return nil, "unsupported_decision", "a Fleet agent takes allow or deny" end
+    if d == "always" or d == "block" then
+      return nil, "unsupported_decision", "a Fleet agent takes allow or deny"
+    end
     local reg = fleet_registry()
     local res, why = reg:control(f.rec.id, f.rec.generation or 1, "approve",
       { request_id = f.rec.request.id, decision = d == "deny" and "reject" or "approve" })
@@ -738,10 +796,10 @@ function M.install(C)
       if not okj or type(t) ~= "table" then return respond(400, { error = "body must be a JSON object", code = "bad_request" }) end
       b = t
     end
-    local res, code, why = M.decide(id, b.decision)
+    local res, code, why = M.decide(id, b.decision, b.scope)
     if not res then return respond(STATUS[code] or 500, { error = why, code = code }) end
     return respond(200, res)
-  end, "answer a pending approval: {decision: allow|deny|always}; 409 stale_request when it is no longer pending")
+  end, "answer a pending approval: {decision: allow|deny|always|block, scope?: thread|process|project|global}; 409 stale_request when it is no longer pending")
 end
 
 return M

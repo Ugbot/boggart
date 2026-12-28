@@ -108,6 +108,64 @@ local ok,why=xpcall(function()
     eq(count(resolved,serve_item.id),1,'approval:resolved once for the serve ask')
     eq(count(resolved,fleet_item.id),1,'approval:resolved once for the fleet ask')
   end
+  -- block, and where a rule is kept (BBONE-178)
+  local TP,TM=require('toolpolicy'),require('threadmode')
+  local serial=0
+  local function ask(thread)
+    serial=serial+1
+    local r=perm.request('write',{path=dir..'/block'..serial..'.txt',content='x'})
+    r.serve_job,r.thread_id,r.deadline='job-b'..serial,thread,os.time()+600
+    perm.track(r)
+    return r
+  end
+  local function answer(r,body)
+    local code,val=http('POST','/approvals/'..r.request_id,body)
+    if r.decision then perm.settle(r) end
+    return code,val
+  end
+  assert(TP.replace({}))
+  bog.project='global'
+  local r=ask('t_block')
+  s,b=http('GET','/approvals')
+  local it=type(b)=='table'and b.approvals and b.approvals[1]or {}
+  eq(table.concat(it.decisions or {},','),'allow,deny,always,block','a serve ask takes block')
+  eq(table.concat(it.scopes or {},','),'thread,global','and says where a rule can be kept')
+  s,b=answer(r,{decision='allow',scope='global'})
+  eq(s,400,'a scope with allow is refused')
+  s,b=answer(r,{decision='block',scope='project'})
+  eq(s,400,'a scope the ask does not offer is refused')
+  eq(r.decision,nil,'and neither answered the ask')
+  s,b=answer(r,{decision='block'})
+  eq(s,200,'block');eq(r.decision,'reject','block denies the call')
+  eq(type(b)=='table'and b.scope,'thread','kept in the thread by default')
+  eq(TM.grants_for('t_block').write,'deny','the thread refuses the tool from now on')
+  eq(TM.grants_for('t_other').write,nil,'no other thread does')
+  eq((perm.state().tool_policy or {}).write,nil,'nor the process')
+  local tst=perm.thread_state('auto',{thread_id='t_block',tool_policy=TM.grants_for('t_block')})
+  eq((perm.decide('write',{path='x'},tst)),'deny','a later call in the thread is denied')
+
+  r=ask(nil)
+  s,b=http('GET','/approvals')
+  eq(table.concat(b.approvals[1].scopes or {},','),'process,global','an ask from no thread keeps it in the process')
+  s,b=answer(r,{decision='block',scope='global'})
+  eq(s,200,'block everywhere');eq(#TP.list(),1,'is saved in the per-tool table')
+  local e=TP.list()[1]or {}
+  eq(table.concat({tostring(e.scope),tostring(e.provider),tostring(e.tool),tostring(e.verdict)},' '),
+    'global builtin write block','as that tool, blocked')
+  eq((perm.state().tool_policy or {}).write,nil,'and not in the process state')
+
+  bog.project='inboxproj'
+  r=ask('t_proj')
+  s,b=answer(r,{decision='always',scope='project'})
+  eq(s,200,'always in the project');eq(r.decision,'approve','allows the call')
+  local lp=TP.lookup('write','inboxproj')
+  eq(lp,'allow','the project entry allows the tool')
+  eq((TP.lookup('write','elsewhere')),'deny','another project still has the global block')
+  eq(TM.grants_for('t_proj').write,nil,'the thread holds no grant of its own')
+  bog.project='global'
+  assert(TP.replace({}))
+  ck(control.mode_changing({method='POST',path='/approvals/x',body='{"decision":"block"}'}),
+    'block is a lasting rule: a scoped client may not make one')
   reg:retire(agent.id,agent.generation,'stopped')
 end,debug.traceback)
 bog.events.off(h1);bog.events.off(h2)

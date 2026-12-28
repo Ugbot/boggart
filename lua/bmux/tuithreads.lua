@@ -403,7 +403,9 @@ end
 -- ---- the approval inbox (BMUX-164) ------------------------------------------------
 -- Every pending approval across threads, serve jobs and Fleet agents, one row
 -- each, with the selected one's hunk. a approves, r denies, A approves and
--- stops asking for that tool, Enter jumps to the item's thread. It is a client
+-- stops asking for that tool, B denies and blocks it; both of those are pressed
+-- twice, with Tab in between to choose where the rule is kept. Enter jumps to
+-- the item's thread. It is a client
 -- of GET /approvals and POST /approvals/:id; the thread feed and its own
 -- refresh after each decision keep it current.
 function UI:load_inbox()
@@ -428,8 +430,9 @@ function UI:open_inbox()
   self:start(); self:load_inbox(); self:dirty()
 end
 
-local DECIDED = { allow = 'Approved ', deny = 'Denied ', always = 'Always allowed ' }
-function UI:decide_item(decision)
+local DECIDED = { allow = 'Approved ', deny = 'Denied ', always = 'Always allowed ', block = 'Blocked ' }
+local SCOPES = { thread = 'in this thread', process = 'in this serve', project = 'in this project', ['global'] = 'everywhere' }
+function UI:decide_item(decision, scope)
   local item = self.inbox[self.inbox_index]
   if not item then self:note('No pending approval'); return end
   if type(item.decisions) == 'table' and #item.decisions > 0 then
@@ -437,12 +440,17 @@ function UI:decide_item(decision)
     for _, d in ipairs(item.decisions) do if d == decision then offered = true end end
     if not offered then self:note('This approval takes: ' .. table.concat(item.decisions, ', ')); return end
   end
-  self.client:decide_inbox(item.id, decision, function(why)
+  self.client:decide_inbox(item.id, decision, function(why, value)
     if self.closed then return end
     if why then self:note('Approval refused: ' .. problem_text(why))
-    else self:note(DECIDED[decision] .. tostring(item.tool or '') .. ' ' .. tostring(item.summary or '')) end
+    elseif type(value) == 'table' and type(value.rule_error) == 'string' then
+      self:note('Answered, but the rule was not kept: ' .. value.rule_error)
+    else
+      self:note(DECIDED[decision] .. tostring(item.tool or '') .. (scope and ' ' .. SCOPES[scope] or '')
+        .. ' ' .. tostring(item.summary or ''))
+    end
     self:load_inbox(); self:refresh()
-  end)
+  end, scope)
 end
 
 local function inbox_who(item)
@@ -456,26 +464,39 @@ local function inbox_who(item)
   return item.source or ''
 end
 
+function UI:arm_rule(rule)
+  self.always_armed = rule
+  local where = SCOPES[rule.scopes[rule.at]]
+  self:note('Press ' .. rule.key .. ' again to ' .. (rule.key == 'A' and 'allow every ' or 'block every ') .. rule.tool
+    .. ' call' .. (rule.key == 'A' and ' inside the workspace' or '') .. (where and ', ' .. where or '')
+    .. (#rule.scopes > 1 and ' (Tab: elsewhere)' or ''))
+end
+
 function UI:inbox_input(e)
   if e.type ~= 'key' then return end
-  -- 'always' allows the tool for the rest of the serve process, in every
-  -- thread, so it takes a second A on the same item, as the very next key,
-  -- to confirm. Any other key disarms it first, navigation and leaving the
-  -- inbox included (BMUX-236).
+  -- 'always' and 'block' outlive the one call, so each takes a second press
+  -- on the same item, as the very next key, to confirm. The note says where
+  -- the rule will be kept, and Tab changes that. Any other key disarms it
+  -- first, navigation and leaving the inbox included (BMUX-236).
   local armed = self.always_armed
   self.always_armed = nil
+  local selected = self.inbox[self.inbox_index]
+  if armed and not (selected and selected.id == armed.id) then armed = nil end
+  if armed and e.key == 'tab' and #armed.scopes > 0 then
+    armed.at = armed.at % #armed.scopes + 1
+    return self:arm_rule(armed)
+  end
   if e.key == 'esc' or e.char == 'q' then self.inbox_open = false; self:dirty(); return end
   if e.key == 'up' or e.char == 'k' then self.inbox_index = math.max(1, self.inbox_index - 1); return end
   if e.key == 'down' or e.char == 'j' then self.inbox_index = math.min(math.max(1, #self.inbox), self.inbox_index + 1); return end
   if e.char == 'a' then self:decide_item('allow'); return end
   if e.char == 'r' then self:decide_item('deny'); return end
-  if e.char == 'A' then
-    local item = self.inbox[self.inbox_index]
-    if item and armed == item.id then self:decide_item('always'); return end
-    if item then
-      self.always_armed = item.id
-      self:note('Press A again to allow every ' .. tostring(item.tool or '?')
-        .. ' call inside the workspace, in every thread of this serve')
+  if e.char == 'A' or e.char == 'B' then
+    local decision = e.char == 'A' and 'always' or 'block'
+    if armed and armed.key == e.char then self:decide_item(decision, armed.scopes[armed.at]); return end
+    if selected then
+      self:arm_rule({ id = selected.id, key = e.char, at = 1, tool = tostring(selected.tool or '?'),
+        scopes = type(selected.scopes) == 'table' and selected.scopes or {} })
     end
     return
   end
@@ -495,7 +516,7 @@ end
 
 function UI:draw_inbox(tc, w, h)
   label(tc, 0, 0, ' Bmux | Inbox | ' .. #self.inbox .. ' pending', w, '93ddfa', nil, { bold = true })
-  label(tc, 0, h - 1, self.message or 'j/k select | a approve | r deny | A A always | Enter thread | R refresh | q back', w, COLORS.ask)
+  label(tc, 0, h - 1, self.message or 'j/k select | a approve | r deny | A A always | B B block | Enter thread | R refresh | q back', w, COLORS.ask)
   if #self.inbox == 0 then label(tc, 0, 2, 'Nothing needs you.', w, COLORS.meta); return end
   local listh = math.max(1, math.min(#self.inbox, math.floor((h - 3) / 2)))
   local first = math.max(1, self.inbox_index - listh + 1)

@@ -175,13 +175,14 @@ function Client:decide(id, request_id, decision, callback)
   return self:request('POST', '/threads/' .. id .. '/approvals/' .. rid, { decision = decision }, callback)
 end
 -- The one approval inbox (BMUX-163): every pending ask across threads, serve
--- jobs and Fleet agents. decision is allow | deny | always.
+-- jobs and Fleet agents. decision is allow | deny | always | block; scope,
+-- with the last two, is where the rule is kept (one of the item's `scopes`).
 function Client:inbox(callback) return self:request('GET', '/approvals', nil, callback) end
-function Client:decide_inbox(item_id, decision, callback)
+function Client:decide_inbox(item_id, decision, callback, scope)
   if type(item_id) ~= 'string' or #item_id > 128 or not item_id:match('^[%w_%-:%.]+$') then
     callback({ kind = 'request', message = 'invalid approval id' }); return
   end
-  return self:request('POST', '/approvals/' .. item_id:gsub(':', '%%3A'), { decision = decision }, callback)
+  return self:request('POST', '/approvals/' .. item_id:gsub(':', '%%3A'), { decision = decision, scope = scope }, callback)
 end
 -- BMUX-194/195/197: mode, plan, questions.
 function Client:mode(id, mode, callback)
