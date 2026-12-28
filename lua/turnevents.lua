@@ -103,16 +103,15 @@ M.shq = shq
 -- git's status lines under `cwd` as { [path] = "XY" }, capped, or nil when it is
 -- not a work tree. Bounded: a 10 s deadline, porcelain only, at most
 -- STATUS_PATHS paths; capped is true when there were more.
--- fsmonitor is off: it is a command that git's config names, and reporting what
--- a turn changed must not run one.
+-- git.read runs none of the commands git's config names: reporting what a turn
+-- changed must not start one.
 M.STATUS_PATHS = 500
 local function git_status(cwd)
-  if not (sys and sys.exec) or cwd == nil then return nil end
-  local ok, r = pcall(sys.exec,
-    "git -C " .. shq(cwd) .. " -c core.fsmonitor=false status --porcelain=v1 --untracked-files=all 2>/dev/null", 10)
-  if not ok or type(r) ~= "table" or r.code ~= 0 or type(r.out) ~= "string" then return nil end
+  if type(git) ~= "table" or cwd == nil then return nil end
+  local ok, out, code = pcall(git.read, cwd, { "status", "--porcelain=v1", "--untracked-files=all" }, { timeout_s = 10 })
+  if not ok or type(out) ~= "string" or code ~= 0 then return nil end
   local st, n = {}, 0
-  for line in r.out:gmatch("[^\n]+") do
+  for line in out:gmatch("[^\n]+") do
     if n >= M.STATUS_PATHS then return st, true end
     local p = line:sub(4)
     local to = p:match(" %-> (.+)$")

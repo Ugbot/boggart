@@ -328,7 +328,7 @@ function M.checkpoint_any(dir, ref)
   if sha ~= nil and sc ~= 0 then sha, sc = M.run_git(dir, M.as_boggart(args)) end
   if sha == nil or sc ~= 0 then return nil, "checkpoint commit-tree failed: " .. tostring(sha or sc) end
   sha = trim(sha)
-  local out, uc = M.run_git(dir, { "update-ref", ref, sha })
+  local out, uc = M.run_git(dir, { "-c", "core.hooksPath=/dev/null", "update-ref", ref, sha })
   if out == nil or uc ~= 0 then return nil, "checkpoint update-ref failed: " .. tostring(out or uc) end
   return sha
 end
@@ -341,7 +341,15 @@ M.REDIRECT_VARS = { "GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DI
 M.SSH_CONNECT_TIMEOUT_S = 15
 
 -- The environment every local git child gets: ours, minus the redirecting
--- variables. proc.run with an env passes exactly this, nothing inherited.
+-- variables, plus config that outranks the repository's: a sandboxed agent can
+-- write .git/config, and git started here would run the fsmonitor it names
+-- outside the sandbox. proc.run with an env passes exactly this, nothing
+-- inherited.
+local function set_config(env, key, value)
+  local n = math.tointeger(tonumber(env.GIT_CONFIG_COUNT)) or 0
+  env["GIT_CONFIG_KEY_" .. n], env["GIT_CONFIG_VALUE_" .. n] = key, value
+  env.GIT_CONFIG_COUNT = tostring(n + 1)
+end
 function M.git_env()
   local env = {}
   local okuv, t = pcall(require("uv").os_environ)
@@ -351,6 +359,16 @@ function M.git_env()
     end
   end
   for _, k in ipairs(M.REDIRECT_VARS) do env[k] = nil end
+  set_config(env, "core.fsmonitor", "false")
+  return env
+end
+
+-- git_env for git that is boggart's own business (a snapshot, a diff, a
+-- checkpoint, a revert) and not a commit or push somebody asked for: the
+-- repository's hooks do not run either.
+function M.quiet_env()
+  local env = M.git_env()
+  set_config(env, "core.hooksPath", "/dev/null")
   return env
 end
 

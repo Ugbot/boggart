@@ -57,6 +57,8 @@ static void gbuf_append(gbuf *b, const char *p, size_t n) {
 
 typedef struct {
   gbuf out;         /* stdout and stderr, merged in arrival order */
+  gbuf err;         /* stderr, when it is kept apart (gitopts.split) */
+  int  split;
   long exit_status; /* git's exit code */
   int  open_pipes;  /* how many capture pipes are still open */
   int  timed_out;   /* the deadline fired and the child was killed */
@@ -75,7 +77,8 @@ static void on_alloc(uv_handle_t *h, size_t suggested, uv_buf_t *buf) {
 static void on_read(uv_stream_t *s, ssize_t nread, const uv_buf_t *buf) {
   gitrun *r = (gitrun *)s->data;
   if (nread > 0) {
-    gbuf_append(&r->out, buf->base, (size_t)nread);
+    int err = r->split && (uv_pipe_t *)s == r->pipes[1];
+    gbuf_append(err ? &r->err : &r->out, buf->base, (size_t)nread);
   } else if (nread < 0) {
     uv_close((uv_handle_t *)s, NULL);
     r->open_pipes--;
@@ -164,25 +167,30 @@ static void free_env(char **env) {
 }
 
 /* Build the child environment: ours, minus the variables that point git at
- * some other repository, plus the optional override. A boggart started from a
- * git hook, or from a shell that exported GIT_INDEX_FILE, would otherwise hand
+ * some other repository, plus the overrides ("NAME=value", NULL-terminated).
+ * A boggart started from a git hook, or from a shell that exported GIT_INDEX_FILE, would otherwise hand
  * those to every child and git would read (and write) the wrong index or repo.
- * The override is the only way one of them reaches the child, and it replaces
+ * An override is the only way one of them reaches the child, and it replaces
  * any inherited entry of the same name (getenv would otherwise pick whichever
  * comes first). Returns NULL on failure: the caller must not fall back to
  * inheriting, which would drop both the scrub and the override. */
-static char **git_child_env(const char *extra_env) {
+static int env_overridden(const char *name, const char *const *extra) {
+  size_t n = strlen(name);
+  for (; extra && *extra; extra++)
+    if (strcspn(*extra, "=") == n && env_name_eq(name, *extra, n)) return 1;
+  return 0;
+}
+
+static char **git_child_env(const char *const *extra) {
   uv_env_item_t *items = NULL;
   int nitems = 0;
   if (uv_os_environ(&items, &nitems) != 0) return NULL;
-  const char *eq = extra_env ? strchr(extra_env, '=') : NULL;
-  size_t xlen = extra_env ? (eq ? (size_t)(eq - extra_env) : strlen(extra_env)) : 0;
-  size_t k = 0;
-  char **env = (char **)calloc((size_t)nitems + 2, sizeof(char *));
+  size_t k = 0, nextra = 0;
+  while (extra && extra[nextra]) nextra++;
+  char **env = (char **)calloc((size_t)nitems + nextra + 1, sizeof(char *));
   for (int i = 0; env && i < nitems; i++) {
     const char *name = items[i].name;
-    if (git_env_scrubbed(name)) continue;
-    if (extra_env && strlen(name) == xlen && env_name_eq(name, extra_env, xlen)) continue;
+    if (git_env_scrubbed(name) || env_overridden(name, extra)) continue;
     size_t nl = strlen(name), vl = strlen(items[i].value);
     char *e = (char *)malloc(nl + vl + 2);
     if (!e) { free_env(env); env = NULL; break; }
@@ -191,16 +199,12 @@ static char **git_child_env(const char *extra_env) {
     memcpy(e + nl + 1, items[i].value, vl + 1);
     env[k++] = e;
   }
-  if (env && extra_env && !(env[k++] = strdup(extra_env))) { free_env(env); env = NULL; }
+  for (size_t i = 0; env && i < nextra; i++)
+    if (!(env[k++] = strdup(extra[i]))) { free_env(env); env = NULL; }
   uv_os_free_environ(items, nitems);
   return env;
 }
 
-/* Run `git <argv...>` in cwd, with an optional single extra environment entry
- * (used for GIT_INDEX_FILE; it is the only way a repo-redirecting variable
- * reaches the child, see git_scrub_vars). argv is NULL-terminated and does NOT include the
- * leading "git". On success returns 0 and fills out and code; on spawn failure
- * returns the uv error and leaves a message in out. */
 /* Close a private loop for good. The loop lives on the caller's stack, so it
  * must leave nothing in libuv's shared state (the signal tree): close whatever
  * is still open and run until uv_loop_close succeeds. */
@@ -215,8 +219,17 @@ static void loop_close_all(uv_loop_t *loop) {
   }
 }
 
-static int git_exec(const char *cwd, char *const *argv, const char *extra_env,
-                    gbuf *out, long *code) {
+/* Run argv (argv[0] is the program, git except in a wrapped git.read) in cwd.
+ * o may be NULL. On success returns 0 and fills out and code; on spawn failure
+ * returns the uv error and leaves a message in out. */
+typedef struct {
+  const char *const *env;  /* environment overrides (see git_child_env) */
+  uint64_t timeout_ms;     /* 0: BOGGART_GIT_TIMEOUT_S */
+  int split;               /* stderr joins out only when git exits non-zero */
+} gitopts;
+
+static int git_spawn(const char *cwd, char *const *argv, const gitopts *o,
+                     gbuf *out, long *code) {
   uv_loop_t loop;
   uv_pipe_t outpipe, errpipe;
   uv_process_t proc;
@@ -226,7 +239,7 @@ static int git_exec(const char *cwd, char *const *argv, const char *extra_env,
   int r;
 
   memset(&run, 0, sizeof run);
-  char **child_env = git_child_env(extra_env);
+  char **child_env = git_child_env(o ? o->env : NULL);
   if (!child_env) {
     static const char msg[] = "could not build the git child environment";
     gbuf_append(&run.out, msg, sizeof msg - 1);
@@ -242,8 +255,8 @@ static int git_exec(const char *cwd, char *const *argv, const char *extra_env,
   proc.data = &run;
 
   memset(&opts, 0, sizeof opts);
-  opts.file = "git";
-  opts.args = (char **)argv;   /* argv[0] must be "git" */
+  opts.file = argv[0];
+  opts.args = (char **)argv;
   opts.cwd = cwd;
   opts.env = child_env;
   opts.exit_cb = on_git_exit;
@@ -277,8 +290,9 @@ static int git_exec(const char *cwd, char *const *argv, const char *extra_env,
   run.proc = &proc;
   run.pipes[0] = &outpipe;
   run.pipes[1] = &errpipe;
+  run.split = o && o->split;
   uv_timer_t timer;
-  uint64_t deadline = git_timeout_ms();
+  uint64_t deadline = o && o->timeout_ms ? o->timeout_ms : git_timeout_ms();
   if (deadline > 0) {
     uv_timer_init(&loop, &timer);
     timer.data = &run;
@@ -291,9 +305,50 @@ static int git_exec(const char *cwd, char *const *argv, const char *extra_env,
   loop_close_all(&loop);
   free_env(child_env);
 
+  if (run.err.len > 0 && run.exit_status != 0) gbuf_append(&run.out, run.err.data, run.err.len);
+  free(run.err.data);
   *out = run.out;
   *code = run.exit_status;
   return 0;
+}
+
+/* A repository's config and hooks name programs, and a sandboxed agent can
+ * write both; git started here would run them outside its sandbox. So no git
+ * below ever starts an fsmonitor, and the git that is boggart's own business
+ * (checkpoints, diffs, reads) runs no hook either. */
+#define NO_FSMONITOR "-c", "core.fsmonitor=false"
+#define NO_HOOKS     "-c", "core.hooksPath=/dev/null"
+
+/* Run argv ("git", ...) with the `set` options after "git", with an optional
+ * single extra environment entry (used for GIT_INDEX_FILE; it is the only way a
+ * repo-redirecting variable reaches the child, see git_scrub_vars). */
+static int git_exec_with(const char *cwd, const char *const *set, char *const *argv,
+                         const char *extra_env, gbuf *out, long *code) {
+  size_t n = 0, m = 0;
+  while (argv[n]) n++;
+  while (set[m]) m++;
+  char **a = (char **)malloc((n + m + 1) * sizeof(char *));
+  if (!a) return UV_ENOMEM;
+  a[0] = argv[0];
+  memcpy(a + 1, set, m * sizeof(char *));
+  memcpy(a + 1 + m, argv + 1, n * sizeof(char *));   /* the NULL too */
+  const char *env[] = { extra_env, NULL };
+  gitopts o = { env, 0, 0 };
+  int r = git_spawn(cwd, a, &o, out, code);
+  free(a);
+  return r;
+}
+
+static int git_exec(const char *cwd, char *const *argv, const char *extra_env,
+                    gbuf *out, long *code) {
+  static const char *const set[] = { NO_FSMONITOR, NO_HOOKS, NULL };
+  return git_exec_with(cwd, set, argv, extra_env, out, code);
+}
+
+/* git on somebody's behalf (git.run, a worktree added): its hooks run. */
+static int git_exec_user(const char *cwd, char *const *argv, gbuf *out, long *code) {
+  static const char *const set[] = { NO_FSMONITOR, NULL };
+  return git_exec_with(cwd, set, argv, NULL, out, code);
 }
 
 /* Trim one trailing newline, the common git-output shape. */
@@ -464,7 +519,7 @@ static void diff_base(const char *dir, const char *ref, char *base, size_t len) 
 
 /* ---- the ops that can leave the loop thread (BSWARM-48) -------------------
  *
- * Every op -- run, is_repo, current_branch, snapshot, checkpoint, restore,
+ * Every op -- run, read, is_repo, current_branch, snapshot, checkpoint, restore,
  * diff, diff_stat and the worktree ones -- is split in three: the arguments are copied out of Lua into a gitjob, the git work runs
  * with no Lua at all, and the results are pushed afterwards. Called directly
  * (git.run(...)) the three run back to back on the caller's thread, exactly as
@@ -474,7 +529,7 @@ static void diff_base(const char *dir, const char *ref, char *base, size_t len) 
  * other agent, the TUI and the serve. git_exec's private loop is per call, so
  * two jobs on two pool threads never share one. */
 
-enum { GJ_RUN, GJ_SNAPSHOT, GJ_CHECKPOINT, GJ_RESTORE, GJ_DIFF,
+enum { GJ_RUN, GJ_READ, GJ_SNAPSHOT, GJ_CHECKPOINT, GJ_RESTORE, GJ_DIFF,
        GJ_IS_REPO, GJ_BRANCH, GJ_WT_ADD, GJ_WT_REMOVE, GJ_WT_LIST };
 enum { DIFF_PATCH, DIFF_NAME_STATUS, DIFF_NUMSTAT };
 
@@ -483,7 +538,9 @@ typedef struct {
   char *dir, *ref;       /* ref: checkpoint ref, restore source, diff base,
                           * worktree_add's ref */
   char *path, *branch;   /* worktree_add/remove's path, worktree_add's branch */
-  char **args; int nargs;/* run: git's arguments; diff: pathspecs */
+  char **args; int nargs;/* run, read: git's arguments; diff: pathspecs */
+  char **wrap; int nwrap;/* read: the command git is run through, if any */
+  uint64_t timeout_ms;   /* read: its deadline, 0 for the default */
   int failed;            /* msg holds the reason */
   gbuf msg;
   int rc; long code;     /* git_exec's return and git's exit code */
@@ -517,6 +574,8 @@ static void gitjob_free(void *p) {
   free(j->dir); free(j->ref); free(j->path); free(j->branch);
   for (int i = 0; i < j->nargs; i++) free(j->args[i]);
   free(j->args);
+  for (int i = 0; i < j->nwrap; i++) free(j->wrap[i]);
+  free(j->wrap);
   free(j->msg.data); free(j->out.data);
   free(j);
 }
@@ -754,6 +813,100 @@ done:
   snap_cleanup(si.idx, si.tmpdir);
 }
 
+/* ---- git.read: look at a repository without running anything it names -------
+ *
+ * status and diff on a work tree normally run what .git/config says: the
+ * fsmonitor, a clean filter on each changed file, textconv and external diff
+ * drivers, the same again inside every submodule, and in a partial clone a
+ * fetch (an ssh command, a remote helper) for a missing object. A read that
+ * boggart does by itself, in a directory an agent can write, runs none of it.
+ *
+ * Filters have no off switch, only a value per driver name, so the drivers
+ * are asked for first and those the repository itself sets are overridden: by
+ * the user's own value from their global config when there is one (a global
+ * git-lfs keeps working), else by nothing, and then a file the filter would
+ * have changed reads as modified. The config can change between the question
+ * and the read, so for a directory a sandboxed agent works in the caller also
+ * passes `wrap`, a jail, and no filter runs at all. */
+#define FILTER_KEYS "^filter\\..*\\.(clean|smudge|process|required)$"
+
+static char *read_path_opt(const char *sub, int k) {
+  static char *const status[] = { "--ignore-submodules=dirty", NULL };
+  static char *const diff[] = { "--ignore-submodules=dirty", "--submodule=short", "--no-ext-diff", "--no-textconv", NULL };
+  return !strcmp(sub, "status") ? status[k] : !strcmp(sub, "diff") ? diff[k] : NULL;
+}
+
+static void git_read(gitjob *j) {
+  static const char *const env[] = { "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none", NULL };
+  gitopts o = { env, j->timeout_ms, 1 };
+  char *ask[] = { "git", "config", "-z", "--get-regexp", FILTER_KEYS, NULL };
+  char *ask_scope[] = { "git", "config", "--show-scope", "-z", "--get-regexp", FILTER_KEYS, NULL };
+  gbuf cfg; memset(&cfg, 0, sizeof cfg);
+  long code = -1;
+  size_t fields = 2;
+  j->rc = git_spawn(j->dir, ask_scope, &o, &cfg, &code);
+  if (j->rc == 0 && code == 129) {   /* git before 2.26 has no --show-scope: every filter is then suspect */
+    fields = 1;
+    free(cfg.data); memset(&cfg, 0, sizeof cfg);
+    j->rc = git_spawn(j->dir, ask, &o, &cfg, &code);
+  }
+  if (j->rc != 0 || (code != 0 && code != 1)) { j->out = cfg; j->code = code; return; }
+  if (code == 1) cfg.len = 0;   /* no filter is configured */
+
+  /* "<scope>\0<key>\n<value>\0" records, in the order git applies them */
+  size_t nrec = 0;
+  for (size_t i = 0; i < cfg.len; i++) nrec += cfg.data[i] == '\0';
+  nrec /= fields;
+  char **scope = (char **)calloc(nrec + 1, sizeof(char *)), **key = (char **)calloc(nrec + 1, sizeof(char *));
+  char **argv = (char **)calloc((size_t)j->nwrap + 2 * nrec + (size_t)j->nargs + 16, sizeof(char *));
+  char **set = (char **)calloc(nrec + 1, sizeof(char *));
+  size_t n = 0, nset = 0;
+  if (!scope || !key || !argv || !set) { j->rc = UV_ENOMEM; goto done; }
+  if (nrec > 1000) {
+    static const char msg[] = "too many filters in the git config";
+    gbuf_append(&j->out, msg, sizeof msg - 1); j->code = 128; goto done;
+  }
+  { char *p = cfg.data;
+    for (size_t i = 0; i < nrec; i++) {
+      scope[i] = fields == 2 ? p : "";
+      if (fields == 2) p += strlen(p) + 1;
+      key[i] = p; p += strlen(p) + 1;
+    } }
+
+  for (int i = 0; i < j->nwrap; i++) argv[n++] = j->wrap[i];
+  { char *base[] = { "git", "--no-pager", NO_FSMONITOR, NO_HOOKS };
+    for (size_t i = 0; i < sizeof base / sizeof *base; i++) argv[n++] = base[i]; }
+  for (size_t i = 0; i < nrec; i++) {
+    int trusted = !strcmp(scope[i], "system") || !strcmp(scope[i], "global") || !strcmp(scope[i], "command");
+    if (trusted && !j->nwrap) continue;
+    size_t kl = strcspn(key[i], "\n");
+    /* -c splits at the first "=", so this name could not be overridden */
+    if (memchr(key[i], '=', kl)) {
+      static const char msg[] = "a filter in the repository's config has a name with = in it";
+      gbuf_append(&j->out, msg, sizeof msg - 1); j->code = 128; goto done;
+    }
+    const char *v = kl > 9 && !strncmp(key[i] + kl - 9, ".required", 9) ? "false" : "";
+    for (size_t k = 0; k < nrec && !j->nwrap; k++)
+      if ((!strcmp(scope[k], "system") || !strcmp(scope[k], "global")) && strcspn(key[k], "\n") == kl && !strncmp(key[k], key[i], kl))
+        v = key[k][kl] ? key[k] + kl + 1 : "true";
+    char *c = (char *)malloc(kl + strlen(v) + 2);
+    if (!c) { j->rc = UV_ENOMEM; goto done; }
+    memcpy(c, key[i], kl); c[kl] = '='; strcpy(c + kl + 1, v);
+    set[nset++] = c;
+    argv[n++] = "-c"; argv[n++] = c;
+  }
+  { int sub = 0;   /* the subcommand: the first word that is not a global option */
+    while (sub < j->nargs && j->args[sub][0] == '-') sub += !strcmp(j->args[sub], "-c") ? 2 : 1;
+    for (int i = 0; i < j->nargs; i++) {
+      argv[n++] = j->args[i];
+      if (i == sub) for (int k = 0; read_path_opt(j->args[i], k); k++) argv[n++] = read_path_opt(j->args[i], k);
+    } }
+  j->rc = git_spawn(j->dir, argv, &o, &j->out, &j->code);
+done:
+  while (nset > 0) free(set[--nset]);
+  free(set); free(scope); free(key); free(argv); free(cfg.data);
+}
+
 static void gitjob_run(void *p) {
   gitjob *j = (gitjob *)p;
   if (j->failed) return;   /* refused while the arguments were read */
@@ -764,9 +917,12 @@ static void gitjob_run(void *p) {
     if (!argv) { j->rc = UV_ENOMEM; return; }
     argv[0] = "git";
     for (int i = 0; i < j->nargs; i++) argv[i + 1] = j->args[i];
-    j->rc = git_exec(j->dir, argv, NULL, &j->out, &j->code);
+    j->rc = git_exec_user(j->dir, argv, &j->out, &j->code);
     free(argv);
     return; }
+  case GJ_READ:
+    git_read(j);
+    return;
   case GJ_SNAPSHOT:
     if (snapshot_tree(j->dir, j->sha, err, sizeof err, NULL) != 0) gj_fail(j, "%s", err);
     return;
@@ -810,7 +966,7 @@ static void gitjob_run(void *p) {
     char *argv_b[] = { "git", "worktree", "add", "-b", j->branch, j->path, j->ref, NULL };
     char *argv_d[] = { "git", "worktree", "add", j->path, j->ref, NULL };
     gbuf out; long code = -1; memset(&out, 0, sizeof out);
-    if (git_exec(j->dir, j->branch ? argv_b : argv_d, NULL, &out, &code) != 0 || code != 0)
+    if (git_exec_user(j->dir, j->branch ? argv_b : argv_d, &out, &code) != 0 || code != 0)
       gj_fail(j, "worktree add failed: %s", out.data);
     free(out.data);
     return; }
@@ -938,13 +1094,42 @@ static int gj_call(lua_State *L, gitjob *j, int async) {
 }
 
 /* git.run(dir, {args...}) -> output, exit_code | nil, err
- * The escape hatch: any git subcommand, argv-safe (no shell). Compound ops
+ * The escape hatch: any git subcommand, argv-safe (no shell). git.read is the
+ * one for status and diff. Compound ops
  * below are built on git_exec directly, with policy baked in. */
 static int op_run(lua_State *L, int async) {
   luaL_checktype(L, 2, LUA_TTABLE);
   int n = (int)luaL_len(L, 2);
   if (n < 1) return luaL_error(L, "git.run needs at least one argument");
   gitjob *j = gj_new(L, GJ_RUN, 1);
+  gj_args(L, j, 2, n);
+  return gj_call(L, j, async);
+}
+
+/* git.read(dir, {args...}, opts?) -> output, exit_code | nil, err
+ * git.run for looking: nothing the repository's config names is started (see
+ * git_read), no lock is taken, and stderr is in the output only when git
+ * failed. opts: wrap = {program, args...}, a command to run git through (a
+ * jail); timeout_s. */
+static int op_read(lua_State *L, int async) {
+  luaL_checktype(L, 2, LUA_TTABLE);
+  int n = (int)luaL_len(L, 2), nwrap = 0;
+  if (n < 1) return luaL_error(L, "git.read needs at least one argument");
+  double timeout = 0;
+  lua_settop(L, 3);
+  if (!lua_isnil(L, 3)) {
+    luaL_checktype(L, 3, LUA_TTABLE);
+    lua_getfield(L, 3, "timeout_s"); timeout = luaL_optnumber(L, -1, 0);
+    lua_getfield(L, 3, "wrap");
+    if (!lua_isnil(L, -1)) { luaL_checktype(L, -1, LUA_TTABLE); nwrap = (int)luaL_len(L, -1); }
+  }
+  gitjob *j = gj_new(L, GJ_READ, 1);
+  if (timeout > 0) j->timeout_ms = (uint64_t)((timeout < 86400 ? timeout : 86400) * 1000.0);
+  if (nwrap > 0) {
+    gj_args(L, j, lua_gettop(L), nwrap);
+    j->wrap = j->args; j->nwrap = j->nargs;
+    j->args = NULL; j->nargs = 0;
+  }
   gj_args(L, j, 2, n);
   return gj_call(L, j, async);
 }
@@ -1020,6 +1205,7 @@ static int op_diff_stat(lua_State *L, int async) {
 }
 
 static int l_run(lua_State *L)        { return op_run(L, 0); }
+static int l_read(lua_State *L)       { return op_read(L, 0); }
 static int l_snapshot(lua_State *L)   { return op_snapshot(L, 0); }
 static int l_checkpoint(lua_State *L) { return op_checkpoint(L, 0); }
 static int l_restore(lua_State *L)    { return op_restore(L, 0); }
@@ -1035,9 +1221,9 @@ static int op_worktree_remove(lua_State *L, int async);
 static int op_worktree_list(lua_State *L, int async);
 
 static int l_start(lua_State *L) {
-  static const char *const names[] = { "run", "snapshot", "checkpoint", "restore", "diff", "diff_stat",
+  static const char *const names[] = { "run", "read", "snapshot", "checkpoint", "restore", "diff", "diff_stat",
     "is_repo", "current_branch", "worktree_add", "worktree_remove", "worktree_list", NULL };
-  static int (*const ops[])(lua_State *, int) = { op_run, op_snapshot, op_checkpoint, op_restore, op_diff,
+  static int (*const ops[])(lua_State *, int) = { op_run, op_read, op_snapshot, op_checkpoint, op_restore, op_diff,
     op_diff_stat, op_is_repo, op_current_branch, op_worktree_add, op_worktree_remove, op_worktree_list };
   int i = luaL_checkoption(L, 1, NULL, names);
   lua_remove(L, 1);
@@ -1095,6 +1281,7 @@ static int l_worktree_list(lua_State *L)   { return op_worktree_list(L, 0); }
 
 static const luaL_Reg git_lib[] = {
   { "run",             l_run },
+  { "read",            l_read },
   { "is_repo",         l_is_repo },
   { "current_branch",  l_current_branch },
   { "checkpoint",      l_checkpoint },

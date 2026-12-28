@@ -55,11 +55,20 @@ function Host:_changed()
 end
 -- The git state of a live agent's cwd, one watch per repository (lua/gitwatch.lua);
 -- nil outside a repository and until the first read, whose end is a change.
+-- Where a sandboxed agent works, git is read inside a sandbox too: the agent
+-- can change the repository's config while git is reading it.
+local function read_only_jail(cwd)
+  local jail=require 'jail'
+  local prof=jail.backend()and jail.policy({mode='read-only',network='deny'},cwd)
+  return prof and jail.argv(prof,{})or nil
+end
 function Host:_git(rec)
   if type(rec.cwd)~='string'or ended[rec.state]or rec.retired then return nil end
   self.git=self.git or require('gitwatch').new{on_change=function()self:_changed()end}
   self.git_cwds[rec.cwd]=true
-  local g=self.git:get(rec.cwd);if not g then return nil end
+  local owner=self:_session(rec)
+  local jailed=owner and (owner.structured or owner.sandbox and owner.sandbox.mode~='off')
+  local g=self.git:get(rec.cwd,jailed and read_only_jail(rec.cwd)or nil);if not g then return nil end
   return {branch=safe(g.branch or g.detached and g.head and g.head:sub(1,8),256),detached=g.detached or nil,dirty=g.dirty,files=g.files,
     added=g.added or 0,removed=g.removed or 0,ahead=g.ahead,behind=g.behind}
 end
