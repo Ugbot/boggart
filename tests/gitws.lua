@@ -557,6 +557,27 @@ do
   ok(sh("git -C " .. q(repo) .. " show-ref --verify refs/heads/boggart/" .. name2):find(" refs/heads/"),
      "a task branch outlives its worktree")
 
+  -- the git_worktree skill names every worktree its run left behind, on a
+  -- branch or detached, and none that was there before (BMUX-134). wt and wtd
+  -- from above are still checked out, so they are the pre-existing ones.
+  do
+    local skills = require("skills")
+    local function during(fn)
+      return skills.unit({ "git_worktree" }, function() fn(); return "the answer" end):invoke({})
+    end
+    eq(during(function() end), "the answer", "no new worktree: the result is unchanged")
+    local d, b = base .. "_gitws_leak_d", base .. "_gitws_leak_b"
+    local r = during(function() assert(git.worktree_add(repo, d, "HEAD")) end)
+    ok(r:find("^the answer\n\n%(worktree note: 1 extra worktree%(s%)") and r:find("_gitws_leak_d (detached)", 1, true),
+      "one detached worktree left behind is named (" .. r .. ")")
+    ok(not r:find("_gitws_wt", 1, true), "a worktree that was there before is not")
+    r = during(function() assert(git.worktree_add(repo, b, "HEAD", "task/leak")) end)
+    ok(r:find("(worktree note: 1 extra worktree(s)", 1, true) and r:find("_gitws_leak_b on task/leak", 1, true),
+      "one branch worktree left behind is named with its branch (" .. r .. ")")
+    ok(not r:find("_gitws_leak_d", 1, true), "and the earlier leak is not repeated")
+    git.worktree_remove(repo, d); git.worktree_remove(repo, b)
+  end
+
   _G.git = real_git
   for _, p in ipairs({ wt, wtd }) do git.worktree_remove(repo, p) end
   -- the fixture is left under TMPDIR (rm is not ours to run here); it is small.

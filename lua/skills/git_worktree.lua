@@ -6,6 +6,20 @@
 -- below the line the agent can rewrite -- a safety net the agent cannot cut. This
 -- skill is the *policy* over that tooling, in Lua: when to branch work into a
 -- worktree, and the discipline of always tearing one down.
+
+-- worktrees() -> the checkouts there are, as { path, branch }, or nil
+local function worktrees()
+  local ok, text, code = pcall(function() return git.run(".", { "worktree", "list", "--porcelain" }) end)
+  if not ok or type(text) ~= "string" or code ~= 0 then return nil end
+  local list = {}
+  for line in text:gmatch("[^\n]+") do
+    local path, branch = line:match("^worktree (.+)$"), line:match("^branch refs/heads/(.+)$")
+    if path then list[#list + 1] = { path = path }
+    elseif branch and list[#list] then list[#list].branch = branch end
+  end
+  return list
+end
+
 return {
   description = "Run parallel work in isolated git worktrees, with per-turn checkpoints.",
   instructions = [[
@@ -53,25 +67,32 @@ manage; the user's commits are theirs.
     "spawn", "await", "send",
   },
 
+  -- before: the worktrees there already are, so finally names only the ones
+  -- this run added.
+  before = function()
+    local list = worktrees()
+    if not list then return {} end
+    local had = {}
+    for _, w in ipairs(list) do had[w.path] = true end
+    return { set = { worktrees_before = had } }
+  end,
+
   -- finally: the teardown discipline as code, not "the model remembered." A
   -- worktree leaked on error is a mess for the user, so on the way out this
-  -- lists worktrees and warns about any left standing. It warns rather than
-  -- auto-removing: a worktree may hold a child's unfinished work, and deleting
-  -- that silently is worse than naming it. Always runs, even after a raise.
+  -- lists worktrees and warns about any this run left standing, on a branch or
+  -- detached. It warns rather than auto-removing: a worktree may hold a
+  -- child's unfinished work, and deleting that silently is worse than naming
+  -- it. Always runs, even after a raise.
   finally = function(ctx, res)
-    local ok, list = pcall(function() return bog.C("worktree")({ op = "list" }) end)
-    if ok and type(list) == "string" then
-      local extra = {}
-      for line in list:gmatch("[^\n]+") do
-        -- the main checkout is first; any additional worktree is one this work
-        -- may have added and should have removed.
-        if line:match("%S") and not line:match("%[") then extra[#extra + 1] = line end
-      end
-      if #extra > 1 and type(res) == "string" then
-        return res .. "\n\n(worktree note: " .. (#extra - 1) ..
-          " extra worktree(s) still checked out; `worktree op=remove` any you added.)"
-      end
+    local had = type(ctx) == "table" and ctx.worktrees_before
+    local list = had and type(res) == "string" and worktrees()
+    if not list then return res end
+    local left = {}
+    for _, w in ipairs(list) do
+      if not had[w.path] then left[#left + 1] = w.path .. (w.branch and " on " .. w.branch or " (detached)") end
     end
-    return res
+    if #left == 0 then return res end
+    return res .. "\n\n(worktree note: " .. #left .. " extra worktree(s) still checked out; "
+      .. "`worktree op=remove` each one that is finished with: " .. table.concat(left, ", ") .. ")"
   end,
 }

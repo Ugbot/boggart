@@ -151,7 +151,9 @@ Above that line, in Lua:
   functions, can use the capability. Thin on purpose: the policy is in C.
 - **`skills/git_worktree.lua`** — the *workflow*: the coordinator↦child pattern
   (a worktree per child; work isolated; always remove on completion or failure so
-  an agent cannot leak worktrees) and the checkpoint-before-risk discipline. The
+  an agent cannot leak worktrees) and the checkpoint-before-risk discipline.
+  Run as a unit, it notes the worktrees there were at the start and names in
+  its result each one its run added and left, on a branch or detached. The
   skill gates exactly the tools above plus the claim/release tools.
 
 Worktrees and claims compose: worktrees remove collisions *physically* for code;
