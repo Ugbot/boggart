@@ -334,6 +334,27 @@ function M.denied(out)
   return M.backend() == "landlock" and out:find("Permission denied", 1, true) ~= nil
 end
 
+-- network_note(info, out) -> the line a failed command's result carries when
+-- the network policy may be why, or nil. A refused connection does not say who
+-- refused it, so this names a possible cause and is not a denial.
+M.NETWORK_FAILURES = { "failed to connect", "couldn't connect", "could not connect", "connection refused",
+  "could not resolve", "couldn't resolve", "temporary failure in name resolution",
+  "name or service not known", "nodename nor servname", "network is unreachable", "enotfound",
+  "econnrefused", "eai_again", "failed to lookup address", "no such host" }
+function M.network_note(info, out)
+  if not info or info.network == "allow" or type(out) ~= "string" then return nil end
+  local low = out:lower()
+  for _, s in ipairs(M.NETWORK_FAILURES) do
+    if low:find(s, 1, true) then
+      return string.format("sandbox (%s, network %s): %s, which may be why this could not connect; "
+        .. "the person running this can change it with --sandbox-network or BOGGART_SANDBOX_NETWORK.",
+        info.mode, info.network, info.network == "deny" and "commands have no network"
+          or "commands reach this machine only")
+    end
+  end
+  return nil
+end
+
 -- The line a tool result carries when the jail refused something, so the
 -- model knows it was the sandbox and not the command, and does not retry it.
 function M.explain(info)

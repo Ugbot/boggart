@@ -92,6 +92,12 @@ and an explicit `loopback` is refused before anything runs.
 Unix-domain sockets are not network here: they are files, and the write rules
 decide which can be created.
 
+A program whose connection is stopped reports an ordinary network error, so a
+failed command whose output looks like one gets a line naming the policy and
+`--sandbox-network` as a possible cause. The default holds for a spawned
+child's commands too, on a worker thread or not: in an unattended run
+`npm install` or `git fetch` needs `--sandbox-network allow`.
+
 Fetches the agent makes itself (`web_fetch`) are not jailed commands; they
 follow the egress policy in [egress.md](egress.md).
 

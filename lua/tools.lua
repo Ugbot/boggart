@@ -497,6 +497,10 @@ local function tool_bash(a)
   if jail_info and r.code ~= 0 and require("jail").denied(out) then
     return M.err(M.ERR.permission, "%s\n%s\n%s", require("jail").explain(jail_info), status, shaped)
   end
+  if jail_info and r.code ~= 0 then
+    local note = require("jail").network_note(jail_info, out)
+    if note then shaped = shaped .. "\n" .. note end
+  end
   if shaped == "" then return status .. " (no output)" end
   return status .. "\n" .. shaped
 end
@@ -766,6 +770,9 @@ primitive_runners["sys.exec"] = function(cmd, timeout_sec)
   if info and r.code ~= 0 and require("jail").denied(r.out) then
     r.out = (r.out or "") .. "\n" .. require("jail").explain(info) .. "\n"
     r.sandbox_denied = true
+  elseif info and r.code ~= 0 then
+    local note = require("jail").network_note(info, r.out)
+    if note then r.out = (r.out or "") .. "\n" .. note .. "\n" end
   end
   return r
 end

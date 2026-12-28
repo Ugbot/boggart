@@ -8,6 +8,7 @@
 --     repository's git metadata, writable
 --   * git in a linked worktree can take the locks a rebase or a branch delete
 --     needs
+-- and a connection the jail's network policy may have stopped says so.
 --
 -- The temp dirs are writable in workspace-write, and a build tree may sit in
 -- one, so the profile's temp allowance is switched off here.
@@ -126,6 +127,21 @@ if select(2, sh("git --version")) == 0 then
   ck(has(r, "sandbox (workspace-write"), "and so does its config [" .. oneline(r) .. "]")
   here = ws
 end
+
+-- ---- the network ---------------------------------------------------------------
+-- What the programs print, not real connections: nothing here leaves the host.
+local NOTE = "--sandbox-network"
+r = bash({ command = "echo 'curl: (7) Failed to connect to example.invalid port 443'; exit 7" })
+ck(has(r, NOTE) and has(r, "network deny"), "a failed connection names the network policy [" .. oneline(r) .. "]")
+r = bash({ command = "echo \"fatal: unable to access: Could not resolve host: example.invalid\"; exit 128" })
+ck(has(r, NOTE), "so does a failed lookup [" .. oneline(r) .. "]")
+r = bash({ command = "echo 'Failed to connect'" })
+ck(not has(r, NOTE), "a command that succeeded is left alone")
+r = bash({ command = "echo 'assertion failed'; exit 1" })
+ck(not has(r, NOTE), "so is a failure that is not the network's")
+jail.set({ mode = "workspace-write", network = "allow" })
+r = bash({ command = "echo 'Failed to connect'; exit 7" })
+ck(not has(r, NOTE), "and one where the policy allows the network")
 
 finish()
 io.write(string.format("exec_jail_cwd: %d passed, %d failed\n", passes, fails))
