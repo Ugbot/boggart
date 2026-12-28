@@ -897,12 +897,13 @@ int uv__fsevents_close(uv_fs_event_t* handle) {
 
   /* Reschedule FSEventStream */
   assert(handle != NULL);
-  err = uv__cf_loop_signal(handle->loop, handle, kUVCFLoopSignalClosing);
+  /* boggart patch: upstream waits here until the CF thread has rebuilt the
+   * stream, seconds of a stopped loop when fseventsd is busy. The CF thread
+   * reaches a handle only through the list and under fsevent_mutex, and this
+   * one is off it, so there is nothing to wait for. */
+  err = uv__cf_loop_signal(handle->loop, handle, kUVCFLoopSignalRegular);
   if (err)
     return UV__ERR(err);
-
-  /* Wait for deinitialization */
-  uv_sem_wait(&state->fsevent_sem);
 
   uv_close((uv_handle_t*) handle->cf_cb, (uv_close_cb) uv__free);
   handle->cf_cb = NULL;

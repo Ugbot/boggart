@@ -2,7 +2,8 @@
  * dropped events, every watcher on the loop hears that something changed, with
  * no file name, instead of nothing. The file is compiled in here so the test
  * can hand its stream callback a drop flag, which no real load does on cue.
- * It watches the directory it runs in and writes nothing. */
+ * It watches the directory it runs in and writes nothing. Closing a watcher
+ * does not wait for the stream to be rebuilt either, however long that takes. */
 #include "../../src/vendor/libuv/src/unix/fsevents.c"
 #include <stdio.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
@@ -13,6 +14,9 @@ static void changed(uv_fs_event_t *h, const char *name, int events, int status) 
   if (!name) unnamed[(size_t)h->data]++;
 }
 static void late(uv_timer_t *t) { (void)t; fprintf(stderr, "no event for the drop\n"); exit(1); }
+
+static void (*real_stop)(FSEventStreamRef);
+static void slow_stop(FSEventStreamRef ref) { uv_sleep(1500); real_stop(ref); }
 
 int main(void) {
   uv_loop_t loop;
@@ -39,10 +43,14 @@ int main(void) {
     while (unnamed[0] == a || unnamed[1] == b) uv_run(&loop, UV_RUN_ONCE);
   }
 
+  real_stop = pFSEventStreamStop;
+  pFSEventStreamStop = slow_stop;
+  uint64_t t0 = uv_hrtime();
   for (size_t i = 0; i < 2; i++) uv_close((uv_handle_t *)&watcher[i], NULL);
+  CHECK(uv_hrtime() - t0 < 1000 * 1000 * 1000ull);
   uv_close((uv_handle_t *)&guard, NULL);
   uv_run(&loop, UV_RUN_DEFAULT);
   CHECK(uv_loop_close(&loop) == 0);
-  puts("fsevents_drop: dropped events reach every watcher as an unnamed change");
+  puts("fsevents_drop: dropped events reach every watcher as an unnamed change, and a close does not wait");
   return 0;
 }
