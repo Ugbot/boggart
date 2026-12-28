@@ -171,6 +171,11 @@ do
       added = 0, removed = 1, start_line = 1, unchanged = false,
       hunk = { { "-", "x" } } }, path = "p" }, { color = true })
     ok(no_escapes(s), "NO_COLOR forces plain output despite color=true")
+    set("NO_COLOR", "")
+    s = tr.entry({ role = "diff", text = "", diff = {
+      added = 0, removed = 1, start_line = 1, unchanged = false,
+      hunk = { { "-", "x" } } }, path = "p" }, { color = true })
+    ok(not no_escapes(s), "an empty NO_COLOR is unset")
     if prev == nil then set("NO_COLOR", "") else set("NO_COLOR", prev) end
   else
     passed = passed + 1   -- environment cannot be mutated here; not a failure

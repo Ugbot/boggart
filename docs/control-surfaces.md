@@ -329,7 +329,9 @@ A spec may be `nil` (unchanged behaviour), a bare model id (same endpoint), the
 name of an endpoint **preset** — which already bundled exactly this trio — or
 `preset/model-id`. An unknown name is treated as a model id rather than an
 error, because failing a turn over a typo is worse than letting the endpoint say
-it does not know that model.
+it does not know that model. The effort saved in a preset is used for a turn
+routed to it when neither the call nor the session (nor a child's parent) set
+one.
 
 **The C part, and why it had to be C.** `boggart_auth_header()` derived the
 credential from the *globally configured* base URL. That is fine with one

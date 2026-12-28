@@ -199,6 +199,7 @@ write(root .. "/tests/home.lua", [[
 local h = (os.getenv("HOME") or ""):gsub("\\", "/")
 if not h:find("/homes/home$") then io.write("HOME=", h, "\n") return 1 end
 if (os.getenv("CLAUDE_CONFIG_DIR") or "") ~= "" then io.write("CLAUDE_CONFIG_DIR set\n") return 1 end
+if os.getenv("ANTHROPIC_BASE_URL") then io.write("ANTHROPIC_BASE_URL set\n") return 1 end
 return 0
 ]])
 -- Leaves a marker in its HOME and fails if the last run's marker is still
@@ -229,7 +230,9 @@ ok(c3 ~= 0 and o3:find("gone.lua", 1, true) ~= nil, "a HELPERS.txt entry with no
 write(root .. "/tests/HELPERS.txt", "dummy_unregistered.lua\n")
 assert(run({ cmake, "-S", root, "-B", root .. "/b" }) == 0)
 
-local c4, o4 = run({ ctest, "--test-dir", root .. "/b", "--output-on-failure" })
+-- run from a shell that exports an endpoint: the home suite must not see it
+local c4, o4 = run({ cmake, "-E", "env", "ANTHROPIC_BASE_URL=http://127.0.0.1:9",
+  ctest, "--test-dir", root .. "/b", "--output-on-failure" })
 ok(c4 == 0, "ctest exits 0 when one suite skips and the rest pass", o4)
 ok(o4:match("skip [ .]*%*+Skipped") ~= nil, "exit 77 is reported Skipped", o4)
 ok(o4:match("ok [ .]*Passed") ~= nil, "exit 0 is reported Passed", o4)

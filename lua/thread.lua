@@ -610,7 +610,9 @@ function M.new_agent(p)
                 -- loop in api.lua already enforces token_budget and reports
                 -- stop="token_budget", which the exit contract treats as failure
                 token_budget = tonumber(p.budget) or M.default_token_budget,
-                effort = p.effort or inherited.effort or M.default_effort },
+                -- a string is the level saved in the preset it is routed to
+                effort = p.effort or inherited.effort
+                  or (type(route.effort) == "string" and route.effort) or M.default_effort },
   }
   -- A unit child is one run of the task shape its skills name; its model
   -- calls are counted against that shape (lua/costledger.lua).

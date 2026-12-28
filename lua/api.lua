@@ -3376,6 +3376,9 @@ function M.run_on(sess, user_text, on_text, opts)
   -- and /effort's "no setting": it must never reach the wire as a level.
   local effort = opts.effort
   if effort == nil or effort == "" then effort = sess.effort end
+  -- Neither set one: the level saved in the preset this turn is routed to. (On
+  -- any other route `effort` is the catalog's yes/no, not a level.)
+  if (effort == nil or effort == "") and type(route.effort) == "string" then effort = route.effort end
   if effort == "none" or effort == "" then effort = nil end
   -- A turn is the thing that makes a conversation worth storing, so this is
   -- where the row is created (bog.new_session deliberately does not). Sessions
