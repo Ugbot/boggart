@@ -133,6 +133,47 @@ approvals still require an approver. A mode such as `auto` does not silently
 resolve an ask raised by another guard. Synthetic context intersections are
 neutral; the real inherited/global scopes enforce the restrictions.
 
+### Non-interactive defaults
+
+`serve`, `-p`, `--headless`, `mcp serve` and worker states have nobody at a
+terminal. They do not use the mode the TUI saved: the mode is `--perm` or
+`BOGGART_PERM_MODE`, else `smart`, and a saved mode that differs is mentioned
+once on stderr. What happens to a call that asks is `BOGGART_HEADLESS_POLICY`:
+
+| value | a call that asks |
+|---|---|
+| unset, `deny` or unknown | refused (`-p` and `--headless` exit 3) |
+| `allow` | runs |
+| `queue` | refused, reported as pending approval |
+| `inbox` | parked in serve's approval inbox (docs/approvals.md); refused elsewhere |
+
+Their commands also run in the OS jail by default (below). ctests: `perm`,
+`headless`.
+
+### Modes and decision order
+
+The modes, most open first: `auto` (nothing asks), `edits` (writes inside the
+workspace run, the rest as smart), `smart` (by effect, below), `manual` (every
+tool asks) and `chat` (no tools). A thread can also be in `plan`: a fixed list
+of read-only tools runs and everything else is denied. For one call
+(`perm.decide`):
+
+1. `chat` and `plan` deny what they do not permit, whatever else says.
+2. The matching rule and the tool's own entry (the session's `tool_policy`,
+   then the persisted table) are read; if both speak, the stricter wins.
+3. The guards: a credentials file or a path that is not a regular file is
+   denied. A path outside the workspace or a change to `config.*` asks unless a
+   rule allows it, and the same call repeated asks if nothing in step 2 spoke.
+4. Calls judged by what they would start (`choose` with a `run` option, a
+   foreign `spawn`, `mcp_add` outside the jail, `publish_tool`) can only get
+   stricter.
+5. If nothing has decided yet, the mode does.
+6. An agent's own rules and any compiled policy scopes can only narrow the
+   answer.
+
+An `ask` then goes to a person, or to the headless policy when there is none.
+ctests: `perm`, `perm_holes`.
+
 ### Smart mode gates by declared effect
 
 Smart mode (and `edits`, which adds writes and edits inside the workspace)
@@ -145,6 +186,10 @@ run. `write`, `exec`, `destructive` and `unknown` ask, and so does any word not
 in that list. A tool that declares nothing is `unknown`, so it asks: a tool
 added later is gated without anyone remembering to list it. A defined tool's
 sandboxed body is `mediated`.
+
+Reaching a gated tool from inside a `mediated` one changes nothing: with nobody
+to ask, `tools.call("bash", ...)`, `tools.call("mcp_add", ...)` and `sys.exec`
+in a `lua` body are refused as the direct call is (ctest `sandbox`).
 
 A few tools ask in smart mode whatever they declare (`perm.GATED`): `write`,
 `edit`, `multi_edit`, `apply_patch`, `bash`, `commit`, `push`, `integrate`, `mcp_add` (it spawns the command
@@ -165,13 +210,17 @@ judged as a call named `mcp_sampling` with the effect `exec`, input
 mode allows it, and otherwise it asks a person -- or, with nobody to ask, takes
 the headless policy, which refuses unless it is `allow`.
 
+### MCP annotations
+
 An MCP tool's effect comes from the server's annotations: `readOnlyHint: true`
 is `read`, `destructiveHint: false` is `write`, a tool that is not read-only is
 otherwise `destructive` (the spec's default), and no annotations is `unknown`.
 So in smart mode only a tool the server declares read-only runs without an ask.
 The registry and the tool cache keep the annotations. They are hints from the
 server: a person's `tool_policy` and rules are resolved before them, and a
-`readOnlyHint` never softens either.
+`readOnlyHint` never softens either. ctest: `mcp`.
+
+### Declaring an effect
 
 A tool registers its effect with `tools.register(name, {effect=...})`.
 `tools.declared_effect(name)` reports it; `perm.effect_of` reads it from the live
@@ -250,6 +299,46 @@ wins (`mcp__panel__panel_list_*` over `mcp__panel__*`), and two equally
 specific globs with different verdicts give the stricter. In a rule table the
 matching glob tables are applied broadest first, then the tool's own table, so
 the most specific one has the last word. The bare `"*"` is still the catch-all.
+
+### Rules of your own
+
+`$BOGGART_HOME/lua/permissions.lua` returns a rules table, loaded when Boggart
+starts, in every mode (the TUI, `-p`, `--headless`, `serve` and its worker
+states):
+
+```lua
+return {
+  bash = { ["git push *"] = "deny", ["git *"] = "allow" },
+  edit = { ["src/**"] = "allow", ["~/.ssh/**"] = "deny" },
+}
+```
+
+A thread's commit, push and pull request are judged as the `bash` commands they
+stand for (`git push ...`, `gh pr create ...`), so a rule that denies one makes
+`POST /threads/:id/push` answer 403 `forbidden`. The file is read only from the
+data directory, never from the project. If it is there and does not load,
+Boggart says so on stderr and every call asks until it is fixed. `--safe` does
+not load it, like the rest of the overlay. Restart to apply a change.
+
+### Skill trust
+
+Code a model wrote for a skill or with `define_tool` runs in a restricted Lua
+environment: no `io`, no destructive `os`, no `require`, a runtime budget, and
+its tool calls are gated one by one. `/trust full`, or `BOGGART_SKILL_TRUST=full`
+for the process, gives it the whole Lua state instead, which can do anything
+the user can without a further ask. `/trust sandboxed` goes back
+(docs/skills.md). ctest: `sandbox`.
+
+### The OS jail
+
+Everything above judges a call before it runs. What a command does once it is
+running is the jail's business: `BOGGART_SANDBOX` (`off`, `workspace-write` or
+`read-only`) and `BOGGART_SANDBOX_NETWORK` (`allow`, `loopback` or `deny`), or
+`--sandbox` and `--sandbox-network`. Unattended runs default to
+`workspace-write` with `loopback` where the OS has a jail (Seatbelt on macOS,
+Landlock and seccomp on Linux); interactive runs, and every run on a platform
+with none, default to `off`. The profile's fields and what each platform
+enforces are in docs/sandbox.md. ctests: `exec_jail`, and `jail_macos` on macOS.
 
 ### Per-agent base permission state
 

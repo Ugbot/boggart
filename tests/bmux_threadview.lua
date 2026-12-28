@@ -175,6 +175,19 @@ ck(qs:find('plan proposed  (y accepts, N rejects)', 1, true) and qs:find('-- pla
 eq(require('bmux.tuithreads').answer_body('B').key, 'b', 'a lone letter answers with that option')
 eq(require('bmux.tuithreads').answer_body('green please').text, 'green please', 'words answer as text')
 ck(require('bmux.tuithreads').answer_body('  ').cancel, 'an empty answer dismisses')
+-- the note after a discard counts hunks as hunks (BMUX-272)
+do
+  local function note(data)
+    local ui = require('bmux.tuithreads').new({ opts = {} })
+    ui:event({ event = 'thread:rejected', thread_id = 't1', data = data })
+    return ui.message
+  end
+  eq(note({ paths = {}, hunks = { { path = 'a', hunks = { 1, 3 } }, { path = 'b', hunks = { 2 } } }, safety_ref = 'r' }),
+    'Discarded 3 hunk(s) in 2 file(s); previous state at r', 'hunks of two files')
+  eq(note({ paths = { 'c' }, hunks = { { path = 'a', hunks = { 1 } } }, safety_ref = 'r' }),
+    'Discarded 1 file(s), 1 hunk(s) in 1 file(s); previous state at r', 'a file and a hunk')
+  eq(note({ paths = { 'c', 'd' }, hunks = {}, safety_ref = 'r' }), 'Discarded 2 file(s); previous state at r', 'files only')
+end
 
 -- line_at: what the diff panel's cursor line anchors to (BMUX-160, BMUX-211)
 do

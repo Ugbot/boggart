@@ -181,6 +181,19 @@ do
     { "cd ls?b && touch link/viaglobcd", "a cd to a glob" },
     { "cd " .. W .. "/lsub && touch link/abscd", "a link reached after an absolute cd" },
     { "cd ''; touch emptycd", "a cd to an empty name" },
+    -- BMUX-271: a program told to change directory is a cd too
+    { "env -C lsub touch link/envc", "env -C" },
+    { "env --chdir=lsub touch link/envc2", "env --chdir=" },
+    { "env --chdir lsub touch link/envc3", "env --chdir" },
+    { "git -C lsub archive -o link/a.tar HEAD", "git -C" },
+    { "make -C lsub link/made", "make -C" },
+    { "make -Clsub link/made2", "make -C with its directory attached" },
+    { "make --directory=lsub link/made3", "make --directory=" },
+    { "tar -xf in.tar -C lsub link/t", "tar -C" },
+    { "tar -xC lsub -f in.tar link/t2", "tar -xC" },
+    { "sh -c 'env -C lsub touch link/envsh'", "env -C in nested text" },
+    { "find . -path ./lsub/inner -execdir touch link/fexd ';'", "find -execdir" },
+    { "find . -name f -okdir touch link/fokd ';'", "find -okdir" },
   }
   for _, c in ipairs(tricks) do
     local v, why = perm.decide("bash", { command = c[1] }, st)
@@ -199,11 +212,17 @@ do
     "echo \"it's\" > a.txt", "sh -c \"echo it's fine > a.txt\"",
     "cd lsub && touch f", "cd lsub && cd inner && touch g",
     "ls lsub/inner/*", "touch *.txt", "echo 'x?' > q.txt", "ls lsub/inner",
+    "git -C sub status", "make -C sub", "make --directory=sub all", "env -C sub touch f",
+    "grep -C 3 x in.txt", "grep -C3 x in.txt", "tar -C sub -cf a.tar .",
   }
   for _, c in ipairs(fine) do
     local v, why = perm.decide("bash", { command = c }, st)
     eq(v, "allow", "always: an in-workspace command runs [" .. c .. "] (" .. tostring(why) .. ")")
   end
+  -- the reason names what the glob is and why it matters (BMUX-272)
+  local _, gwhy = perm.decide("bash", { command = "c* sub && touch x" }, st)
+  ck(tostring(gwhy):find("a glob the shell could expand to cd, which changes where or what the command runs (c*)", 1, true) ~= nil,
+    "a glob's reason is readable: " .. tostring(gwhy))
   -- every trick run for real: under the old reading these were allowed, so
   -- prove the ones the check now asks about would in fact have escaped
   -- (dash, Ubuntu's sh, has no brace expansion and no `time` keyword, so there
@@ -265,6 +284,17 @@ do
   -- tools.bash_dir names the bound thread's worktree when there is one
   local T = require("tools")
   eq(type(T.bash_dir), "function", "tools.bash_dir exists")
+  -- a root whose name the shell would expand inside double quotes (BMUX-262)
+  local real_dir = T.bash_dir
+  for _, nm in ipairs({ "a $HOME b", "c`touch ran`d", "it's", "e$(touch ran)f" }) do
+    sys.mkdir_p(W .. "/" .. nm)
+    T.bash_dir = function() return W .. "/" .. nm end
+    local out = T.registry.bash.run({ command = "pwd -P; touch here" })
+    ck(tostring(out):find("/" .. nm .. "\n", 1, true) ~= nil and exists(W .. "/" .. nm .. "/here"),
+      "bash starts in a root named [" .. nm .. "]: " .. tostring(out))
+  end
+  T.bash_dir = real_dir
+  ck(not exists(W .. "/ran"), "and nothing in the name ran")
   uv.chdir(W)
 end
 

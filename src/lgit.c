@@ -26,6 +26,7 @@
 #include <string.h>
 #include <signal.h>
 #include <stdint.h>
+#include <sys/stat.h>
 
 #include "uv.h"
 #include "lua.h"
@@ -322,7 +323,9 @@ static const char *repo_dir(lua_State *L, int idx) {
  *     the stat cache instead of rehashing every tracked file. No real index
  *     (fresh repo) -> start absent. If the seeded add fails (say, a split index
  *     the copy cannot stand alone from) it retries once from an absent index.
- *   - The index and the directory are removed on every path out.
+ *   - The index and the directory are removed on every path out, unless the
+ *     caller passes `keep` (restore works on from the same index): then, on
+ *     success only, they are the caller's to hand to snap_cleanup.
  *
  * Returns 0 and fills tree (40 hex) on success; -1 and a message in err. */
 
@@ -347,7 +350,9 @@ static void snap_cleanup(const char *idx, const char *tmpdir) {
   if (tmpdir[0]) { uv_fs_rmdir(NULL, &req, tmpdir, NULL); uv_fs_req_cleanup(&req); }
 }
 
-static int snapshot_tree(const char *dir, char tree[80], char *err, size_t errlen) {
+typedef struct { char tmpdir[1100], idx[1200]; } snapidx;
+
+static int snapshot_tree(const char *dir, char tree[80], char *err, size_t errlen, snapidx *keep) {
   char base[1024];
   size_t baselen = sizeof base;
   char tmpdir[1100] = "", idx[1200] = "", envidx[1300], realidx[2048] = "";
@@ -425,6 +430,11 @@ static int snapshot_tree(const char *dir, char tree[80], char *err, size_t errle
     free(out.data); }
 
   /* (d) nothing left behind */
+  if (keep && tree[0]) {
+    snprintf(keep->tmpdir, sizeof keep->tmpdir, "%s", tmpdir);
+    snprintf(keep->idx, sizeof keep->idx, "%s", idx);
+    return 0;
+  }
   snap_cleanup(idx, tmpdir);
   if (!tree[0]) { snprintf(err, errlen, "write-tree returned no tree"); return -1; }
   return 0;
@@ -479,6 +489,8 @@ typedef struct {
   int rc; long code;     /* git_exec's return and git's exit code */
   gbuf out;
   char sha[80];          /* snapshot tree / checkpoint commit */
+  char safety[96];       /* restore: the ref holding the tree before it */
+  int removed, written;  /* restore: files removed / written */
 } gitjob;
 
 static char *dupstr(const char *s) {
@@ -541,6 +553,207 @@ static long git_status(const char *dir, char *const *argv) {
   return r == 0 ? code : -1;
 }
 
+/* Commit `tree` as a checkpoint on the hidden ref `ref`; j->sha is the commit.
+ * 0, or -1 with the job failed. */
+static int commit_checkpoint(gitjob *j, char *tree, char *ref) {
+  gbuf out; long code = -1;
+  /* commit that tree with HEAD as parent (best-effort parent) */
+  char head[80] = "";
+  { char *a[] = { "git", "rev-parse", "HEAD", NULL };
+    memset(&out, 0, sizeof out);
+    if (git_exec(j->dir, a, NULL, &out, &code) == 0 && code == 0) {
+      chomp(&out); snprintf(head, sizeof head, "%s", out.data ? out.data : ""); }
+    free(out.data); }
+  char commit[80];
+  { char *with_parent[] = { "git", "commit-tree", tree, "-p", head, "-m", "boggart checkpoint", NULL };
+    char *no_parent[]   = { "git", "commit-tree", tree, "-m", "boggart checkpoint", NULL };
+    /* A checkpoint is boggart's own commit, on a hidden ref: it must not
+     * need the user to have told git who they are. Where git has no
+     * identity and cannot guess one (a container, a CI runner), try again
+     * under ours; a configured identity is never overridden. */
+    char *as_us_parent[] = { "git", "-c", "user.name=boggart", "-c", "user.email=boggart@localhost",
+                             "commit-tree", tree, "-p", head, "-m", "boggart checkpoint", NULL };
+    char *as_us[] = { "git", "-c", "user.name=boggart", "-c", "user.email=boggart@localhost",
+                      "commit-tree", tree, "-m", "boggart checkpoint", NULL };
+    char **a = head[0] ? with_parent : no_parent;
+    memset(&out, 0, sizeof out);
+    if (git_exec(j->dir, a, NULL, &out, &code) == 0 && code != 0) {
+      free(out.data); memset(&out, 0, sizeof out); code = -1;
+      a = head[0] ? as_us_parent : as_us;
+      if (git_exec(j->dir, a, NULL, &out, &code) != 0) code = -1;
+    }
+    if (code != 0) {
+      gj_fail(j, "checkpoint commit-tree failed: %s", out.data); free(out.data); return -1; }
+    chomp(&out);
+    snprintf(commit, sizeof commit, "%s", out.data ? out.data : "");
+    free(out.data); }
+  /* point the hidden ref at it */
+  { char *a[] = { "git", "update-ref", ref, commit, NULL };
+    memset(&out, 0, sizeof out);
+    if (git_exec(j->dir, a, NULL, &out, &code) != 0 || code != 0) {
+      gj_fail(j, "checkpoint update-ref failed: %s", out.data); free(out.data); return -1; }
+    free(out.data); }
+  snprintf(j->sha, sizeof j->sha, "%s", commit);
+  return 0;
+}
+
+/* What stands at top/rel: 0 nothing, 1 a file or link, 2 a directory. A path
+ * whose parent is itself a file or a link is nothing: what lies beyond a link
+ * is not in this tree. */
+static int tree_path_kind(const char *top, const char *rel) {
+  size_t tl = strlen(top), rl = strlen(rel);
+  char *p = (char *)malloc(tl + rl + 2);
+  int kind = 0;
+  if (!p) return 0;
+  memcpy(p, top, tl); p[tl] = '/';
+  memcpy(p + tl + 1, rel, rl + 1);
+  for (char *c = p + tl + 1; ; c++) {
+    char was = *c;
+    if (was != '/' && was != '\0') continue;
+    *c = '\0';
+    uv_fs_t req;
+    int r = uv_fs_lstat(NULL, &req, p, NULL);
+    kind = r != 0 ? 0 : (req.statbuf.st_mode & S_IFMT) == S_IFDIR ? 2 : 1;
+    uv_fs_req_cleanup(&req);
+    *c = was;
+    if (was == '\0') break;
+    if (kind != 2) { kind = 0; break; }
+  }
+  free(p);
+  return kind;
+}
+
+enum { RESTORE_BATCH = 200 };
+
+/* Run argv (its first `fixed` entries) plus the collected paths under the
+ * snapshot index. */
+static int restore_batch(const char *top, char **argv, int fixed, char **paths, int n,
+                         const char *envidx, gbuf *out) {
+  long code = -1;
+  for (int i = 0; i < n; i++) argv[fixed + i] = paths[i];
+  argv[fixed + n] = NULL;
+  memset(out, 0, sizeof *out);
+  return git_exec(top, argv, envidx, out, &code) == 0 && code == 0 ? 0 : -1;
+}
+
+/* Put the working tree back to exactly what j->ref holds.
+ *
+ * The current tree is snapshotted first, onto refs/boggart/checkpoints/
+ * pre-restore-<time>, so a restore can itself be undone. The move from that
+ * snapshot to the target is then git's own two-tree merge, in the throwaway
+ * index: files added since are removed (and directories that empties), changed
+ * and missing ones are written, untouched ones are not rewritten, and git
+ * refuses before changing anything if an untracked file is in the way. The
+ * user's index, HEAD and branch are never touched. */
+static void restore_tree(gitjob *j) {
+  char err[1024], target[80] = "", tree[80], top[2048] = "", envidx[1300];
+  gbuf out; long code = -1;
+  snapidx si;
+
+  /* the target, before anything is written: a bad ref changes nothing */
+  { size_t n = strlen(j->ref) + sizeof "^{tree}";
+    char *spec = (char *)malloc(n);
+    if (!spec) { gj_fail(j, "restore failed: %s", "out of memory"); return; }
+    snprintf(spec, n, "%s^{tree}", j->ref);
+    char *a[] = { "git", "rev-parse", "--verify", "-q", spec, NULL };
+    memset(&out, 0, sizeof out);
+    if (j->ref[0] != '-' && git_exec(j->dir, a, NULL, &out, &code) == 0 && code == 0) {
+      chomp(&out);
+      snprintf(target, sizeof target, "%s", out.data ? out.data : "");
+    }
+    free(out.data); free(spec); }
+  if (!target[0]) { gj_fail(j, "restore failed: '%s' is not a checkpoint, commit or ref", j->ref); return; }
+  { char *a[] = { "git", "rev-parse", "--show-toplevel", NULL };
+    memset(&out, 0, sizeof out);
+    if (git_exec(j->dir, a, NULL, &out, &code) != 0 || code != 0) {
+      gj_fail(j, "restore failed: %s", out.data); free(out.data); return; }
+    chomp(&out);
+    snprintf(top, sizeof top, "%s", out.data ? out.data : "");
+    free(out.data); }
+
+  if (snapshot_tree(j->dir, tree, err, sizeof err, &si) != 0) { gj_fail(j, "restore failed: %s", err); return; }
+  snprintf(envidx, sizeof envidx, "GIT_INDEX_FILE=%s", si.idx);
+
+  /* Target paths the snapshot does not have but the disk does: files ignored
+   * since the checkpoint. They are about to be overwritten, so the snapshot
+   * takes them too. A directory in such a place may hold ignored files that
+   * git would delete with it: refuse that instead. */
+  { char *a[] = { "git", "diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=D",
+                  target, tree, NULL };
+    gbuf miss; memset(&miss, 0, sizeof miss);
+    if (git_exec(j->dir, a, NULL, &miss, &code) != 0 || code != 0) {
+      gj_fail(j, "restore failed: %s", miss.data); free(miss.data); goto done; }
+    char *add[RESTORE_BATCH + 8] = { "git", "update-index", "--add", "--" };
+    char *look[RESTORE_BATCH + 8] = { "git", "--literal-pathspecs", "ls-files", "-o", "-i", "--exclude-standard", "--" };
+    char *files[RESTORE_BATCH], *dirs[RESTORE_BATCH];
+    int nf = 0, nd = 0, added = 0;
+    for (size_t i = 0; miss.data && i <= miss.len && !j->failed; ) {
+      int last = i == miss.len;
+      if (!last) {
+        char *path = miss.data + i;
+        int kind = tree_path_kind(top, path);
+        if (kind == 1) files[nf++] = path;
+        if (kind == 2) dirs[nd++] = path;
+        i += strlen(path) + 1;
+      }
+      if (nf == RESTORE_BATCH || (last && nf > 0)) {
+        if (restore_batch(top, add, 4, files, nf, envidx, &out) != 0) gj_fail(j, "restore failed: %s", out.data);
+        free(out.data); nf = 0; added = 1;
+      }
+      if (!j->failed && (nd == RESTORE_BATCH || (last && nd > 0))) {
+        if (restore_batch(top, look, 7, dirs, nd, envidx, &out) != 0) gj_fail(j, "restore failed: %s", out.data);
+        else if (out.len > 0) { chomp(&out); gj_fail(j, "restore failed: ignored files are in the way:\n%s", out.data); }
+        free(out.data); nd = 0;
+      }
+      if (last) break;
+    }
+    free(miss.data);
+    if (j->failed) goto done;
+    if (added) {
+      char *w[] = { "git", "write-tree", NULL };
+      memset(&out, 0, sizeof out);
+      if (git_exec(j->dir, w, envidx, &out, &code) != 0 || code != 0) {
+        gj_fail(j, "restore failed: %s", out.data); free(out.data); goto done; }
+      chomp(&out);
+      snprintf(tree, sizeof tree, "%s", out.data ? out.data : "");
+      free(out.data);
+    } }
+
+  /* the safety checkpoint, on a name no earlier restore holds */
+  { uv_timeval64_t now = { 0, 0 };
+    uv_gettimeofday(&now);
+    for (int k = 1; ; k++) {
+      if (k == 1) snprintf(j->safety, sizeof j->safety, "refs/boggart/checkpoints/pre-restore-%lld", (long long)now.tv_sec);
+      else snprintf(j->safety, sizeof j->safety, "refs/boggart/checkpoints/pre-restore-%lld-%d", (long long)now.tv_sec, k);
+      char *a[] = { "git", "show-ref", "--verify", "--quiet", j->safety, NULL };
+      if (git_status(j->dir, a) != 0) break;
+    }
+    if (commit_checkpoint(j, tree, j->safety) != 0) goto done; }
+
+  { char *a[] = { "git", "diff-tree", "-r", "-z", "--name-status", "--no-renames", tree, target, NULL };
+    memset(&out, 0, sizeof out);
+    if (git_exec(j->dir, a, NULL, &out, &code) != 0 || code != 0) {
+      gj_fail(j, "restore failed: %s", out.data); free(out.data); goto done; }
+    /* "<status>\0<path>\0" pairs */
+    for (size_t i = 0; out.data && i < out.len; ) {
+      if (out.data[i] == 'D') j->removed++; else j->written++;
+      i += strlen(out.data + i) + 1;
+      if (i < out.len) i += strlen(out.data + i) + 1;
+    }
+    free(out.data); }
+  { char *a[] = { "git", "-c", "submodule.recurse=false", "read-tree", "-m", "-u", tree, target, NULL };
+    memset(&out, 0, sizeof out);
+    if (git_exec(j->dir, a, envidx, &out, &code) != 0 || code != 0) {
+      gj_fail(j, "restore failed: %s", out.data);
+      char note[160];
+      snprintf(note, sizeof note, "\n(the tree before it is %s)", j->safety);
+      gbuf_append(&j->msg, note, strlen(note));
+    }
+    free(out.data); }
+done:
+  snap_cleanup(si.idx, si.tmpdir);
+}
+
 static void gitjob_run(void *p) {
   gitjob *j = (gitjob *)p;
   if (j->failed) return;   /* refused while the arguments were read */
@@ -555,56 +768,16 @@ static void gitjob_run(void *p) {
     free(argv);
     return; }
   case GJ_SNAPSHOT:
-    if (snapshot_tree(j->dir, j->sha, err, sizeof err) != 0) gj_fail(j, "%s", err);
+    if (snapshot_tree(j->dir, j->sha, err, sizeof err, NULL) != 0) gj_fail(j, "%s", err);
     return;
-  case GJ_RESTORE: {
-    char *argv[] = { "git", "restore", "--source", j->ref, "--worktree", "--staged", "--", ".", NULL };
-    gbuf out; long code = -1; memset(&out, 0, sizeof out);
-    if (git_exec(j->dir, argv, NULL, &out, &code) != 0 || code != 0) gj_fail(j, "restore failed: %s", out.data);
-    free(out.data);
-    return; }
+  case GJ_RESTORE:
+    restore_tree(j);
+    return;
   case GJ_CHECKPOINT: {
-    gbuf out; long code = -1;
     /* 1-2. the working tree as a tree object, via a throwaway index */
     char tree[80];
-    if (snapshot_tree(j->dir, tree, err, sizeof err) != 0) { gj_fail(j, "checkpoint %s", err); return; }
-    /* 3. commit that tree with HEAD as parent (best-effort parent) */
-    char head[80] = "";
-    { char *a[] = { "git", "rev-parse", "HEAD", NULL };
-      memset(&out, 0, sizeof out);
-      if (git_exec(j->dir, a, NULL, &out, &code) == 0 && code == 0) {
-        chomp(&out); snprintf(head, sizeof head, "%s", out.data ? out.data : ""); }
-      free(out.data); }
-    char commit[80];
-    { char *with_parent[] = { "git", "commit-tree", tree, "-p", head, "-m", "boggart checkpoint", NULL };
-      char *no_parent[]   = { "git", "commit-tree", tree, "-m", "boggart checkpoint", NULL };
-      /* A checkpoint is boggart's own commit, on a hidden ref: it must not
-       * need the user to have told git who they are. Where git has no
-       * identity and cannot guess one (a container, a CI runner), try again
-       * under ours; a configured identity is never overridden. */
-      char *as_us_parent[] = { "git", "-c", "user.name=boggart", "-c", "user.email=boggart@localhost",
-                               "commit-tree", tree, "-p", head, "-m", "boggart checkpoint", NULL };
-      char *as_us[] = { "git", "-c", "user.name=boggart", "-c", "user.email=boggart@localhost",
-                        "commit-tree", tree, "-m", "boggart checkpoint", NULL };
-      char **a = head[0] ? with_parent : no_parent;
-      memset(&out, 0, sizeof out);
-      if (git_exec(j->dir, a, NULL, &out, &code) == 0 && code != 0) {
-        free(out.data); memset(&out, 0, sizeof out); code = -1;
-        a = head[0] ? as_us_parent : as_us;
-        if (git_exec(j->dir, a, NULL, &out, &code) != 0) code = -1;
-      }
-      if (code != 0) {
-        gj_fail(j, "checkpoint commit-tree failed: %s", out.data); free(out.data); return; }
-      chomp(&out);
-      snprintf(commit, sizeof commit, "%s", out.data ? out.data : "");
-      free(out.data); }
-    /* 4. point the hidden ref at it */
-    { char *a[] = { "git", "update-ref", j->ref, commit, NULL };
-      memset(&out, 0, sizeof out);
-      if (git_exec(j->dir, a, NULL, &out, &code) != 0 || code != 0) {
-        gj_fail(j, "checkpoint update-ref failed: %s", out.data); free(out.data); return; }
-      free(out.data); }
-    snprintf(j->sha, sizeof j->sha, "%s", commit);
+    if (snapshot_tree(j->dir, tree, err, sizeof err, NULL) != 0) { gj_fail(j, "checkpoint %s", err); return; }
+    commit_checkpoint(j, tree, j->ref);
     return; }
   case GJ_IS_REPO: {
     char *argv[] = { "git", "rev-parse", "--is-inside-work-tree", NULL };
@@ -657,7 +830,7 @@ static void gitjob_run(void *p) {
      * (untracked) files show as added and a checkpoint that captured
      * untracked files does not report them as deleted. */
     char tree[80];
-    if (snapshot_tree(j->dir, tree, err, sizeof err) != 0) { gj_fail(j, "%s", err); return; }
+    if (snapshot_tree(j->dir, tree, err, sizeof err, NULL) != 0) { gj_fail(j, "%s", err); return; }
     char base[256];
     diff_base(j->dir, j->ref, base, sizeof base);
     char **argv = (char **)calloc((size_t)j->nargs + 12, sizeof(char *));
@@ -718,7 +891,14 @@ static int gitjob_push(lua_State *L, void *p) {
     return 2;
   }
   if (j->op == GJ_SNAPSHOT || j->op == GJ_CHECKPOINT) { lua_pushstring(L, j->sha); return 1; }
-  if (j->op == GJ_RESTORE || j->op == GJ_WT_ADD || j->op == GJ_WT_REMOVE) { lua_pushboolean(L, 1); return 1; }
+  if (j->op == GJ_RESTORE) {
+    lua_createtable(L, 0, 3);
+    lua_pushinteger(L, j->removed); lua_setfield(L, -2, "removed");
+    lua_pushinteger(L, j->written); lua_setfield(L, -2, "written");
+    lua_pushstring(L, j->safety);   lua_setfield(L, -2, "safety");
+    return 1;
+  }
+  if (j->op == GJ_WT_ADD || j->op == GJ_WT_REMOVE) { lua_pushboolean(L, 1); return 1; }
   if (j->op == GJ_IS_REPO) { lua_pushboolean(L, j->code == 0); return 1; }
   if (j->op == GJ_BRANCH) {
     if (j->rc != 0 || j->code != 0) { lua_pushnil(L); return 1; }
@@ -789,9 +969,11 @@ static int op_checkpoint(lua_State *L, int async) {
   return gj_call(L, j, async);
 }
 
-/* git.restore(dir, sha_or_ref) -> true | nil, err
- * Reset the working tree and index to a checkpoint, without moving HEAD or the
- * branch -- an undo, not a history rewrite. */
+/* git.restore(dir, sha_or_ref) -> {removed, written, safety} | nil, err
+ * Return the whole working tree to a checkpoint: files added since are removed
+ * (ignored ones are kept), and the index, HEAD and the branch are not touched
+ * -- an undo, not a history rewrite. safety is the ref holding the tree as it
+ * was before (see restore_tree). */
 static int op_restore(lua_State *L, int async) {
   const char *src = luaL_checkstring(L, 2);
   gitjob *j = gj_new(L, GJ_RESTORE, 1);

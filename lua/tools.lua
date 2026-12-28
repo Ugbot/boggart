@@ -367,14 +367,23 @@ local function tool_apply_patch(a)
     table.concat(notes))
 end
 
--- Where a bash call starts: the bound thread's worktree when a thread turn is
--- running (threadops binds it), else the project root.
-function M.bash_dir()
-  -- a child agent with a worktree of its own runs there (BMUX-148)
+-- The calling agent's own working directory (a child with a worktree of its
+-- own, BMUX-148), or nil: it works where the process does. A worker state,
+-- which runs one agent's turn, replaces this with that agent's (workers.lua).
+function M.agent_workdir()
   local sched = bog and bog.sched
   local aid = sched and sched.current and sched.current()
   local rec = aid ~= nil and bog.thread and bog.thread.live_recs and bog.thread.live_recs[aid]
   if rec and type(rec.workdir) == "string" and rec.workdir ~= "" then return rec.workdir end
+  return nil
+end
+
+-- Where a bash call starts: the calling agent's directory, the bound thread's
+-- worktree when a thread turn is running (threadops binds it), else the
+-- project root.
+function M.bash_dir()
+  local own = M.agent_workdir()
+  if own then return own end
   local tops = package.loaded.threadops
   if type(tops) == "table" and type(tops.current_cwd) == "function" then
     local okc, wt = pcall(tops.current_cwd)
@@ -456,7 +465,10 @@ local function tool_bash(a)
   local cmd = a.command
   local root = M.bash_dir()
   if root and root ~= "" and sys.stat(root) == "dir" and root ~= sys.cwd() then
-    cmd = "cd " .. string.format("%q", root) .. " && " .. cmd
+    -- Single quotes: inside double quotes the shell still expands a $ or a
+    -- backtick in the directory's name.
+    local dir = sys.caps().shell_kind == "cmd" and '"' .. root .. '"' or "'" .. root:gsub("'", "'\\''") .. "'"
+    cmd = "cd " .. dir .. " && " .. cmd
   end
   local spec, flush = M.bash_spec(M.mark_agent_shell(cmd), timeout)
   -- The OS jail (lua/jail.lua): the text check in perm.lua cannot see what a
@@ -3718,6 +3730,14 @@ M.register("code_search", {
     -- Every tier above grep indexes the local tree; under another file
     -- backend only the grep floor searches the files the tools see.
     if not toolfs.is_local() then return M.grep_floor(q, nil, limit, true) end
+    -- They index the process's tree, too: an agent in a directory of its own
+    -- is answered from that directory's files.
+    local own = M.agent_workdir()
+    if own then
+      local out = M.grep_floor(q, own, limit, true)
+      if out:find("^No matches for") and q:find("%S%s+%S") then return M.grep_words(q, own, limit) end
+      return out
+    end
 
     -- 0. The ZMQ transport, when up. A failure means it just went down
     -- (stationlink flips it); the next tier answers. Never MCP as backup.
@@ -3769,6 +3789,8 @@ local function station_call(tool, params)
   -- station indexes the local tree; under another file backend it would
   -- answer about files the tools cannot see
   if not toolfs.is_local() then return nil end
+  -- nor does it index a directory an agent has to itself
+  if M.agent_workdir() then return nil end
   local okz, stn = pcall(require, "stationlink")
   if not (okz and stn and stn.active and stn.active()) then return nil end
   local out = stn.call(tool, params)
@@ -3786,6 +3808,7 @@ local function grep_floor(pattern, path, limit, fixed)
     local hits = toolfs.grep(tostring(pattern), path or toolfs.backend().root or ".", math.floor(limit or 30), not fixed)
     return #hits > 0 and table.concat(hits, "\n") or ("No matches for " .. tostring(pattern))
   end
+  path = path or M.agent_workdir()
   local cmd = "grep -rnI" .. (fixed and "F" or "w") .. " -e " .. sq(pattern) .. " "
     .. (path and sq(path) or ".") .. " 2>/dev/null | head -n " .. tostring(math.floor(limit or 30))
   local ok, r = pcall(require("proc").run, cmd, 60)
@@ -3794,6 +3817,30 @@ local function grep_floor(pattern, path, limit, fixed)
   return out ~= "" and out or ("No matches for " .. tostring(pattern))
 end
 M.grep_floor = grep_floor
+
+-- grep_words(query, dir, limit): the files under dir that hold any of the
+-- query's words, those with the most distinct words first. For a query of
+-- several words that no one line holds as written.
+function M.grep_words(query, dir, limit)
+  local hits, files, n = {}, {}, 0
+  for w in query:gmatch("%S+") do
+    n = n + 1
+    if n > 8 then break end
+    local r = require("proc").run("grep -rlIiF -e " .. sq(w) .. " " .. sq(dir) .. " 2>/dev/null | head -n 2000", 60)
+    for f in (r.out or ""):gmatch("[^\n]+") do
+      if not hits[f] then hits[f] = {}; files[#files + 1] = f end
+      hits[f][#hits[f] + 1] = w
+    end
+  end
+  if #files == 0 then return "No matches for " .. query end
+  table.sort(files, function(a, b)
+    if #hits[a] ~= #hits[b] then return #hits[a] > #hits[b] end
+    return a < b
+  end)
+  local out = {}
+  for i = 1, math.min(#files, math.floor(limit)) do out[i] = files[i] .. ": " .. table.concat(hits[files[i]], ", ") end
+  return "No line has the whole query; files by the words they hold:\n" .. table.concat(out, "\n")
+end
 
 M.register("symbol_search", {
   description = "Find where a function, class, method or variable is DEFINED, by name or partial "

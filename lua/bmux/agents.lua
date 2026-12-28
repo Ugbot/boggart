@@ -347,8 +347,9 @@ function Host:_launch(b)
   -- An agent in the OS jail (BSWARM-36): its terminal's program is started
   -- through `boggart jail`, so it and everything it runs write only to its
   -- own working tree (and, for a Boggart agent, its data dir), never into
-  -- another thread's worktree. A Boggart agent is also told its mode, so its
-  -- own bash tool applies the same policy to what the model runs.
+  -- another thread's worktree. A Boggart agent is also told its mode, in its
+  -- environment whatever arguments it was launched with, so its own bash tool
+  -- applies the same policy to what the model runs.
   local sandbox
   if b.sandbox then
     local jcwd=cwd or uv.cwd()
@@ -370,6 +371,9 @@ function Host:_launch(b)
     if not prof and info then undo();return fail(400,tostring(info))end
     if prof then
       local argv={command}
+      if b.provider=='boggart'then
+        argv={'/usr/bin/env','BOGGART_SANDBOX='..info.mode,'BOGGART_SANDBOX_NETWORK='..info.network,command}
+      end
       for _,a in ipairs(args)do argv[#argv+1]=a end
       if b.provider=='boggart'and b.args==nil then
         argv[#argv+1]='--sandbox';argv[#argv+1]=info.mode
@@ -402,7 +406,8 @@ function Host:_launch(b)
   local record,why=self.terminals:open({cmd=command,args=args,cwd=cwd,cols=b.cols,rows=b.rows,history=b.history},{control=b.provider=='boggart'})
   if not record then self.registry:retire(rec.id,rec.generation,'failed',why.message);undo();return nil,why end
   local entry=assert(self.terminals:find(record.id,record.generation))
-  local s={rec=rec,entry=entry,sandbox=sandbox,restore_boggart=b.provider=='boggart'and b.cmd==nil and b.args==nil and sandbox==nil};self.sessions[rec.id]=s
+  -- sandbox_ask: what was asked for, so a restart or a resume asks for it again
+  local s={rec=rec,entry=entry,sandbox=sandbox,sandbox_ask=b.sandbox,restore_boggart=b.provider=='boggart'and b.cmd==nil and b.args==nil};self.sessions[rec.id]=s
   if thread then
     s.thread_id=thread.id
     local pid=self.terminals:status(entry).pid
@@ -498,13 +503,13 @@ end
 function Host:saved(record,entry,why)
   local rec=self.registry:register{provider=record.provider,name=record.name,cwd=record.cwd or entry and entry.cwd,
     session_id=record.resume_id,thread_id=record.thread_id,identity=record.identity}
-  local s={rec=rec,entry=entry}
+  local s={rec=rec,entry=entry,sandbox_ask=record.sandbox}
   if record.structured then
     s.recipe={structured=true,provider=record.provider,cwd=record.cwd,mode=record.mode,session=record.provider_session}
     rec.provider_session=record.provider_session
     if require('agentcontrol').usd(record.cost_usd)then rec.cost_usd=record.cost_usd end
   elseif M.resumable(record)then
-    s.recipe={provider='boggart',resume_id=record.resume_id,thread_id=record.thread_id,
+    s.recipe={provider='boggart',resume_id=record.resume_id,thread_id=record.thread_id,sandbox=record.sandbox,
       cwd=entry and entry.cwd or record.cwd,cols=entry and entry.cols,rows=entry and entry.rows,history=entry and entry.history}
   end
   self.sessions[rec.id]=s
@@ -534,7 +539,7 @@ function Host:_resume(rec,s)
     local thread=r.thread_id and require('threadstore').get(r.thread_id)
     if not bog.store.thread_load(r.resume_id)then return fail(409,'saved Boggart session is gone')end
     out,why=self:_launch{provider='boggart',name=rec.name,resume_id=r.resume_id,cwd=r.cwd,cols=r.cols,rows=r.rows,history=r.history,
-      thread_id=thread and thread.state~='removed'and r.thread_id or nil,identity=identity}
+      thread_id=thread and thread.state~='removed'and r.thread_id or nil,sandbox=r.sandbox,identity=identity}
   end
   if not out then return nil,why end
   out.resumed=true

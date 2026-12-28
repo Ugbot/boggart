@@ -486,6 +486,23 @@ do
   eq(perm.summarise("integrate", icall), "/usr: a b -> main [apply]", "integrate's ask summary")
   eq(perm.summarise("integrate", { base = "main", branches = { "a" } }), ".: a -> main [plan]",
     "a plan call is marked plan and defaults to the working directory")
+  -- what the model wrote is painted on the card: escape sequences, C1 controls
+  -- and bidi overrides in it are replaced, the words around them kept (BMUX-281)
+  do
+    local evil = "a\27[2Kb\194\155c\226\128\174d\226\129\166e"
+    local function clean(s, what)
+      s = tostring(s)
+      ok(not s:find("\27", 1, true) and not s:find("\194\155", 1, true) and not s:find("\226\128\174", 1, true)
+        and not s:find("\226\129\166", 1, true), what .. " has no control or bidi characters")
+      ok(s:find("a?[2Kb?c?d?e", 1, true) ~= nil, what .. " shows where they were (" .. s .. ")")
+    end
+    clean(perm.summarise("integrate", { cwd = "/w/" .. evil, base = "main", branches = { "x" } }), "integrate's cwd")
+    clean(perm.summarise("integrate", { base = "main", branches = { evil } }), "integrate's branches")
+    clean(perm.summarise("integrate", { base = evil, branches = { "x" } }), "integrate's base")
+    clean(perm.summarise("bash", { command = "echo " .. evil }), "a bash command")
+    clean(perm.request("write", { path = "/nowhere/" .. evil, content = "x" }).summary, "a write's path")
+    eq(perm.summarise("bash", { command = "a\n\tb \195\169" }), "a\n\tb \195\169", "newlines, tabs and other text are kept")
+  end
   -- a rule can target integrate by where it runs
   eq(perm.decide("integrate", { cwd = "/usr", base = "main", branches = { "a" } },
     { mode = "auto", approve_all = false, tool_policy = {}, rules = { integrate = { ["/usr"] = "deny" } } }),

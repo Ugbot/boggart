@@ -221,6 +221,15 @@ local ok,why=xpcall(function()
     uv.sleep(300)
     assert(not uv.fs_stat(wsB..'/escape.txt'),'the jailed agent cannot write into another thread\'s worktree')
     request(b,'POST','/fleet/commands',{host_id=host,client_id='jailed',command_seq=2,agent_id=jailed.agent_id,generation=jailed.generation,action='stop'})
+    -- a Boggart agent launched with arguments of its own still learns the
+    -- jail's mode, from its environment
+    local told=request(b,'POST','/fleet/launch',{host_id=host,client_id='jailed',command_seq=3,provider='boggart',name='Told',cmd='/bin/sh',
+      args={'-c','echo "$BOGGART_SANDBOX $BOGGART_SANDBOX_NETWORK" > '..q(wsA..'/env.txt')..'; IFS= read -r line'},
+      cwd=wsA,history=0,sandbox={mode='workspace-write',network='deny',tmp=false}})
+    local got
+    await(function()local f=io.open(wsA..'/env.txt');got=f and f:read('l');if f then f:close()end;return got end,'the told agent ran')
+    assert(got=='workspace-write deny','the agent is told its sandbox: '..tostring(got))
+    request(b,'POST','/fleet/commands',{host_id=host,client_id='jailed',command_seq=4,agent_id=told.agent_id,generation=told.generation,action='stop'})
   end
   local remaining=request(b,'POST','/fleet/launch',{host_id=host,client_id='foreign',command_seq=4,provider='custom',cmd='/bin/sh',args={'-c','sleep 30'},history=0})
   await(function()return find(two,remaining.agent_id)and find(two,remaining.agent_id).pid end)

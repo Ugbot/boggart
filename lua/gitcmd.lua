@@ -14,6 +14,23 @@ local function trim(s) return (tostring(s or ""):gsub("%s+$", "")) end
 -- resolved per call so a test (or a reload) can swap the module
 local function ship() return require("ship") end
 
+-- words(cmd, arg) -> the [remote [branch]] words of a /push or /sync, or nil
+-- and why. Anything a shell would interpret, or an option, is refused rather
+-- than guessed at.
+local function words(cmd, arg)
+  local usage = "; use /" .. cmd .. " [remote [branch]]"
+  if arg:find("[;&|<>$`\\\"'(){}*?!#~%[%]\n]") then
+    return nil, cmd .. ": refusing shell metacharacters in arguments" .. usage
+  end
+  local out = {}
+  for w in arg:gmatch("%S+") do out[#out + 1] = w end
+  if #out > 2 then return nil, cmd .. ": refusing extra arguments" .. usage end
+  for _, w in ipairs(out) do
+    if w:sub(1, 1) == "-" then return nil, cmd .. ": refusing option " .. w .. usage end
+  end
+  return out
+end
+
 function M.run(name, arg)
   arg = trim(arg)
 
@@ -23,20 +40,24 @@ function M.run(name, arg)
   elseif name == "diff" then
     -- Through the C `git.diff` (argv, no shell): the working tree INCLUDING
     -- untracked files versus a ref. The arg is never spliced into a command:
-    -- bare = HEAD, one word not starting with '-' = a ref, anything else is
-    -- refused (full git-diff argv parsing is a later step).
-    local ref = "HEAD"
-    if arg ~= "" then
-      if arg:find("%s") or arg:sub(1, 1) == "-" then
-        return { text = "usage: /diff [ref]  -- one ref (default HEAD); "
-          .. "git-diff options are not supported here" }
-      end
-      ref = arg
+    -- /diff [ref] [-- path...], where a ref is one word not starting with '-'.
+    -- Git-diff options are refused.
+    local ref, paths, bad = nil, nil, false
+    for w in arg:gmatch("%S+") do
+      if paths then paths[#paths + 1] = w
+      elseif w == "--" then paths = {}
+      elseif ref or w:sub(1, 1) == "-" then bad = true
+      else ref = w end
     end
+    if bad or (paths and #paths == 0) then
+      return { text = "usage: /diff [ref] [-- path...]  -- one ref (default HEAD); "
+        .. "git-diff options are not supported here" }
+    end
+    ref = ref or "HEAD"
     if type(_G.git) ~= "table" or type(_G.git.diff) ~= "function" then
       return { text = "git capability unavailable" }
     end
-    local o, err = git.diff(".", ref)
+    local o, err = git.diff(".", ref, paths)
     if o == nil then return { text = trim(err) } end
     o = trim(o)
     return { text = o ~= "" and o or ("(no changes against " .. ref .. ")") }
@@ -63,23 +84,11 @@ function M.run(name, arg)
       .. "\n\nResolve it and commit the staged changes with this message: " .. arg }
 
   elseif name == "push" then
-    -- /push [remote [branch]]: split on whitespace, argv-only. Anything a
-    -- shell would interpret, or an option, is refused rather than guessed at.
-    if arg:find("[;&|<>$`\\\"'(){}*?!#~%[%]\n]") then
-      return { text = "push: refusing shell metacharacters in arguments; use /push [remote [branch]]" }
-    end
-    local words = {}
-    for w in arg:gmatch("%S+") do words[#words + 1] = w end
-    if #words > 2 then
-      return { text = "push: refusing extra arguments; use /push [remote [branch]]" }
-    end
-    for _, w in ipairs(words) do
-      if w:sub(1, 1) == "-" then
-        return { text = "push: refusing option " .. w .. "; use /push [remote [branch]]" }
-      end
-    end
+    -- /push [remote [branch]], argv-only
+    local ws, why = words("push", arg)
+    if not ws then return { text = why } end
     -- the human at the REPL may push the default branch
-    local r, err = ship().push({ cwd = ".", remote = words[1], branch = words[2], allow_default = true })
+    local r, err = ship().push({ cwd = ".", remote = ws[1], branch = ws[2], allow_default = true })
     if r then
       return { text = string.format("pushed %s to %s/%s (%s).\n%s", r.branch, r.remote, r.dest or r.branch,
         tostring(r.pushed_sha or ""):sub(1, 7), trim(r.output)) }
@@ -89,7 +98,12 @@ function M.run(name, arg)
       .. "remote moved, or tell me exactly what to do." }
 
   elseif name == "sync" then
-    local r = sys.exec("git pull --rebase " .. arg, 120)
+    -- /sync [remote [branch]]: checked as /push's words are, and quoted
+    local ws, why = words("sync", arg)
+    if not ws then return { text = why } end
+    local cmd = "git pull --rebase"
+    for _, w in ipairs(ws) do cmd = cmd .. " '" .. w .. "'" end
+    local r = sys.exec(cmd, 120)
     if r.code == 0 then return { text = "synced.\n" .. trim(r.out) } end
     return { run = "git pull --rebase failed:\n\n" .. trim(r.out)
       .. "\n\nResolve it (conflicts, a diverged branch, etc.) so the branch is up to date." }

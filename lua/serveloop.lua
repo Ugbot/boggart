@@ -528,14 +528,30 @@ function M.replay(job)
     on_ask = function(rec)
       local same = (rec.name or rec.tool) == row.tool
         and approvals.input_hash(rec.name or rec.tool, rec.input) == row.input_hash
-      -- the approval named where the write lands (diff.target, outside the
-      -- workspace); a target that moved since the park is not what was
-      -- approved (BMUX-247)
-      local was = type(row.diff) == "table" and type(row.diff.target) == "string" and row.diff.target or nil
-      if same and was and rec.resolved ~= was then
+      -- the approval was for where the write landed when it was parked, in
+      -- the workspace or out of it; a target that moved since is not what was
+      -- approved (BMUX-247). A row an older version parked has only
+      -- diff.target, set when the write was outside the workspace.
+      local was = type(row.resolved) == "string" and row.resolved
+        or type(row.diff) == "table" and type(row.diff.target) == "string" and row.diff.target or nil
+      local now = rec.resolved
+      if type(row.targets) == "table" then
+        for i, t in ipairs(row.targets) do
+          local cur = type(rec.targets) == "table" and rec.targets[i] or nil
+          if not cur or cur.resolved ~= t.resolved then
+            was, now = tostring(t.resolved), cur and cur.resolved
+            break
+          end
+        end
+      end
+      if same and was and now ~= was then
         same = false
         rec.reason = "the write's target changed since it was approved: it was " .. was
-          .. ", it is now " .. tostring(rec.resolved)
+          .. ", it is now " .. tostring(now)
+        if bog.events then
+          pcall(bog.events.emit, "permission:target_changed", { request_id = row.request_id, tool = row.tool,
+            was = was, now = tostring(now), thread_id = row.thread_id })
+        end
       end
       rec.decision = same and "approve" or "reject"
     end,

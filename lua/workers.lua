@@ -829,12 +829,12 @@ if type(cfg.allow) == "table" then
   end
 end
 -- A worktree child works in its own directory. On main its run_tool rewrites
--- paths and tools.bash_dir finds its record; this state has neither, and
--- runs only this one turn, so its bash starts in the worktree outright.
+-- paths and tools.agent_workdir finds its record; this state has neither, and
+-- runs only this one turn, so its tools work in the worktree outright.
 local workdir = type(cfg.workdir) == "string" and cfg.workdir ~= "" and cfg.workdir or nil
 if workdir then
   local T = require("tools")
-  T.bash_dir = function() return workdir end
+  T.agent_workdir = function() return workdir end
   if bog.perm and type(cfg.child_roots) == "table" then bog.perm.child_roots = cfg.child_roots end
 end
 local on_tool = run_opts.on_tool

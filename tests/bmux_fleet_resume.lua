@@ -6,6 +6,8 @@
 --     with --resume <its session>, and a prompt reaches it
 --   * one the person stopped before the restart is resumable at once, comes
 --     back stopped (not started), and `resume` starts it under its id
+--   * a jailed Boggart agent keeps its sandbox: live, it comes back in the
+--     same jail; stopped, resume starts it in it (BSWARM-36)
 --   * an agent with no resume recipe (a literal command) refuses resume, a
 --     running agent refuses it, and a client accepts the snapshot
 --   * the checkpoint never carries a structured recipe on a terminal agent
@@ -100,6 +102,19 @@ local ok,why=xpcall(function()
   local boggart_session=find(B.agent_id).session_id
   command(find(B.agent_id),'stop')
   await(function()local r=find(B.agent_id);return r and r.state~='alive'and r.state~='idle'and r.state~='running'end,'boggart stopped')
+  -- two in the jail: one live at the restart, one stopped before it
+  local jail={mode='workspace-write',network='loopback'}
+  local JL,JS,jail_session
+  if sys.caps().jail then
+    JL=launch{provider='boggart',name='Jailed live',cwd=work,cols=80,rows=24,history=64,sandbox=jail}
+    JS=launch{provider='boggart',name='Jailed stopped',cwd=work,cols=80,rows=24,history=64,sandbox=jail}
+    for _,j in ipairs{JL,JS}do
+      await(function()local r=find(j.agent_id);return r and r.session_id and r.capabilities.prompt end,'jailed boggart agent ready')
+    end
+    jail_session=find(JL.agent_id).session_id
+    command(find(JS.agent_id),'stop')
+    await(function()local r=find(JS.agent_id);return r and r.state~='alive'and r.state~='idle'and r.state~='running'end,'jailed boggart stopped')
+  end
   local old_generation=row.generation
   c:close();clients={}
   control.stop()
@@ -132,6 +147,20 @@ local ok,why=xpcall(function()
   command(back,'prompt',{text='after restart',input_revision=back.input_revision})
   await(function()for _,l in ipairs(lines())do if l.prompt=='after restart'then return true end end end,'the prompt reaches the restarted agent')
   await(function()local r=find(L.agent_id);return r and r.cost_usd and math.abs(r.cost_usd-0.025)<1e-9 end,'spend adds the new process total')
+  local function jailed(id)
+    local r=find(id);return r and r.sandbox and r.sandbox.mode=='workspace-write'and r.sandbox.network=='loopback'
+  end
+  if JL then
+    await(function()local r=find(JL.agent_id);return r and r.capabilities.prompt and r.session_id==jail_session end,'the live jailed agent restarts on its own')
+    assert(jailed(JL.agent_id),'in the same jail: '..json.encode(find(JL.agent_id)))
+    command(find(JL.agent_id),'stop')
+    local s=find(JS.agent_id)
+    assert(s and s.state=='stopped'and s.capabilities.resume,'the stopped jailed agent is resumable: '..json.encode(s or {}))
+    command(s,'resume')
+    await(function()local r=find(JS.agent_id);return r and r.capabilities.prompt end,'the stopped jailed agent resumes')
+    assert(jailed(JS.agent_id),'resume keeps the jail: '..json.encode(find(JS.agent_id)))
+    command(find(JS.agent_id),'stop')
+  end
   -- the parked one waits for an explicit resume
   local saved=find(P.agent_id)
   assert(saved and saved.state=='stopped'and saved.capabilities.resume==true and saved.provider_session==parked_session,

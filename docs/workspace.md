@@ -151,7 +151,9 @@ Above that line, in Lua:
   functions, can use the capability. Thin on purpose: the policy is in C.
 - **`skills/git_worktree.lua`** — the *workflow*: the coordinator↦child pattern
   (a worktree per child; work isolated; always remove on completion or failure so
-  an agent cannot leak worktrees) and the checkpoint-before-risk discipline. The
+  an agent cannot leak worktrees) and the checkpoint-before-risk discipline.
+  Run as a unit, it notes the worktrees there were at the start and names in
+  its result each one its run added and left, on a branch or detached. The
   skill gates exactly the tools above plus the claim/release tools.
 
 Worktrees and claims compose: worktrees remove collisions *physically* for code;
@@ -169,9 +171,17 @@ borrowing from t3code, generalised so it does not require git.
   HEAD, the branch, the index or the working tree — through a **temp index**
   (`GIT_INDEX_FILE` + `git add -A` + `write-tree` + `commit-tree`) so untracked
   files are captured, which `git stash create` would drop. Store the sha per turn
-  in the session/journal. `git.restore` resets the tree from that sha;
-  `git.diff` diffs against it. Hidden refs keep `git branch` and the user's
-  history clean.
+  in the session/journal. `git.diff` diffs against it. Hidden refs keep
+  `git branch` and the user's history clean.
+- `git.restore(dir, ref)` puts the whole working tree back to exactly what the
+  checkpoint holds: changed and deleted files are written, files added since
+  are removed with the directories that empties, and ignored files, the index,
+  HEAD and the branch are left alone. The tree as it was is saved first on
+  `refs/boggart/checkpoints/pre-restore-<time>`, a file ignored since the
+  checkpoint and about to be overwritten included, so a restore can be undone
+  by restoring that ref. It returns `{removed, written, safety}`. A bad ref, or
+  a directory holding ignored files where the checkpoint has a file, is refused
+  with nothing changed.
 - **git-free backend (built, `lua/snapshot.lua`).** For a folder with no repo,
   a checkpoint is a manifest of `path → content-hash` (plus size, mtime and
   mode) for every file under the root, with the contents content-addressed

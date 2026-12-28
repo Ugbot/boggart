@@ -300,6 +300,14 @@ function SwarmView.spend(rec)
   return string.format(usd < 0.01 and usd > 0 and "~$%.4f" or "~$%.2f", usd)
 end
 
+-- The OS jail a row's agent runs in ("workspace-write, network deny"), or nil.
+function SwarmView.jail(rec)
+  local sb = rec and rec.sandbox
+  if type(sb) == "string" then return sb ~= "off" and sb or nil end   -- a spawned child: its mode
+  if type(sb) ~= "table" or type(sb.mode) ~= "string" or sb.mode == "off" then return nil end
+  return sb.mode .. (sb.network and ", network " .. tostring(sb.network) or "")
+end
+
 function SwarmView:records()
   return require("core.fleetagents").registry:records()
 end
@@ -559,9 +567,10 @@ function SwarmView:draw_roster(font, charw, x, y, lh, voff, cols, rows)
       cell(font, charw, x, y + voff, C.out, feed.human(rec.bytes), quiet, 6)
       cell(font, charw, x, y + voff, C.cost, SwarmView.spend(rec) or "", quiet, 9)
     end
-    -- the narrow table has no spent column: the activity leads with it
+    -- the narrow table has no spent column: the activity leads with it, and
+    -- with the jail the agent runs in, which has no column at all
     local spent = not wide and SwarmView.spend(rec)
-    spent = spent and (spent .. "  ") or ""
+    spent = (spent and (spent .. "  ") or "") .. (SwarmView.jail(rec) and ("[" .. SwarmView.jail(rec) .. "] ") or "")
     -- A row waiting on approval says so where its activity would be, in warn,
     -- so the request is legible from the index without opening the detail pane.
     -- The state column already reads "waiting on approval"; this is the what.
@@ -734,7 +743,8 @@ function SwarmView:draw_detail(font, charw, x, y, lh, voff, cols, rows)
     y=self:draw_actions(font,actions.external(self,rec),x,y,x+cols*charw)
     for _,text in ipairs { rec.worker and ("owning TUI: "..tostring((registry:get(rec.parent) or {}).short_id or rec.parent)) or ("pane: " .. (rec.pane_id or rec.short_id or rec.id)), "cwd: " .. (rec.cwd or "?"),
       "session: " .. tostring(rec.session_id or "?") .. "  model: " .. tostring(rec.model or "?")
-        .. (SwarmView.spend(rec) and ("  spent: " .. SwarmView.spend(rec)) or ""),
+        .. (SwarmView.spend(rec) and ("  spent: " .. SwarmView.spend(rec)) or "")
+        .. (SwarmView.jail(rec) and ("  jail: " .. SwarmView.jail(rec)) or ""),
       rec.worker and ("parent session: "..tostring(rec.parent_session_id or '?')) or ("process: " .. tostring(rec.pid or "?") .. (rec.exit_status and rec.exit_status>=0 and ("  exit: " .. rec.exit_status) or "")),
       rec.activity==rec.state and phase or rec.activity or "agent activity unknown",
       rec.reported_event and ('Last provider event: '..rec.reported_event) or '',

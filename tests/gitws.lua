@@ -279,6 +279,80 @@ do
   has(d2, "a/base.txt", "ckpt: the deletion is base.txt")
 end
 
+-- 2b. restore puts the tree back exactly and touches nothing else (BMUX-131).
+do
+  local r = newrepo("restore", true)
+  local function read(p) local f = io.open(p, "rb"); if not f then return nil end local s = f:read("a"); f:close(); return s end
+  write(r .. "/.gitignore", "*.log\n")
+  write(r .. "/tracked.txt", "v1\n")
+  g(r, { "add", ".gitignore", "tracked.txt" }); g(r, { "commit", "-q", "-m", "two" })
+  write(r .. "/b.txt", "b at t1\n")             -- untracked, captured
+  write(r .. "/keep.log", "ignored\n")
+  local T1 = "refs/boggart/checkpoints/t1"
+  assert(git.checkpoint(r, T1))
+  local head, branch = g(r, { "rev-parse", "HEAD" }), g(r, { "symbolic-ref", "HEAD" })
+  local status = g(r, { "status", "--porcelain" })
+
+  write(r .. "/b.txt", "b later\n")
+  write(r .. "/tracked.txt", "v2\n")
+  os.remove(r .. "/base.txt")
+  sys.mkdir_p(r .. "/newdir/deep")
+  write(r .. "/newdir/deep/added.txt", "added\n")
+  write(r .. "/added [1].txt", "added\n")
+  local function refs() return g(r, { "for-each-ref", "--format=%(refname) %(objectname)" }) end
+
+  -- a bad ref changes nothing, and leaves no safety checkpoint
+  local before_refs = refs()
+  for _, bad in ipairs({ "refs/boggart/checkpoints/nope", "--output=x", "" }) do
+    local n, err = git.restore(r, bad)
+    ok(n == nil and type(err) == "string" and #err > 0, "restore: bad ref '" .. bad .. "' -> nil, err")
+  end
+  eq(refs(), before_refs, "restore: a bad ref writes no ref")
+  eq(read(r .. "/b.txt"), "b later\n", "restore: a bad ref changes no file")
+
+  local res, rerr = git.restore(r, T1)
+  ok(type(res) == "table", "restore returns a table (" .. tostring(rerr) .. ")")
+  res = type(res) == "table" and res or {}
+  eq(res.removed, 2, "restore: two files removed")
+  eq(res.written, 3, "restore: three files written")
+  ok(not exists(r .. "/newdir") and not exists(r .. "/added [1].txt"), "restore: files added since are gone, and the directory with them")
+  eq(read(r .. "/b.txt"), "b at t1\n", "restore: the untracked file has its t1 content")
+  eq(read(r .. "/tracked.txt"), "v1\n", "restore: the tracked file has its t1 content")
+  eq(read(r .. "/base.txt"), "base\n", "restore: a file deleted since is back")
+  eq(git.diff(r, T1), "", "restore: no difference from t1")
+  eq(read(r .. "/keep.log"), "ignored\n", "restore: an ignored file is kept")
+  eq(g(r, { "status", "--porcelain" }), status, "restore: the index is unchanged")
+  has(status, "?? b.txt", "restore: b.txt is still untracked")
+  eq(g(r, { "rev-parse", "HEAD" }), head, "restore: HEAD unchanged")
+  eq(g(r, { "symbolic-ref", "HEAD" }), branch, "restore: branch unchanged")
+
+  -- the safety checkpoint undoes the restore
+  ok(tostring(res.safety):find("^refs/boggart/checkpoints/pre%-restore%-%d+") ~= nil, "restore names its safety ref (" .. tostring(res.safety) .. ")")
+  local back = git.restore(r, tostring(res.safety))
+  ok(type(back) == "table" and back.safety ~= res.safety, "restoring the safety ref takes one of its own")
+  eq(read(r .. "/newdir/deep/added.txt"), "added\n", "restore to safety: the removed file is back")
+  eq(read(r .. "/b.txt"), "b later\n", "restore to safety: edits are back")
+  ok(not exists(r .. "/base.txt"), "restore to safety: the deletion is back")
+
+  -- a captured file ignored since: written back, and its later content is in
+  -- the safety checkpoint, not lost
+  write(r .. "/.gitignore", "*.log\nb.txt\n")
+  local res2 = git.restore(r, T1)
+  ok(type(res2) == "table", "restore over a file ignored since")
+  eq(read(r .. "/b.txt"), "b at t1\n", "a file ignored since is restored")
+  eq(res2 and g(r, { "show", res2.safety .. ":b.txt" }), "b later", "and its content before is in the safety checkpoint")
+
+  -- a directory of ignored files where the checkpoint has a file: refused
+  -- with nothing changed, never deleted
+  os.remove(r .. "/b.txt"); sys.mkdir_p(r .. "/b.txt")
+  write(r .. "/b.txt/only.log", "precious\n")
+  write(r .. "/tracked.txt", "v3\n")
+  local r3, e3 = git.restore(r, T1)
+  ok(r3 == nil and tostring(e3):find("only.log", 1, true) ~= nil, "an ignored file in the way is named (" .. tostring(e3) .. ")")
+  eq(read(r .. "/b.txt/only.log"), "precious\n", "and kept")
+  eq(read(r .. "/tracked.txt"), "v3\n", "and nothing else changed")
+end
+
 -- 3. clean tree -> '' and the model tool says '(no differences)'.
 do
   local r = newrepo("clean", true)
@@ -482,6 +556,27 @@ do
   end
   ok(sh("git -C " .. q(repo) .. " show-ref --verify refs/heads/boggart/" .. name2):find(" refs/heads/"),
      "a task branch outlives its worktree")
+
+  -- the git_worktree skill names every worktree its run left behind, on a
+  -- branch or detached, and none that was there before (BMUX-134). wt and wtd
+  -- from above are still checked out, so they are the pre-existing ones.
+  do
+    local skills = require("skills")
+    local function during(fn)
+      return skills.unit({ "git_worktree" }, function() fn(); return "the answer" end):invoke({})
+    end
+    eq(during(function() end), "the answer", "no new worktree: the result is unchanged")
+    local d, b = base .. "_gitws_leak_d", base .. "_gitws_leak_b"
+    local r = during(function() assert(git.worktree_add(repo, d, "HEAD")) end)
+    ok(r:find("^the answer\n\n%(worktree note: 1 extra worktree%(s%)") and r:find("_gitws_leak_d (detached)", 1, true),
+      "one detached worktree left behind is named (" .. r .. ")")
+    ok(not r:find("_gitws_wt", 1, true), "a worktree that was there before is not")
+    r = during(function() assert(git.worktree_add(repo, b, "HEAD", "task/leak")) end)
+    ok(r:find("(worktree note: 1 extra worktree(s)", 1, true) and r:find("_gitws_leak_b on task/leak", 1, true),
+      "one branch worktree left behind is named with its branch (" .. r .. ")")
+    ok(not r:find("_gitws_leak_d", 1, true), "and the earlier leak is not repeated")
+    git.worktree_remove(repo, d); git.worktree_remove(repo, b)
+  end
 
   _G.git = real_git
   for _, p in ipairs({ wt, wtd }) do git.worktree_remove(repo, p) end

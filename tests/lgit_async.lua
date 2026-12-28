@@ -110,7 +110,7 @@ r = on_actor(function() return pcall(git.checkpoint, repo, "refs/heads/main") en
 ok(r and r[1] == false and tostring(r[2]):find("refs/boggart/", 1, true), "a checkpoint outside refs/boggart/ still raises")
 w(repo .. "/a.txt", "clobbered\n")
 r = on_actor(function() return git.restore(repo, "refs/boggart/t/turn-1") end, 10)
-ok(r and r[1] == true, "restore on an actor")
+ok(r and type(r[1]) == "table" and r[1].written == 1, "restore on an actor")
 local f = io.open(repo .. "/a.txt", "rb"); local back = f:read("a"); f:close()
 ok(back == "one\nTWO\nthree\n", "and the file is back")
 

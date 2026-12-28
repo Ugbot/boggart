@@ -96,6 +96,14 @@ Fleet.remove_section('early')
 tc=draw(ui2)
 ok(tc.find('Fake work')==nil and tc.find('T Fake tasks')==nil,'a removed section is gone')
 ok(#Fleet.sections()==0,'the registry is empty again')
+-- a jailed agent's row says which jail, an open one's does not (BSWARM-36)
+local function fleet_row(id,name,sandbox)
+  return {remote_id=id,short_id=id,name=name,state='idle',provider='boggart',capabilities={},sandbox=sandbox}
+end
+ui2.source={rows={fleet_row('R1','held',{mode='read-only',network='deny'}),fleet_row('R2','open',{mode='off',network='allow'})},close=function()end}
+tc=draw(ui2)
+ok(tc.find('held | idle | jail read-only, network deny')~=nil,'the row shows the jail and its network')
+ok(tc.lines[tc.find('open | idle')or 0]:find('jail',1,true)==nil,'an agent outside the jail shows none')
 ui2:close()
 
 io.write(passed,' passed, ',failed,' failed\n')

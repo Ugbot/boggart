@@ -185,6 +185,8 @@ local function wire()
   -- Shared permission modes (auto/smart/manual/chat). The studio and the cTUI
   -- both call perm.policy_for so a mode means the same thing on every surface.
   bog.perm = require("perm")
+  -- and the rules the user wrote, on every surface and in every worker state
+  bog.perm.load_rules()
   -- Run-until-a-goal: the supervisor that runs turns toward an objective until a
   -- done-check passes or the turn budget is spent.
   bog.goal = require("goal")

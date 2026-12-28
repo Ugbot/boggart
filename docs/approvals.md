@@ -42,7 +42,10 @@ a process with no serve loop take allow or deny.
   ask waited, the call is refused with `permission_error` naming the old and
   new target, nothing is written to either, and `permission:target_changed
   {request_id, tool, was, now, thread_id}` goes out. An ask parked before a
-  restart is checked the same way when it is replayed.
+  restart keeps its resolved target (each file's, for a patch) in its saved
+  row and is checked the same way when it is replayed, inside the workspace as
+  well as outside; a refusal there is the `thread:approval_applied` event with
+  `ok: false` and the reason.
 - `source: "fleet"`: a Fleet agent (`fleet.lua` roster, bmux-launched agents
   included) waiting for approval. The decision goes to the agent's own
   `approve` capability; `thread_id` is set when the agent's session belongs to
@@ -108,7 +111,12 @@ came from:
     the start and from every directory the command's `cd`s could reach, in
     any order (loops, functions and traps run text out of the order it is
     written in): `cd sub && touch link/x` asks when `sub/link` points out,
-    and so does `cd sub && cd link`;
+    and so does `cd sub && cd link`. A program told to work in another
+    directory counts as a `cd` to it: `-C dir` (`git`, `make`, `tar`, `env`;
+    also `tar -xC dir` and `make -Cdir`), `--chdir` and `--directory`. A
+    glob there asks;
+  - runs `find` with `-execdir` or `-okdir`: the command runs in each
+    directory `find` picks, which the text cannot say;
   - holds a glob that could expand to one of the words checked by name:
     `cd`, `pushd`, `popd`, `source`, `.`, `alias`, `eval`, `CDPATH`,
     `cdable_vars`, a prefix such as `command`, `time` or `exec`, or one of
@@ -145,7 +153,8 @@ came from:
 
   What this does not cover: text that becomes a command only after a
   program turns it into one (`printf 'cd\n' | sh`, `base64 -d | sh`, a
-  script file run by `bash x.sh`) is the program's doing, like a build's.
+  script file run by `bash x.sh`, the names `xargs` or `find -exec` puts in
+  a command) is the program's doing, like a build's.
 
   For a thread turn the workspace is the thread's worktree; for any other
   job it is the serve's directory, the project's roots and the directory
@@ -158,12 +167,14 @@ came from:
 
 The workspace the guards judge against (BMUX-244): a thread turn's workspace
 is its worktree, and only that. A relative path resolves from it, a thread's
-`bash` starts in it, and the serve's own checkout and the project's other
+`bash` starts in it (whatever characters its name has), and the serve's own checkout and the project's other
 roots are outside it.
 
 `diff` is the write or edit hunk (`{path, added, removed, hunk, truncated}`),
 the same shape as on `permission:ask`. `created` and `deadline` are unix
-seconds. Times and ids are the server's.
+seconds. Times and ids are the server's. In a `summary`, control characters
+other than newline and tab, and the characters that reorder text, are replaced
+by `?`: the model wrote what it quotes, and the card must read as what will run.
 
 ## Events
 

@@ -49,7 +49,9 @@ secrets bound to that URL, refreshed before they expire and attached by name.
   parameters.
 - **Effect class from the HTTP method**: GET/HEAD/OPTIONS are `read`,
   POST/PUT/PATCH `write`, DELETE `destructive`. The permission check sees that
-  effect, whatever the document's prose says about the operation.
+  effect, whatever the document's prose says about the operation. A TRACE
+  operation is not imported: it changes nothing, but its answer is the request
+  the server received, so it would hand the model the credential we attached.
 - **Declared-success-only responses**: a status counts as success only when
   the operation declares it (`200`, `201`, `2XX`...). Anything else, a 200
   from an operation that declares only 201 included, is a tool error carrying

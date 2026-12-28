@@ -84,6 +84,13 @@ function M.collect(control,cache)
       -- an explicit resume.
       if s.structured and not s.structured.closed and not ended[rec.state]and a.cwd then a.launch='structured'end
     elseif rec and type(rec.cwd)=='string'and clean(rec.cwd,4096)==rec.cwd and rec.cwd:sub(1,1)=='/'then a.cwd=rec.cwd end
+    -- the jail it was launched in (BSWARM-36): it starts again in the same one
+    if s and s.sandbox_ask then
+      a.sandbox={}
+      for k,v in pairs(s.sandbox_ask)do
+        if type(v)=='table'and v~=require('json').array then a.sandbox[k]={table.unpack(v)}else a.sandbox[k]=v end
+      end
+    end
     if s and s.entry then
       local entry=s.entry;local t=terminal(entry.id,entry.generation,entry);t.launch='saved'
       a.terminal_id,a.terminal_generation=entry.id,entry.generation

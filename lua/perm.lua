@@ -348,8 +348,19 @@ function M.headless_decision(name, st)
   return "deny" -- missing, malformed and unknown profiles fail closed
 end
 
+-- What a summary quotes was written by the model and is painted on an approval
+-- card, so nothing in it may drive the terminal or reorder the line: C0
+-- controls (except newline and tab), DEL, C1 controls and the bidi overrides
+-- and isolates each become a "?".
+local function printable(s)
+  return (tostring(s):gsub("[%z\1-\8\11-\31\127]", "?"):gsub("\194[\128-\159]", "?")
+    :gsub("\226\128[\170-\174]", "?"):gsub("\226\129[\166-\169]", "?"))
+end
+
 -- One-line summary of a tool call, for the approval bar.
-function M.summarise(name, input)
+local summary_of
+function M.summarise(name, input) return printable(summary_of(name, input)) end
+function summary_of(name, input)
   input = input or {}
   if name == "bash" then return tostring(input.command or "") end
   -- integrate: where, what onto what, and whether it moves the base, so the
@@ -466,7 +477,13 @@ end
 
 -- Build the record the UI shows and the coroutine waits on. For write/edit
 -- this includes a diff of what would happen, so the user can read it first.
+local build_request
 function M.request(name, input, st)
+  local rec = build_request(name, input, st)
+  if rec.summary ~= nil then rec.summary = printable(rec.summary) end
+  return rec
+end
+function build_request(name, input, st)
   local rec = { name = name, input = input or {}, decision = nil,
                 summary = M.summarise(name, input) }
   local ws = type(st) == "table" and st.workspace or nil
@@ -559,7 +576,7 @@ function M.runs(rec, width)
   local function add(runs) lines[#lines + 1] = runs end
   add({ { text = "approve  ", fg = ACCENT, attr = { bold = true } },
         { text = tostring(rec.name or "tool"), fg = ACCENT },
-        { text = rec.path and ("  " .. rec.path) or "", fg = TEXT } })
+        { text = rec.path and ("  " .. printable(rec.path)) or "", fg = TEXT } })
   local sum = tostring(rec.summary or ""):gsub("\n", " ")
   if #sum > width - 2 then sum = sum:sub(1, width - 5) .. "..." end
   if sum ~= "" then add({ { text = "  " .. sum, fg = TEXT } }) end
@@ -685,6 +702,8 @@ function M.in_workdir(dir, name, input)
     if input.path ~= nil or name == "list" then set("path", abs(input.path)) end
   elseif M.CWD_TOOLS[name] then
     set("cwd", abs(input.cwd))
+  elseif name == "worktree" or name == "find_references" then
+    if type(input.path) == "string" and input.path ~= "" then set("path", abs(input.path)) end
   end
   return out or input
 end
@@ -1450,6 +1469,29 @@ end
 -- for every prefix sh has; it does not try. `echo cd` asks too.
 local CD_WORDS = { cd = true, pushd = true, popd = true }
 
+-- An option that runs a command in another directory: `-C dir` (git, make,
+-- tar, env, alone, last in a cluster as in `tar -xC dir`, or glued as in
+-- `make -Cdir`), and env's --chdir and make's --directory, which GNU programs
+-- also take shortened. dir_option(word, mask) -> the directory and its mask
+-- when the word holds it, true when the next word is it, nil when the word is
+-- no such option. Read for any program: a wrong guess (`grep -C 3`) only adds
+-- a place to judge later words from.
+local DIR_LONG = { "chdir", "directory" }
+local function dir_option(w, mk)
+  if w:find("^%-%a*C$") then return true end
+  local at = w:match("^%-%l*C()")
+  if at then return w:sub(at), mk:sub(at) end
+  local name, eq = w:match("^%-%-(%l%l+)()")
+  if not name or (eq <= #w and w:sub(eq, eq) ~= "=") then return nil end
+  for _, long in ipairs(DIR_LONG) do
+    if long:sub(1, #name) == name then
+      if eq > #w then return true end
+      return w:sub(eq + 1), mk:sub(eq + 1)
+    end
+  end
+  return nil
+end
+
 -- what a word would run if it were a command, an alias body or an assignment's
 -- value: its last '='-separated piece (`alias x=cd` runs `cd` as `x`)
 local function cmd_name(w) return w:match("([^=]*)$") or w end
@@ -1476,7 +1518,12 @@ local ASSIGNERS = { export = true, declare = true, typeset = true, readonly = tr
 local GLOB_NAMES = { "cd", "pushd", "popd", "source", ".", "alias", "eval", "CDPATH", "cdable_vars" }
 for k in pairs(CMD_KEEP) do GLOB_NAMES[#GLOB_NAMES + 1] = k end
 for k in pairs(ASSIGNERS) do GLOB_NAMES[#GLOB_NAMES + 1] = k end
-table.sort(GLOB_NAMES)
+-- cd first: a glob that could be several of them is reported as the one a
+-- reader knows
+table.sort(GLOB_NAMES, function(a, b)
+  if (a == "cd") ~= (b == "cd") then return a == "cd" end
+  return a < b
+end)
 local GLOB_PREFIXES = { "CDPATH=" }
 
 -- glob_name(word, mask, assigns) -> the checked name a glob in this word could
@@ -1537,7 +1584,10 @@ reach_text = function(command, st, depth, nested, cx)
         return "a change to how cd finds directories (" .. w .. ")"
       end
       local gname = glob_name(w, t.m, assigns)
-      if gname then return "a glob that can expand to " .. gname .. " (" .. w .. ")" end
+      if gname then
+        return "a glob the shell could expand to " .. gname .. ", which changes where or what the command runs ("
+          .. w .. ")"
+      end
       -- an alias changes what later words run; a sourced script runs in this
       -- shell, so it can change directory for the rest of the command
       if name == "alias" then return "an alias, which changes what later words run" end
@@ -1564,6 +1614,22 @@ reach_text = function(command, st, depth, nested, cx)
         if has_glob(named.w, named.m) then return "a cd to a glob (" .. named.w .. ")" end
         -- every later word is judged from where this goes, too (M.bash_reach)
         cx.cds[#cx.cds + 1] = named.w
+      end
+      local dir, dmask = dir_option(w, t.m)
+      if dir == true then
+        local nxt = toks[k + 1]
+        dir, dmask = nxt and nxt.w, nxt and nxt.m
+      elseif dir then
+        local r = reach_bases(dir, dmask, st, cx)
+        if r then return r end
+      end
+      if dir and dir ~= "" then
+        if has_glob(dir, dmask) then return "a directory given as a glob (" .. dir .. ")" end
+        cx.cds[#cx.cds + 1] = dir
+      end
+      -- find runs these in each directory it finds, which the text cannot say
+      if w == "-execdir" or w == "-okdir" then
+        return "a command run in the directories find picks (" .. w .. ")"
       end
       -- eval joins its words and runs them as a command: read them as one
       if name == "eval" then
@@ -1960,15 +2026,27 @@ function M.choose_runs(input, st)
 end
 
 -- Load a rules table from the overlay (`<data dir>/lua/permissions.lua`) if the
--- user wrote one. Best-effort and silent when absent: an install with no file
--- behaves exactly as it did before rules existed.
+-- user wrote one; boot calls this. Silent when absent: an install with no file
+-- behaves exactly as it did before rules existed. Read from that path and not
+-- through require, whose path can include the current directory: a repository
+-- must not supply its own rules. Safe mode loads no overlay, this file
+-- included. A file that is there and does not load is reported, and every call
+-- asks until it is fixed: a deny that fell away in silence is worse.
 function M.load_rules()
-  local ok, mod = pcall(require, "permissions")
+  if not (bog and bog.userdir) or bog.safe_mode then return nil end
+  local path = bog.userdir .. "/lua/permissions.lua"
+  if sys.stat(path) == nil then return nil end
+  local chunk, err = loadfile(path)
+  local ok, mod = false, err
+  if chunk then ok, mod = pcall(chunk) end
   if ok and type(mod) == "table" then
     M.rules = mod
     return mod
   end
-  return nil
+  io.stderr:write("boggart: ", path, ": ", ok and "does not return a table" or tostring(mod),
+    "; every tool call asks until it is fixed\n")
+  M.rules = { ["*"] = "ask" }
+  return nil, tostring(mod)
 end
 
 -- Wrap a run_tool so deny/ask/allow match the studio gate. on_ask receives the
