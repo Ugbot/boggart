@@ -40,9 +40,13 @@ end
 
 -- The chapter run in miniature: 14 agents, only 3 deliver.
 local N_TOTAL, N_GOOD = 14, 3
+local uv = require("uv")
+local dir = assert(uv.fs_mkdtemp((uv.os_tmpdir() or "/tmp") .. "/swb-XXXXXX"))
 for i = 1, N_TOTAL do
-  run_agent(RUN * 10 + i, string.format("/tmp/swb_%d_%d.txt", RUN, i), i <= N_GOOD)
+  run_agent(RUN * 10 + i, string.format("%s/%d.txt", dir, i), i <= N_GOOD)
 end
+sys.rmtree(dir)
+ck(not sys.stat(dir), "the artifacts are gone")
 
 local k = bog.telemetry.kpis(RUN)
 ck(k.agents == N_TOTAL, "all 14 agents recorded (got " .. tostring(k.agents) .. ")")

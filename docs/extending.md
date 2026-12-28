@@ -578,6 +578,13 @@ ctest --test-dir build -R my_suite
   list(APPEND BOGGART_EXTRA_SUITE_NAMES my_suite my_other_suite)
   ```
 
+- **`<dir>/HELPERS.txt`** (optional) names the files that are not suites, one
+  file name per line, `#` for comments. A `<dir>/*.lua` that is neither
+  registered nor named here stops the configure, so a suite left out of
+  `suites.cmake` cannot go unrun unnoticed; so does an entry with no file.
+  A suite registered only on some hosts is declared with
+  `boggart_declare_lua_suites(<name>)` in `suites.cmake`.
+
 - **`<dir>/tests.cmake`** (optional) is included after the directory's suites
   are registered, for test properties:
 
@@ -600,7 +607,7 @@ ctest --test-dir build -R my_suite
 
 Fixtures for the hook live in `tests/fixtures/extra_tests` (a passing probe
 plus a `lib/` module for the Lua path) and `tests/fixtures/extra_tests_skip`
-(a suite that exits 77, with `suites.cmake` and `tests.cmake`). They are not
+(a suite that exits 77, with `suites.cmake`, `HELPERS.txt` and `tests.cmake`). They are not
 registered by default; `python3 tests/extra_tests_hook_test.py --build-dir
 build` reconfigures a built tree with them, checks registration, the skip and
 the Lua path, and clears the hooks again.

@@ -3191,6 +3191,7 @@ boggart_apply_sanitizer(boggart_core boggart boggart-extra-test boggart-studio a
 # exactly like the core ones: `boggart --eval <abs path>`, HOME=testhome/<name>,
 # from the core source directory. An optional <dir>/suites.cmake appends the
 # names to register to BOGGART_EXTRA_SUITE_NAMES (default: every <dir>/*.lua);
+# a *.lua that is neither registered nor named in <dir>/HELPERS.txt fails configure;
 # an optional <dir>/tests.cmake is included after registration to set
 # properties (TIMEOUT, SKIP_RETURN_CODE, RUN_SERIAL, ...). Both see the
 # directory as BOGGART_EXTRA_TEST_DIR. BOGGART_EXTRA_LUA_PATH is a ;-separated
@@ -3223,9 +3224,13 @@ foreach(_extra_dir IN LISTS BOGGART_EXTRA_TESTS)
   if(NOT _extra_listed)
     file(GLOB _extra_files CONFIGURE_DEPENDS "${_extra_dir}/*.lua")
     list(SORT _extra_files)
+    boggart_read_helpers("${_extra_dir}/HELPERS.txt" _extra_helpers)
     foreach(_file IN LISTS _extra_files)
+      get_filename_component(_base "${_file}" NAME)
       get_filename_component(_name "${_file}" NAME_WE)
-      list(APPEND BOGGART_EXTRA_SUITE_NAMES ${_name})
+      if(NOT _base IN_LIST _extra_helpers)
+        list(APPEND BOGGART_EXTRA_SUITE_NAMES ${_name})
+      endif()
     endforeach()
   endif()
   foreach(suite IN LISTS BOGGART_EXTRA_SUITE_NAMES)
@@ -3249,6 +3254,7 @@ foreach(_extra_dir IN LISTS BOGGART_EXTRA_TESTS)
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   endforeach()
   include("${_extra_dir}/tests.cmake" OPTIONAL)
+  boggart_check_extra_suites("${_extra_dir}")
 endforeach()
 unset(BOGGART_EXTRA_TEST_DIR)
 unset(BOGGART_EXTRA_SUITE_NAMES)
