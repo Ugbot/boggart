@@ -353,6 +353,103 @@ do
   eq(read(r .. "/tracked.txt"), "v3\n", "and nothing else changed")
 end
 
+-- 2c. a restore across a case-only rename, where the disk ignores case: both
+-- spellings are one file, which must be there afterwards, under the old name.
+do
+  local r = newrepo("restore-case", true)
+  local function names(d)
+    local t = {}
+    for name in uv.fs_scandir_next, assert(uv.fs_scandir(d)) do if name ~= ".git" then t[#t + 1] = name end end
+    table.sort(t); return table.concat(t, " ")
+  end
+  local function read(p) local f = io.open(p, "rb"); if not f then return nil end local s = f:read("a"); f:close(); return s end
+  if not exists(r .. "/BASE.TXT") then
+    io.write("gitws: the disk tells case apart, skipping the case-only renames\n")
+  else
+    sys.mkdir_p(r .. "/Docs")
+    write(r .. "/Docs/a.md", "a\n"); write(r .. "/Docs/b.md", "b\n")
+    g(r, { "add", "Docs" }); g(r, { "commit", "-q", "-m", "docs" })
+    write(r .. "/readme.txt", "v1\n")                  -- untracked
+    write(r .. "/same.txt", "same\n")
+    sys.mkdir_p(r .. "/Notes"); write(r .. "/Notes/n.md", "n\n")
+    local T = "refs/boggart/checkpoints/case"
+    assert(git.checkpoint(r, T))
+    assert(uv.fs_rename(r .. "/readme.txt", r .. "/README.txt"))
+    write(r .. "/README.txt", "v2, longer\n")
+    assert(uv.fs_rename(r .. "/same.txt", r .. "/Same.txt"))
+    assert(uv.fs_rename(r .. "/Notes", r .. "/notes"))
+    g(r, { "mv", "Docs", "docs-x" }); g(r, { "mv", "docs-x", "docs" })
+    eq(names(r), "README.txt Same.txt base.txt docs notes", "case: renamed on disk")
+
+    local res, err = git.restore(r, T)
+    ok(type(res) == "table", "case: restored (" .. tostring(err) .. ")")
+    res = res or {}
+    eq(names(r), "Docs Notes base.txt readme.txt same.txt", "case: every file is there under its old spelling")
+    eq(names(r .. "/Docs") .. " " .. names(r .. "/Notes"), "a.md b.md n.md", "case: and the renamed directories' files")
+    eq(read(r .. "/readme.txt"), "v1\n", "case: with the content of the checkpoint")
+    -- (Docs is left out: the index, not touched, still spells it docs)
+    eq(git.diff(r, T, { "readme.txt", "README.txt", "same.txt", "Same.txt", "Notes", "notes" }), "",
+      "case: no difference from the checkpoint")
+    eq(string.format("%s %s", res.removed, res.written), "5 5", "case: the counts are the five renames")
+    eq((g(r, { "ls-tree", "-r", "--name-only", tostring(res.safety) }):gsub("\n", " ")),
+      "README.txt Same.txt base.txt docs/a.md docs/b.md notes/n.md", "case: the safety checkpoint has each file once")
+
+    ok(git.restore(r, tostring(res.safety)) ~= nil, "case: and restores")
+    eq((names(r):gsub("Docs ", "")), "README.txt Same.txt base.txt notes", "case: back to the new spellings")
+    eq(read(r .. "/docs/a.md"), "a\n", "case: with the tracked files still there")
+    eq(read(r .. "/README.txt"), "v2, longer\n", "case: with the later content")
+
+    -- a directory of ignored files under the other spelling is still in the way
+    os.remove(r .. "/Same.txt"); sys.mkdir_p(r .. "/SAME.txt")
+    write(r .. "/SAME.txt/only.log", "precious\n"); write(r .. "/.gitignore", "*.log\n")
+    local r2, e2 = git.restore(r, T)
+    ok(r2 == nil and tostring(e2):find("only.log", 1, true) ~= nil, "case: an ignored file in the way is named (" .. tostring(e2) .. ")")
+    eq(read(r .. "/SAME.txt/only.log"), "precious\n", "case: and kept")
+  end
+end
+
+-- 2d. an ignored file, or link, standing where the checkpoint has a directory:
+-- it has to go, so its content is in the safety checkpoint.
+do
+  local r = newrepo("restore-parent", true)
+  local function read(p) local f = io.open(p, "rb"); if not f then return nil end local s = f:read("a"); f:close(); return s end
+  sys.mkdir_p(r .. "/out/sub"); sys.mkdir_p(r .. "/lnk")
+  write(r .. "/out/x", "x\n"); write(r .. "/out/sub/y", "y\n"); write(r .. "/lnk/z", "z\n")
+  local T = "refs/boggart/checkpoints/parent"
+  assert(git.checkpoint(r, T))
+  os.remove(r .. "/out/x"); os.remove(r .. "/out/sub/y"); os.remove(r .. "/lnk/z")
+  assert(uv.fs_rmdir(r .. "/out/sub")); assert(uv.fs_rmdir(r .. "/out")); assert(uv.fs_rmdir(r .. "/lnk"))
+  write(r .. "/out", "precious\n")
+  local linked = uv.fs_symlink("../plain-dir", r .. "/lnk")   -- needs a privilege on Windows
+  write(r .. "/.gitignore", "out\nlnk\n")
+  local res, err = git.restore(r, T)
+  ok(type(res) == "table", "a file where a directory was: restored (" .. tostring(err) .. ")")
+  local safety = tostring((res or {}).safety)
+  eq(read(r .. "/out/x"), "x\n", "and the directory's file is back")
+  eq(read(r .. "/out/sub/y"), "y\n", "and the one below it")
+  eq(git.run(r, { "show", safety .. ":out" }), "precious", "the ignored file is in the safety checkpoint")
+  if linked then
+    eq(read(r .. "/lnk/z"), "z\n", "a link where a directory was: the file is back")
+    eq(git.run(r, { "show", safety .. ":lnk" }), "../plain-dir", "the ignored link is in the safety checkpoint")
+  end
+  ok(git.restore(r, safety) ~= nil and read(r .. "/out") == "precious\n", "and restoring that puts the file back")
+end
+
+-- 2e. a worktree added inside the repository since is left alone, so it is not
+-- counted as removed.
+do
+  local r = newrepo("restore-nested", true)
+  local T = "refs/boggart/checkpoints/nested"
+  assert(git.checkpoint(r, T))
+  assert(git.worktree_add(r, r .. "/wt"))
+  write(r .. "/wt/n.txt", "n\n"); write(r .. "/later.txt", "later\n")
+  local res, err = git.restore(r, T)
+  ok(type(res) == "table", "nested worktree: restored (" .. tostring(err) .. ")")
+  res = res or {}
+  ok(exists(r .. "/wt/n.txt") and not exists(r .. "/later.txt"), "the worktree is kept, the later file removed")
+  eq(string.format("%s %s", res.removed, res.written), "1 0", "only the file is counted")
+end
+
 -- 3. clean tree -> '' and the model tool says '(no differences)'.
 do
   local r = newrepo("clean", true)

@@ -597,10 +597,11 @@ static int commit_checkpoint(gitjob *j, char *tree, char *ref) {
   return 0;
 }
 
-/* What stands at top/rel: 0 nothing, 1 a file or link, 2 a directory. A path
- * whose parent is itself a file or a link is nothing: what lies beyond a link
- * is not in this tree. */
-static int tree_path_kind(const char *top, const char *rel) {
+/* What stands at top/rel: 0 nothing, 1 a file or link, 2 a directory. Where a
+ * parent of the path is itself a file or a link, that is what stands there (1):
+ * what lies beyond a link is not in this tree. For a file or link, *st is its
+ * stat and *len how much of rel names it. */
+static int tree_path_kind(const char *top, const char *rel, uv_stat_t *st, size_t *len) {
   size_t tl = strlen(top), rl = strlen(rel);
   char *p = (char *)malloc(tl + rl + 2);
   int kind = 0;
@@ -614,13 +615,46 @@ static int tree_path_kind(const char *top, const char *rel) {
     uv_fs_t req;
     int r = uv_fs_lstat(NULL, &req, p, NULL);
     kind = r != 0 ? 0 : (req.statbuf.st_mode & S_IFMT) == S_IFDIR ? 2 : 1;
+    if (kind == 1) { *st = req.statbuf; *len = (size_t)(c - (p + tl + 1)); }
     uv_fs_req_cleanup(&req);
     *c = was;
-    if (was == '\0') break;
-    if (kind != 2) { kind = 0; break; }
+    if (was == '\0' || kind != 2) break;
   }
   free(p);
   return kind;
+}
+
+/* Files on disk by identity, sorted. */
+typedef struct { uint64_t dev, ino; } fileid;
+
+static int fileid_cmp(const void *a, const void *b) {
+  const fileid *x = (const fileid *)a, *y = (const fileid *)b;
+  if (x->dev != y->dev) return x->dev < y->dev ? -1 : 1;
+  return x->ino < y->ino ? -1 : x->ino > y->ino;
+}
+
+/* The files on disk that `list` (diff-tree --name-status -z) marks as added,
+ * into *ids. Returns how many, or -1 when out of memory. */
+static int added_fileids(const char *top, const gbuf *list, fileid **ids) {
+  int n = 0, cap = 0;
+  *ids = NULL;
+  for (size_t i = 0; list->data && i < list->len; ) {
+    const char *path = list->data + i + 2;   /* "<status>\0<path>\0" */
+    size_t len;
+    uv_stat_t st;
+    if (list->data[i] == 'A' && tree_path_kind(top, path, &st, &len) == 1) {
+      if (n == cap) {
+        fileid *g = (fileid *)realloc(*ids, (size_t)(cap = cap ? cap * 2 : 64) * sizeof **ids);
+        if (!g) { free(*ids); *ids = NULL; return -1; }
+        *ids = g;
+      }
+      (*ids)[n].dev = st.st_dev;
+      (*ids)[n++].ino = st.st_ino;
+    }
+    i += 2 + strlen(path) + 1;
+  }
+  if (n > 1) qsort(*ids, (size_t)n, sizeof **ids, fileid_cmp);
+  return n;
 }
 
 enum { RESTORE_BATCH = 200 };
@@ -674,39 +708,61 @@ static void restore_tree(gitjob *j) {
   if (snapshot_tree(j->dir, tree, err, sizeof err, &si) != 0) { gj_fail(j, "restore failed: %s", err); return; }
   snprintf(envidx, sizeof envidx, "GIT_INDEX_FILE=%s", si.idx);
 
-  /* Target paths the snapshot does not have but the disk does: files ignored
-   * since the checkpoint. They are about to be overwritten, so the snapshot
-   * takes them too. A directory in such a place may hold ignored files that
-   * git would delete with it: refuse that instead. */
-  { char *a[] = { "git", "diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=D",
+  /* Target paths the snapshot does not have but where the disk has something:
+   * a file ignored since the checkpoint, there or in place of a parent
+   * directory. It is about to be overwritten, so the snapshot takes it too --
+   * unless the snapshot has that very file under another name. Then the disk
+   * ignores case and the file was renamed by case only: with both names in the
+   * snapshot, git would delete the one and take the other for up to date. A
+   * directory in such a place may hold ignored files that git would delete
+   * with it: refuse that instead (looked for in any case, as the disk may
+   * spell the directory differently). */
+  { char *a[] = { "git", "diff-tree", "-r", "-z", "--name-status", "--no-renames", "--diff-filter=AD",
                   target, tree, NULL };
     gbuf miss; memset(&miss, 0, sizeof miss);
     if (git_exec(j->dir, a, NULL, &miss, &code) != 0 || code != 0) {
       gj_fail(j, "restore failed: %s", miss.data); free(miss.data); goto done; }
     char *add[RESTORE_BATCH + 8] = { "git", "update-index", "--add", "--" };
-    char *look[RESTORE_BATCH + 8] = { "git", "--literal-pathspecs", "ls-files", "-o", "-i", "--exclude-standard", "--" };
+    char *look[RESTORE_BATCH + 8] = { "git", "ls-files", "-o", "-i", "--exclude-standard", "--" };
     char *files[RESTORE_BATCH], *dirs[RESTORE_BATCH];
-    int nf = 0, nd = 0, added = 0;
+    int nf = 0, nd = 0, added = 0, nids = -1;
+    fileid *ids = NULL;
     for (size_t i = 0; miss.data && i <= miss.len && !j->failed; ) {
       int last = i == miss.len;
       if (!last) {
-        char *path = miss.data + i;
-        int kind = tree_path_kind(top, path);
-        if (kind == 1) files[nf++] = path;
-        if (kind == 2) dirs[nd++] = path;
-        i += strlen(path) + 1;
+        char *path = miss.data + i + 2;   /* "<status>\0<path>\0" */
+        size_t len, next = i + 2 + strlen(path) + 1;
+        uv_stat_t st;
+        int kind = miss.data[i] == 'D' ? tree_path_kind(top, path, &st, &len) : 0;
+        if (kind == 1) {
+          if (nids < 0 && (nids = added_fileids(top, &miss, &ids)) < 0) {
+            gj_fail(j, "restore failed: %s", "out of memory"); break; }
+          path[len] = '\0';   /* only now: added_fileids walks the same list */
+          fileid id = { st.st_dev, st.st_ino };
+          if ((nids == 0 || !bsearch(&id, ids, (size_t)nids, sizeof id, fileid_cmp)) &&
+              (nf == 0 || strcmp(files[nf - 1], path) != 0)) files[nf++] = path;
+        }
+        if (kind == 2) {
+          size_t n = strlen(path) + sizeof ":(literal,icase)";
+          if (!(dirs[nd] = (char *)malloc(n))) { gj_fail(j, "restore failed: %s", "out of memory"); break; }
+          snprintf(dirs[nd++], n, ":(literal,icase)%s", path);
+        }
+        i = next;
       }
       if (nf == RESTORE_BATCH || (last && nf > 0)) {
         if (restore_batch(top, add, 4, files, nf, envidx, &out) != 0) gj_fail(j, "restore failed: %s", out.data);
         free(out.data); nf = 0; added = 1;
       }
       if (!j->failed && (nd == RESTORE_BATCH || (last && nd > 0))) {
-        if (restore_batch(top, look, 7, dirs, nd, envidx, &out) != 0) gj_fail(j, "restore failed: %s", out.data);
+        if (restore_batch(top, look, 6, dirs, nd, envidx, &out) != 0) gj_fail(j, "restore failed: %s", out.data);
         else if (out.len > 0) { chomp(&out); gj_fail(j, "restore failed: ignored files are in the way:\n%s", out.data); }
-        free(out.data); nd = 0;
+        free(out.data);
+        while (nd > 0) free(dirs[--nd]);
       }
       if (last) break;
     }
+    while (nd > 0) free(dirs[--nd]);
+    free(ids);
     free(miss.data);
     if (j->failed) goto done;
     if (added) {
@@ -730,13 +786,17 @@ static void restore_tree(gitjob *j) {
     }
     if (commit_checkpoint(j, tree, j->safety) != 0) goto done; }
 
-  { char *a[] = { "git", "diff-tree", "-r", "-z", "--name-status", "--no-renames", tree, target, NULL };
+  { char *a[] = { "git", "diff-tree", "-r", "-z", "--raw", "--no-renames", tree, target, NULL };
     memset(&out, 0, sizeof out);
     if (git_exec(j->dir, a, NULL, &out, &code) != 0 || code != 0) {
       gj_fail(j, "restore failed: %s", out.data); free(out.data); goto done; }
-    /* "<status>\0<path>\0" pairs */
+    /* ":<old mode> <new mode> <sha> <sha> <status>\0<path>\0" records. Only
+     * files count: a nested repository or worktree (mode 160000) is left as it
+     * is, whatever the trees say. */
     for (size_t i = 0; out.data && i < out.len; ) {
-      if (out.data[i] == 'D') j->removed++; else j->written++;
+      long from = strtol(out.data + i + 1, NULL, 8), to = strtol(out.data + i + 8, NULL, 8);
+      if (to != 0 && to != 0160000) j->written++;
+      else if (from != 0 && from != 0160000) j->removed++;
       i += strlen(out.data + i) + 1;
       if (i < out.len) i += strlen(out.data + i) + 1;
     }
