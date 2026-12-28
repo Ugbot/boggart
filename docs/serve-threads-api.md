@@ -661,7 +661,9 @@ awaiting it). Children stay out of `GET /threads` unless the query has
 A child lives inside its parent's turn. Cancelling the parent's turn cancels
 every child it started, with their processes; a turn that ends stops the
 children it never awaited. `POST /threads/<child>/cancel` stops one child and
-tells its parent's `await` at once. A child is not prompted directly (`409
+tells its parent's `await` at once. While a child's agent runs, DELETE,
+archive, cleanup (gc's too) and every op on the child answer `409 turn_active`:
+cancel it first. A child is not prompted directly (`409
 child_thread`); its events, history and approvals are under its own id. A
 child's ask is the parent turn's ask (it parks, is bounded and expires the
 same way) and carries `agent` (the child's name), `agent_id` and

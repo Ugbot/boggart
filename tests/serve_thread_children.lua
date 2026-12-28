@@ -15,6 +15,8 @@
 --   4. follow-ups: steer is folded into the running turn's next request,
 --      queue is held until the turn ends and then runs as the next turn,
 --      DELETE drops a queued one, send-now steers one into the running turn
+--   5. DELETE, archive and ops on a child are refused 409 while its agent
+--      runs, its worktree untouched, and work once it is stopped (BMUX-285)
 local json = require("json")
 local F = dofile("tests/serve_fixture.lua")("serve_thread_children")
 local ck, eq = F.ck, F.eq
@@ -75,6 +77,14 @@ F.start_model({ routes = {
     { await_spawned = { id = "toolu_r2", timeout_s = 2 } },
     { text = "parent three gave up on delta" } } },
   { match = "KID-D", replies = { { hang = true } } },
+
+  { match = "PARENT-FIVE", replies = {
+    { tool_use = { id = "toolu_v1", name = "spawn", input = { task = "KID-E write and stay", name = "echo", worktree = true } } },
+    { await_spawned = { id = "toolu_v2", timeout_s = 300 } },
+    { text = "parent five done" } } },
+  { match = "KID-E", replies = {
+    { tool_use = { id = "toolu_e1", name = "write", input = { path = "echo.txt", content = "e\n" } } },
+    { hang = true } } },
 
   { match = "PARENT-STEER", replies = {
     { wait = 3, tool_use = { id = "toolu_s1", name = "list", input = { path = "." } } },
@@ -176,6 +186,34 @@ F.finish(xpcall(function()
   local D = by_name(children(R.id), "delta")
   ck(D and not D.live, "delta is not running")
   eq(D and D.outcome, "stopped", "delta was stopped when the turn ended")
+
+  -- ---- 5: nothing removes a child's worktree while its agent works in it -----
+  local V = open("parent five", "auto")
+  eq((F.http("POST", "/threads/" .. V.id .. "/prompt", { text = "PARENT-FIVE spawn one that stays" })), 202, "prompt the fifth parent")
+  local E = F.wait_for(function()
+    local e = by_name(children(V.id), "echo")
+    return e and e.live and e.cwd and sys.stat(e.cwd .. "/echo.txt") and e
+  end, 300)
+  ck(E, "echo works in a worktree of its own")
+  if E then
+    local sd, bd = F.http("DELETE", "/threads/" .. E.id .. "?discard=1&force=1")
+    eq(sd, 409, "DELETE on a running child is refused")
+    eq(type(bd) == "table" and bd.code, "turn_active", "... code turn_active")
+    eq((F.http("PATCH", "/threads/" .. E.id, { archived = true })), 409, "archive is refused")
+    eq((F.http("POST", "/threads/" .. E.id .. "/commit", { message = "x", confirm = true })), 409, "an op is refused")
+    eq((F.http("POST", "/threads/" .. E.id .. "/cleanup", {})), 409, "cleanup is refused")
+    ck(sys.stat(E.cwd .. "/.git") ~= nil and sys.stat(E.cwd .. "/echo.txt") ~= nil, "its worktree is untouched")
+    local e2 = by_name(children(V.id), "echo")
+    ck(e2 and e2.live and e2.state == "running", "and echo is still running")
+    eq((F.http("POST", "/threads/" .. E.id .. "/cancel", {})), 202, "cancel echo")
+    local gone = F.wait_for(function()
+      local st = F.http("DELETE", "/threads/" .. E.id .. "?discard=1&force=1")
+      return st == 200
+    end, 300)
+    ck(gone, "stopped, it can be deleted")
+    eq(sys.stat(E.cwd), nil, "and its worktree is gone")
+  end
+  ck(idle(V.id) ~= nil, "the fifth parent's turn ends")
 
   -- ---- 4: steer and queue follow-ups --------------------------------------
   local S = open("steering", "auto")

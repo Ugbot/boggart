@@ -121,6 +121,15 @@ function M.prepare(p)
   return kid
 end
 
+-- busy(tid) -> why | nil: an agent of this process works in the child thread
+-- tid. Nothing may remove its worktree, archive it or run an op in it then:
+-- the agent's next write would make the removed directory again, in no git
+-- repository and with no row (BMUX-285).
+function M.busy(tid)
+  if M.by_thread[tid] then return "its agent is still running; cancel it first" end
+  return nil
+end
+
 -- The child thread for an agent id, or nil.
 function M.of_agent(id) return id ~= nil and M.by_agent[id] or nil end
 

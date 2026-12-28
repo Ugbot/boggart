@@ -856,6 +856,13 @@ local function bound_here(id, row)
 end
 M.bound_here = bound_here
 
+-- child_busy(id) -> an error response | nil: active[] holds only turns the
+-- serve queued; a child thread's agent runs inside its parent's (BMUX-285).
+local function child_busy(id)
+  local why = K().busy(id)
+  if why then return err(409, "turn_active", "thread " .. id .. " is a child thread and " .. why) end
+end
+
 -- claim(id, kind) -> release | nil. Takes the thread for an op that does not
 -- go through start_op: gc and the auto cleanup removing it. Refused (nil)
 -- while a turn or another op is in it. Taken, it is op_of[id], so every
@@ -869,7 +876,7 @@ M.bound_here = bound_here
 -- GET /threads/:id names it, so GET /threads/:id/ops/:op finds it, running and
 -- then done, or failed with the code and why release(code, why) was given.
 local function claim(id, kind, guard)
-  if active[id] or op_of[id] then return nil end
+  if active[id] or op_of[id] or K().busy(id) then return nil end
   local oid
   if guard then oid = "guard_" .. tostring(kind) else op_seq = op_seq + 1; oid = "op_" .. op_seq end
   local o = { id = oid, kind = kind or "cleanup", thread_id = id, state = "running",
@@ -894,6 +901,8 @@ local function start_op(row, kind, fn, sopts)
   if active[row.id] and not (sopts and sopts.allow_active) then
     return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread")
   end
+  local cs, cb, ch = child_busy(row.id)
+  if cs then return cs, cb, ch end
   if op_of[row.id] and not (sopts and sopts.held and op_of[row.id] == sopts.held) then
     return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread")
   end
@@ -1196,6 +1205,8 @@ local function held_offloop(req, row, kind, fn)
     return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread",
       { turn = turn_view(active[row.id]) })
   end
+  local cs, cb, ch = child_busy(row.id)
+  if cs then return cs, cb, ch end
   local release, held = claim(row.id, kind, true)
   if not release then
     return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread")
@@ -1251,7 +1262,7 @@ local function routes(C)
       return require("threadlife").gc({ older_than_days = b.older_than_days, dry_run = b.dry_run == true,
         gh = b.gh, fetch = b.fetch == true, discard = b.discard == true, orphans = b.orphans == true,
         -- a thread this serve is driving holds our own lease: skip it by name
-        busy = function(id) return active[id] ~= nil or op_of[id] ~= nil end,
+        busy = function(id) return active[id] ~= nil or op_of[id] ~= nil or K().busy(id) ~= nil end,
         claim = function(id) return claim(id, "cleanup") end,
         bound = bound_here })
     end, function(res, c, w)
@@ -1849,6 +1860,8 @@ local function routes(C)
     local archived_change
     if b.archived == true and row.state ~= "archived" then
       if active[row.id] then return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread") end
+      local cs, cb, ch = child_busy(row.id)
+      if cs then return cs, cb, ch end
       if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
       if T().current() == row.id then
         local u, c, w = T().unbind()
@@ -1891,6 +1904,8 @@ local function routes(C)
       return ok({ api = M.API, thread = view(row) })
     end
     if active[row.id] then return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread") end
+    local cs, cb, ch = child_busy(row.id)
+    if cs then return cs, cb, ch end
     if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
     local function flag(v) return v == "1" or v == "true" end
     local opts = { discard = discard, force = flag(q.force), delete_branch = flag(q.delete_branch),
@@ -3203,7 +3218,7 @@ function M.auto_tick()
   auto_running = o
   require("threadlife").async(function()
     return require("threadlife").gc({ landed_only = true, fetch = true, pid = require("uv").os_getpid(),
-      busy = function(id) return active[id] ~= nil or op_of[id] ~= nil end,
+      busy = function(id) return active[id] ~= nil or op_of[id] ~= nil or K().busy(id) ~= nil end,
       claim = function(id) return claim(id, "cleanup") end, bound = bound_here })
   end, function(res, c, w)
     o.ended_at = os.time()
