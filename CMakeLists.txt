@@ -1196,6 +1196,10 @@ set_tests_properties(team_handoffs PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_
 # refused while another process holds the store (store_restore).
 add_test(NAME store_restore COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/store_restore BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/store_restore.lua)
 set_tests_properties(store_restore PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120 SKIP_RETURN_CODE 77)
+# first_run: the quickstart in docs/first-run.md, run from the page in a new
+# home with no key, daemon or network; its policy recipe and links (BRAIN-40)
+add_test(NAME first_run COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/first_run BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/first_run.lua)
+set_tests_properties(first_run PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 600 SKIP_RETURN_CODE 77)
 
 # claims_xproc: file claims shared between processes through the store
 # (BSWARM-53); it backgrounds a second boggart, so it gets the binary's path.
