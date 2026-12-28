@@ -1336,6 +1336,11 @@ function M.sess_load(id)
   return s
 end
 
+-- sess_exists(id) -> bool, without reading the transcript.
+function M.sess_exists(id)
+  return bog.db:query("SELECT 1 AS x FROM sessions WHERE id=?", { id })[1] ~= nil
+end
+
 -- sess_interrupted(rows) -> {[id] = reason}: which of these sessions were cut
 -- off (BSWARM-41): their thread is marked interrupted (reason "shutdown" or
 -- "crash"), or their transcript holds a tool call checkpointed as running

@@ -705,23 +705,36 @@ M.route("POST", "/prompt", function(req)
     if not row then return err(404, "no thread " .. id) end
     return require("threadapi").prompt_thread(row, text, { source = "http", approvals = body.approvals })
   end
+  if body.session ~= nil and body.sid ~= nil then return err(400, "`session` and `sid` are the same field: send one") end
   local sid = body.sid
-  if sid ~= nil and type(sid) ~= "string" and math.type(sid) ~= "integer" then
-    return err(400, "`sid` must be a session id")
+  if sid == nil then sid = body.session end
+  if sid == "new" then
+    -- its row is made now, so the reply can name it; titled as its first turn
+    -- would title it, which also keeps a start's empty-session prune off it
+    local S = { title = "" }
+    local okn, id = pcall(bog.store.sess_create, bog.title_session(S, text), bog.active_session().model)
+    if not okn or not id then return err(500, "could not create a session: " .. tostring(id)) end
+    bog.events.emit("session:created", { id = id })
+    return ok({ accepted = true, id = M.enqueue_prompt(text, "http", { sid = id }), session_id = id })
   end
   if sid ~= nil then
+    local n = (type(sid) == "string" and sid:match("^%d+$") or math.type(sid) == "integer") and math.tointeger(tonumber(sid))
+    if not n or n < 1 then return err(400, "`sid` must be a session id or \"new\"") end
+    -- refused here, not later in the job (BTEAM-63)
+    if not bog.store.sess_exists(n) then return err(404, "no session " .. n) end
+    sid = n
     -- a session that belongs to a thread is that thread: its turn goes through
     -- the same door (one active turn, no turn while a commit or push runs).
     -- A sid job always resolved asks headlessly; it still does unless the
     -- caller asks to park them.
-    local okb, row = pcall(require("threadstore").by_session, tonumber(sid) or sid)
+    local okb, row = pcall(require("threadstore").by_session, sid)
     if okb and row then
       return require("threadapi").prompt_thread(row, text,
         { source = "http", approvals = body.approvals or "headless" })
     end
   end
-  return ok({ accepted = true, id = M.enqueue_prompt(text, "http", { sid = sid }) })
-end, "queue a prompt as a turn (async; watch /events for the result); `sid` picks the session, `thread` a thread")
+  return ok({ accepted = true, id = M.enqueue_prompt(text, "http", { sid = sid }), session_id = sid })
+end, "queue a prompt as a turn (async; watch /events for the result); `sid` picks the session (or \"new\"), `thread` a thread")
 
 -- ---- pairing: redeem a one-time code for a scoped token (BMUX-217) --------
 --

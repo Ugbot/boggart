@@ -546,6 +546,14 @@ it goes through the same checks (`409 turn_active`, `409 busy`, `409 conflict`)
 and shows up as the thread's `active_turn`. Its asks resolve headlessly, as a
 `sid` job's always did, unless the body says `"approvals": "park"`.
 
+`sid` (or its alias `session`) is a session id or `"new"`, which starts a
+session. The reply carries the `session_id` when the body picked one (a thread's
+session answers as `POST /threads/:id/prompt` does), and
+`serve:running` and `serve:done` carry it for every prompt job (`serve:running`
+omits it when the session has no row yet). An id that is not a number is `400`,
+an unknown one `404`. The turn is stored in that session only; it is then the
+active session, the one a prompt that names none runs in.
+
 ### Attachments (BMUX-219)
 
 `POST /threads/:id/prompt` takes `attachments: [{name, content}` (text) `|
@@ -1802,7 +1810,6 @@ id, except one waiting on an approval.
   transcript come back, and its parked ask is listed again; approving it
   applies that one call, but the model does not continue the turn until the
   thread is prompted again (or `POST /threads/:id/resume` binds it again).
-- `POST /prompt` does not take `session: "new"` (BMUX-177).
 - The transcript anchor is a message count. Resuming a session drops empty
   turns from the transcript (lua/transcript.lua), so an anchor recorded before
   such a drop can keep a message or two more than the turn ended with.

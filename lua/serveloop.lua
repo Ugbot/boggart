@@ -113,7 +113,8 @@ function M.start(opts)
           job.interrupted = job.interrupted or M.thread_interrupted(job.thread_id) or nil
         end
         bog.events.emit("serve:running", { id = job.id, text = job.text,
-                                           source = job.source, thread_id = job.thread_id })
+                                           source = job.source, thread_id = job.thread_id,
+                                           session_id = M.job_session(job) })
         control.running_job = job.id
         -- api.run_on, not run_one_turn: the REPL's driver stands up and drains
         -- the scheduler itself, and doing that from inside an actor re-enters
@@ -459,6 +460,20 @@ function M.kill_turn(turn_actor)
     if okk and gone then actors = actors + 1 end
   end
   return actors, procs
+end
+
+-- job_session(job) -> the id of the session the job's turn will run in, or nil
+-- (a thread or an active session with no turn yet has none until it starts).
+function M.job_session(job)
+  if job.workflow_job or job.replay then return nil end
+  if job.sid ~= nil then return math.tointeger(tonumber(job.sid)) or job.sid end
+  if job.thread_id ~= nil then
+    local ok, row = pcall(function() return require("threadstore").get(job.thread_id) end)
+    local sid = ok and type(row) == "table" and row.session_id or nil
+    return math.tointeger(tonumber(sid)) or sid
+  end
+  local S = bog.active_session()
+  return S and S.id or nil
 end
 
 -- stop_children(actor, why) -> n: every spawned agent still running under

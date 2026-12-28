@@ -93,13 +93,14 @@ M.DETAIL = {
   ["GET /openapi.json"] = { responses = { ["200"] = reply("this document") } },
   ["POST /prompt"] = {
     requestBody = body(obj({ text = STR, prompt = { type = "string", description = "alias of text" },
-      sid = { description = "run in this session", oneOf = { STR, INT } },
+      sid = { description = "run in this session; \"new\" starts one", oneOf = { STR, INT } },
+      session = { description = "alias of sid", oneOf = { STR, INT } },
       thread = { type = "string", description = "run in this thread (as POST /threads/{thread_id}/prompt)" },
       approvals = { type = "string", enum = { "park", "headless" } } })),
     responses = { ["200"] = reply("queued; serve:running and serve:done on /events follow it",
-      obj({ accepted = BOOL, id = STR })),
+      obj({ accepted = BOOL, id = STR, session_id = INT })),
       ["202"] = reply("queued in a thread", obj({ accepted = BOOL, id = STR, thread_id = STR, turn = ANY_OBJ })),
-      ["400"] = reply("no text, or a bad field") } },
+      ["400"] = reply("no text, or a bad field"), ["404"] = reply("no such session or thread") } },
   ["GET /threads"] = {
     parameters = {
       { name = "view", ["in"] = "query", schema = { type = "string",

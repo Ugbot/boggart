@@ -304,6 +304,17 @@ local function body()
   ck(type(b) == "table" and b.result and b.result.isError == true
      and tostring(b.result.content[1].text):find("integer", 1, true) ~= nil,
      "boggart_run over HTTP refuses a non-integer session_id [" .. F.oneline(json.encode(b)) .. "]")
+  -- an unknown session is refused before anything is queued (BTEAM-63); a real
+  -- one that no thread owns is queued
+  s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", id = 10, method = "tools/call",
+    params = { name = "boggart_run", arguments = { prompt = "hi", session_id = 99999, wait_s = 0 } } })
+  ck(type(b) == "table" and b.result and b.result.isError == true
+     and tostring(b.result.content[1].text):find("no session 99999", 1, true) ~= nil,
+     "boggart_run over HTTP refuses an unknown session_id [" .. F.oneline(json.encode(b)) .. "]")
+  s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", id = 11, method = "tools/call",
+    params = { name = "boggart_run", arguments = { prompt = "again", session_id = rsc.session_id, wait_s = 60 } } }, 70)
+  eq(type(b) == "table" and b.result and b.result.structuredContent and b.result.structuredContent.answer, "done",
+     "boggart_run over HTTP runs in a real session [" .. F.oneline(json.encode(b)) .. "]")
   -- a thread gets its session on its first turn
   s, b = F.http("POST", "/threads", { repo = F.repo, title = "mcp door", prompt = "first", run = true,
     approvals = "headless" })
