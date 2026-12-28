@@ -148,6 +148,37 @@ do
   ts.mode = saved
 end
 
+-- ---- what a fresh session is offered, and loading a big tool (BBENCH-34) -------
+-- As a run has it: the swarm and story tools registered too. Every byte here
+-- is sent with every request, so the bound is what it costs today: a change
+-- that grows a core tool's schema past it has to be a decision. The aim is
+-- 12,000; spawn's schema alone is over half of that.
+do
+  local saved = ts.mode
+  ts.mode = function() return "select" end
+  require("tools_swarm").register()
+  require("story").register()
+  local list = bog.tools.schemas()
+  local s2 = { messages = { { role = "user", content = "hello" } } }
+  local fresh, bytes = ts.offer(list, s2), 0
+  for _, t in ipairs(fresh) do bytes = bytes + #json.encode(t) end
+  ok(names(fresh).spawn and names(fresh).tool_search, "a fresh offer has spawn and tool_search")
+  ok(bytes <= 20000, "a fresh session is offered at most 20,000 bytes of tools (" .. bytes .. ")")
+  ok(not names(fresh).story, "story is not among them")
+  local found = ts.run({ query = "story" })
+  ok(found:find('"story"', 1, true) ~= nil, "tool_search('story') finds the story tool")
+  s2.messages[#s2.messages + 1] = use("tool_search", { query = "story" })
+  ok(names(ts.offer(list, s2)).story, "and the next request offers it")
+  local st = require("perm").state()
+  local headless = st.headless
+  st.headless = "allow"
+  local got = bog.tools.run("story", { noun = "book", action = "get", book = sys.cwd() .. "/tests/fixtures/story/structured" })
+  st.headless = headless
+  ok(type(got) == "string" and got:find("structured", 1, true) and not got:find("^Error") and not got:find("^Tool error"),
+    "a story call then works (" .. tostring(got):sub(1, 200) .. ")")
+  ts.mode = saved
+end
+
 -- ---- a deferred tool still dispatches ------------------------------------
 local r = bog.tools.run("tool_search", { query = "select:kv" })
 ok(type(r) == "string" and r:find("\"kv\""), "tool_search runs through the registry")

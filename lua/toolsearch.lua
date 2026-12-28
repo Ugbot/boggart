@@ -48,18 +48,11 @@ M.CORE = {
   [M.NAME] = true,
 }
 
--- Off by default for a hosted endpoint: loading a deferred tool changes the
--- offered tool list mid-session, which moves the cached prompt prefix outside
--- compactions (tests/ctxgraph_compact), and Anthropic-style caching already
--- makes a stable 35 KB of schemas cheap. BOGGART_TOOL_SEARCH=1 turns it on.
--- A local endpoint defers only MCP tools. A llama.cpp-style server renders the
--- tool list near the front of the prompt and caches by prefix, so each load
--- re-reads everything after it at prefill speed (6k tokens = 30s on a 49B), and
--- the local model tried (Valkyrie) never called tool_search for a built-in,
--- falling back to a core tool instead -- so built-ins stay offered in full. MCP
--- servers are the bulk though (devtools alone took a one-line prompt to 30k
--- tokens, 170s of prefill), so those still go behind tool_search.
--- BOGGART_TOOL_SEARCH=1 defers everything, =0 nothing.
+-- Hosted and local endpoints get the same default ("select", M.mode below). A
+-- load changes the offered tool list and so moves the cached prompt prefix,
+-- which a llama.cpp-style server pays for at prefill speed: a server whose
+-- built-ins should stay put can be run with BOGGART_TOOL_SEARCH=mcp, which
+-- defers only MCP tools.
 local function is_local(url)
   local rest = tostring(url or ""):match("^%a+://(.*)$") or ""
   local host = rest:match("^%[([^%]]+)%]") or rest:match("^([^/:]+)") or ""
