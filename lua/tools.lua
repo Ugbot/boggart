@@ -367,14 +367,23 @@ local function tool_apply_patch(a)
     table.concat(notes))
 end
 
--- Where a bash call starts: the bound thread's worktree when a thread turn is
--- running (threadops binds it), else the project root.
-function M.bash_dir()
-  -- a child agent with a worktree of its own runs there (BMUX-148)
+-- The calling agent's own working directory (a child with a worktree of its
+-- own, BMUX-148), or nil: it works where the process does. A worker state,
+-- which runs one agent's turn, replaces this with that agent's (workers.lua).
+function M.agent_workdir()
   local sched = bog and bog.sched
   local aid = sched and sched.current and sched.current()
   local rec = aid ~= nil and bog.thread and bog.thread.live_recs and bog.thread.live_recs[aid]
   if rec and type(rec.workdir) == "string" and rec.workdir ~= "" then return rec.workdir end
+  return nil
+end
+
+-- Where a bash call starts: the calling agent's directory, the bound thread's
+-- worktree when a thread turn is running (threadops binds it), else the
+-- project root.
+function M.bash_dir()
+  local own = M.agent_workdir()
+  if own then return own end
   local tops = package.loaded.threadops
   if type(tops) == "table" and type(tops.current_cwd) == "function" then
     local okc, wt = pcall(tops.current_cwd)

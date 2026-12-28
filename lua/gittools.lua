@@ -8,9 +8,14 @@
 -- cannot rewrite the safety net.
 local M = {}
 
--- boggart runs in the project directory, so "." is the repo. A future workspace
--- capability can widen this to an explicit root.
-local function repo() return "." end
+-- The repository the tools work on: the calling agent's own directory when it
+-- has one (a worktree child), so its checkpoint and restore are never of
+-- another agent's tree. Otherwise boggart runs in the project directory and
+-- "." is the repo.
+local function repo()
+  local dir = require("tools").agent_workdir()
+  return dir and sys.stat(dir) == "dir" and dir or "."
+end
 
 local function have_git()
   return type(_G.git) == "table" and type(_G.git.checkpoint) == "function"

@@ -685,6 +685,8 @@ function M.in_workdir(dir, name, input)
     if input.path ~= nil or name == "list" then set("path", abs(input.path)) end
   elseif M.CWD_TOOLS[name] then
     set("cwd", abs(input.cwd))
+  elseif name == "worktree" or name == "find_references" then
+    if type(input.path) == "string" and input.path ~= "" then set("path", abs(input.path)) end
   end
   return out or input
 end
