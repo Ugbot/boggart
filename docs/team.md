@@ -18,8 +18,8 @@ carries all of it between machines over HTTP. Team artifacts and the
 | piece | where | test | ticket |
 |---|---|---|---|
 | principals, surface bindings, sponsorship | `lua/principals.lua` | `tests/principals.lua` | BTEAM-7 done |
-| attribution columns, agent commit authorship | `lua/principals.lua`, `lua/ship.lua`, `lua/trailers.lua` | `tests/principals.lua` | BTEAM-8, BTEAM-10 open (built; see [attribution](#attribution)) |
-| the moot artifact and its file/git binding | `lua/moot.lua`, [moot.md](moot.md) | `tests/moot.lua` | BTEAM-9 done, BTEAM-17 open |
+| attribution columns, agent commit authorship | `lua/principals.lua`, `lua/ship.lua`, `lua/trailers.lua` | `tests/principals.lua` | BTEAM-8 built, BTEAM-10 done (see [attribution](#attribution)) |
+| the moot artifact and its file/git binding | `lua/moot.lua`, [moot.md](moot.md) | `tests/moot.lua` | BTEAM-9, BTEAM-17 done |
 | signed moot versions, checked at read and on push | `lua/moot.lua`, [moot.md](moot.md#signatures) | `tests/moot.lua` | BTEAM-78 |
 | teams and the access rule | `lua/access.lua` | `tests/access.lua`, `tests/mcp_teams.lua` | BTEAM-70 done, BTEAM-72 done |
 | roles as bundles, `--role`, `/role` | `lua/roles.lua`, [roles.md](roles.md) | `tests/roles.lua`, `tests/roles_bundles.lua` | BTEAM-69 done |
