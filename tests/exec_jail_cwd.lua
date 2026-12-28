@@ -6,6 +6,8 @@
 --   * a cwd outside it cannot be written to, however the call was allowed
 --   * a cwd in a subdirectory leaves the rest of the workspace, and the
 --     repository's git metadata, writable
+--   * git in a linked worktree can take the locks a rebase or a branch delete
+--     needs
 --
 -- The temp dirs are writable in workspace-write, and a build tree may sit in
 -- one, so the profile's temp allowance is switched off here.
@@ -108,6 +110,15 @@ if select(2, sh("git --version")) == 0 then
     here = dir
     r = bash({ command = "echo c > c && git add . && " .. id .. "commit -qm sub", cwd = "sub" })
     ck(has(r, "[exit=0]"), "a commit from a subdirectory of " .. dir:match("[^/]+$") .. " [" .. oneline(r) .. "]")
+  end
+  -- no packed-refs file yet: git creates it and its lock beside the refs
+  ck(sys.stat(repo .. "/.git/packed-refs") == nil, "the fixture has no packed-refs")
+  if jail.backend() == "seatbelt" then
+    r = bash({ command = id .. "rebase main && git branch -d gone && git tag -d old" })
+    ck(has(r, "[exit=0]") and not has(r, "not permitted"),
+      "a rebase, a branch delete and a tag delete in a linked worktree [" .. oneline(r) .. "]")
+    r = bash({ command = "git status && " .. id .. "merge main" })
+    ck(has(r, "[exit=0]") and not has(r, "cherry-pick"), "nothing is left half done [" .. oneline(r) .. "]")
   end
   r = bash({ command = "echo x > '" .. repo .. "/.git/hooks/pre-commit'" })
   ck(sys.stat(repo .. "/.git/hooks/pre-commit") == nil, "the main repository's hooks stay read-only")

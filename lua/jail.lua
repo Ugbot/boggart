@@ -166,7 +166,10 @@ function M.git_roots(root)
   local common = read_first_line(gitdir .. "/commondir")
   if common and common ~= "" then
     common = join(gitdir, common)
-    for _, sub in ipairs({ "objects", "refs", "logs", "packed-refs", "packed-refs.lock" }) do
+    -- its text is "../..": resolved here, because a name that does not exist
+    -- yet (a lock) reaches the sandbox as written, and a ".." never matches
+    common = require("uv").fs_realpath(common) or common
+    for _, sub in ipairs({ "objects", "refs", "logs", "packed-refs", "packed-refs.lock", "packed-refs.new" }) do
       out[#out + 1] = common .. "/" .. sub
     end
   end
