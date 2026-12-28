@@ -311,6 +311,28 @@ function M.current()
   return id ~= nil and M.by_agent[id] or nil
 end
 
+-- drop_asks(agent_id, reason) -> n: every ask the agent, or an agent it
+-- started, still has parked is rejected: nobody will run its call, so it must
+-- not wait in the inbox until its deadline (BMUX-286). For a child stopped on
+-- its own; when the whole turn is cancelled the serve loop answers the asks
+-- (and keeps a durable one when the process is stopping).
+function M.drop_asks(agent_id, reason)
+  local perm = package.loaded.perm
+  if not perm or agent_id == nil then return 0 end
+  local ids = { [agent_id] = true }
+  local sched = bog and bog.sched
+  for _, id in ipairs(sched and sched.descendants and sched.descendants(agent_id) or {}) do ids[id] = true end
+  local mine = {}
+  for _, rec in pairs(perm.pending) do
+    if rec.decision == nil and rec.agent_id ~= nil and ids[rec.agent_id] then mine[#mine + 1] = rec end
+  end
+  for _, rec in ipairs(mine) do
+    rec.decision, rec.reason = "reject", reason
+    pcall(perm.settle, rec)
+  end
+  return #mine
+end
+
 -- Stop one child (POST /threads/<child>/cancel): its actor and everything it
 -- started. -> true | nil, why
 function M.cancel(tid)
@@ -325,6 +347,7 @@ function M.cancel(tid)
       kind = "result", from = kid.agent_id, agent = rec.spec_name or "agent", ok = false,
       text = "(child thread " .. tid .. " cancelled)" })
   end
+  M.drop_asks(kid.agent_id, "cancelled")
   local ok, err = pcall(require("serveloop").kill_turn, kid.agent_id)
   if not ok then return nil, tostring(err) end
   -- the actor-stopped handler records it; make sure, in case the handler is

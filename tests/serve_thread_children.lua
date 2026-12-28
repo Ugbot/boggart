@@ -17,6 +17,8 @@
 --      DELETE drops a queued one, send-now steers one into the running turn
 --   5. DELETE, archive and ops on a child are refused 409 while its agent
 --      runs, its worktree untouched, and work once it is stopped (BMUX-285)
+--   6. a child parked on an ask and stopped on its own (cancelled, or its
+--      parent's turn ending) takes the ask out of the inbox (BMUX-286)
 local json = require("json")
 local F = dofile("tests/serve_fixture.lua")("serve_thread_children")
 local ck, eq = F.ck, F.eq
@@ -85,6 +87,20 @@ F.start_model({ routes = {
   { match = "KID-E", replies = {
     { tool_use = { id = "toolu_e1", name = "write", input = { path = "echo.txt", content = "e\n" } } },
     { hang = true } } },
+
+  { match = "PARENT-SIX", replies = {
+    { tool_use = { id = "toolu_x1", name = "spawn", input = { task = "KID-F write a file", name = "foxtrot" } } },
+    { await_spawned = { id = "toolu_x2", timeout_s = 300 } },
+    { text = "parent six done" } } },
+  { match = "KID-F", replies = {
+    { tool_use = { id = "toolu_f1", name = "write", input = { path = "foxtrot.txt", content = "f\n" } } },
+    { text = "foxtrot wrote" } } },
+  { match = "PARENT-SEVEN", replies = {
+    { tool_use = { id = "toolu_y1", name = "spawn", input = { task = "KID-G write a file", name = "golf" } } },
+    { wait_file = F.root .. "/golf-asked", text = "parent seven leaves golf behind" } } },
+  { match = "KID-G", replies = {
+    { tool_use = { id = "toolu_g1", name = "write", input = { path = "golf.txt", content = "g\n" } } },
+    { text = "golf wrote" } } },
 
   { match = "PARENT-STEER", replies = {
     { wait = 3, tool_use = { id = "toolu_s1", name = "list", input = { path = "." } } },
@@ -214,6 +230,30 @@ F.finish(xpcall(function()
     eq(sys.stat(E.cwd), nil, "and its worktree is gone")
   end
   ck(idle(V.id) ~= nil, "the fifth parent's turn ends")
+
+  -- ---- 6: a stopped child's ask leaves the inbox with it ---------------------
+  local function asks_of(name)
+    local st, bb = F.http("GET", "/approvals")
+    local n = 0
+    for _, it in ipairs(st == 200 and (bb.approvals or bb.items) or {}) do if it.agent == name then n = n + 1 end end
+    return st == 200 and n or -1
+  end
+  local X = open("parent six")
+  eq((F.http("POST", "/threads/" .. X.id .. "/prompt", { text = "PARENT-SIX spawn a writer" })), 202, "prompt the sixth parent")
+  ck(F.wait_for(function() return asks_of("foxtrot") == 1 end, 300), "foxtrot's write is in the inbox")
+  local Fx = by_name(children(X.id), "foxtrot")
+  eq((F.http("POST", "/threads/" .. tostring(Fx and Fx.id) .. "/cancel", {})), 202, "cancel foxtrot alone")
+  eq(asks_of("foxtrot"), 0, "its ask leaves the inbox at once")
+  ck(idle(X.id) ~= nil, "the sixth parent's turn goes on and ends")
+  eq(sys.stat(X.cwd .. "/foxtrot.txt"), nil, "foxtrot's write never happened")
+  local Y = open("parent seven")
+  eq((F.http("POST", "/threads/" .. Y.id .. "/prompt", { text = "PARENT-SEVEN spawn and leave" })), 202, "prompt the seventh parent")
+  ck(F.wait_for(function() return asks_of("golf") == 1 end, 300), "golf's write is in the inbox")
+  F.write(F.root .. "/golf-asked", "")
+  ck(idle(Y.id) ~= nil, "the seventh parent's turn ends with golf still parked")
+  eq(asks_of("golf"), 0, "golf's ask leaves the inbox with the turn")
+  local G = by_name(children(Y.id), "golf")
+  eq(G and G.outcome, "stopped", "golf was stopped with the turn")
 
   -- ---- 4: steer and queue follow-ups --------------------------------------
   local S = open("steering", "auto")

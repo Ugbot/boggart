@@ -473,6 +473,7 @@ function M.stop_children(actor, why)
   local n = 0
   for _, id in ipairs(sched.descendants(actor)) do
     if th.live_recs[id] and sched.alive(id) then
+      pcall(kids.drop_asks, id, why)
       pcall(kids.finished, id, "stopped", why)
       M.kill_turn(id)
       n = n + 1

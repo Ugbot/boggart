@@ -667,7 +667,8 @@ cancel it first. A child is not prompted directly (`409
 child_thread`); its events, history and approvals are under its own id. A
 child's ask is the parent turn's ask (it parks, is bounded and expires the
 same way) and carries `agent` (the child's name), `agent_id` and
-`child_thread_id`; it is listed under the parent thread and under the child.
+`child_thread_id`; it is listed under the parent thread and under the child, and
+is rejected and leaves the inbox when the child is stopped.
 The `await` tool has a deadline too: `timeout_s` (default
 `BOGGART_AWAIT_TIMEOUT`, 1800 s, at most a day), after which it returns what
 arrived and names the agents still running.
