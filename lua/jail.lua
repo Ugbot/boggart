@@ -70,8 +70,32 @@ local function split_paths(s)
   return out
 end
 
+-- A worker thread (lua/workers.lua) has its own module state and globals: no
+-- jail.set, no command-line flags, no agent records, and a run mode of
+-- "worker", which is not an unattended one. So it does not resolve anything:
+-- its owner sends carry() when it starts the turn, and inherit() makes that
+-- the worker's settings. A refusal is carried too, so a setting that cannot
+-- be applied runs nothing there either.
+M.inherited = nil
+function M.carry()
+  local s, why = M.settings()
+  return s or { refused = tostring(why) }
+end
+function M.inherit(t)
+  if type(t) ~= "table" or (t.refused == nil and t.mode == nil) then
+    t = { refused = "sandbox: this worker was started without its owner's sandbox settings" }
+  end
+  M.inherited = t
+end
+
 -- settings() -> { mode=, network=, write_roots=, source= } | nil, why
 function M.settings()
+  local h = M.inherited
+  if h then
+    if h.refused then return nil, h.refused end
+    return { mode = h.mode, network = h.network, write_roots = h.write_roots or {},
+      ports = h.ports or {}, source = h.source }
+  end
   local o = M.override or {}
   local B = rawget(_G, "boggart") or {}
   local mode, source = o.mode, "set"

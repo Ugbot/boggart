@@ -670,6 +670,8 @@ if bog.perm and type(cfg.floor) == "table" then
   for k, v in pairs(cfg.floor) do g[k] = v end
   g.hydrated, g.process_local = true, true
 end
+-- bash and sys.exec here run under the sandbox the owner is under
+require("jail").inherit(cfg.sandbox)
 local run_opts = {}
 local function emit(ev) worker.post(json.encode(ev)) end
 -- this turn's OTLP spans leave through the main thread's exporter
@@ -1058,7 +1060,7 @@ function M.coordinator(prompt, opts)
     live_offer = opts.offer_fn ~= nil or nil,
     tool_input = opts.tool_input or nil, think = opts.think or nil, on_compact = opts.on_compact or nil,
     inbox = opts.inbox, workdir = opts.workdir, main_gate = opts.main_gate == true or nil,
-    floor = perm_floor(),
+    floor = perm_floor(), sandbox = require("jail").carry(),
     child_roots = opts.workdir and package.loaded.perm and package.loaded.perm.child_roots or nil,
     session = opts.session, run_id = opts.run_id, parent_id = opts.parent_id,
     otlp = require("otlp").carry(),

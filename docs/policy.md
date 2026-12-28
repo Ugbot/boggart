@@ -347,6 +347,8 @@ running is the jail's business: `BOGGART_SANDBOX` (`off`, `workspace-write` or
 Landlock and seccomp on Linux); interactive runs, and every run on a platform
 with none, default to `off`. The profile's fields and what each platform
 enforces are in docs/sandbox.md. ctests: `exec_jail`, and `jail_macos` on macOS.
+A turn that runs on a worker thread is under the same settings: its owner sends
+what it resolved, the agent's own `sandbox` included (ctest `coordinator_sandbox`).
 
 ### Per-agent base permission state
 

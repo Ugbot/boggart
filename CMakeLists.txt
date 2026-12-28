@@ -2179,6 +2179,9 @@ list(APPEND BOGGART_LUA_SUITES saved_tools_actors)
 list(APPEND BOGGART_LUA_SUITES coordinator_grandchildren)
 # BSWARM-83: worktree and pack-pinned children on actors
 list(APPEND BOGGART_LUA_SUITES coordinator_worktree)
+# coordinator_sandbox: bash in a turn on a worker thread is held to the process's
+# sandbox, the unattended default and the agent's own (skips with no jail backend)
+list(APPEND BOGGART_LUA_SUITES coordinator_sandbox)
 # BSWARM-83: children with an interactive approver or policy scopes on actors; asks cross to main
 list(APPEND BOGGART_LUA_SUITES coordinator_approvals)
 # BSWARM-83: swarm-mode coordinator, main-gated chains and approval providers off main
