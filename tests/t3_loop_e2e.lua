@@ -11,7 +11,9 @@
 --   1. repo     temp repo with one commit and a bare remote
 --   2. thread   POST /threads {repo, title, base}: a managed worktree under
 --               BOGGART_HOME on a boggart/* branch, turn-0 checkpoint
---   3. fleet    Fleet launch {worktree}                         (BMUX-142)
+--   3. fleet    POST /fleet/launch {worktree}: an agent in a second thread's
+--               own worktree; its row carries the thread, branch and cwd
+--               (BMUX-142); stopped, and that thread removed
 --   4. turn     POST /threads/<id>/prompt {approvals: park}: one turn in the
 --               worktree against the scripted stand-in Messages API
 --   5. approve  the parked write ask carries the '+' hunk; approve it over
@@ -63,7 +65,6 @@ end
 -- ---- the tickets each unbuilt step waits on --------------------------------
 local BLOCKED = {
   ["BMUX-142"] = "Fleet launch takes worktree, model and thread_id; Fleet rows carry thread, branch and model",
-  ["BMUX-157"] = "Fleet approval requests carry the hunk, not just 'B.txt +1 -0'",
   ["BTEAM-52"] = "Core ship verbs: lua/ship.lua commit/push with argv-only git and a dry-run plan",
   ["BMUX-144"] = "/threads read routes: GET /threads and GET /threads/:id with diff stats",
   ["BMUX-145"] = "/threads write routes: create, prompt, revert, resume, delete; POST /prompt can target a thread",
@@ -174,7 +175,7 @@ local serve
 -- does, so it is set for a loaded machine (ctest -j8 beside other builds).
 local function await(fn, label, seconds)
   local deadline = uv.hrtime() + (seconds or 60) * 1e9
-  repeat uv.run("nowait"); if fn() then return true end; uv.sleep(5) until uv.hrtime() > deadline
+  repeat uv.run("nowait"); if fn() then return true end; uv.sleep(20) until uv.hrtime() > deadline
   error((label or "deadline") .. (serve and ("\n" .. oneline(serve:result().out)) or ""))
 end
 local function serve_start(cwd)
@@ -297,7 +298,32 @@ end
 
 local function step_fleet()
   current = "fleet"
-  skip("fleet launch {worktree}", "BMUX-142")
+  if not routes_have("/threads") then return skip("fleet launch {worktree}", "BMUX-142") end
+  local _, page = call("GET", "/fleet")
+  local st, b = call("POST", "/fleet/launch", { host_id = page.host_id, client_id = "t3e2e", command_seq = 1,
+    provider = "custom", name = "e2e-shell", cmd = "/bin/sh", args = { "-c", "IFS= read -r line" }, history = 0,
+    worktree = { repo = REPO, base = "main" }, title = "fleet" })
+  eq(st, 200, "POST /fleet/launch {worktree} [" .. oneline(json.encode(b)) .. "]")
+  local id = b.thread_id
+  if not ck(type(id) == "string" and id ~= S.id, "the launch opened a thread of its own") then return end
+  local function row()
+    local _, now = call("GET", "/fleet")
+    for _, r in ipairs(now.agents or {}) do if r.id == b.agent_id then return r end end
+  end
+  local _, tb = call("GET", "/threads/" .. id)
+  local t, r = tb.thread or {}, row() or {}
+  eq(t.managed, true, "that thread has a managed worktree")
+  ck(tostring(t.branch):match("^boggart/fleet%-") ~= nil, "on a branch named for the title (" .. tostring(t.branch) .. ")")
+  eq(r.thread_id, id, "the Fleet row names the thread")
+  eq(r.branch, t.branch, "and its branch")
+  eq(r.cwd, t.cwd, "and runs in its worktree")
+  st = call("POST", "/fleet/commands", { host_id = page.host_id, client_id = "t3e2e", command_seq = 2,
+    agent_id = b.agent_id, generation = b.generation, action = "stop" })
+  eq(st, 200, "stop the agent")
+  await(function() local x = row(); return x and x.state == "stopped" end, "the agent stops")
+  local gone, gb = call("DELETE", "/threads/" .. id)
+  eq(gone, 200, "its clean thread is removed [" .. oneline(json.encode(gb)) .. "]")
+  pass("fleet", tostring(b.agent_id) .. " worked in " .. tostring(t.branch))
 end
 
 local function step_turn()
@@ -321,16 +347,12 @@ local function step_approve()
   end, "the write parks as an approval ask", 30)
   eq(ask.tool, "write", "the parked ask is the write")
   ck(tostring(ask.summary):find("src/x.txt", 1, true) ~= nil, "the ask summary names the file (" .. tostring(ask.summary) .. ")")
-  local d = ask.diff
-  if d then
-    ck(tostring(d.path):find("src/x.txt", 1, true) ~= nil, "the ask diff names the file (" .. tostring(d.path) .. ")")
-    eq(d.added, 1, "the ask diff counts one added line")
-    local row = d.hunk and d.hunk[1]
-    eq(row and row[1], "+", "the hunk's row is an addition")
-    eq(row and row[2], "hi", "the hunk carries the line the agent will write")
-  else
-    skip("approval hunk", "BMUX-157")
-  end
+  local d = type(ask.diff) == "table" and ask.diff or {}
+  ck(tostring(d.path):find("src/x.txt", 1, true) ~= nil, "the ask diff names the file (" .. tostring(d.path) .. ")")
+  eq(d.added, 1, "the ask diff counts one added line")
+  local row = d.hunk and d.hunk[1]
+  eq(row and row[1], "+", "the hunk's row is an addition")
+  eq(row and row[2], "hi", "the hunk carries the line the agent will write")
   eq(read_file(S.cwd .. "/src/x.txt"), nil, "nothing is written before the approval")
   local t = get_thread()
   eq(t and t.pending_approvals, 1, "the thread counts one pending approval")
