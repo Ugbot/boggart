@@ -648,7 +648,7 @@ function M.decide(id, decision, by, scope)
     end
     local reg = fleet_registry()
     local res, why = reg:control(f.rec.id, f.rec.generation or 1, "approve",
-      { request_id = f.rec.request.id, decision = d == "deny" and "reject" or "approve" })
+      { request_id = f.rec.request.id, decision = d == "deny" and "reject" or "approve", by = by })
     if not res then return nil, "stale_request", tostring(why or "the agent did not take the decision") end
     fleet_by[id] = by
     M.poll()

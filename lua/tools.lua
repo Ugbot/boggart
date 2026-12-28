@@ -762,8 +762,11 @@ local primitive_runners = {
 -- unjailed: trusted internals use it. A refusal is a raised error, as
 -- sys.exec's other failures are to generated code.
 primitive_runners["sys.exec"] = function(cmd, timeout_sec)
-  if type(cmd) == "string" then cmd = M.mark_agent_shell(cmd) end
-  local spec, info = require("jail").wrap(type(cmd) == "string" and { cmd = cmd, timeout_s = timeout_sec } or cmd,
+  -- A command is text: the permission layer judges the text it is given, and
+  -- a proc spec (argv, env, cwd) would be judged as "table: 0x...", which no
+  -- deny rule matches.
+  if type(cmd) ~= "string" then error("sys.exec: the command must be a string", 0) end
+  local spec, info = require("jail").wrap({ cmd = M.mark_agent_shell(cmd), timeout_s = timeout_sec },
     M.bash_dir() or sys.cwd())
   if not spec then error(info, 0) end
   local r = require("proc").run(spec, timeout_sec)

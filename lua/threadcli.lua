@@ -917,7 +917,7 @@ local function follow_turn(ctx, id, start_turn)
       return
     end
     if name == "turn:text" and type(d.text) == "string" then
-      if waiting then errw(plain(d.text)) else verbatim(text(d.text)); text_open = true end
+      if waiting then errw(d.text) else verbatim(text(d.text)); text_open = true end
     elseif name == "tool:before" then
       end_text()
       errw("[tool] " .. tostring(d.name or "?") .. "\n")

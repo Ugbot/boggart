@@ -41,10 +41,11 @@ local ok,why=xpcall(function()
   perm.track(rec)
 
   -- a Fleet agent waiting for approval; its approve completes its write
-  local wrote
+  local wrote,by
   local reg=fleet.default
   local agent=reg:register{provider='test',name='writer',cwd=dir}
   reg:bind(agent.id,agent.generation,{approve=function(r,payload)
+    by=payload.by
     if payload.decision=='approve' then
       local f=assert(io.open(dir..'/fleet.txt','w'));f:write('from fleet\n');f:close();wrote=true
     end
@@ -83,6 +84,7 @@ local ok,why=xpcall(function()
     s,b=http('POST','/approvals/'..fleet_item.id,{decision='allow'})
     eq(s,200,'allow the fleet item')
     ck(wrote,'the agent received the approval and wrote its file')
+    ck(type(by)=='table'and next(by)~=nil,'and who gave it')
     s,b=http('GET','/approvals')
     eq(#(b.approvals or {}),1,'the fleet item is gone')
     s,b=http('POST','/approvals/'..fleet_item.id,{decision='allow'})

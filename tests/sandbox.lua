@@ -213,6 +213,18 @@ do
     ok(out:find("permission_error", 1, true) ~= nil, "nested " .. c[1] .. " is refused headless: " .. out:sub(1, 200))
     ok(sys.stat(mark) == nil, "nested " .. c[1] .. " did nothing")
   end
+  -- a deny rule reads the command's text, so a command given as a table is
+  -- refused, not run past the rule
+  local jail, was_rules, was_approve_all = require("jail"), st.rules, st.approve_all
+  jail.set({ mode = "off" })
+  st.mode, st.approve_all, st.rules = "auto", true, { bash = { ["touch *"] = "deny" } }
+  for _, c in ipairs({ '"touch %s"', '{ cmd = "touch %s" }', '{ argv = { "touch", "%s" } }' }) do
+    local out = tostring(bog.tools.run("lua", { code = "return tostring(sys.exec(" .. c:format(mark) .. ").out)" }))
+    ok(sys.stat(mark) == nil, "a denied command does not run as " .. c .. ": " .. out:sub(1, 200))
+    os.remove(mark)
+  end
+  jail.set(nil)
+  st.rules, st.approve_all = was_rules, was_approve_all
   local seen = tostring(bog.tools.run("lua", { code = 'return tools.call("read", { path = "tests/sandbox.lua" })' }))
   ok(seen:find("^tests/sandbox.lua lines 1") ~= nil, "a nested read still works: " .. seen:sub(1, 200))
   st.mode, st.headless, bog.approve = was_mode, was_headless, was_approve
