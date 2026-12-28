@@ -15,7 +15,8 @@ local function sh(cmd) local p = io.popen(cmd .. ' 2>&1'); local s = p:read('a')
 local function write_file(path, s) local f = assert(io.open(path, 'w')); f:write(s); f:close() end
 local function read_file(path) local f = io.open(path, 'r'); if not f then return nil end; local s = f:read('a'); f:close(); return s end
 
-local dir = assert(uv.fs_mkdtemp('/tmp/bmux-thr-XXXXXX'))
+local SG = dofile('tests/scratch_guard.lua')('thr', '/tmp')
+local dir = SG.root
 local socket = dir .. '/sock'
 local daemon, client
 local function await(check, label)
@@ -143,8 +144,9 @@ local ok, err = xpcall(function()
   eq(why and why.status, 404, 'unknown ask is 404')
 end, debug.traceback)
 if client then client:close() end
-if daemon then daemon:kill() end
+if daemon then daemon:kill(); daemon:wait() end
 uv.run('nowait')
+for _, left in ipairs(SG.finish()) do ck(false, left) end
 if not ok then io.write('bmux_threads_client: ', tostring(err), '\n'); os.exit(1) end
 if fails > 0 then io.write('bmux_threads_client: ', fails, ' failure(s)\n'); os.exit(1) end
 io.write('bmux_threads_client: ok\n')

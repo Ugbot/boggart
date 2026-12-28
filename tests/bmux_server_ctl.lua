@@ -6,7 +6,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local proc=require 'proc';local json=require 'json'
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-ctl-XXXXXX'));local socket=dir..'/control.sock'
+local SG=dofile('tests/scratch_guard.lua')('ctl','/tmp');local dir=SG.root;local socket=dir..'/control.sock'
 local input=dir..'/request.json';local exe=uv.exepath()
 -- Deadlines here bound a hang, not a step's speed: a loaded machine (ctest -j8
 -- beside other work) stretches every request and spawn (BTEST-33).
@@ -94,7 +94,6 @@ if not ok then
   if held then pcall(request,'POST','/terminals/'..held.id..'/close',{generation=1})end
   daemon:kill('sigkill');daemon:wait();error(failure)
 end
-for _,name in ipairs{'ctx.token','ctx.pane','ctx.sock','ctx.serve','list.json','done.json','short'}do os.remove(dir..'/work/'..name)end
-os.remove(input);uv.fs_rmdir(dir..'/work')
+local left=SG.finish();assert(#left==0,table.concat(left,'; '))
 print('bmux_server_ctl: pane context in serve panes, ctl agents/run against the server Fleet, reserved names, token privacy and pane retirement pass')
 return 0

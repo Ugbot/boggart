@@ -2,7 +2,9 @@
 -- gone when the test ends: passed, failed, or killed (BMUX-256, BMUX-168).
 --
 --   local SG = dofile("tests/scratch_guard.lua")("stp")
---   SG.root                -- 0700 dir under $TMPDIR (not a hard-coded /tmp)
+--   SG.root                -- 0700 dir under $TMPDIR (not a hard-coded /tmp),
+--                          -- or under a second argument: "/tmp" for a suite
+--                          -- whose Unix socket must fit in 104 bytes
 --   SG.track(pid)          -- a process this test started (a serve, a CLI, or
 --                          -- a subshell around one: its children go too)
 --   SG.stop(pid)           -- TERM, up to 8 s, then KILL
@@ -15,11 +17,11 @@
 -- inside the root, which the watchdog reads.
 local uv = require("uv")
 
-return function(name)
+return function(name, under)
   local G = { pids = {} }
   local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
   local function alive(pid) return os.execute(string.format("kill -0 %d 2>/dev/null", pid)) == true end
-  local base = (os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "")
+  local base = (under or os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "")
   if base == "" then base = "/tmp" end
   G.root = string.format("%s/gd-%s-%d-%d", base, name, uv.os_getpid(), math.random(1, 1e8))
   assert(sys.mkdir_p(G.root))

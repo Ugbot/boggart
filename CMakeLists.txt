@@ -1137,6 +1137,9 @@ set_tests_properties(roles_bundles PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_
 # and kept across restarts (real binary on a unix socket, stand-in model API).
 add_test(NAME serve_persist COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/serve_persist BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/serve_persist.lua)
 set_tests_properties(serve_persist PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
+# serve_fixture_orphan: a killed suite on tests/serve_fixture.lua leaves no serve (BMUX-293)
+add_test(NAME serve_fixture_orphan COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/serve_fixture_orphan BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/serve_fixture_orphan.lua)
+set_tests_properties(serve_fixture_orphan PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 300)
 # The whole thread loop end to end (BMUX-154): temp repo + bare remote, thread
 # worktree, a scripted turn against the stand-in Messages API, review, commit,
 # push, a serve restart. Steps whose module or route is not built yet print

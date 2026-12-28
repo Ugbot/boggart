@@ -8,7 +8,7 @@ local function server_variant()
   local config=require 'core.config';local launcher=require 'core.agentlauncher'
   local function q(s)return "'"..s:gsub("'","'\\''").."'"end
   local function tick()core.redraw=true;coroutine.yield(0)end
-  local daemon,admin,dir,term
+  local daemon,admin,dir,term,SG
   local function await(check,label)
     -- 45 s bounds a hang; each wait ends on its condition, so a loaded
     -- machine only makes it slower, never fails it
@@ -34,7 +34,7 @@ local function server_variant()
   end
   local ok,why=xpcall(function()
     core.project_dir=system.absolute_path('.')
-    dir=assert(uv.fs_mkdtemp('/tmp/bmux-manual-srv-XXXXXX'));local socket=dir..'/sock'
+    SG=dofile('tests/scratch_guard.lua')('msrv','/tmp');dir=SG.root;local socket=dir..'/sock'
     assert(uv.fs_mkdir(dir..'/home',448));assert(uv.fs_mkdir(dir..'/work',448))
     daemon=proc.start('exec env HOME='..q(dir..'/home')..' BOGGART_HOME='..q(dir..'/home/.boggart')
       ..' SHELL=/bin/sh '..q(launcher.boggart_command())..' serve --socket '..q(socket),90)
@@ -87,7 +87,7 @@ local function server_variant()
     if daemon then daemon:kill('sigkill');daemon:wait()end
     error(why)
   end
-  os.remove(dir..'/work/ctx');uv.fs_rmdir(dir..'/work')
+  local left=SG.finish();assert(#left==0,table.concat(left,'; '))
 end
 application.add_thread(function()
 local ok,err=xpcall(function()
