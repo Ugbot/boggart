@@ -108,7 +108,12 @@ came from:
     the start and from every directory the command's `cd`s could reach, in
     any order (loops, functions and traps run text out of the order it is
     written in): `cd sub && touch link/x` asks when `sub/link` points out,
-    and so does `cd sub && cd link`;
+    and so does `cd sub && cd link`. A program told to work in another
+    directory counts as a `cd` to it: `-C dir` (`git`, `make`, `tar`, `env`;
+    also `tar -xC dir` and `make -Cdir`), `--chdir` and `--directory`. A
+    glob there asks;
+  - runs `find` with `-execdir` or `-okdir`: the command runs in each
+    directory `find` picks, which the text cannot say;
   - holds a glob that could expand to one of the words checked by name:
     `cd`, `pushd`, `popd`, `source`, `.`, `alias`, `eval`, `CDPATH`,
     `cdable_vars`, a prefix such as `command`, `time` or `exec`, or one of
@@ -145,7 +150,8 @@ came from:
 
   What this does not cover: text that becomes a command only after a
   program turns it into one (`printf 'cd\n' | sh`, `base64 -d | sh`, a
-  script file run by `bash x.sh`) is the program's doing, like a build's.
+  script file run by `bash x.sh`, the names `xargs` or `find -exec` puts in
+  a command) is the program's doing, like a build's.
 
   For a thread turn the workspace is the thread's worktree; for any other
   job it is the serve's directory, the project's roots and the directory

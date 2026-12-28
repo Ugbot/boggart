@@ -181,6 +181,19 @@ do
     { "cd ls?b && touch link/viaglobcd", "a cd to a glob" },
     { "cd " .. W .. "/lsub && touch link/abscd", "a link reached after an absolute cd" },
     { "cd ''; touch emptycd", "a cd to an empty name" },
+    -- BMUX-271: a program told to change directory is a cd too
+    { "env -C lsub touch link/envc", "env -C" },
+    { "env --chdir=lsub touch link/envc2", "env --chdir=" },
+    { "env --chdir lsub touch link/envc3", "env --chdir" },
+    { "git -C lsub archive -o link/a.tar HEAD", "git -C" },
+    { "make -C lsub link/made", "make -C" },
+    { "make -Clsub link/made2", "make -C with its directory attached" },
+    { "make --directory=lsub link/made3", "make --directory=" },
+    { "tar -xf in.tar -C lsub link/t", "tar -C" },
+    { "tar -xC lsub -f in.tar link/t2", "tar -xC" },
+    { "sh -c 'env -C lsub touch link/envsh'", "env -C in nested text" },
+    { "find . -path ./lsub/inner -execdir touch link/fexd ';'", "find -execdir" },
+    { "find . -name f -okdir touch link/fokd ';'", "find -okdir" },
   }
   for _, c in ipairs(tricks) do
     local v, why = perm.decide("bash", { command = c[1] }, st)
@@ -199,6 +212,8 @@ do
     "echo \"it's\" > a.txt", "sh -c \"echo it's fine > a.txt\"",
     "cd lsub && touch f", "cd lsub && cd inner && touch g",
     "ls lsub/inner/*", "touch *.txt", "echo 'x?' > q.txt", "ls lsub/inner",
+    "git -C sub status", "make -C sub", "make --directory=sub all", "env -C sub touch f",
+    "grep -C 3 x in.txt", "grep -C3 x in.txt", "tar -C sub -cf a.tar .",
   }
   for _, c in ipairs(fine) do
     local v, why = perm.decide("bash", { command = c }, st)

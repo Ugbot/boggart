@@ -1452,6 +1452,29 @@ end
 -- for every prefix sh has; it does not try. `echo cd` asks too.
 local CD_WORDS = { cd = true, pushd = true, popd = true }
 
+-- An option that runs a command in another directory: `-C dir` (git, make,
+-- tar, env, alone, last in a cluster as in `tar -xC dir`, or glued as in
+-- `make -Cdir`), and env's --chdir and make's --directory, which GNU programs
+-- also take shortened. dir_option(word, mask) -> the directory and its mask
+-- when the word holds it, true when the next word is it, nil when the word is
+-- no such option. Read for any program: a wrong guess (`grep -C 3`) only adds
+-- a place to judge later words from.
+local DIR_LONG = { "chdir", "directory" }
+local function dir_option(w, mk)
+  if w:find("^%-%a*C$") then return true end
+  local at = w:match("^%-%l*C()")
+  if at then return w:sub(at), mk:sub(at) end
+  local name, eq = w:match("^%-%-(%l%l+)()")
+  if not name or (eq <= #w and w:sub(eq, eq) ~= "=") then return nil end
+  for _, long in ipairs(DIR_LONG) do
+    if long:sub(1, #name) == name then
+      if eq > #w then return true end
+      return w:sub(eq + 1), mk:sub(eq + 1)
+    end
+  end
+  return nil
+end
+
 -- what a word would run if it were a command, an alias body or an assignment's
 -- value: its last '='-separated piece (`alias x=cd` runs `cd` as `x`)
 local function cmd_name(w) return w:match("([^=]*)$") or w end
@@ -1566,6 +1589,22 @@ reach_text = function(command, st, depth, nested, cx)
         if has_glob(named.w, named.m) then return "a cd to a glob (" .. named.w .. ")" end
         -- every later word is judged from where this goes, too (M.bash_reach)
         cx.cds[#cx.cds + 1] = named.w
+      end
+      local dir, dmask = dir_option(w, t.m)
+      if dir == true then
+        local nxt = toks[k + 1]
+        dir, dmask = nxt and nxt.w, nxt and nxt.m
+      elseif dir then
+        local r = reach_bases(dir, dmask, st, cx)
+        if r then return r end
+      end
+      if dir and dir ~= "" then
+        if has_glob(dir, dmask) then return "a directory given as a glob (" .. dir .. ")" end
+        cx.cds[#cx.cds + 1] = dir
+      end
+      -- find runs these in each directory it finds, which the text cannot say
+      if w == "-execdir" or w == "-okdir" then
+        return "a command run in the directories find picks (" .. w .. ")"
       end
       -- eval joins its words and runs them as a command: read them as one
       if name == "eval" then
