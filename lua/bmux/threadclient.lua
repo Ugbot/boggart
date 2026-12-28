@@ -280,8 +280,8 @@ function Client:remove(id, discard, callback, force)
   if force then q[#q + 1] = 'force=1' end
   return self:request('DELETE', '/threads/' .. id .. (#q > 0 and ('?' .. table.concat(q, '&')) or ''), nil, callback)
 end
-function Client:cleanup(id, callback)
-  if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/cleanup', {}, callback) end
+function Client:cleanup(id, callback, force)
+  if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/cleanup', { force = force or nil }, callback) end
 end
 function Client:setup(id, confirm, callback)
   if need(id, callback) then return self:request('POST', '/threads/' .. id .. '/setup', { confirm = confirm or nil }, callback) end

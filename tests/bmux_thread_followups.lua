@@ -86,6 +86,23 @@ local ok, err = xpcall(function()
   key('j'); key('k'); key('B'); eq(#sent, 3, 'moving away disarms')
   key('j'); key('B'); key('B'); eq(#sent, 3, 'an ask that takes no block is not sent one')
   ck(tostring(ui.message):find('This approval takes: allow, deny', 1, true), 'and the screen says what it takes [' .. tostring(ui.message) .. ']')
+
+  -- cleaning up the thread the server is bound to: refused, then forced by a typed yes
+  local cleaned = {}
+  ui = Threads.new({ opts = { socket = socket }, dirty = false })
+  ui.refresh = function() end
+  ui.client = { cleanup = function(_, id, cb, force)
+    cleaned[#cleaned + 1] = id .. ' ' .. tostring(force)
+    if force then cb(nil, { op = { id = 'op_1' } }) else cb({ code = 'bound', message = 'bound' }) end
+  end }
+  ui:cleanup({ id = 't_aaa', title = 'parent' }); key('y')
+  eq(cleaned[1], 't_aaa nil', 'X then y asks for the cleanup')
+  ck(ui.editor and ui.editor.title:find('type yes', 1, true), 'a bound thread takes a yes of its own [' .. tostring(ui.message) .. ']')
+  if ui.editor then paste('no'); special('enter'); eq(#cleaned, 1, 'anything but yes keeps it') end
+  ui:cleanup({ id = 't_aaa', title = 'parent' }); key('y')
+  if ui.editor then paste('yes'); special('enter') end
+  eq(cleaned[3], 't_aaa true', 'yes sends force')
+  ck(tostring(ui.message):find('Clean up started', 1, true), 'and it starts [' .. tostring(ui.message) .. ']')
   ui = nil
 
   -- a repo and the stand-in model: the first turn runs until the test has

@@ -350,7 +350,7 @@ child. A `qN` badge counts follow-ups queued for the thread's next turns.
 | `P` | Push the branch to origin, `y` to confirm (never the default branch) |
 | `o` | Push and open a pull request with `gh` (blank title: first commit subject), `y` to confirm |
 | `x` | Remove the thread (worktree removed, branch kept); a dirty worktree asks you to type `yes` |
-| `X` | Clean up the thread if it has landed (worktree and branch removed, refs kept at `refs/boggart/archive/<id>`), `y` to confirm; an unlanded thread is refused |
+| `X` | Clean up the thread if it has landed (worktree and branch removed, refs kept at `refs/boggart/archive/<id>`), `y` to confirm; an unlanded thread is refused; the thread the server is bound to (the one its last turn ran in) takes a typed `yes` too |
 | `G` | GC: clean up every landed thread and old job worktree, `y` to confirm |
 | `R` | Outside the turn list: reconnect the thread feed and refetch the list |
 | `v` | Turn pane: cycle the tool calls shown, show all / hide successful (a bash call that exited non-zero is not a success; running calls stay) / hide tool calls (BMUX-223) |
