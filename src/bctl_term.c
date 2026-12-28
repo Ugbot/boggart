@@ -384,7 +384,7 @@ static int completion(int argc,char **argv,int i) {
   if(argc-i!=1)return usage();
   static const char verbs[]="health agents run notify terminals send-text send-keys read-screen screenshot wait-for completion "
     "tree new-workspace select-workspace rename-workspace close-workspace new-surface select-surface rename-surface "
-    "close-surface new-split attach focus-pane zoom-pane swap-pane close-view rename-view balance launch browser";
+    "close-surface new-split attach focus-pane zoom-pane swap-pane move-view resize-split close-view rename-view balance launch browser";
   static const char keys[]="Enter Escape Tab BSpace Space Up Down Left Right Home End PageUp PageDown Insert Delete "
     "F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 C-c C-d C-z C-l";
   if(!strcmp(argv[i],"bash")) {
@@ -415,7 +415,7 @@ static int completion(int argc,char **argv,int i) {
       "    tree) COMPREPLY=($(compgen -W '--json' -- \"$cur\"));;\n"
       "    new-split) COMPREPLY=($(compgen -W '-w -s -p --terminal --agent --browser --url left right up down' -- \"$cur\"));;\n"
       "    launch) COMPREPLY=($(compgen -W '-w -s -p --split --no-view --provider --name --cwd --cols --rows --history --' -- \"$cur\"));;\n"
-      "    *-workspace|*-surface|attach|*-pane|*-view|balance) COMPREPLY=($(compgen -W '-w -s -p --view --title --terminal --agent --browser --url' -- \"$cur\"));;\n"
+      "    *-workspace|*-surface|attach|*-pane|*-view|balance|resize-split) COMPREPLY=($(compgen -W '-w -s -p --view --index --title --terminal --agent --browser --url' -- \"$cur\"));;\n"
       "  esac\n"
       "}\n"
       "complete -F _boggart_ctl boggart\n",verbs,keys);
@@ -447,7 +447,7 @@ static int completion(int argc,char **argv,int i) {
       "    tree) compadd -- --json;;\n"
       "    new-split) compadd -- -w -s -p --terminal --agent --browser --url left right up down;;\n"
       "    launch) compadd -- -w -s -p --split --no-view --provider --name --cwd --cols --rows --history --;;\n"
-      "    *-workspace|*-surface|attach|*-pane|*-view|balance) compadd -- -w -s -p --view --title --terminal --agent --browser --url;;\n"
+      "    *-workspace|*-surface|attach|*-pane|*-view|balance|resize-split) compadd -- -w -s -p --view --index --title --terminal --agent --browser --url;;\n"
       "  esac\n"
       "}\n"
       "compdef _boggart_ctl boggart\n",verbs,keys);

@@ -397,12 +397,19 @@ boggart ctl launch --split down --provider boggart  # a Boggart TUI beside the f
 boggart ctl attach -p 1 --terminal ID       # show an existing terminal (or --agent ID, --browser SESSION [--url URL])
 boggart ctl new-surface --title logs        # prints the new surface id
 boggart ctl focus-pane -p 1                 # zoom-pane, swap-pane TARGET, balance
+boggart ctl move-view -p 2 --index 1 3      # pane 2's tab (or --view V) to pane 3, as its first tab
+boggart ctl resize-split 4 0.65             # split id and ratio as `tree` prints them
 boggart ctl rename-workspace build-2        # rename-surface, rename-view [--view V]
 boggart ctl close-view -p 3                 # close-surface, close-workspace
 ```
 
-Scope options are `-w WORKSPACE`, `-s SURFACE` and `-p PANE`; each defaults to
-the selected workspace, its selected surface and that surface's focused pane.
+Scope options are `-w WORKSPACE`, `-s SURFACE` and `-p PANE`. Run inside a
+server pane, each one left out is the caller's own: the pane that shows
+`BOGGART_TERMINAL_ID`, directly or as an agent view, whatever the person has
+selected since. A script in a pane that works on a workspace or surface it has
+just made therefore names it with `-w` or `-s`. Anywhere else, or when that
+terminal is not on show, they are the selected workspace, its selected surface
+and that surface's focused pane.
 `select-workspace`, `select-surface` and `focus-pane` must name their target.
 Each edit reads the snapshot, resolves the scope and sends one command with the
 snapshot's `host_id` and `revision`. A stale revision (409) changed nothing on

@@ -128,10 +128,35 @@ local ok_run,failure=xpcall(function()
   assert(leaves(surface(workspace(tree(),ws),sf).tree)[first].views[1].agent_id==receipt.agent_id,'swap exchanged contents')
   ok('balance -s '..sf)
 
+  -- move-view takes the tab on show, or a named one, to another pane; the
+  -- pane it empties collapses. resize-split takes the split id `tree` prints.
+  local spare=tonumber(ok('new-split -s '..sf..' -p '..right..' --browser mover down'):match('^(%d+)\n$'))
+  ok('move-view -s '..sf..' -p '..spare..' --index 1 '..third)
+  local after=leaves(surface(workspace(tree(),ws),sf).tree)
+  assert(not after[spare]and #after[third].views==2 and after[third].views[1].session=='mover','the tab moved to the front')
+  ok('close-view -s '..sf..' -p '..third..' --view '..after[third].views[1].id)
+  local split=surface(workspace(tree(),ws),sf).tree
+  ok('resize-split -s '..sf..' '..split.id..' 0.65')
+  assert(surface(workspace(tree(),ws),sf).tree.divider==.65,'the split has the new ratio')
+  c,out=ctl('resize-split -s '..sf..' '..split.id..' 1.5');assert(c==2,out)
+  c,out=ctl('resize-split -s '..sf..' '..split.id);assert(c==2,out)
+  c,out=ctl('move-view -s '..sf..' -p '..third..' 9999');assert(c==1 and out:find('unknown destination pane',1,true),out)
+
   -- close-view drops a reference, never the process it shows.
   ok('close-view -s '..sf..' -p '..third)
   assert(not leaves(surface(workspace(tree(),ws),sf).tree)[third],'the emptied pane collapsed')
   ok('read-screen'..T)
+
+  -- Inside a server pane the scope left out is the caller's own pane, not
+  -- what is selected. The gate agent's shell is shown in `first` as an agent
+  -- view and nowhere else; the selection is moved to sf2.
+  ok('close-view -s '..sf..' -p '..right);ok('select-surface -s '..sf2)
+  ok('send-text'..T..q('"$B" ctl rename-surface mine; "$B" ctl new-split --browser beside right; echo SCOPE=$?\n'))
+  ok('wait-for'..T..'--timeout 30000 SCOPE=0')
+  w=workspace(tree(),ws)
+  assert(w.selected_surface_id==sf2 and surface(w,sf2).title=='renamed'and surface(w,sf).title=='mine','the surface it runs in, not the selected one')
+  local pair=surface(w,sf).tree
+  assert(pair.a.id==first and pair.b.views[1].session=='beside','a split beside its own pane')
 
   -- Workspaces: rename, a second one, select, close.
   ok('rename-workspace -w '..ws..' renamed-gate');assert(workspace(tree(),ws).title=='renamed-gate')
