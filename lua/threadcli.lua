@@ -455,6 +455,8 @@ local function start_local(o)
   -- the CLI renders tool calls from the thread's events; the REPL's own
   -- "» tool" line on stdout would land in the middle of --json output
   bog.log_tool = function() end
+  -- boot leaves the opt-in gateway client to us: turns run here from now on
+  if bog.mode == "thread" then bog.try(bog.gestalt.register) end
   bog.activate_agents()
   bog.new_session()
   local sock = dir .. "/s"

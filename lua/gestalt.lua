@@ -181,7 +181,9 @@ function M.register()
     end,
   })
 
-  bog.log("gestalt: connected (" .. M.base() .. ") -- gestalt_schema/query/graph/lineage live")
+  if os.getenv("BOGGART_TRACE") then -- asked for: a command's stderr stays its own
+    bog.log("gestalt: connected (" .. M.base() .. ") -- gestalt_schema/query/graph/lineage live")
+  end
   return true
 end
 

@@ -65,7 +65,7 @@ local spy_ext = uv.cwd() .. "/tests/fixtures/gestalt_spy_ext.lua"
 -- the client and needs no model. Everything it can read lives under `home`.
 local function boot(name, gestalt_url)
   local home = root .. "/" .. name
-  uv.fs_mkdir(root, 448); uv.fs_mkdir(home, 448)
+  sys.mkdir_p(root); uv.fs_mkdir(home, 448)
   local spy = home .. "/spy.log"
   local f = assert(io.open(spy, "w")); f:close() -- a fresh record each run
   local env = {
@@ -111,6 +111,34 @@ ok(spy:find("request http://127.0.0.1:" .. ctl_port .. "/api/v1/compute", 1, tru
 ok((hits[ctl_port] or 0) > before, "set: the listener sees the probe")
 for _, port in ipairs(watched) do
   ok((hits[port] or 0) == 0, "set: still nothing on :" .. port)
+end
+
+-- ---- a verb that only talks to a serve: no probe, nothing on stderr (BMUX-279) --
+do
+  local SG = dofile("tests/scratch_guard.lua")("gol", "/tmp")
+  local home, sock, errs = SG.root .. "/home", SG.root .. "/s", SG.root .. "/err"
+  uv.fs_mkdir(home, 448)
+  local base = "env -i PATH=" .. q(os.getenv("PATH") or "/usr/bin:/bin") .. " HOME=" .. q(home)
+    .. " BOGGART_HOME=" .. q(home .. "/.boggart")
+  local daemon = proc.start("exec " .. base .. " " .. q(uv.exepath()) .. " serve --socket " .. q(sock)
+    .. " > " .. q(SG.root .. "/serve.log") .. " 2>&1", 300)
+  local at, list = uv.hrtime() + 60e9, nil -- bounds a hang
+  before = hits[ctl_port] or 0
+  repeat
+    list = proc.run("cd " .. q(home) .. " && " .. base .. " GESTALT_URL=http://127.0.0.1:" .. ctl_port .. " "
+      .. q(uv.exepath()) .. " thread list --json --socket " .. q(sock) .. " 2> " .. q(errs), 60)
+    for _ = 1, 20 do uv.run("nowait") end
+  until list.code == 0 or uv.hrtime() > at
+  ok(list.code == 0 and list.out:find("threads", 1, true) ~= nil, "thread list answers -- got: " .. list.out .. slurp(errs))
+  ok(slurp(errs) == "", "thread list: nothing on stderr -- got: " .. slurp(errs))
+  ok((hits[ctl_port] or 0) == before, "thread list: no connection to GESTALT_URL")
+  daemon:kill(); daemon:wait()
+  -- with no serve the command is the serve, and its turns may use the tools
+  proc.run("cd " .. q(home) .. " && " .. base .. " GESTALT_URL=http://127.0.0.1:" .. ctl_port .. " "
+    .. q(uv.exepath()) .. " thread list --json 2>&1", 60)
+  for _ = 1, 20 do uv.run("nowait") end
+  ok((hits[ctl_port] or 0) > before, "thread list without a serve: the in-process serve connects")
+  for _, left in ipairs(SG.finish()) do ok(false, left) end
 end
 
 for _, s in ipairs(servers) do s:close() end

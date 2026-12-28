@@ -66,7 +66,10 @@ ok(g.base() == "http://gestalt.fixture.invalid:9999", "base strips the trailing 
 ok(g.register() == true, "register succeeds when set and answering")
 ok(#requests == 1, "set: exactly one probe (got " .. #requests .. ")")
 ok(requests[1] == "http://gestalt.fixture.invalid:9999/api/v1/compute", "probe goes to GESTALT_URL only")
-ok(gestalt_logs() == 1, "set: one connected log line")
+ok(gestalt_logs() == 0, "set: connecting logs nothing unless asked")
+env.BOGGART_TRACE = "1"
+ok(g.register() == true and gestalt_logs() == 1, "BOGGART_TRACE: one connected log line")
+env.BOGGART_TRACE = nil
 ok(gestalt_tools() == 4, "set: four gestalt_* tools registered")
 for _, u in ipairs(requests) do
   ok(u:find("gestalt.fixture.invalid", 1, true) == 1 + #"http://", "no request leaves GESTALT_URL: " .. u)
