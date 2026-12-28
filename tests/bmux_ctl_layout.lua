@@ -161,6 +161,14 @@ local ok_run,failure=xpcall(function()
   -- Workspaces: rename, a second one, select, close.
   ok('rename-workspace -w '..ws..' renamed-gate');assert(workspace(tree(),ws).title=='renamed-gate')
   local ws2=ok('new-workspace'):match('^(%S+)\n$');assert(tree().selected_workspace_id==ws2)
+  -- A surface named alone is found in whichever workspace holds it: from a
+  -- pane of another workspace, and from outside with another selected.
+  local far=workspace(tree(),ws2).selected_surface_id
+  ok('send-text'..T..q('"$B" ctl rename-surface -s '..far..' far; echo FAR=$?\n'))
+  ok('wait-for'..T..'--timeout 30000 FAR=0')
+  assert(surface(workspace(tree(),ws2),far).title=='far','-s alone names a surface of another workspace')
+  ok('rename-surface -s '..sf..' near');assert(surface(workspace(tree(),ws),sf).title=='near')
+  c,out=ctl('rename-surface -w '..ws2..' -s '..sf..' x');assert(c==1 and out:find('no surface '..sf,1,true),out)
   ok('select-workspace -w '..ws);assert(tree().selected_workspace_id==ws)
   ok('close-surface -w '..ws..' -s '..sf2);assert(not surface(workspace(tree(),ws),sf2))
   ok('close-workspace -w '..ws2);assert(not workspace(tree(),ws2))
