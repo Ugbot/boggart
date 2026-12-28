@@ -279,7 +279,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/pair` | `{label?}` (bearer: a pairing code) | 201 `{token, id, scope}` |
 | GET | `/threads/:id/files/<path>` | `?max_bytes=` | 200 `{api, path, patch, truncated, thread_id}` |
 | GET | `/threads/:id/approvals` | | 200 `{api, thread_id, approvals:[ask]}` |
-| POST | `/threads/:id/approvals/:request_id` | `{decision: "approve"\|"deny"}` | 200 `{api, request_id, decision}` |
+| POST | `/threads/:id/approvals/:request_id` | `{decision: "approve"\|"deny"\|"always"\|"block", scope?}` | 200 `{api, request_id, decision, outcome, scope?, rule_error?, decided_by}`; `always` and `block` keep a rule for the tool in `scope` (one of the ask's `scopes`, default the thread) and are 403 for a scoped token, as on `POST /approvals/:id` |
 | POST | `/threads/:id/commit` | `{message?, confirm?}` | 202 `{accepted, op}` |
 | POST | `/threads/:id/push` | `{remote?, confirm?}` | 202 `{accepted, op}` |
 | POST | `/threads/:id/pr` | `{title?, body?, base?, remote?, confirm?}` | 202 `{accepted, op}` |

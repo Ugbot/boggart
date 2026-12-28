@@ -2675,23 +2675,23 @@ local function routes(C)
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
     local decision = ({ approve = "approve", allow = "approve", deny = "reject", reject = "reject",
-      always = "always" })[b.decision or ""]
-    if not decision then return err(400, "bad_request", "`decision` must be approve, deny or always") end
+      always = "always", block = "block" })[b.decision or ""]
+    if not decision then return err(400, "bad_request", "`decision` must be approve, deny, always or block") end
     local found
     for _, p in ipairs(pending_for(row)) do
       if p.id == rid then found = p end
     end
     if not found then return err(404, "not_found", "no pending ask " .. rid .. " in thread " .. row.id) end
     local A = require("approvals")
-    local res, code, why = A.decide(rid, decision == "approve" and "allow"
-      or decision == "reject" and "deny" or "always", A.decider(req))
+    local res, code, why = A.decide(rid, decision, A.decider(req), b.scope)
     if not res then
       return err(code == "stale_request" and 409 or code == "unsupported" and 501 or 400,
         code == "stale_request" and "conflict" or code, tostring(why))
     end
     return ok({ api = M.API, request_id = rid, decision = decision, outcome = res.outcome, job = res.job,
-      decided_by = res.decided_by })
-  end, "answer a pending ask: {decision: approve|deny}")
+      scope = res.scope, rule_error = res.rule_error, decided_by = res.decided_by })
+  end, "answer a pending ask: {decision: approve|deny|always|block, scope?: one of the ask's scopes}; always and "
+    .. "block also keep a rule for the tool, in scope (default: the thread)")
 
   -- ---- permission mode, plan, questions (BMUX-194, BMUX-195, BMUX-197) ----
   -- ---- model (BMUX-204) and fork (BMUX-205) ------------------------------------------

@@ -3863,8 +3863,74 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "decision": {
+                    "enum": [
+                      "approve",
+                      "allow",
+                      "deny",
+                      "reject",
+                      "always",
+                      "block"
+                    ],
+                    "type": "string"
+                  },
+                  "scope": {
+                    "description": "where always or block keeps its rule; one of the ask's scopes",
+                    "enum": [
+                      "thread",
+                      "process",
+                      "project",
+                      "global"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "decision"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "decided_by": {
+                      "type": "object"
+                    },
+                    "decision": {
+                      "type": "string"
+                    },
+                    "outcome": {
+                      "type": "string"
+                    },
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "rule_error": {
+                      "type": "string"
+                    },
+                    "scope": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "answered; scope says where the rule was kept, rule_error why it was not"
+          },
+          "400": {
             "content": {
               "application/json": {
                 "schema": {
@@ -3872,13 +3938,43 @@
                 }
               }
             },
-            "description": "success"
+            "description": "a bad decision, or a scope the ask does not offer"
           },
           "401": {
             "description": "no or a wrong bearer token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "always or block with a scoped token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "no such pending ask in the thread"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "already decided"
           }
         },
-        "summary": "answer a pending ask: {decision: approve|deny}",
+        "summary": "answer a pending ask: {decision: approve|deny|always|block, scope?: one of the ask's scopes}; always and block also keep a rule for the tool, in scope (default: the thread)",
         "tags": [
           "threads"
         ]

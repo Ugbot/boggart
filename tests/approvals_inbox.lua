@@ -164,8 +164,39 @@ local ok,why=xpcall(function()
   eq(TM.grants_for('t_proj').write,nil,'the thread holds no grant of its own')
   bog.project='global'
   assert(TP.replace({}))
-  ck(control.mode_changing({method='POST',path='/approvals/x',body='{"decision":"block"}'}),
-    'block is a lasting rule: a scoped client may not make one')
+  -- the thread's own route takes the same decisions and scopes
+  local trow=assert(require('threadstore').create{title='inbox',repo=dir,cwd=dir,state='idle'})
+  local function thread_answer(r,body)
+    local code,val=http('POST','/threads/'..trow.id..'/approvals/'..r.request_id,body)
+    if r.decision then perm.settle(r) end
+    return code,type(val)=='table'and val or {}
+  end
+  r=ask(trow.id)
+  s,b=http('GET','/threads/'..trow.id..'/approvals')
+  it=type(b)=='table'and b.approvals and b.approvals[1]or {}
+  eq(table.concat(it.decisions or {},','),'allow,deny,always,block','the thread route offers block')
+  s,b=thread_answer(r,{decision='approve',scope='global'})
+  eq(s,400,'a scope with approve is refused there too')
+  s,b=thread_answer(r,{decision='always',scope='project'})
+  eq(s,400,'and a scope the ask does not offer');eq(r.decision,nil,'neither answered it')
+  s,b=thread_answer(r,{decision='block'})
+  eq(s,200,'block on the thread route');eq(r.decision,'reject','denies the call')
+  eq(b.decision,'block','the reply says block');eq(b.scope,'thread','and where the rule is kept')
+  eq(TM.grants_for(trow.id).write,'deny','which is the thread')
+  local before=(perm.state().tool_policy or {}).write
+  r=ask(trow.id)
+  s,b=thread_answer(r,{decision='always',scope='global'})
+  eq(s,200,'always everywhere');eq(b.scope,'global','is kept where it was asked for')
+  eq((TP.lookup('write','elsewhere')),'allow','in the per-tool table')
+  eq((perm.state().tool_policy or {}).write,before,'not in the process state')
+  assert(TP.replace({}))
+  for _,path in ipairs{'/approvals/x','/threads/t_aaaa/approvals/x'}do
+    for _,d in ipairs{'always','block'}do
+      ck(control.mode_changing({method='POST',path=path,body='{"decision":"'..d..'"}'}),
+        d..' is a lasting rule: a scoped client may not make one ('..path..')')
+    end
+    ck(not control.mode_changing({method='POST',path=path,body='{"decision":"deny"}'}),'deny is not')
+  end
   reg:retire(agent.id,agent.generation,'stopped')
 end,debug.traceback)
 bog.events.off(h1);bog.events.off(h2)
