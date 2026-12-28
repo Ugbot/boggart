@@ -136,19 +136,24 @@ inactive when its named session is started explicitly and joined again.
 
 **Ctrl-B a** opens the server agent launcher: Boggart TUI, resume a Boggart
 session, Codex, Claude Code or a custom executable with quoted literal arguments.
-Profiles run in the server's working directory. An empty host gets its first
+Resume lists the sessions of the server's threads (`GET /threads`) by title,
+branch and state; Enter opens the picked one in its thread's directory. One
+whose turn is running or that another process holds is marked `[in use]` and is
+refused, since two drivers would interleave turns in one transcript; the last
+entry takes a typed session ID, for a session no thread names.
+Other profiles run in the server's working directory. An empty host gets its first
 workspace automatically. **Ctrl-B f** opens Fleet, showing the server's common
 roster across providers, including workers, foreign processes and Boggart TUIs started by hand in a pane (provider `attached`, BMUX-162; see bmux-manual-agents.md).
+
+A live agent whose directory is in a git repository shows its branch, changed
+files, commits ahead/behind and diff size (`⎇ main ● 3 ↑1 +12 -3`), kept current
+by the server from file events (`lua/gitwatch.lua`, BMUX-44).
 
 Use Up/Down or j/k to select a row. Pointer clicks select rows and activate the
 displayed actions; the wheel changes selection. Available actions follow the
 provider's published capabilities:
 
 | Fleet key | Action |
-A live agent whose directory is in a git repository shows its branch, changed
-files, commits ahead/behind and diff size (`⎇ main ● 3 ↑1 +12 -3`), kept current
-by the server from file events (`lua/gitwatch.lua`, BMUX-44).
-
 | --- | --- |
 | Enter | Focus the agent's existing pane, or reopen its terminal reference |
 | `p` | Compose a structured prompt |

@@ -1,5 +1,6 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local terminal=require 'terminal';local proc=require 'proc'
+local json=require 'json'
 local Native=require 'terminal.client';local Fleet=require 'bmux.fleetclient';local Layout=require 'bmux.client'
 local dir=assert(uv.fs_mkdtemp('/tmp/bmux-ctui-fleet-XXXXXX'));local socket=dir..'/sock'
 assert(uv.fs_mkdir(dir..'/home',448))
@@ -281,13 +282,13 @@ local ok,why=xpcall(function()
   local f=assert(io.open(repo..'/a.txt','w'));f:write('one\n');f:close()
   sh(G..'add -A');sh(G..'commit -q -m init')
   f=assert(io.open(repo..'/c.txt','w'));f:write('C\n');f:close()
-  local worker_agent=good(function(cb)fleet:launch({provider='custom',name='Gitwork',cmd='/bin/sh',
   f=assert(io.open(repo..'/a.txt','a'));f:write('two\n');f:close()
+  local worker_agent=good(function(cb)fleet:launch({provider='custom',name='Gitwork',cmd='/bin/sh',
     args={'-c','IFS= read -r line'},cwd=repo,cols=80,rows=24,history=0},cb)end)
   start();open_fleet();select_agent(worker_agent.agent_id)
   await(function()return screen():find('d Diff',1,true)and screen():find('c Commit',1,true)end,'Fleet offers diff and commit')
-  write('d');await(function()return screen():find('Bmux | Fleet diff',1,true)and screen():find('A c.txt',1,true)end,'d opens a diff view')
   await(function()return screen():find('Gitwork | alive | ⎇ main ● 2 +1 -0',1,true)end,'the row shows branch, dirty files and diff size')
+  write('d');await(function()return screen():find('Bmux | Fleet diff',1,true)and screen():find('A c.txt',1,true)end,'d opens a diff view')
   write('q');await(function()return screen():find('Bmux | Fleet | live',1,true)end)
   write('c');await(function()return screen():find('Commit message for Gitwork',1,true)end)
   paste('feat: C');write('\r');await(function()return screen():find('y confirms',1,true)end)
@@ -326,6 +327,39 @@ local ok,why=xpcall(function()
   await(function()local r=fleet:find(id);return r.request and r.request.id==row.request.id and r.capabilities.approve end)
   good(function(cb)fleet:command(id,row.generation,'approve',{request_id=row.request.id,decision='approve'},cb)end)
   await(function()return fleet:find(id).state=='idle'end)
+  -- Resume (BSTUD-84): the launcher lists the threads' sessions; one in use is
+  -- refused, a free one launches with its session and directory, and the last
+  -- entry still takes a typed id.
+  do
+    local real=ui.client.transport.request;local launched
+    ui.client.transport.request=function(self,method,path,body,cb,stream)
+      if path=='/threads'then
+        cb(nil,{threads={
+          {id='t_a',title='first',branch='boggart/first',state='idle',sid='41',cwd='/w/first',leased=json.null,active_turn=json.null},
+          {id='t_b',title='driven',branch='boggart/driven',state='idle',sid='42',cwd='/w/driven',leased={pid=7}},
+          {id='t_c',title='no session yet',branch='boggart/none',state='idle'},
+          {id='t_d',title='third',branch='boggart/third',state='idle',sid='43',cwd='/w/third',active_turn={state='running'}}}},200);return {done=true}
+      elseif path=='/fleet/launch'then
+        launched=json.decode(body);cb({kind='http',message='fixture refuses'},{error='fixture refuses'},400);return {done=true}
+      end
+      return real(self,method,path,body,cb,stream)
+    end
+    local function press(k)ui:input{type='key',key=k}end
+    local function drawn()
+      local out={};ui:draw({clear=function()end,puts=function(_,_,s)out[#out+1]=s end},100,20);return table.concat(out,'\n')
+    end
+    ui:open('launch');press('down');press('enter')
+    local text=drawn()
+    assert(text:find('Resume a Boggart session',1,true)and text:find('> first  boggart/first  idle',1,true),text)
+    assert(text:find('driven  boggart/driven  idle  [in use]',1,true)and text:find('third  boggart/third  idle  [in use]',1,true),text)
+    assert(not text:find('no session yet',1,true)and text:find('Type a session ID',1,true)and #ui.resume==4,text)
+    press('down');press('enter')
+    assert(not launched and ui.message:find('pid 7 holds it',1,true),'a driven session is not resumed: '..tostring(ui.message))
+    press('up');press('enter')
+    assert(launched and launched.provider=='boggart'and launched.resume_id=='41'and launched.cwd=='/w/first'and launched.name=='first',json.encode(launched or {})..tostring(ui.message))
+    ui.index=4;press('enter');assert(ui.editor and ui.editor.title=='Server Boggart session ID','a typed id stays')
+    ui.editor=nil;ui.client.transport.request=real
+  end
   -- Lose one real launch acknowledgement, then activate the launcher's actual
   -- Retry key. The shared client must retain identical bytes and one process.
   local original=ui.client.transport.request;local sent={};local lost=false

@@ -289,7 +289,7 @@ function UI:launch(profile)
   end
   local target=app:where{pane_id=app.scene.focused.remote_id};self.pending_launch=target
   self.client:launch({provider=profile.provider,name=profile.name,cmd=profile.cmd,args=profile.args,
-    resume_id=profile.resume_id,cols=80,rows=24,history=2000},function(why,result)
+    resume_id=profile.resume_id,cwd=profile.cwd,cols=80,rows=24,history=2000},function(why,result)
     if self.closed then return end
     if why then
       if not self.client.pending then self.pending_launch=nil end
@@ -310,10 +310,51 @@ end
 function UI:edit(title,submit)
   self.editor={title=title,input=Input.new{completion=false},submit=submit};self.confirm=nil
 end
-function UI:choose(profile)
-  if profile.resume then self:edit('Server Boggart session ID',function(text)
-    self:launch{provider='boggart',name='Boggart TUI',resume_id=text}
+-- Resume lists the sessions the server's threads name (GET
+-- /threads, BSTUD-84); a typed id stays, for a session no thread has.
+-- A thread somebody already drives is marked: a second TUI on its session
+-- would interleave turns in one transcript.
+function UI:resume_list()
+  self.mode='resume';self.index=1;self.resume=nil;self.app.dirty=true
+  local mine={};self.resume_ask=mine
+  self.client.transport:request('GET','/threads',nil,function(why,value)
+    if self.closed or self.resume_ask~=mine then return end
+    if why then self:note('Threads: '..tostring(why.message or why.kind))end
+    local rows={}
+    local function plain(s)return (tostring(s or ''):gsub('[%z\1-\31\127]',' '))end
+    for _,t in ipairs(not why and type(value)=='table'and type(value.threads)=='table'and value.threads or {})do
+      local sid=(type(t.sid)=='string'or type(t.sid)=='number')and tostring(t.sid):match('^[%w_%-]+$')
+      if sid and #sid<=128 then
+        local turn=type(t.active_turn)=='table'and t.active_turn.state
+        rows[#rows+1]={sid=sid,name=plain(t.title),cwd=type(t.cwd)=='string'and t.cwd or nil,
+          busy=turn and 'its turn is '..plain(turn)or type(t.leased)=='table'and t.leased.pid and 'pid '..plain(t.leased.pid)..' holds it'or nil,
+          text=plain(t.title)..'  '..plain(t.branch)..'  '..plain(t.state)}
+        if rows[#rows].busy then rows[#rows].text=rows[#rows].text..'  [in use]'end
+      end
+    end
+    rows[#rows+1]={text='Type a session ID',typed=true}
+    self.resume=rows;self.app.dirty=true
   end)
+end
+function UI:resume_pick(pick)
+  if not pick then return end
+  if pick.typed then
+    self:edit('Server Boggart session ID',function(text)
+      self:launch{provider='boggart',name='Boggart TUI',resume_id=text}
+    end)
+  elseif pick.busy then self:note('Resume '..pick.name..': '..pick.busy..'; open it in Threads (Ctrl-B T)')
+  else
+    local name=pick.name~=''and sys.cell_take(pick.name,60)or 'Boggart TUI'
+    self:launch{provider='boggart',name=name,resume_id=pick.sid,cwd=pick.cwd}
+  end
+end
+-- the rows of the two pick lists: the launcher's profiles, the sessions
+function UI:choices()
+  if self.mode=='launch'then return profiles,function(p)self:choose(p)end end
+  if self.mode=='resume'then return self.resume or {},function(p)self:resume_pick(p)end end
+end
+function UI:choose(profile)
+  if profile.resume then self:resume_list()
   elseif profile.custom then self:edit('Server agent command (quoted arguments)',function(text)
     local ok,argv=pcall(require('agentargv').parse,text)
     if not ok then self:note(tostring(argv));return end
@@ -508,8 +549,9 @@ function UI:input(e)
   if e.key=='up'or e.char=='k'then self:move(-1);return end
   if e.key=='down'or e.char=='j'then self:move(1);return end
   if e.char=='u'and self.client and self.client.pending then self:retry();return end
-  if self.mode=='launch'then
-    if e.key=='enter'then self:choose(profiles[self.index])end
+  local list,pick=self:choices()
+  if list then
+    if e.key=='enter'then pick(list[self.index])end
   elseif e.char=='!'then self:jump_attention(false)
   else
     for _,item in ipairs(self:actions(self:selected()))do
@@ -518,14 +560,16 @@ function UI:input(e)
   end
 end
 function UI:move(delta)
-  local count=self.mode=='launch'and #profiles or #self:rows()
+  local list=self:choices()
+  local count=#(list or self:rows())
   self.index=count>0 and (self.index-1+delta)%count+1 or 1
+  if list then return end
   local row=self:rows()[self.index];self.selected_id=row and row.remote_id
 end
 function UI:draw(tc,w,h)
   self.hits={};tc.clear()
   if w<1 or h<1 then return end
-  label(tc,0,0,' Bmux | '..(self.mode=='launch'and 'New server agent'or self.mode=='diff'and 'Fleet diff'or 'Fleet')..' | '..(self.client and self.client.status or 'connecting'),w,true)
+  label(tc,0,0,' Bmux | '..(self.mode=='launch'and 'New server agent'or self.mode=='resume'and 'Resume a Boggart session'or self.mode=='diff'and 'Fleet diff'or 'Fleet')..' | '..(self.client and self.client.status or 'connecting'),w,true)
   if h<4 then label(tc,0,h-1,'Escape closes',w);return end
   label(tc,0,h-1,self.confirm and self.confirm.text or self.message
     or self.client and self.client.pending and 'u Retry pending command | Escape close'
@@ -560,12 +604,14 @@ function UI:draw(tc,w,h)
     label(tc,0,h-1,self.message or ('j/k scroll | Space page | q back | '..self.diff.top..'/'..#self.diff.lines),w,true)
     return
   end
-  if self.mode=='launch'then
+  local list,pick=self:choices()
+  if list then
+    if self.mode=='resume'and not self.resume then label(tc,0,1,'Reading the threads...',w)end
     local capacity=h-3;local first=math.max(1,self.index-capacity+1)
-    for i=first,math.min(#profiles,first+capacity-1)do
+    for i=first,math.min(#list,first+capacity-1)do
       local y=i-first+1;local index=i
-      label(tc,0,y,(i==self.index and '> 'or '  ')..profiles[i].text,w,i==self.index)
-      self.hits[#self.hits+1]={x=0,y=y,w=w,run=function()self.index=index;self:choose(profiles[index])end}
+      label(tc,0,y,(i==self.index and '> 'or '  ')..list[i].text,w,i==self.index)
+      self.hits[#self.hits+1]={x=0,y=y,w=w,run=function()self.index=index;pick(list[index])end}
     end;return
   end
   local row=self:selected();local actions=self:actions(row);local action_rows={};local x,y=0,0
@@ -598,6 +644,7 @@ function UI:draw(tc,w,h)
     -- '!' marks an unseen bell or notification; the pane's OSC title follows
     label(tc,0,row_y,(rec==row and '> 'or '  ')..(rec.attention and '! 'or '')..rec.short_id..' '..rec.name..' | '..rec.state
       ..(type(rec.cost_usd)=='number'and string.format(' | ~$%.2f',rec.cost_usd)or '')
+      ..(rec.git and rec.git.branch and ' | '..WorkspaceView.git_text(rec.git)or '')
       ..(rec.title and rec.title~=''and ' | '..rec.title or ''),w,rec==row)
     self.hits[#self.hits+1]={x=0,y=row_y,w=w,run=function()self.index=index;self.selected_id=rec.remote_id end}
   end
@@ -624,4 +671,3 @@ function UI:close()
   if self.client then self.client:close()end
 end
 return M
-      ..(rec.git and rec.git.branch and ' | '..WorkspaceView.git_text(rec.git)or '')
