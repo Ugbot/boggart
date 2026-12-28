@@ -844,7 +844,7 @@ threads above the serve, and a prompt injection in it would run commands
 unasked. A client the serve gives scoped capabilities gets `403` for every
 request that sets a mode: `POST /permissions`, `POST /threads/:id/mode`,
 `POST /threads/:id/plan`, `POST /threads` or `PATCH /threads/:id` with a
-`mode`, and an approval answered `always`, which adds a lasting rule
+`mode`, and an approval answered `always` or `block`, which add a lasting rule
 (`control.mode_changing`). Plan accept and reject are allowed: they
 only return a thread to the mode it had.
 

@@ -125,6 +125,39 @@ local ok, err = xpcall(function()
   local function row() for _, r in ipairs(ui.rows) do if r.id == tid then return r end end end
   await(function() ui:refresh(); return row() and row().turn == 'running' end, 'the turn runs', 20)
   ui.selected_id = tid
+
+  -- the tool rules screen (BBONE-177), against the same server
+  local shown = {}
+  local screen = { clear = function() shown = {} end, puts = function(_, _, s) shown[#shown + 1] = s end, flush = function() end }
+  local function sees(text) ui:draw(screen, 120, 30); return table.concat(shown, '\n'):find(text, 1, true) ~= nil end
+  local function rules_settled() return ui.rules and not ui.rules.busy end
+  key('A')
+  await(function() return rules_settled() and ui.rules.loaded end, 'the rules load')
+  ck(sees('No rules: every tool follows the mode.'), 'an empty table says so')
+  key('n'); paste('block mcp:github/delete_*'); special('enter')
+  await(rules_settled, 'a new block')
+  ck(sees('block  mcp:github/delete_* (global)'), 'a new rule is listed [' .. table.concat(shown, ' | ') .. ']')
+  key('n'); paste('ask bash in web'); special('enter')
+  await(rules_settled, 'a project rule')
+  ck(sees('ask    */bash (web)'), 'a rule can name a project [' .. table.concat(shown, ' | ') .. ']')
+  key('n'); paste('maybe bash'); special('enter')
+  ck(sees('verdict must be allow, ask or block'), 'a bad verdict is refused before it is sent')
+  key('n'); paste('block'); special('enter')
+  ck(sees('A rule reads:'), 'half a rule says how one reads')
+  key('k'); key('a')
+  ck(ui.confirm and sees('without asking? (y confirms'), 'allow is confirmed')
+  key('n'); ck(not ui.confirm and ui.rules.list[1].verdict == 'block', 'n leaves the rule as it was')
+  key('a'); key('y'); await(rules_settled, 'allow')
+  ck(sees('allow  mcp:github/delete_* (global)'), 'y allows it')
+  local table_now
+  client:tool_rules(function(e, v) table_now = v or { error = e } end)
+  await(function() return table_now end, 'the stored table')
+  eq(#(table_now.entries or {}), 2, 'the server holds both rules')
+  eq(table_now.entries and table_now.entries[1].verdict, 'allow', 'with the changed verdict')
+  key('x'); await(rules_settled, 'clear'); key('x'); await(rules_settled, 'clear')
+  ck(sees('No rules: every tool follows the mode.'), 'x clears each')
+  key('q'); eq(ui.rules, nil, 'q goes back to Threads')
+
   key('p')
   ck(ui.editor and ui.editor.delivery == 'queue', 'p during a turn opens a follow-up in queue mode')
   ck(ui.editor and ui.editor.title:find('Prompt fu', 1, true), 'the composer names the thread')

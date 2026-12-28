@@ -34,6 +34,7 @@ M.DIFF_MODES = { 'branch', 'uncommitted', 'turn', 'commits' }
 function M.new(app) return setmetatable({ app = app, index = 1, logs = {}, diffs = {}, asks = {}, histories = {},
   scroll = {}, pane = 'turn', threads = {}, rows = {}, inbox = {}, inbox_index = 1, turns = {},
   dmode = 'branch', turn_pick = {}, commit_lists = {}, prompt_history = {}, filter = nil, repo_pick = {} }, UI) end
+require('bmux.tuipolicy').install(UI)   -- the tool rules screen
 
 function UI:note(text) self.message = text; self.app.dirty = true end
 function UI:dirty() self.app.dirty = true end
@@ -1214,6 +1215,7 @@ function UI:actions(row)
     end },
     { key = 'G', text = 'GC', run = function() self:gc() end } }
   out[#out + 1] = { key = 'I', text = 'Inbox', run = function() self:open_inbox() end }
+  out[#out + 1] = { key = 'A', text = 'Tool rules', run = function() self:open_rules() end }
   out[#out + 1] = { key = 'T', text = 'From ticket', run = function() self:ticket_picker() end }
   if not row then return out end
   local function add(key, text, run) out[#out + 1] = { key = key, text = text, run = run } end
@@ -1388,6 +1390,7 @@ function UI:input(e)
     elseif e.type == 'key' and (e.key == 'esc' or e.char == 'n' or e.char == 'q') then self.confirm = nil; self:note('Cancelled') end
     return
   end
+  if self.rules then return self:rules_input(e) end
   if e.type == 'mouse' then
     if e.button & 64 ~= 0 then self:scroll_by(self:selected(), e.button & 1 == 0 and -3 or 3); return end
     if e.button & 3 ~= 0 then return end
@@ -1584,11 +1587,12 @@ function UI:draw(tc, w, h)
   label(tc, 0, h - 1, self.confirm and self.confirm.text or self.message
     or (self.pane == 'turns' and '[ ] pick a turn | Enter/d its diff | R revert to it | Tab turn | j/k thread | q close'
     or self.pane == 'diff' and 'm mode (' .. self.dmode .. ') | < > step turn/commit | [ ] file | / find | Tab turns | j/k thread | q close'
-    or ('j/k select | / filter | Enter turn | v tools: ' .. View.TOOL_FILTER_TEXT[self.tool_filter or 'all'] .. ' | [ ] tool | e expand | Tab diff | t turns | p prompt | L plan | m mode | a/r approve/deny | ? answer | I inbox | c commit | P push | o PR | X clean up | n new | q close')), w, COLORS.ask)
+    or ('j/k select | / filter | Enter turn | v tools: ' .. View.TOOL_FILTER_TEXT[self.tool_filter or 'all'] .. ' | [ ] tool | e expand | Tab diff | t turns | p prompt | L plan | m mode | a/r approve/deny | ? answer | I inbox | A tool rules | c commit | P push | o PR | X clean up | n new | q close')), w, COLORS.ask)
   if self.editor then self:draw_editor(tc, w, h); return end
   if self.inbox_open then tc.clear(); self:draw_inbox(tc, w, h); return end
   if self.picker then tc.clear(); self:draw_picker(tc, w, h); return end
   if self.queue then tc.clear(); self:draw_queue(tc, w, h); return end
+  if self.rules then tc.clear(); self:draw_rules(tc, w, h); return end
   -- actions line
   local x, ay = 0, h - 2
   for _, item in ipairs(self:actions(row)) do
