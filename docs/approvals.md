@@ -42,7 +42,10 @@ a process with no serve loop take allow or deny.
   ask waited, the call is refused with `permission_error` naming the old and
   new target, nothing is written to either, and `permission:target_changed
   {request_id, tool, was, now, thread_id}` goes out. An ask parked before a
-  restart is checked the same way when it is replayed.
+  restart keeps its resolved target (each file's, for a patch) in its saved
+  row and is checked the same way when it is replayed, inside the workspace as
+  well as outside; a refusal there is the `thread:approval_applied` event with
+  `ok: false` and the reason.
 - `source: "fleet"`: a Fleet agent (`fleet.lua` roster, bmux-launched agents
   included) waiting for approval. The decision goes to the agent's own
   `approve` capability; `thread_id` is set when the agent's session belongs to

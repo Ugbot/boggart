@@ -82,6 +82,7 @@ local function script(climb)
     bash("toolu_c", "echo c > c.txt"), { text = "c denied" },                            -- 12, 13
     write("toolu_lnk", "lnk.txt", "moved\n"), { text = "lnk refused" },                  -- 14, 15
     write("toolu_lnk2", "lnk2.txt", "kept\n"), { text = "lnk2 done" },                   -- 16, 17
+    write("toolu_lnk3", "lnk3.txt", "moved3\n"),                                         -- 18 (restart)
   }))
 end
 -- the climb is spelled with backslash escapes (`\.\./`), which sh reads as
@@ -336,6 +337,31 @@ local result_ok, err = xpcall(function()
   ck(idle(C.id) ~= nil, "C's turn ends")
   eq(read_file(TK), "kept\n", "an unchanged target runs after approval (#6294)")
   eq(count_requests(), 17, "seventeen model requests")
+
+  -- the same across a restart, with both targets inside the workspace, so the
+  -- ask never named one (BMUX-260)
+  local IA, IB = C.cwd .. "/in-a.txt", C.cwd .. "/in-b.txt"
+  sh("ln -s in-a.txt " .. q(C.cwd .. "/lnk3.txt"))
+  s = http("POST", "/threads/" .. C.id .. "/prompt", { text = "lnk3" })
+  eq(s, 202, "prompt C: write through a link inside the workspace")
+  local li = one_pending(function(it) return it.thread_id == C.id end)
+  ck(li ~= nil and li.tool == "write", "it asks")
+  stop_serve()
+  sh("ln -sfn in-b.txt " .. q(C.cwd .. "/lnk3.txt"))
+  if not start_serve("BOGGART_SERVE_PARK_TIMEOUT=120") then return end
+  local lo = one_pending(function(it) return li and it.id == li.id end)
+  ck(lo ~= nil and lo.orphaned == true, "after the restart it is an orphan")
+  if lo then eq(select(1, http("POST", "/approvals/" .. lo.id, { decision = "allow" })), 200, "approve it after the repoint") end
+  local applied = wait_for(function()
+    return find_event(C.id, "thread:approval_applied", function(d) return li and d.request_id == li.id end)
+  end, 300)
+  ck(applied ~= nil, "the replay ended")
+  if applied then
+    eq(applied.data.ok, false, "and was refused")
+    ck(tostring(applied.data.result):find("target changed", 1, true), "saying why [" .. oneline(applied.data.result) .. "]")
+  end
+  eq(sys.stat(IA), nil, "nothing was written at the old target")
+  eq(sys.stat(IB), nil, "nothing was written at the new one")
   stop_serve()
 end, debug.traceback)
 

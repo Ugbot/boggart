@@ -177,6 +177,9 @@ function wp.encode(rec)
     v = 1, request_id = rec.request_id, tool = rec.name or rec.tool,
     input = keep and input or nil, input_hash = M.input_hash(rec.name or rec.tool, input),
     summary = rec.summary, why = rec.why, diff = perm().ask_diff(rec),
+    -- where the write lands (each file of a patch), inside the workspace too:
+    -- a replay after a restart checks it is still there
+    resolved = rec.resolved, targets = rec.targets,
     thread_id = rec.thread_id, session = rec.session, job = rec.serve_job,
     agent_id = rec.agent_id, created = rec.created or os.time(),
     agent = rec.agent_name, child_thread_id = rec.child_thread,
