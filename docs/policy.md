@@ -146,6 +146,10 @@ in that list. A tool that declares nothing is `unknown`, so it asks: a tool
 added later is gated without anyone remembering to list it. A defined tool's
 sandboxed body is `mediated`.
 
+Reaching a gated tool from inside a `mediated` one changes nothing: with nobody
+to ask, `tools.call("bash", ...)`, `tools.call("mcp_add", ...)` and `sys.exec`
+in a `lua` body are refused as the direct call is (ctest `sandbox`).
+
 A few tools ask in smart mode whatever they declare (`perm.GATED`): `write`,
 `edit`, `multi_edit`, `apply_patch`, `bash`, `commit`, `push`, `integrate`, `mcp_add` (it spawns the command
 it is given), `reload`, `reload_tools`, `import_skill`, `on_event` and `restore`.

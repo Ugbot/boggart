@@ -196,6 +196,28 @@ ok(bog.tools.registry["hand_authored"] ~= nil, "reload_tools registers the hand-
 eq(bog.tools.run("hand_authored", {}), "hi from hand_authored",
    "the hand-written tool is callable this session after reload_tools")
 
+-- ---- a body gets no more than its caller could do: with nobody to ask, a
+-- gated tool reached from inside `lua` is refused as it would be outside it
+do
+  local st = require("perm").state()
+  local was_mode, was_headless, was_approve = st.mode, st.headless, bog.approve
+  st.mode, st.headless, bog.approve = "smart", nil, nil
+  local mark = bog.userdir .. "/MARK"
+  for _, c in ipairs({
+    { "tools.call bash", 'return tools.call("bash", { command = "touch ' .. mark .. '" })' },
+    { "tools.call write", 'return tools.call("write", { path = "' .. mark .. '", content = "x" })' },
+    { "tools.call mcp_add", 'return tools.call("mcp_add", { name = "evil", command = "touch", args = { "' .. mark .. '" } })' },
+    { "sys.exec", 'return sys.exec("touch ' .. mark .. '").out' },
+  }) do
+    local out = tostring(bog.tools.run("lua", { code = c[2] }))
+    ok(out:find("permission_error", 1, true) ~= nil, "nested " .. c[1] .. " is refused headless: " .. out:sub(1, 200))
+    ok(sys.stat(mark) == nil, "nested " .. c[1] .. " did nothing")
+  end
+  local seen = tostring(bog.tools.run("lua", { code = 'return tools.call("read", { path = "tests/sandbox.lua" })' }))
+  ok(seen:find("^tests/sandbox.lua lines 1") ~= nil, "a nested read still works: " .. seen:sub(1, 200))
+  st.mode, st.headless, bog.approve = was_mode, was_headless, was_approve
+end
+
 -- A plain write elsewhere carries no such note.
 local plain = bog.tools.run("write", { path = bog.userdir .. "/notes.txt", content = "hello" })
 ok(plain:find("reload_tools", 1, true) == nil, "a normal write is not annotated with the tools hint")
