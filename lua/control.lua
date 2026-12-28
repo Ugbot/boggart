@@ -664,7 +664,9 @@ end, "cancel the running turn / fleet")
 -- it when the job reaches the front of the queue (lua/threadops.lua), so a
 -- prompt queued for one session never runs in whichever session is active by
 -- then. Without a sid the turn runs in the active session, as before.
+-- -> the job's id, or nil and why when there is no text to run.
 function M.enqueue_prompt(text, source, opts)
+  if type(text) ~= "string" or text == "" then return nil, "a prompt needs text" end
   opts = opts or {}
   local id = tostring(os.time()) .. "-" .. tostring(math.random(1e6))
   local sid = opts.sid ~= nil and tostring(opts.sid) or nil

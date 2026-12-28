@@ -187,7 +187,8 @@ tool {
             .. "; follow it with boggart_sessions and boggart_transcript")
         end
       end
-      local job = C.enqueue_prompt(a.prompt, "mcp", { sid = sid })
+      local job, why = C.enqueue_prompt(a.prompt, "mcp", { sid = sid })
+      if not job then return tool_error("validation_error", why) end
       return result({ accepted = true, job_id = job, session_id = sid or json.null },
         "queued as job " .. tostring(job) .. "; follow it with boggart_sessions and boggart_transcript")
     end
