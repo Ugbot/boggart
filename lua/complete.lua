@@ -203,6 +203,7 @@ M.commands = {
   { name = "diff",     help = "git diff of the working tree: [ref] [-- path...]" },
   { name = "commit",   help = "stage all + commit (with a message, or let the model write one)" },
   { name = "push",     help = "git push; hands a rejection to the agent to resolve" },
+  { name = "pr",       help = "push the branch and open a pull request with gh: /pr [title]" },
   { name = "sync",     help = "git pull --rebase [remote [branch]]; hands conflicts to the agent" },
   { name = "quit",     help = "exit" },
   { name = "wq",       help = "save and exit; in the TUI, prints `boggart --tui --resume <id>` to reopen here" },
@@ -235,7 +236,7 @@ M.GROUPS = {
   { title = "running work",
     names = { "until", "react", "goal", "agents", "dispatch", "autoskills", "role", "kpis", "ledger", "trace", "judge", "ladder", "harden", "learn", "station", "tracker", "story", "perf" } },
   { title = "git",
-    names = { "status", "diff", "commit", "push", "sync" } },
+    names = { "status", "diff", "commit", "push", "pr", "sync" } },
   { title = "the harness itself",
     names = { "reload", "ext", "reset", "memory", "doctor", "help" } },
 }

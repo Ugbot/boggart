@@ -42,7 +42,7 @@ local want = { help = true, tools = true, auth = true, doctor = true, mcp = true
   trace = true, judge = true, ladder = true, harden = true, learn = true, station = true, tracker = true, story = true, perf = true,
   ["until"] = true, react = true, goal = true, new = true, clear = true, compact = true,
   cost = true, usage = true, ledger = true, copy = true, speak = true, imagine = true, websearch = true, egress = true, mode = true, toolpolicy = true, dispatch = true, autoskills = true, role = true,
-  status = true, diff = true, commit = true, push = true, sync = true, quit = true, wq = true }
+  status = true, diff = true, commit = true, push = true, pr = true, sync = true, quit = true, wq = true }
 for _, c in ipairs(C.commands) do
   check(want[c.name], "unexpected command in registry: /" .. c.name)
   want[c.name] = nil

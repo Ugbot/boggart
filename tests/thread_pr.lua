@@ -55,6 +55,26 @@ F.finish(xpcall(function()
   ok(not r:find("ghp_ABC") and not r:find("github_pat_11") and not r:find("abc%.def")
     and not r:find("p4ss") and not r:find("s3cret") and not r:find("hunter2"), "tokens redacted: " .. r)
 
+  -- ---- terminal control bytes gh passes on (BMUX-273) --------------------------------------
+  -- CSI, an OSC ended by BEL, one ended by ST, a UTF-8 C1 CSI, a newline
+  local EVIL = "\27[2J\27]52;c;cHduZWQ=\7\27]8;;https://evil.example/\27\\\xC2\x9B\n"
+  local function dirty(s) return s:find("[%z\1-\31\127]") or s:find("\xC2[\x80-\x9F]") or s:find("cHduZWQ=", 1, true) end
+  local ev = P.normalize({ number = 7, url = "https://github.com/o/r/pull/7" .. EVIL, state = "OPEN",
+    headRefName = "feat" .. EVIL .. "x", baseRefName = "ma" .. EVIL .. "in", mergeable = "CONFLICTING",
+    statusCheckRollup = {
+      { name = "li" .. EVIL .. "nt", status = "COMPLETED", conclusion = "FAILURE" .. EVIL, workflowName = "c" .. EVIL .. "i",
+        detailsUrl = "https://ci.example/1" .. EVIL },
+      { context = "ext" .. EVIL, state = "ERROR", targetUrl = "https://ci.example/2" .. EVIL } } })
+  for _, v in ipairs({ ev.url, ev.head, ev.base, ev.checks[1].name, ev.checks[1].conclusion, ev.checks[1].url,
+      ev.checks[1].workflow, ev.checks[2].name, ev.checks[2].url, ev.summary.failing[1] or "\27" }) do
+    ok(not dirty(v), "#273 no control bytes in a PR field: " .. string.format("%q", v))
+  end
+  eq(ev.checks[1].state, "fail", "#273 a failing check whose conclusion carries an escape still fails")
+  local _, rwhy = P.merge_refusal(ev, {})
+  ok(not dirty(rwhy), "#273 the refusal names a clean base branch")
+  local etext = P.fix_prompt(ev, P.failed_logs({ id = "t_x" }, ev))
+  ok(etext:find("https://ci.example/1", 1, true) and not dirty((etext:gsub("\n", ""))), "#273 the fix prompt has no control bytes")
+
   -- ---- a thread with a pushed branch and a fake gh ----------------------------------------
   local repo = F.new_repo("r1")
   local A = assert(ts.create_worktree{ repo = repo, title = "pr thread", base = "main" })
@@ -163,6 +183,30 @@ F.finish(xpcall(function()
   eq(q4.w.t_e.error and q4.w.t_e.error.code, "unavailable", "an error is kept on the poll")
   eq(q4.w.t_e.interval, P.POLL_MIN_S * 2, "an error backs off")
 
+  -- ---- a manual refresh is a call too (BMUX-276) ------------------------------------------
+  local q5 = P.Poller.new({ list = function() return { { id = "t_r" } } end, now = function() return now end,
+    spawn = function(work, done) done(st) end })
+  eq(q5:fresh("t_r"), nil, "nothing read yet: a refresh calls gh")
+  q5:observe("t_r", st)
+  eq(q5:fresh("t_r"), st, "a second refresh inside the TTL answers from the last read")
+  q5:wake("t_r")
+  eq(q5:fresh("t_r"), nil, "after a push the last read is out of date")
+  q5:observe("t_r", st)
+  now = now + P.REFRESH_TTL_S
+  eq(q5:fresh("t_r"), nil, "past the TTL a refresh calls gh again")
+  local taken = 0
+  while taken <= P.CALLS_PER_MIN and q5:take() do taken = taken + 1 end
+  eq(taken, P.CALLS_PER_MIN, "manual refreshes stop at the per-minute budget")
+  now = now + 120
+  eq(q5:take(), true, "and go on a minute later")
+  now = now + 120
+  -- a wake while a read is in flight is not lost to that read's answer
+  local later
+  local q6 = P.Poller.new({ list = function() return { { id = "t_w" } } end, now = function() return now end,
+    spawn = function(work, done) later = done end })
+  q6:tick(); q6:wake("t_w"); later(st)
+  eq(q6:tick(), 1, "a push during a read: read again on the next tick")
+
   -- ---- failing checks -> the agent ---------------------------------------------------------
   view()
   st = assert(P.status(A))
@@ -218,6 +262,33 @@ F.finish(xpcall(function()
   eq(m2 and m2.status.state, "merged", "the status after says merged")
   local bad = P.merge(A, { method = "octopus" })
   eq(bad, nil, "an unknown method is refused")
+  -- a merge queue: gh exits 0 and the PR is still open, or the read after the
+  -- merge fails (BMUX-277). Neither is a merge.
+  write(D .. "/merge.queue", "")
+  view({ checks = { rollup[1] } })
+  local mq, _, _, fq = P.merge(A, {})
+  ok(mq ~= nil and mq.merged == false and mq.queued == true, "#277 exit 0 and still OPEN: queued, not merged")
+  eq(fq and fq.state, "open", "#277 the status says open"); eq(fq and fq.merge, "queued", "#277 and queued")
+  eq(P.brief(fq or {}).merge, "queued", "#277 the row says queued")
+  write(D .. "/merge.queue", "fail the read")
+  local mu, _, _, fu = P.merge(A, {})
+  ok(mu ~= nil and mu.merged == false and mu.queued == nil and mu.unknown == true,
+    "#277 exit 0 and no read after it: unknown, not merged")
+  eq(fu and fu.state, "open", "#277 the state is as last read"); eq(fu and fu.merge, "unknown", "#277 marked unknown")
+  local merged_events = 0
+  local hm = bog.events.on("thread:pr_merged", function() merged_events = merged_events + 1 end,
+    { desc = "test", source = "thread_pr.lua" })
+  local api = require("threadapi")
+  if fu then api.apply_pr_status(A.id, fu) end
+  eq(merged_events, 0, "#277 no thread:pr_merged for an unknown outcome")
+  eq((P.brief(P.saved(ts.get(A.id))) or {}).merge, "unknown", "#277 the row shows it")
+  os.remove(D .. "/merge.queue"); os.remove(D .. "/view.exit")
+  view({ checks = { rollup[1] }, state = "MERGED" })
+  api.apply_pr_status(A.id, assert(P.status(A)))
+  eq(merged_events, 1, "#277 the next read that says merged resolves it")
+  bog.events.off(hm)
+  ts.set(A.id, { state = "idle" })
+
   -- gh refuses (the head moved on GitHub between the read and the merge)
   view({ checks = { rollup[1] } })
   write(D .. "/merge.fail", "GraphQL: Head branch was modified. Review and try the merge again.\n")
@@ -315,6 +386,102 @@ F.finish(xpcall(function()
   eq(rj.url, "https://github.com/o/r/pull/7#issuecomment-900", "pr_reply posts and answers with the URL")
   eq(posted(), before + 1, "one comment posted")
   T.current = real_current
+
+  -- ---- opening the pull request (BTEAM-54, BTEAM-61, BMUX-282) --------------------------------
+  local repo2 = F.new_repo("r2")
+  local function creates() return select(2, (read(D .. "/create.log") or ""):gsub("pr create ", "")) end
+  local function remote_sha(b) return (sh("git -C " .. q(F.real .. "/r2.git") .. " rev-parse -q --verify refs/heads/" .. q(b))) end
+  local C = assert(ts.create_worktree{ repo = repo2, title = "open a pr", base = "main" })
+  F.commit_in(C, "c.txt", "c\n", "C work")
+  -- a deny rule on gh pr create refuses even confirmed, before the push and gh
+  perm.rules = { bash = { ["gh pr create*"] = "deny" } }
+  local before_c = creates()
+  local dp, dcode = T.pr(C.id, { confirmed = true })
+  ok(dp == nil and dcode == "forbidden", "#61 deny `gh pr create*` -> forbidden (" .. tostring(dcode) .. ")")
+  eq(creates(), before_c, "#61 gh never ran"); eq(remote_sha(C.branch), "", "#61 and nothing was pushed")
+  perm.rules = {}
+  -- a push the remote rejects keeps push()'s code
+  local ship = require("ship")
+  local real_push = ship.push
+  ship.push = function() return nil, "! [rejected] x -> x (fetch first)" end
+  eq(select(2, T.pr(C.id, { confirmed = true })), "conflict", "#61 a rejected push is a conflict")
+  ship.push = function() return nil, "refusing to push the default branch" end
+  eq(select(2, T.pr(C.id, { confirmed = true })), "forbidden", "#61 a refused push is forbidden")
+  ship.push = real_push
+  -- gh colours its output: the stored link is the URL alone
+  write(D .. "/create.url", "\27[1m\27]8;;x\7https://github.com/o/r/pull/21\27[0m\7\n")
+  local o1, _, owhy = T.pr(C.id, { confirmed = true, title = "T" })
+  eq(o1 and o1.url, "https://github.com/o/r/pull/21", "#61 the URL without gh's escapes " .. tostring(owhy))
+  eq(T.prs(ts.get(C.id))[1].url, "https://github.com/o/r/pull/21", "#61 stored clean")
+  -- gh does not find the linked, open PR: nothing is pushed or created
+  F.commit_in(C, "c2.txt", "c\n", "C more")
+  local pushed, made = remote_sha(C.branch), creates()
+  write(D .. "/view.json", "GraphQL: Could not resolve to a PullRequest\n"); write(D .. "/view.exit", "1")
+  local nf, nfcode, nfwhy = T.pr(C.id, { confirmed = true })
+  ok(nf == nil and nfcode == "conflict", "#282 not_found on the linked PR refuses (" .. tostring(nfcode) .. ")")
+  ok(tostring(nfwhy):find("#21", 1, true) and tostring(nfwhy):find("unlink", 1, true), "#282 and says why: " .. tostring(nfwhy))
+  eq(creates(), made, "#282 no gh pr create"); eq(remote_sha(C.branch), pushed, "#282 no push")
+  eq(T.prs(ts.get(C.id))[1].state, "open", "#282 the link is kept as it was")
+  os.remove(D .. "/view.exit")
+  -- unlinked, the thread opens again; gh says the branch has a PR: that one is linked
+  assert(P.unlink(C.id, { number = 21 }))
+  ok(P.unlinked(ts.get(C.id), "https://github.com/o/r/pull/21"), "unlink is remembered")
+  write(D .. "/create.fail", "a pull request for branch \"x\" into branch \"main\" already exists:\n\27[36mhttps://github.com/o/r/pull/21\27[0m\n")
+  local ex, _, exwhy = T.pr(C.id, { confirmed = true, title = "T" })
+  eq(ex and ex.url, "https://github.com/o/r/pull/21", "#61 the existing PR is linked " .. tostring(exwhy))
+  eq(ex and ex.existing, true, "#61 as an existing one")
+  eq(#T.prs(ts.get(C.id)), 1, "#61 it is on the thread"); ok(not P.unlinked(ts.get(C.id), ex and ex.url), "and no longer unlinked")
+  write(D .. "/create.fail", "GraphQL: No commits between main and x\n")
+  local C2 = assert(ts.create_worktree{ repo = repo2, title = "gh fails", base = "main" })
+  F.commit_in(C2, "e.txt", "e\n", "E work")
+  eq(select(2, T.pr(C2.id, { confirmed = true, title = "T" })), "internal", "any other gh failure is still a failure")
+  os.remove(D .. "/create.fail"); os.remove(D .. "/create.url")
+
+  -- /pr [title]: in a thread's worktree the link is the thread's; in a plain
+  -- checkout the PR is opened and nothing is recorded (BTEAM-54 #5738/#5739)
+  local gitcmd = require("gitcmd")
+  local function slash(dir, arg)
+    assert(uv.chdir(dir))
+    local r = gitcmd.run("pr", arg)
+    assert(uv.chdir(F.original))
+    return r or {}
+  end
+  local r1 = slash(C2.cwd, "My title")
+  ok(tostring(r1.text):find("opened https://github.com/o/r/pull/7", 1, true), "/pr opens it: " .. tostring(r1.text or r1.run))
+  local cl = read(D .. "/create.log") or ""
+  ok(cl:find("pr create --head " .. C2.branch .. " --base main --title My title --body", 1, true), "#5739 /pr 'My title' passes the title: " .. cl)
+  eq(remote_sha(C2.branch), sh("git -C " .. q(C2.cwd) .. " rev-parse HEAD"), "#5738 the branch was pushed first")
+  eq((T.prs(ts.get(C2.id))[1] or {}).url, "https://github.com/o/r/pull/7", "#5738 the link is on the thread")
+  local G2 = "git -C " .. q(repo2) .. " "
+  ok(tostring(slash(repo2, "").text):find("never opened from the default branch", 1, true), "/pr on main is refused")
+  sh(G2 .. "checkout -q -b feat/plain")
+  ok(tostring(slash(repo2, "").text):find("nothing to propose", 1, true), "#5739 0 commits ahead: nothing to propose")
+  write(repo2 .. "/p.txt", "p\n"); sh(G2 .. "add p.txt"); sh(G2 .. "commit -q -m 'plain work'")
+  local r3 = slash(repo2, "")
+  ok(tostring(r3.text):find("(feat/plain -> main)", 1, true), "/pr in a plain checkout: " .. tostring(r3.text or r3.run))
+  ok((read(D .. "/create.log") or ""):find("--head feat/plain --base main --title plain work", 1, true), "titled from its commit")
+  perm.rules = { bash = { ["gh pr create*"] = "deny" } }
+  ok(tostring(slash(repo2, "").text):find("permission denied", 1, true), "a deny rule holds for /pr too")
+  perm.rules = {}
+
+  -- ---- the serve's poll is woken by a new PR and by a push (BMUX-275, BMUX-276) -------------
+  -- tick 0: the poller without its timer, so this test is its clock
+  uv.os_setenv("BOGGART_PR_POLL_TICK_S", "0")
+  api.start({})
+  local sp = api.pr_poller()
+  ok(sp ~= nil, "the serve's poller is up")
+  for _, name in ipairs({ "thread:pr_opened", "thread:pushed" }) do
+    for _, state in ipairs({ "polling", "expired", "stopped" }) do
+      local e2 = sp:entry(A.id)
+      e2.state, e2.interval, e2.next_at, e2.inflight = state, P.POLL_MAX_S, os.time() + P.POLL_MAX_S, nil
+      e2.last, e2.read_at = st, os.time()
+      bog.events.emit(name, { thread_id = A.id, op = "op_1", result = {} })
+      ok(e2.state == "polling" and e2.next_at <= os.time(), name .. ": a poll that was " .. state .. " is due on the next tick")
+      eq(sp:fresh(A.id), nil, name .. ": a refresh reads again")
+    end
+  end
+  api.stop()
+  uv.os_unsetenv("BOGGART_PR_POLL_TICK_S")
 
   uv.os_unsetenv("BOGGART_GH"); uv.os_unsetenv("FAKEGH_DIR")
 end, debug.traceback))

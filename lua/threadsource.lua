@@ -42,7 +42,10 @@ local function gh_bin() return require("threadops").gh_bin() end
 -- stay), cut to max bytes on a UTF-8 boundary, "[...]" marking a cut.
 function M.clean(s, max)
   s = tostring(s or "")
-  s = s:gsub("\27%[[%d;?]*[ -/]*[@-~]", ""):gsub("\27%][^\7\27]*\7", ""):gsub("\27[@-_]", "")
+  -- CSI; the whole of an OSC, DCS, SOS, PM or APC string, ended by BEL or ST;
+  -- then any other two-byte escape
+  s = s:gsub("\27%[[0-?]*[ -/]*[@-~]", ""):gsub("\27[%]PX^_][^\7\27]*\7", "")
+    :gsub("\27[%]PX^_][^\7\27]*\27\\", ""):gsub("\27[@-_]", "")
   s = s:gsub("\r\n", "\n"):gsub("[%z\1-\8\11-\31\127]", "")
   -- C1 controls as UTF-8 (U+0080..U+009F: a CSI is U+009B) and the bidi
   -- overrides and isolates (U+202A..U+202E, U+2066..U+2069): text from a

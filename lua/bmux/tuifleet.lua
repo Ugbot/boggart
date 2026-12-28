@@ -402,13 +402,14 @@ function UI:actions(row)
       end}
     end
   end
-  -- diff, commit and push in the agent's own cwd, run by the server
+  -- diff, commit, push and pull request in the agent's own cwd, run by the server
   -- (BMUX-158): only for the server's own agents (not a roster row from the
   -- serve session, the scheduler or another host)
   if row.cwd and (row.source==nil or row.source=='fleet')then
     out[#out+1]={key='d',text='Diff',run=function()if valid()then self:git_diff(row)end end}
     out[#out+1]={key='c',text='Commit',run=function()if valid()then self:git_commit(row)end end}
     out[#out+1]={key='P',text='Push',run=function()if valid()then self:git_push(row)end end}
+    out[#out+1]={key='o',text='Open PR',run=function()if valid()then self:git_pr(row)end end}
   end
   return out
 end
@@ -467,6 +468,20 @@ function UI:git_push(row)
       self:note('Pushed '..tostring(r.branch or '?')..' to '..tostring(r.remote or 'origin'))
     end)
   end}
+end
+function UI:git_pr(row)
+  self:edit('Pull request title for '..row.name..' (empty: from its commits)',function(title)
+    self.editor=nil
+    self.confirm={text='Push '..row.name..'\'s branch and open a pull request? (y confirms, Escape cancels)',run=function()
+      self.confirm=nil;self:note('Opening a pull request...')
+      self.client:git_op(row.remote_id,row.generation,'pr',{title=title:find('%S')and title or nil,confirm=true},function(why,op)
+        if self.closed then return end
+        if why then self:note('Pull request refused: '..op_problem(why));return end
+        local r=op.result or {}
+        self:note((r.existing and 'Updated 'or 'Opened ')..tostring(r.url or '?'))
+      end)
+    end}
+  end)
 end
 function UI:diff_input(e)
   local d=self.diff;if not d then self.mode='fleet';return end

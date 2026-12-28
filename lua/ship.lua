@@ -566,8 +566,14 @@ function M.commit(o)
   end
   local seen = {}
   for _, l in ipairs(lines) do seen[l] = true end
+  -- which thread, agent and session made the commit is ship's to say
+  -- (o.thread_id, o.agent_id, o.session_id): a caller's own line for one of
+  -- those keys would name a second, different one
+  local own = { [trailers.KEYS.thread:lower()] = true, [trailers.KEYS.agent:lower()] = true,
+    [trailers.KEYS.session:lower()] = true }
   for _, t in ipairs(type(o.trailers) == "table" and o.trailers or {}) do
-    if type(t) == "string" and t ~= "" and not t:find("[%c]") and not seen[t] then
+    if type(t) == "string" and t ~= "" and not t:find("[%c]") and not seen[t]
+      and not own[(t:match("^%s*([^%s:=]+)") or ""):lower()] then
       seen[t] = true
       lines[#lines + 1] = t
     end

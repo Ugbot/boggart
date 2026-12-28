@@ -48,6 +48,22 @@ G.run{ task = "ship the release", persist = true, max_turns = 2, session = { id 
     w2 = spawn("tester", "ok")
     sink("done " .. G.SENTINEL)
   end }
+-- a spawn's name and task are model text: the row, the approvals' label and
+-- the children list get neither its control bytes nor all of it (BMUX-287)
+do
+  local ts = require("threadstore")
+  local parent = ts.create({ title = "p", state = "idle" })
+  local real = K.parent_thread_for
+  K.parent_thread_for = function() return parent.id end
+  local kid = K.prepare{ name = "ev\27[2J\27]0;x\7il\n" .. ("n"):rep(500), task = "do\27[31m it\7 now\nmore" }
+  local blank = K.prepare{ name = "\27[0m", task = "t" }
+  K.parent_thread_for = real
+  local row = ts.get(kid.thread_id)
+  ck(not (kid.name .. row.title):find("%c"), "no control bytes in a spawn's name or title: " .. string.format("%q", row.title))
+  ck(kid.name:find("^evil n") and #kid.name <= 60, "the name is kept, cut to 60: " .. kid.name)
+  ck(row.title:find("do it now", 1, true), "and the task's first line")
+  eq(blank.name, "agent", "a name with nothing printable in it is no name")
+end
 local gid = GS.list()[1] and GS.list()[1].id
 ck(gid and w1 and w2, "a stored goal with two workers")
 local Q = require("questions")

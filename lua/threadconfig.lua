@@ -59,13 +59,18 @@ end
 
 local function valid_mode(v) return require("perm").valid_mode(v, false) end
 local function valid_text(v) return type(v) == "string" and v:find("%S") ~= nil and #v <= 4096 end
+-- as POST /threads/:id/model takes one (threadmodel.switch): the value is
+-- printed, and a repository's comes from a file a person may not have read
+local function valid_model(v)
+  return valid_text(v) and #v <= require("threadmodel").SPEC_MAX and not v:find("%c")
+end
 local function valid_count(v)
   local n = math.tointeger(tonumber(v))
   return n ~= nil and n >= 64 and n <= 200000
 end
 
 M.KEYS = {
-  ["thread.model"] = { valid = valid_text, help = "model a new thread runs on (id, preset or provider/model)" },
+  ["thread.model"] = { valid = valid_model, help = "model a new thread runs on (id, preset or provider/model)" },
   ["thread.perm_mode"] = { valid = valid_mode, help = "permission mode a new thread opens in (a project's only narrows)" },
   ["thread.branch_prefix"] = { valid = valid_prefix, default = "boggart/", help = "prefix of a new thread's branch" },
   ["thread.setup"] = { valid = valid_text, help = "bootstrap command run once in a new worktree" },

@@ -28,6 +28,14 @@ eq(b.glyph, '*', 'running glyph')
 eq(b.dirty_known, false, 'dirty null is unknown, not clean')
 ck(not c.title:find('\27', 1, true), 'control bytes are stripped from titles')
 
+-- a PR's URL is painted: no control bytes, from the status or the link (BTEAM-61);
+-- a merge GitHub queued says so (BMUX-277)
+for _, p in ipairs({ View.pr_of({ number = 7, url = 'https://x/pull/7\27[2J', state = 'open', merge = 'queued' }),
+                     View.pr_of(nil, { number = 7, url = 'https://x/pull/7\27]0;t\7' }) }) do
+  ck(not p.url:find('[\27\7]'), 'the PR url has no control bytes: ' .. string.format('%q', p.url))
+end
+ck(View.pr_text({ number = 7, state = 'open', merge = 'queued' }):find('merge queued', 1, true), 'a queued merge is shown')
+
 -- row_text: width-invariant, and the badges outlive the title
 for _, r in ipairs(rows) do
   for w = 0, 90 do

@@ -1305,7 +1305,7 @@ local function handle_command(line)
     io.write(r, "\n")
     if bog.save_session then pcall(bog.save_session) end
   elseif cmd == "status" or cmd == "diff" or cmd == "commit"
-      or cmd == "push" or cmd == "sync" then
+      or cmd == "push" or cmd == "pr" or cmd == "sync" then
     -- Common git tasks as slash commands: run git directly, and only fall back
     -- to the model when it fails (see lua/gitcmd.lua). A { run = prompt } return
     -- asks the REPL/cTUI turn driver to hand the failure to the agent.

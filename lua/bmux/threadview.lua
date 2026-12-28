@@ -36,14 +36,14 @@ M.GLYPH = { draft = ".", running = "*", idle = " ", waiting = "?", done = "=", a
 function M.pr_of(st, link)
   if type(st) == "table" and num(st.number) then
     local c = type(st.checks) == "table" and st.checks or {}
-    return { number = math.tointeger(num(st.number)), url = str(st.url), state = str(st.state),
-      draft = st.draft == true, review = str(st.review), mergeable = str(st.mergeable),
+    return { number = math.tointeger(num(st.number)), url = str(st.url) and M.clean_text(st.url), state = str(st.state),
+      draft = st.draft == true, review = str(st.review), mergeable = str(st.mergeable), merge = str(st.merge),
       checks = { state = str(c.state) or "none", failed = math.tointeger(num(c.failed) or 0) or 0,
         pending = math.tointeger(num(c.pending) or 0) or 0, passed = math.tointeger(num(c.passed) or 0) or 0,
         total = math.tointeger(num(c.total) or 0) or 0 } }
   end
   if type(link) == "table" then
-    return { number = math.tointeger(num(link.number)), url = str(link.url), state = str(link.state) }
+    return { number = math.tointeger(num(link.number)), url = str(link.url) and M.clean_text(link.url), state = str(link.state) }
   end
   return nil
 end
@@ -65,6 +65,7 @@ end
 function M.pr_text(pr)
   if not pr or not pr.number then return nil end
   local s = "PR #" .. pr.number .. " " .. tostring(pr.state or "?") .. (pr.draft and " (draft)" or "")
+    .. (pr.merge == "queued" and " (merge queued)" or pr.merge == "unknown" and " (merge sent, outcome unknown)" or "")
   local c = pr.checks
   if c and c.total > 0 then
     local parts = {}

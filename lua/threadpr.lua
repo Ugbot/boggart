@@ -45,7 +45,10 @@ M.POLL_MIN_S = 30             -- first interval, and the interval after a change
 M.POLL_PENDING_MAX_S = 120    -- longest interval while checks are pending
 M.POLL_MAX_S = 600            -- longest interval otherwise
 M.WATCH_DEADLINE_S = 24 * 3600 -- no change for this long: stop polling the PR
-M.CALLS_PER_MIN = 30          -- gh calls the poll may make in any 60 s
+M.CALLS_PER_MIN = 30          -- gh calls the poll and manual refreshes may make in any 60 s
+M.REFRESH_TTL_S = 10          -- a manual refresh this soon after a read answers from it
+M.LOOKUPS_PER_TICK = 4        -- threads with no PR whose branch one tick looks up
+M.UNLINKED_KEPT = 50          -- unlinked PR urls remembered per thread
 M.CHECKS_KEPT = 50            -- checks kept on a status
 M.EXCERPT_MAX = 4000          -- bytes of failed log per check
 M.EXCERPT_LINES = 60
@@ -81,8 +84,13 @@ function M.redact(s)
   return s
 end
 
--- control bytes (an escape sequence in a CI log) never reach a client
-local function clean(s) return (tostring(s or ""):gsub("\27%[[%d;?]*[%a]", ""):gsub("[%z\1-\8\11-\31\127]", "")) end
+-- control bytes and escape sequences (CSI, OSC, C1) never reach a client, a
+-- terminal or a prompt: a CI log, a check's URL, a branch name (BMUX-273)
+local function clean(s) return require("threadsource").clean(s) end
+-- a one-line field (a name, a URL), at most max bytes
+local function field(s, max) return (clean(s):gsub("[\t\n]+", " "):gsub("%s+$", ""):sub(1, max)) end
+-- what gh printed, as an error may carry it
+local function said(out, max) return M.redact(clean(tostring(out or ""):sub(1, max))) end
 
 -- ---- normalising gh's answer ------------------------------------------------------
 local FAIL = { FAILURE = true, CANCELLED = true, TIMED_OUT = true, ACTION_REQUIRED = true,
@@ -96,10 +104,10 @@ local function check_of(c)
   if type(name) ~= "string" then return nil end
   local state
   if c.context ~= nil and c.name == nil then            -- a commit status
-    local s = tostring(c.state or "")
+    local s = field(c.state or "", 100)
     state = s == "SUCCESS" and "pass" or FAIL[s] and "fail" or "pending"
   else
-    local st, con = tostring(c.status or ""), tostring(c.conclusion or "")
+    local st, con = field(c.status or "", 100), field(c.conclusion or "", 100)
     if st ~= "COMPLETED" and con == "" then state = "pending"
     elseif con == "SUCCESS" or con == "NEUTRAL" then state = "pass"
     elseif con == "SKIPPED" then state = "skipped"
@@ -107,10 +115,10 @@ local function check_of(c)
     else state = "pending" end
   end
   local url = c.detailsUrl or c.targetUrl
-  return { name = clean(name):sub(1, 200), state = state,
-    conclusion = (c.conclusion or c.state) and tostring(c.conclusion or c.state) or nil,
-    url = type(url) == "string" and url:sub(1, 500) or nil,
-    workflow = type(c.workflowName) == "string" and clean(c.workflowName):sub(1, 200) or nil }
+  return { name = field(name, 200), state = state,
+    conclusion = (c.conclusion or c.state) and field(c.conclusion or c.state, 100) or nil,
+    url = type(url) == "string" and field(url, 500) or nil,
+    workflow = type(c.workflowName) == "string" and field(c.workflowName, 200) or nil }
 end
 
 -- checks_of(rollup) -> checks, summary {state = success|failure|pending|none,
@@ -133,7 +141,7 @@ function M.checks_of(rollup)
   return checks, s
 end
 
-local function lower(v) return type(v) == "string" and v ~= "" and v:lower() or nil end
+local function lower(v) return type(v) == "string" and v ~= "" and field(v, 100):lower() or nil end
 
 -- one comment's text as it may reach a client and a prompt: escape codes and
 -- control bytes out, tokens redacted, capped
@@ -142,7 +150,7 @@ local function body_of(s)
   if #s > M.FEEDBACK_BODY_MAX then s = s:sub(1, M.FEEDBACK_BODY_MAX) .. "\n[... cut]" end
   return s
 end
-local function login(a) return type(a) == "table" and type(a.login) == "string" and clean(a.login):sub(1, 100) or "someone" end
+local function login(a) return type(a) == "table" and type(a.login) == "string" and field(a.login, 100) or "someone" end
 
 -- feedback_of(comments, reviews) -> {{id, kind = comment|review, author,
 -- body, state?, at, url?}}, oldest first, the newest FEEDBACK_KEPT. A review
@@ -155,7 +163,7 @@ function M.feedback_of(comments, reviews)
       and not c.body:find(M.REPLY_MARK, 1, true) then
       out[#out + 1] = { id = tostring(c.id or c.url or ""), kind = "comment", author = login(c.author),
         body = body_of(c.body), at = type(c.createdAt) == "string" and c.createdAt or nil,
-        url = type(c.url) == "string" and c.url:sub(1, 500) or nil }
+        url = type(c.url) == "string" and field(c.url, 500) or nil }
     end
   end
   for _, r in ipairs(type(reviews) == "table" and reviews or {}) do
@@ -178,16 +186,16 @@ end
 -- normalize(gh json) -> status
 function M.normalize(v)
   local checks, summary = M.checks_of(v.statusCheckRollup)
-  local url = type(v.url) == "string" and v.url or nil
+  local url = type(v.url) == "string" and field(v.url, 500) or nil
   return {
     number = math.tointeger(tonumber(v.number)) or (url and math.tointeger(tonumber(url:match("/pull/(%d+)")))),
     url = url, state = lower(v.state) or "unknown", draft = v.isDraft == true,
     review = lower(v.reviewDecision) or "none",
     mergeable = lower(v.mergeable) or "unknown",
     merge_state = lower(v.mergeStateStatus),
-    head = type(v.headRefName) == "string" and v.headRefName or nil,
+    head = type(v.headRefName) == "string" and field(v.headRefName, 255) or nil,
     head_sha = type(v.headRefOid) == "string" and v.headRefOid:match("^%x+$") and v.headRefOid or nil,
-    base = type(v.baseRefName) == "string" and v.baseRefName or nil,
+    base = type(v.baseRefName) == "string" and field(v.baseRefName, 255) or nil,
     checks = checks, summary = summary, at = os.time(),
     feedback = M.feedback_of(v.comments, v.reviews),
   }
@@ -197,7 +205,7 @@ end
 function M.fingerprint(st)
   if type(st) ~= "table" then return "" end
   local parts = { tostring(st.state), tostring(st.review), tostring(st.mergeable), tostring(st.head_sha),
-    tostring(st.draft) }
+    tostring(st.draft), st.merge and ("merge:" .. tostring(st.merge)) or nil }
   for _, c in ipairs(st.checks or {}) do parts[#parts + 1] = c.name .. "=" .. c.state end
   -- a new review or comment is a change too (BMUX-333)
   for _, f in ipairs(type(st.feedback) == "table" and st.feedback or {}) do parts[#parts + 1] = "f:" .. tostring(f.id) end
@@ -209,7 +217,7 @@ function M.brief(st)
   if type(st) ~= "table" then return nil end
   local s = type(st.summary) == "table" and st.summary or {}
   return { number = st.number, url = st.url, state = st.state, draft = st.draft, review = st.review,
-    mergeable = st.mergeable, head_sha = st.head_sha, at = st.at,
+    mergeable = st.mergeable, head_sha = st.head_sha, merge = st.merge, at = st.at,
     checks = { state = s.state or "none", total = s.total or 0, passed = s.passed or 0,
       failed = s.failed or 0, pending = s.pending or 0 } }
 end
@@ -248,17 +256,82 @@ function M.status(row, opts)
     if out:find("no pull requests? found") or out:find("Could not resolve") then
       return nil, "not_found", "no pull request for " .. target
     end
-    return nil, "gh_failed", "gh pr view failed: " .. M.redact(out:sub(1, 500))
+    return nil, "gh_failed", "gh pr view failed: " .. said(out, 500)
   end
   local okj, v = pcall(json.decode, out)
   if not okj or type(v) ~= "table" then return nil, "gh_failed", "gh pr view printed no JSON" end
-  return M.normalize(v)
+  local st = M.normalize(v)
+  if opts.target == nil and M.unlinked(row, st.url) then
+    return nil, "not_found", "pull request #" .. tostring(st.number) .. " was unlinked from this thread"
+  end
+  return st
+end
+
+-- unlinked(row, url) -> true when a person took that PR off the thread: a
+-- read by branch does not put it back
+function M.unlinked(row, url)
+  local meta = type(row) == "table" and type(row.meta) == "table" and row.meta or {}
+  for _, u in ipairs(type(meta.prs_unlinked) == "table" and meta.prs_unlinked or {}) do
+    if u == url then return true end
+  end
+  return false
+end
+
+-- unlink(id, {url} | {number}) -> row, link | nil, code, why: the PR off the
+-- thread, its status too, and remembered so the poll does not link it again.
+-- Nothing changes on GitHub. threadops.link_pr (a PR opened here) links it again.
+function M.unlink(id, o)
+  local row = TS().get(id)
+  if not row then return nil, "not_found", "no thread " .. tostring(id) end
+  local meta = type(row.meta) == "table" and row.meta or {}
+  local keep, gone = {}, nil
+  for _, p in ipairs(type(meta.prs) == "table" and meta.prs or {}) do
+    if type(p) == "table" and not gone and (o.url ~= nil and p.url == o.url or o.url == nil and p.number == o.number) then
+      gone = p
+    else keep[#keep + 1] = p end
+  end
+  if not gone then return nil, "not_found", "that pull request is not linked to this thread" end
+  meta.prs = keep
+  local list = type(meta.prs_unlinked) == "table" and meta.prs_unlinked or {}
+  list[#list + 1] = gone.url
+  while #list > M.UNLINKED_KEPT do table.remove(list, 1) end
+  meta.prs_unlinked = list
+  if type(meta.pr_status) == "table" and meta.pr_status.url == gone.url then meta.pr_status = nil end
+  local new, why = TS().set(id, { meta = meta })
+  if not new then return nil, "internal", tostring(why) end
+  return new, gone
+end
+
+-- lookup(row, take) -> status | nil, code, why: a PR opened outside Boggart
+-- on the branch of a thread that has none (BMUX-198). gh is asked only for a
+-- branch some remote has, and take() counts that call. A PR that is already
+-- merged or closed is this thread's only when its head is the worktree's.
+function M.lookup(row, take)
+  local cwd, branch = row.cwd, row.branch
+  if not cwd or sys.stat(cwd) ~= "dir" then return nil, "not_found", "no worktree" end
+  local ship = require("ship")
+  local out, c = ship.git_any(cwd, { "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/*/" .. branch })
+  if c ~= 0 or not tostring(out):find("%S") then return nil, "not_found", "the branch is on no remote" end
+  if branch == row.base or branch == require("threadops").default_branch(cwd) then
+    return nil, "not_found", "a base branch has no pull request of its own"
+  end
+  if take and not take() then return nil, "rate_limited", "the gh call budget is spent" end
+  local st, code, why = M.status(row)
+  if st and st.head and st.head ~= branch then return nil, "not_found", "a pull request from another branch" end
+  if st and st.state ~= "open" then
+    local head, hc = ship.git_any(cwd, { "rev-parse", "HEAD" })
+    if hc ~= 0 or st.head_sha ~= tostring(head):match("%x+") then
+      return nil, "not_found", "an earlier pull request on this branch"
+    end
+  end
+  return st, code, why
 end
 
 -- save(id, status): the status on the row, and the link's state kept current
 function M.save(id, st)
   local row = TS().get(id)
   if not row then return nil end
+  if M.unlinked(row, st.url) then return row end    -- unlinked while it was being read
   local meta = type(row.meta) == "table" and row.meta or {}
   meta.pr_status = st
   if type(meta.prs) ~= "table" then meta.prs = {} end
@@ -354,17 +427,17 @@ function M.comments(row)
     local r, c2, w2 = gh(row, { "api", string.format("repos/{owner}/{repo}/pulls/%d/comments?per_page=%d",
       st.number, M.INLINE_KEPT) })
     if not r then ierr = tostring(w2 or c2)
-    elseif r.code ~= 0 then ierr = "gh api failed: " .. M.redact(tostring(r.out or ""):sub(1, 300))
+    elseif r.code ~= 0 then ierr = "gh api failed: " .. said(r.out, 300)
     else
       local okj, list = pcall(json.decode, tostring(r.out or ""))
       for _, c in ipairs(okj and type(list) == "table" and list or {}) do
         if type(c) == "table" and type(c.body) == "string" and not c.body:find(M.REPLY_MARK, 1, true) then
           inline[#inline + 1] = { id = math.tointeger(tonumber(c.id)), kind = "inline", author = login(c.user),
-            body = body_of(c.body), path = type(c.path) == "string" and clean(c.path):sub(1, 500) or nil,
+            body = body_of(c.body), path = type(c.path) == "string" and field(c.path, 500) or nil,
             line = math.tointeger(tonumber(c.line or c.original_line)),
             in_reply_to = math.tointeger(tonumber(c.in_reply_to_id)),
             at = type(c.created_at) == "string" and c.created_at or nil,
-            url = type(c.html_url) == "string" and c.html_url:sub(1, 500) or nil }
+            url = type(c.html_url) == "string" and field(c.html_url, 500) or nil }
         end
       end
     end
@@ -395,14 +468,14 @@ function M.reply(row, o)
     local r, c, w = gh(row, { "api", "--method", "POST",
       string.format("repos/{owner}/{repo}/pulls/%d/comments/%d/replies", n, to), "-f", "body=" .. body })
     if not r then return nil, c, w end
-    if r.code ~= 0 then return nil, "gh_failed", "gh api failed: " .. M.redact(tostring(r.out or ""):sub(1, 500)) end
+    if r.code ~= 0 then return nil, "gh_failed", "gh api failed: " .. said(r.out, 500) end
     local okj, v = pcall(json.decode, tostring(r.out or ""))
     return { url = okj and type(v) == "table" and type(v.html_url) == "string" and v.html_url or nil, to = to,
       id = okj and type(v) == "table" and math.tointeger(tonumber(v.id)) or nil }
   end
   local r, c, w = gh(row, { "pr", "comment", target, "--body", body })
   if not r then return nil, c, w end
-  if r.code ~= 0 then return nil, "gh_failed", "gh pr comment failed: " .. M.redact(tostring(r.out or ""):sub(1, 500)) end
+  if r.code ~= 0 then return nil, "gh_failed", "gh pr comment failed: " .. said(r.out, 500) end
   return { url = tostring(r.out or ""):match("(https?://%S+)") }
 end
 
@@ -438,7 +511,7 @@ function M.failed_logs(row, st, names)
         if r and r.code == 0 then
           e.excerpt = M.redact(clean(tail(tostring(r.out or ""), M.EXCERPT_LINES, M.EXCERPT_MAX)))
         elseif r then
-          e.log_error = M.redact(tostring(r.out or ""):sub(1, 300))
+          e.log_error = said(r.out, 300)
         end
       end
       out[#out + 1] = e
@@ -508,7 +581,7 @@ function M.merge_command(number, method)
   return "gh pr merge " .. tostring(number) .. " --" .. method
 end
 
--- merge(row, {method, force, sha}) -> {merged, number, url, method, sha, status}, nil, nil,
+-- merge(row, {method, force, sha}) -> {merged, queued?, unknown?, number, url, method, sha, status}, nil, nil,
 -- full status | nil, code, why[, status]. The caller saves the status. Runs in an actor (it waits on gh). The head guard: the
 -- reviewed sha is `sha` when given, else the worktree's HEAD; the remote head
 -- must be that sha, and gh is told so (--match-head-commit), so a push that
@@ -539,18 +612,25 @@ function M.merge(row, o)
     local out = tostring(r.out or "")
     local c = (out:find("[Hh]ead branch was modified") or out:find("match%-head%-commit") or out:find("expected head sha"))
       and "head_moved" or out:find("not mergeable") and "not_mergeable" or "gh_failed"
-    return nil, c, "gh pr merge failed: " .. M.redact(out:sub(1, 1000))
+    return nil, c, "gh pr merge failed: " .. said(out, 1000)
   end
-  -- what GitHub says now (a merge queue may leave it open)
-  local after = M.status(row) or st
-  if after == st then after.state = "merged" end
-  return { merged = after.state == "merged", queued = after.state == "open" or nil, number = st.number,
-    url = st.url, method = method, sha = st.head_sha, status = M.brief(after) }, nil, nil, after
+  -- What GitHub says now: exit 0 also means "added to the merge queue". Still
+  -- open is queued; a read that fails says nothing, so the outcome is unknown
+  -- and never called merged (BMUX-277). `merge` on the status is dropped by
+  -- the next read, which knows.
+  local after = M.status(row)
+  local merge = not after and "unknown" or after.state == "open" and "queued" or nil
+  after = after or st
+  after.merge = merge
+  return { merged = after.state == "merged", queued = merge == "queued" or nil, unknown = merge == "unknown" or nil,
+    number = st.number, url = st.url, method = method, sha = st.head_sha, status = M.brief(after) }, nil, nil, after
 end
 
 -- ---- the poll ----------------------------------------------------------------------------
 -- Poller.new{list = fn() -> rows, busy = fn(id), on_status = fn(id, st, prev, changed),
 --   on_error = fn(id, code, why), now = fn() -> seconds, spawn = fn(work, done)}
+-- A row with pr_lookup = true has no PR yet: its branch is looked up instead
+-- (lookup), and finding none only backs off. List those after the linked ones.
 -- tick() starts the polls that are due. Each PR has {interval, next_at,
 -- last_change, inflight, state}; a PR that is merged or closed, or has not
 -- changed for WATCH_DEADLINE_S, is no longer polled (state stopped|expired)
@@ -574,6 +654,21 @@ function Poller:budget()
   return #keep < M.CALLS_PER_MIN
 end
 
+-- take() -> true when a gh call may be made now, and it is counted
+function Poller:take()
+  if not self:budget() then return false end
+  self.calls[#self.calls + 1] = self:now()
+  return true
+end
+
+-- fresh(id) -> the last status, when it was read within REFRESH_TTL_S and
+-- nothing has woken the poll since
+function Poller:fresh(id)
+  local e = self.w[id]
+  if e and e.last and e.read_at and self:now() - e.read_at < M.REFRESH_TTL_S then return e.last end
+  return nil
+end
+
 function Poller:entry(id)
   local e = self.w[id]
   if not e then
@@ -587,8 +682,13 @@ end
 function Poller:wake(id)
   local e = self:entry(id)
   e.interval, e.next_at, e.last_change, e.state = M.POLL_MIN_S, self:now(), self:now(), "polling"
+  e.read_at = nil
+  e.again = e.inflight       -- a read in flight began before this: read once more
   return e
 end
+
+-- forget(id): its PR was unlinked; what is on the branch now is looked up anew
+function Poller:forget(id) self.w[id] = nil end
 
 function Poller:view(id)
   local e = self.w[id]
@@ -602,28 +702,30 @@ function Poller:observe(id, st)
   local e = self:entry(id)
   local now = self:now()
   if M.fingerprint(e.last) ~= M.fingerprint(st) then e.last_change, e.interval = now, M.POLL_MIN_S end
-  e.last = st
+  e.last, e.read_at = st, now
   e.state = (st.state == "merged" or st.state == "closed") and "stopped" or "polling"
   e.next_at = now + e.interval
 end
 
 -- one PR's poll finished
-function Poller:done(id, st, code, why)
+function Poller:done(id, st, code, why, lookup)
   local e = self:entry(id)
   e.inflight = nil
   e.polled_at = self:now()
   e.calls = (e.calls or 0) + 1
   local now = self:now()
   if not st then
-    e.error = { code = code, why = why }
-    e.interval = math.min(e.interval * 2, M.POLL_MAX_S)
-    if code == "not_found" then e.state = "stopped" end
-    if self.o.on_error then pcall(self.o.on_error, id, code, why) end
+    -- a lookup that finds no PR on the branch is the usual answer, no error,
+    -- and one held back by the budget goes again at the same interval
+    e.error = not (lookup and (code == "not_found" or code == "rate_limited")) and { code = code, why = why } or nil
+    if code ~= "rate_limited" then e.interval = math.min(e.interval * 2, M.POLL_MAX_S) end
+    if code == "not_found" and not lookup then e.state = "stopped" end
+    if self.o.on_error and e.error then pcall(self.o.on_error, id, code, why) end
   else
     e.error = nil
     local prev = e.last
     local changed = M.fingerprint(prev) ~= M.fingerprint(st)
-    e.last = st
+    e.last, e.read_at = st, now
     if changed then e.last_change, e.interval = now, M.POLL_MIN_S
     else
       local cap = (st.summary and st.summary.pending or 0) > 0 and M.POLL_PENDING_MAX_S or M.POLL_MAX_S
@@ -634,11 +736,12 @@ function Poller:done(id, st, code, why)
   end
   if e.state == "polling" and now - e.last_change >= M.WATCH_DEADLINE_S then e.state = "expired" end
   e.next_at = now + e.interval
+  if e.again then e.again = nil; self:wake(id) end
 end
 
 -- tick() -> number of polls started
 function Poller:tick()
-  local now, started = self:now(), 0
+  local now, started, lookups = self:now(), 0, 0
   for _, row in ipairs(self.o.list() or {}) do
     local e = self.w[row.id]
     if not e then
@@ -651,12 +754,19 @@ function Poller:tick()
       end
     end
     if e.state == "polling" and not e.inflight and now >= e.next_at then
-      if not self:budget() then break end
-      self.calls[#self.calls + 1] = now
+      local id = row.id
+      local lookup = row.pr_lookup == true
+      if lookup then
+        -- lookup() asks git first and takes from the budget only for a gh call
+        if not self:budget() or lookups >= M.LOOKUPS_PER_TICK then break end
+        lookups = lookups + 1
+      elseif not self:take() then break end
       e.inflight = true
       started = started + 1
-      local id = row.id
-      self.o.spawn(function() return M.status(row) end, function(st, code, why) self:done(id, st, code, why) end)
+      self.o.spawn(function()
+        if lookup then return M.lookup(row, function() return self:take() end) end
+        return M.status(row)
+      end, function(st, code, why) self:done(id, st, code, why, lookup) end)
     end
   end
   return started

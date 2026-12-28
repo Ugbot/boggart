@@ -155,6 +155,7 @@ provider's published capabilities:
 | `d` | Diff the agent's uncommitted work in its cwd (j/k scroll, `q` back) |
 | `c` | Commit everything in the agent's cwd: a message, then `y` (Boggart-Agent trailer) |
 | `P` | Push the agent's branch to origin after `y` (never main or the default branch) |
+| `o` | Open a pull request from the agent's branch: a title (empty: from its commits), then `y`. It pushes first and is linked to the thread the cwd belongs to, if any |
 | `t` | Open the agent team: a pane per live worker beside its Boggart TUI |
 | `!` | Select the next agent that needs you (rows marked `!`), wrapping |
 | `n` | Open the server launcher |

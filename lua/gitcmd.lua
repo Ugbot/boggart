@@ -97,6 +97,20 @@ function M.run(name, arg)
       .. "\n\nDiagnose and resolve it -- set the upstream, pull --rebase if the "
       .. "remote moved, or tell me exactly what to do." }
 
+  elseif name == "pr" then
+    -- /pr [title]: push the branch and open a pull request with gh, on the
+    -- same path (guards, perm, link on the thread) as `boggart thread pr`.
+    -- With no title one is made from the commits. A deny rule still holds;
+    -- typing the command is the yes an ask wants.
+    local r, code, why = require("threadops").pr_here({ cwd = ".", title = arg ~= "" and arg or nil, confirmed = true })
+    if r then
+      return { text = string.format("%s %s (%s -> %s)", r.existing and "updated" or "opened", tostring(r.url),
+        tostring(r.head), tostring(r.base)) }
+    end
+    if code ~= "internal" then return { text = "pr: " .. trim(why) } end
+    return { run = "Opening a pull request failed:\n\n" .. trim(why)
+      .. "\n\nDiagnose it and tell me what to do; do not open the pull request another way." }
+
   elseif name == "sync" then
     -- /sync [remote [branch]]: checked as /push's words are, and quoted
     local ws, why = words("sync", arg)
@@ -112,6 +126,6 @@ function M.run(name, arg)
   return nil
 end
 
-M.commands = { "status", "diff", "commit", "push", "sync" }
+M.commands = { "status", "diff", "commit", "push", "pr", "sync" }
 
 return M

@@ -80,6 +80,11 @@ write_file(root .. "/script.json", json.encode({
   -- 2. socket serve: the write parks and a second CLI call approves it
   { tool_use = { id = "toolu_b1", name = "write", input = { path = "b.txt", content = "bee\n" } } },
   { text = "made bee" },
+  -- 2b. a person at a terminal: one ask settled elsewhere, one answered there
+  { tool_use = { id = "toolu_p1", name = "write", input = { path = root .. "/p1.txt", content = "p1\n" } } }, -- outside the worktree: an ask with a reason
+  { text = "made p1" },
+  { tool_use = { id = "toolu_p2", name = "write", input = { path = "p2.txt", content = "p2\n" } } },
+  { text = "made p2" },
   { hang = true },                -- a turn left running, for 409 turn_active and cancel
 }))
 local srv = io.popen(string.format("python3 %q %q 170 %q",
@@ -279,6 +284,74 @@ local result_ok, err = xpcall(function()
   ck((read_file(root .. "/bg.out") or ""):find('"event":"permission:ask"', 1, true), "the ask is in the event lines")
   ck(not (read_file(root .. "/bg.out") or ""):find("control:GET", 1, true), "the CLI's own requests are not thread events")
   ck(read_file(B.cwd .. "/b.txt") == "bee\n", "the approved write happened")
+  -- 2b. a person at a terminal (BMUX-231): the prompt is on a pty. Its first
+  -- ask is approved by another CLI call: the prompt goes away and the turn
+  -- ends with nothing typed. The second is answered there.
+  write_file(root .. "/at_tty.py", [[
+import os, pty, select, signal, subprocess, sys, time
+mark, answer, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
+master, slave = pty.openpty()
+p = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+os.close(slave)
+buf, asked, end = b"", False, time.time() + 150
+while time.time() < end:
+    if select.select([master], [], [], 0.2)[0]:
+        try:
+            chunk = os.read(master, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        if not asked and b"approve? [y/N]" in buf:
+            asked = True
+            open(mark, "w").write("asked")
+            if answer:
+                os.write(master, answer.encode() + b"\n")
+    elif p.poll() is not None:
+        break
+try:
+    rc = p.wait(20)
+except subprocess.TimeoutExpired:
+    os.killpg(p.pid, signal.SIGKILL)
+    rc = 99
+sys.stdout.write(buf.decode("utf-8", "replace") + "\n::%d\n" % rc)
+]])
+  rc, j = cli_json("new --title person", S)
+  local Pt = j and j.thread or {}
+  local function at_tty(n, answer, text)
+    return io.popen(string.format("cd %q && %s %s python3 %q %q %q %q thread prompt %s %s 2>&1 </dev/null", repo, env, S,
+      root .. "/at_tty.py", root .. "/asked" .. n, answer, bin, tostring(Pt.id), q(text)), "r")
+  end
+  local tty = at_tty(1, "", "write p1")
+  ck(wait_for(function() return read_file(root .. "/asked1") end), "the terminal shows the approval prompt")
+  rc, j = cli_json("approvals " .. tostring(Pt.id), S)
+  local ask = rc == 0 and j and j.approvals and j.approvals[1] or {}
+  ck(type(ask.why) == "string" and ask.why ~= "", "approvals --json carries why the ask was raised (BMUX-259) ["
+    .. oneline(json.encode(ask)) .. "]")
+  rc, out = cli("approvals " .. tostring(Pt.id), S)
+  ck(rc == 0 and out:find("why: " .. tostring(ask.why), 1, true), "and so does the table [" .. oneline(out) .. "]")
+  eq((cli("approve " .. tostring(Pt.id), S)), 0, "approve it from another shell")
+  local seen = tty:read("a"); tty:close()
+  ck(seen:find("::0\n", 1, true), "the prompt ended by itself and the turn went on [" .. oneline(seen) .. "]")
+  ck(seen:find("settled elsewhere", 1, true) and seen:find("made p1", 1, true), "it says the ask was settled elsewhere")
+  tty = at_tty(2, "y", "write p2")
+  seen = tty:read("a"); tty:close()
+  ck(seen:find("::0\n", 1, true) and seen:find("made p2", 1, true), "a typed y approves [" .. oneline(seen) .. "]")
+  eq(read_file(tostring(Pt.cwd) .. "/p2.txt"), "p2\n", "and the write happened")
+  -- a title a model or a repository wrote reaches the terminal clean (BMUX-287)
+  rc, j = cli_json("new --title " .. q("evil\27]0;owned\7\27[2Jtitle"), S)
+  local Ev = j and j.thread and j.thread.id or "?"
+  for _, args in ipairs({ "list", "show " .. Ev }) do
+    rc, out = cli(args, S)
+    ck(rc == 0 and out:find("eviltitle", 1, true) and not out:find("[\27\7]"), args .. " prints a clean title [" .. oneline(out) .. "]")
+  end
+  -- the events of a replay frame are printed as serve wrote them (BMUX-231)
+  local items = require("threadcli").raw_items(
+    '{"type":"replay","gap":{"events":[9]},"n":"a],\\"b","events":[{"a":[],"s":"x,]}\\\\"}, {"b":{"events":[1,2]}}],"z":[3]}', "events")
+  eq(#items, 2, "raw_items: both events")
+  eq(items[1], '{"a":[],"s":"x,]}\\\\"}', "raw_items: [] stays []"); eq(items[2], '{"b":{"events":[1,2]}}', "raw_items: nested")
+  eq(#require("threadcli").raw_items('{"type":"replay","events":[]}', "events"), 0, "raw_items: none")
   -- one active turn per thread
   rc, out = cli("prompt " .. B.id .. " hang now --detach", S)
   eq(rc, 0, "--detach returns once accepted")
