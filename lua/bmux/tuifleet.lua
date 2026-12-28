@@ -458,9 +458,10 @@ end
 -- text from a repository (a path, a patch line, a branch): no control bytes
 local clean=require('bmux.threadview').clean_text
 -- A wrapped terminal reports only that its process is alive, mid-turn or not,
--- so the server's busy check cannot refuse for it: the person is told instead.
+-- so the server's busy check cannot refuse for it: the person is told instead,
+-- on a line of its own, so the question and its keys are never pushed off.
 local function maybe_busy(row)
-  return row.state=='alive'and clean(row.name)..' does not report its turns and may be working now. 'or ''
+  return row.state=='alive'and clean(row.name)..' does not report its turns and may be working now'or nil
 end
 local function op_problem(why)
   return (why and why.message or 'request failed')..(why and why.code and (' ('..why.code..')')or '')
@@ -489,7 +490,7 @@ function UI:git_commit(row)
   self:edit('Commit message for '..row.name..' ('..tostring(row.cwd)..')',function(message)
     if not message:find('%S')then self:note('A commit needs a message');return end
     self.editor=nil
-    self.confirm={text=maybe_busy(row)..'Commit every change in '..tostring(row.cwd)..'? (y confirms, Escape cancels)',run=function()
+    self.confirm={warn=maybe_busy(row),text='Commit every change in '..tostring(row.cwd)..'? (y confirms, Escape cancels)',run=function()
       self.confirm=nil;self:note('Committing...')
       self.client:git_op(row.remote_id,row.generation,'commit',{message=message,confirm=true},function(why,op)
         if self.closed then return end
@@ -501,7 +502,7 @@ function UI:git_commit(row)
   end)
 end
 function UI:git_push(row)
-  self.confirm={text=maybe_busy(row)..'Push '..clean(row.name)..'\'s branch from '..tostring(row.cwd)..' to origin? (y confirms, Escape cancels)',run=function()
+  self.confirm={warn=maybe_busy(row),text='Push '..clean(row.name)..'\'s branch from '..tostring(row.cwd)..' to origin? (y confirms, Escape cancels)',run=function()
     self.confirm=nil;self:note('Pushing...')
     self.client:git_op(row.remote_id,row.generation,'push',{confirm=true},function(why,op)
       if self.closed then return end
@@ -677,7 +678,7 @@ function UI:draw(tc,w,h)
     local note=row.attention and row.notification and (row.notification.title or row.notification.body)
     label(tc,0,bottom-1,(row.request and row.request.summary or note or row.activity or '')..' | '..row.provider,w)
     local result=row.control_result
-    label(tc,0,h-2,row.error or result and not result.accepted and result.error or ('PID '..tostring(row.pid or '?')..' | session '..tostring(row.session_id or '?')),w)
+    label(tc,0,h-2,self.confirm and self.confirm.warn or row.error or result and not result.accepted and result.error or ('PID '..tostring(row.pid or '?')..' | session '..tostring(row.session_id or '?')),w)
   end
   for _,item in ipairs(action_rows)do
     local yy=bottom+item.y

@@ -17,13 +17,13 @@ local tc={clear=function()painted={}end,puts=function(_,_,text)painted[#painted+
 local app={opts={},dirty=false}
 local ui=Fleet.new(app);ui:open('fleet')
 local sent={}
-ui.client={close=function()end,git_op=function(_,id,_,action,fields,done)
+ui.client={close=function()end,find=function()end,git_op=function(_,id,_,action,fields,done)
   sent[#sent+1]={id=id,action=action,fields=fields}
   done(nil,{result={branch='b\27[31m',files={{path='a\27[31m.txt',status='M',added=1,removed=0}},
     patch='@@ -0,0 +1 @@\n+\27]0;title\7\tred\n'}})
 end}
 local function row(state)
-  return {id='r',remote_id='external:x:1',generation=1,name='wrapped\27[1m',cwd='/w',state=state,capabilities={}}
+  return {id='r',remote_id='external:x:1',generation=1,name='wrapped\27[1m',cwd='/w',state=state,capabilities={},short_id='R1',provider='custom'}
 end
 
 ui:git_diff(row('idle'))
@@ -36,11 +36,17 @@ local texts={};for _,l in ipairs(ui.diff.lines)do texts[#texts+1]=l.text end
 ok(not(table.concat(texts)..ui.diff.title):find('[%z\1-\8\11-\31\127]'),'nor kept in the lines')
 ui.mode='fleet'
 
-local function commit_text(state)
-  ui.confirm=nil;ui:git_commit(row(state));ui.editor.submit('message')
-  return ui.confirm and ui.confirm.text or ''
+-- what a narrow screen shows while the question is up
+local cur
+local function shown()
+  ui.source={rows={cur},close=function()end};ui:draw(tc,90,24)
+  return ui.confirm and table.concat(painted,'\n')or ''
 end
-local function push_text(state)ui.confirm=nil;ui:git_push(row(state));return ui.confirm and ui.confirm.text or''end
+local function commit_text(state)
+  ui.confirm=nil;cur=row(state);ui:git_commit(cur);ui.editor.submit('message')
+  return shown()
+end
+local function push_text(state)ui.confirm=nil;cur=row(state);ui:git_push(cur);return shown()end
 for name,fn in pairs{commit=commit_text,push=push_text}do
   ok(fn('alive'):find('may be working',1,true),name..' on an alive row warns: '..fn('alive'))
   ok(fn('alive'):find('y confirms',1,true),name..' still takes a y')

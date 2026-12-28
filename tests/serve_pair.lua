@@ -180,18 +180,28 @@ local function body()
 local T, uv = require("servetokens"), require("uv")
 local me = os.getenv("RACE_ID")
 local made, gone = {}, {}
-local f = assert(io.open(%q .. me, "w")); f:close()
 local t0 = uv.hrtime()
+-- a change that waited too long for the lock is refused, not half made: try
+-- again, as a person would
+local function try(f, ...)
+  while true do
+    local r = table.pack(f(...))
+    if r[1] or not tostring(r[2]):find("busy", 1, true) then return table.unpack(r, 1, r.n) end
+    assert(uv.hrtime() - t0 < 300e9, r[2])
+    uv.sleep(20)
+  end
+end
+local f = assert(io.open(%q .. me, "w")); f:close()
 while sys.stat(%q) ~= "file" do
   assert(uv.hrtime() - t0 < 120e9, "never told to start")
   uv.sleep(2)
 end
 for i = 1, %d do
-  local _, code = T.pair("read", 600, "race-" .. me .. "-" .. i)
-  local _, kept = T.redeem(code.id)
-  local _, drop = T.mint("read", "drop-" .. me .. "-" .. i)
+  local _, code = try(T.pair, "read", 600, "race-" .. me .. "-" .. i)
+  local _, kept = try(T.redeem, code.id)
+  local _, drop = try(T.mint, "read", "drop-" .. me .. "-" .. i)
   made[#made + 1] = type(kept) == "table" and kept.id or "failed:" .. tostring(kept)
-  gone[#gone + 1] = type(drop) == "table" and T.rm(drop.id) and drop.id or "failed"
+  gone[#gone + 1] = type(drop) == "table" and try(T.rm, drop.id) and drop.id or "failed"
 end
 print("RACE " .. require("json").encode({ made = made, gone = gone }))
 ]], F.root .. "/race.ready.", go, EACH))
