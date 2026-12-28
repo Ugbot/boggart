@@ -1775,11 +1775,6 @@ function M.guard(name, input, st)
   if M.CWD_TOOLS[name] and M.outside_workspace(subject, st.workspace) and not waived then
     return "ask", "outside the workspace", "boundary"
   end
-  -- a bash call that names its directory: that directory is inside or it asks
-  if name == "bash" and type(input.cwd) == "string" and input.cwd ~= ""
-     and M.outside_workspace(input.cwd, st.workspace) and not waived then
-    return "ask", "outside the workspace", "boundary"
-  end
   -- boggart's own settings are not the model's to change (BSWARM-59)
   if M.writes_config(name, input) and not waived then
     return "ask", "changes boggart's settings (config.*)", "config"
@@ -1790,6 +1785,8 @@ function M.guard(name, input, st)
   -- retry loop is sometimes legitimate and the human can say so.
   st.recent = st.recent or {}
   local key = name .. "\0" .. subject
+  -- the same command in another directory is another call
+  if name == "bash" and type(input.cwd) == "string" then key = key .. "\0" .. input.cwd end
   local last = st.recent[#st.recent]
   if last and last.key == key then
     last.n = last.n + 1
@@ -1801,6 +1798,35 @@ function M.guard(name, input, st)
     if #st.recent > 8 then table.remove(st.recent, 1) end
   end
   return nil
+end
+
+-- bash_cwd(input, st) -> nil | verdict, why for a bash call whose `cwd` is
+-- outside the workspace. It gets the answer a write in that directory would:
+-- the rules for `write` speak for it, a credentials directory is denied, and
+-- otherwise it asks. A rule for bash names commands, not places, so it has no
+-- say here. An allow has to name where the directory really is, links
+-- followed; a deny counts for the path as written too.
+function M.bash_cwd(input, st)
+  local cwd = type(input) == "table" and input.cwd
+  if type(cwd) ~= "string" or cwd == "" then return nil end
+  -- where the tool will go: taken from the directory bash starts in
+  local base = bash_base(st) or base_dir(st.workspace, uv_mod())
+  local dir = join(cwd, base)
+  if not M.outside_workspace(dir, base) or not M.outside_workspace(dir, st.workspace) then return nil end
+  local real = M.target_of(dir)
+  local function rule_at(d)
+    return d and M.rule_for("write", { path = (d:gsub("/+$", "")) .. "/.boggart-cwd" }, st.rules or M.rules)
+  end
+  local rule = rule_at(real)
+  local why = "starts outside the workspace, in " .. (real or cwd)
+  if rule == "deny" or rule_at(dir) == "deny" then return "deny", why end
+  if st.guards == false then return nil end
+  if not real or M.is_credential(real .. "/.boggart-cwd") then
+    return "deny", "that directory holds credentials or is a link loop"
+  end
+  if rule == "ask" then return "ask", why end
+  if rule == "allow" or st.approve_all == true then return nil end
+  return "ask", why
 end
 
 -- The full decision for one call. Returns verdict, why.
@@ -1871,6 +1897,10 @@ function decide_one(name, input, st, effect)
       verdict, why = "ask", "outside the workspace: " .. tostring(reach)
         .. " (an always for bash covers commands inside the workspace)"
     end
+  end
+  if name == "bash" and verdict ~= "deny" then
+    local cv, cwhy = M.bash_cwd(input, st)
+    if cv and RANK[cv] > (RANK[verdict or "allow"] or 1) then verdict, why = cv, cwhy end
   end
   -- A choose option that carries `run` makes that call when it is picked
   -- (BMUX-245): the question is judged as the strictest of those calls. A

@@ -1904,6 +1904,8 @@ list(APPEND BOGGART_LUA_SUITES voice)
 list(APPEND BOGGART_LUA_SUITES voiceprefs)
 list(APPEND BOGGART_LUA_SUITES codesearch)
 list(APPEND BOGGART_LUA_SUITES perm)
+# perm_bash_rules: bash rules over every command of a line, and a cwd outside the workspace
+list(APPEND BOGGART_LUA_SUITES perm_bash_rules)
 # tool_effects: every built-in declares its effect; docs/policy.md's table
 # matches the registry (BSWARM-27)
 list(APPEND BOGGART_LUA_SUITES tool_effects)
