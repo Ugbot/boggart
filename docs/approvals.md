@@ -169,7 +169,9 @@ roots are outside it.
 
 `diff` is the write or edit hunk (`{path, added, removed, hunk, truncated}`),
 the same shape as on `permission:ask`. `created` and `deadline` are unix
-seconds. Times and ids are the server's.
+seconds. Times and ids are the server's. In a `summary`, control characters
+other than newline and tab, and the characters that reorder text, are replaced
+by `?`: the model wrote what it quotes, and the card must read as what will run.
 
 ## Events
 

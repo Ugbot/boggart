@@ -348,8 +348,19 @@ function M.headless_decision(name, st)
   return "deny" -- missing, malformed and unknown profiles fail closed
 end
 
+-- What a summary quotes was written by the model and is painted on an approval
+-- card, so nothing in it may drive the terminal or reorder the line: C0
+-- controls (except newline and tab), DEL, C1 controls and the bidi overrides
+-- and isolates each become a "?".
+local function printable(s)
+  return (tostring(s):gsub("[%z\1-\8\11-\31\127]", "?"):gsub("\194[\128-\159]", "?")
+    :gsub("\226\128[\170-\174]", "?"):gsub("\226\129[\166-\169]", "?"))
+end
+
 -- One-line summary of a tool call, for the approval bar.
-function M.summarise(name, input)
+local summary_of
+function M.summarise(name, input) return printable(summary_of(name, input)) end
+function summary_of(name, input)
   input = input or {}
   if name == "bash" then return tostring(input.command or "") end
   -- integrate: where, what onto what, and whether it moves the base, so the
@@ -466,7 +477,13 @@ end
 
 -- Build the record the UI shows and the coroutine waits on. For write/edit
 -- this includes a diff of what would happen, so the user can read it first.
+local build_request
 function M.request(name, input, st)
+  local rec = build_request(name, input, st)
+  if rec.summary ~= nil then rec.summary = printable(rec.summary) end
+  return rec
+end
+function build_request(name, input, st)
   local rec = { name = name, input = input or {}, decision = nil,
                 summary = M.summarise(name, input) }
   local ws = type(st) == "table" and st.workspace or nil
@@ -559,7 +576,7 @@ function M.runs(rec, width)
   local function add(runs) lines[#lines + 1] = runs end
   add({ { text = "approve  ", fg = ACCENT, attr = { bold = true } },
         { text = tostring(rec.name or "tool"), fg = ACCENT },
-        { text = rec.path and ("  " .. rec.path) or "", fg = TEXT } })
+        { text = rec.path and ("  " .. printable(rec.path)) or "", fg = TEXT } })
   local sum = tostring(rec.summary or ""):gsub("\n", " ")
   if #sum > width - 2 then sum = sum:sub(1, width - 5) .. "..." end
   if sum ~= "" then add({ { text = "  " .. sum, fg = TEXT } }) end
