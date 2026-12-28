@@ -893,7 +893,8 @@ done:
 static char *read_path_opt(const char *sub, int k) {
   static char *const status[] = { "--ignore-submodules=dirty", NULL };
   static char *const diff[] = { "--ignore-submodules=dirty", "--submodule=short", "--no-ext-diff", "--no-textconv", NULL };
-  return !strcmp(sub, "status") ? status[k] : !strcmp(sub, "diff") ? diff[k] : NULL;
+  if (!strcmp(sub, "status")) return status[k];
+  return !strcmp(sub, "diff") || !strcmp(sub, "log") || !strcmp(sub, "show") ? diff[k] : NULL;
 }
 
 static void git_read(gitjob *j) {
@@ -956,7 +957,8 @@ static void git_read(gitjob *j) {
     argv[n++] = "-c"; argv[n++] = c;
   }
   { int sub = 0;   /* the subcommand: the first word that is not a global option */
-    while (sub < j->nargs && j->args[sub][0] == '-') sub += !strcmp(j->args[sub], "-c") ? 2 : 1;
+    while (sub < j->nargs && j->args[sub][0] == '-')
+      sub += !strcmp(j->args[sub], "-c") || !strcmp(j->args[sub], "-C") ? 2 : 1;
     for (int i = 0; i < j->nargs; i++) {
       argv[n++] = j->args[i];
       if (i == sub) for (int k = 0; read_path_opt(j->args[i], k); k++) argv[n++] = read_path_opt(j->args[i], k);
@@ -1167,7 +1169,7 @@ static int op_run(lua_State *L, int async) {
 }
 
 /* git.read(dir, {args...}, opts?) -> output, exit_code | nil, err
- * git.run for looking: nothing the repository's config names is started (see
+ * git.run for looking (status, diff, log, show and the ones that print no diff): nothing the repository's config names is started (see
  * git_read), no lock is taken, and stderr is in the output only when git
  * failed. opts: wrap = {program, args...}, a command to run git through (a
  * jail); timeout_s. */

@@ -105,6 +105,13 @@ local function body()
 
   -- ---- a serve -------------------------------------------------------------------
   for _, n in ipairs({ "two", "three", "five", "six", "seven", "eight" }) do plant(T[n], "older " .. n, true) end
+  -- a turn that finished before the restart ran the prompt q_40
+  local set = F.eval(string.format([[
+local T = require("threadstore")
+local m = T.get(%q).meta
+m.recent_turns[#m.recent_turns].item = "q_40"
+io.write(tostring(T.set(%q, { meta = m }) ~= nil))]], T.six, T.six))
+  ck(set:find("true", 1, true), "a finished turn names its prompt [" .. F.oneline(set) .. "]")
   F.env = F.env .. " BOGGART_MCP_ALLOW=boggart_run"
   os.rename(F.out, F.out .. ".1")   -- start_serve reads the port from this log
   if not F.start_serve() then return end
@@ -128,6 +135,7 @@ local function body()
   eq(b.id, nil, "with no job id: its own job does not exist yet")
   eq(b.turn, nil, "nor a turn that is not its own")
   local item = type(b.item) == "table" and b.item.id
+  ck((tonumber(tostring(item):match("^q_(%d+)$")) or 0) > 40, "an id a finished turn has is not given again [" .. tostring(item) .. "]")
   ck(type(b.running) == "table" and type(b.running.id) == "string", "`running` is the older prompt's turn")
   local sent = F.wait_for(function()
     local _, t = F.http("GET", "/threads/" .. T.six)

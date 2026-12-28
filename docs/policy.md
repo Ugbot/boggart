@@ -328,12 +328,15 @@ A `bash` pattern names a command, and one line can run several
 (`a && b; c | d`, a subshell, a new line), so it is matched against each:
 
 - An `allow` has to cover every command on the line. If one is left over, the
-  catch-all (`["*"]`) or the mode decides the call.
+  catch-all (`["*"]`) or the mode decides the call. A redirection to a file is
+  part of the command here: `["make test"]` does not cover
+  `make test > ~/.zshrc`, though `["make *"]` does. `2>&1` and `/dev/null` are
+  not files.
 - A `deny` or an `ask` applies when any command matches it, or the line as a
-  whole does. Extra spaces, quotes, redirections, `VAR=x`, `command`, `env`
-  and the like, and git's options before the subcommand
-  (`git -C dir push`) do not get around it, and `git push *` includes a plain
-  `git push`.
+  whole does, also inside `$(...)` and backticks. Extra spaces, quotes,
+  redirections, `VAR=x`, `command`, `env`, `sudo`, `timeout` and the like, and
+  git's options before the subcommand (`git -C dir push`) do not get around
+  it, and `git push *` includes a plain `git push`.
 - A line whose text does not say what runs never gets an `allow` from a
   pattern: an unclosed quote, `$'...'`, a `{a,b}` list, or a `$` or backtick
   that the shell will expand. `bash = "allow"`, or a `["*"]` allow with no

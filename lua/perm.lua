@@ -1188,15 +1188,54 @@ local SH_OPS = { "<<<", "<<-", "&&", "||", ";;", "<<", ">>", ">&", "<&", "&>", "
 -- less. Used for nested text, where a stray apostrophe is common, and
 -- to find denied commands in text that does not lex ($'...' is read as '...').
 --
--- toks.expands: a $ or a backtick will be replaced before the command runs. An
--- op's glued: a word ended right against it (`2>x`).
+-- toks.expands: a $ or a backtick will be replaced before the command runs.
+-- toks.subs: the text of each command substitution, wherever sh runs one (in
+-- double quotes and here-docs too). An op's glued: a word ended right against
+-- it (`2>x`).
+
+-- sub_text(s, p) -> what the substitution starting at p runs, and where it ends
+local function sub_text(s, p)
+  local n = #s
+  if s:sub(p, p) == "`" then
+    local out, i = {}, p + 1
+    while i <= n and s:sub(i, i) ~= "`" do
+      if s:sub(i, i) == "\\" and s:find("^[`$\\]", i + 1) then i = i + 1 end
+      out[#out + 1] = s:sub(i, i); i = i + 1
+    end
+    return table.concat(out), i
+  end
+  local depth, i, dq = 1, p + 2, false
+  while i <= n do
+    local c = s:sub(i, i)
+    if c == "\\" then i = i + 1
+    elseif c == '"' then dq = not dq
+    elseif c == "'" and not dq then i = s:find("'", i + 1, true) or n
+    elseif c == "$" and s:sub(i + 1, i + 1) == "(" then depth = depth + 1; i = i + 1
+    elseif c == "(" and not dq then depth = depth + 1
+    elseif c == ")" and (not dq or depth > 1) then
+      depth = depth - 1
+      if depth == 0 then break end
+    end
+    i = i + 1
+  end
+  local text = s:sub(p + 2, i - 1)
+  -- a case pattern's `)` closes nothing, so the count is off: take the rest
+  if text:find("%f[%w]case%f[%W]") then return s:sub(p + 2), n end
+  return text, i
+end
+
 local function sh_lex(s, open_to_end)
   local toks, bodies, pending = {}, {}, {}
   local i, n = 1, #s
   local w, m, started = {}, {}, false
   local want_delim = nil
+  local sub_end, arith_end = 0, 0
+  toks.subs = {}
   local function expansion(p)
     local c = s:sub(p, p)
+    if p > sub_end and (c == "`" or s:sub(p, p + 1) == "$(") then
+      toks.subs[#toks.subs + 1], sub_end = sub_text(s, p)
+    end
     if c == "`" or (c == "$" and s:find("^[%w_{(@*#?!$-]", p + 1)) then toks.expands = true end
   end
   local function finish()
@@ -1225,7 +1264,16 @@ local function sh_lex(s, open_to_end)
         lines[#lines + 1] = line
       end
       bodies[#bodies + 1] = table.concat(lines, "\n")
-      if not h.quoted and bodies[#bodies]:find("[`$]") then toks.expands = true end
+      if not h.quoted and bodies[#bodies]:find("[`$]") then
+        toks.expands = true
+        local b, p = bodies[#bodies], 1
+        while p <= #b do
+          local c = b:sub(p, p)
+          if c == "\\" then p = p + 1
+          elseif c == "`" or b:sub(p, p + 1) == "$(" then toks.subs[#toks.subs + 1], p = sub_text(b, p) end
+          p = p + 1
+        end
+      end
     end
     pending = {}
   end
@@ -1278,9 +1326,14 @@ local function sh_lex(s, open_to_end)
       for _, o in ipairs(SH_OPS) do
         if s:sub(i, i + #o - 1) == o then op = o; break end
       end
+      -- inside (( )) a << shifts, and starts no here-doc
+      if op == "(" and s:sub(i + 1, i + 1) == "(" and i > arith_end then
+        local _, e = sub_text(s, i - 1)
+        arith_end = e
+      end
       toks[#toks + 1] = { op = op, glued = glued }
       i = i + #op
-      if op == "<<" or op == "<<-" then want_delim = op end
+      if (op == "<<" or op == "<<-") and i > arith_end then want_delim = op end
     else
       expansion(i); add(c, "u"); i = i + 1
     end
@@ -1311,37 +1364,60 @@ local GRAMMAR = { ["if"] = true, ["then"] = true, ["else"] = true, ["elif"] = tr
 local CLOSERS = { ["}"] = true, ["fi"] = true, ["done"] = true, ["esac"] = true }
 -- commands that run the rest of their words
 local RUNNERS = { command = true, builtin = true, exec = true, nohup = true, eval = true, env = true,
-                  coproc = true }
+                  coproc = true, sudo = true, doas = true, nice = true, ionice = true, timeout = true,
+                  gtimeout = true, time = true, stdbuf = true, setsid = true, caffeinate = true,
+                  chrt = true, taskset = true, unbuffer = true }
+-- the ones whose first plain word is not the command (a duration, a priority)
+local RUNNER_ARG = { timeout = true, gtimeout = true, chrt = true, taskset = true }
 -- git's options before the subcommand that take the next word
 local GIT_VALUED = { ["-C"] = true, ["-c"] = true, ["--git-dir"] = true, ["--work-tree"] = true,
                      ["--namespace"] = true, ["--config-env"] = true, ["--attr-source"] = true }
 
--- plain_words(words) -> the command itself: no assignments, runner words or
--- directory in front of it, and for git no options before the subcommand.
+-- plain_words(words) -> what the command could be once the words in front of
+-- it are taken away: assignments, runner words with their options, a
+-- directory, and for git the options before the subcommand. A list, because
+-- the text does not say which options take the next word (`env -u X git`), so
+-- both readings are kept. The command's name is given in lower case as well:
+-- on a disk that ignores case `GIT` runs git.
 local function plain_words(words)
-  local i, n = 1, #words
-  while i <= n do
+  local out, n, seen = {}, #words, {}
+  local function from(i)
+    if i > n or seen[i] then return end
+    seen[i] = true
     local w = words[i]
-    if RUNNERS[w:match("[^/]*$")] then
-      i = i + 1
-      while i <= n and words[i]:sub(1, 1) == "-" do i = i + 1 end
-    elseif w:find("^[%a_][%w_]*%+?=") then i = i + 1
-    else break end
+    local base = w:match("[^/]*$")
+    if RUNNERS[base] or RUNNERS[base:lower()] then
+      local arg = RUNNER_ARG[base:lower()]
+      local function rest(k)
+        if k > n then return end
+        if words[k]:sub(1, 1) == "-" then rest(k + 1); k = k + 2 end
+        from(k)
+        if arg then from(k + 1) end
+      end
+      return rest(i + 1)
+    end
+    if w:find("^[%a_][%w_]*%+?=") then return from(i + 1) end
+    local cmd = { base ~= "" and base or w }
+    local k = i + 1
+    if cmd[1]:lower() == "git" then
+      while k <= n and words[k]:sub(1, 1) == "-" do k = k + (GIT_VALUED[words[k]] and 2 or 1) end
+    end
+    for a = k, n do cmd[#cmd + 1] = words[a] end
+    out[#out + 1] = table.concat(cmd, " ")
+    if cmd[1] ~= cmd[1]:lower() then
+      cmd[1] = cmd[1]:lower(); out[#out + 1] = table.concat(cmd, " ")
+    end
   end
-  if i > n then return "" end
-  local out = { words[i]:match("[^/]+$") or words[i] }
-  i = i + 1
-  if out[1] == "git" then
-    while i <= n and words[i]:sub(1, 1) == "-" do i = i + (GIT_VALUED[words[i]] and 2 or 1) end
-  end
-  for k = i, n do out[#out + 1] = words[k] end
-  return table.concat(out, " ")
+  from(1)
+  return out
 end
 
--- simple_commands(line) -> { { text =, plain = }, ... }, readable. text is the
--- command's words joined by one space, quotes resolved and redirections left
--- out. readable is false when the text does not settle what will run: it does
--- not lex, or an expansion or a brace list stands for words it does not show.
+-- simple_commands(line) -> { { text =, full =, plain = {...} }, ... }, readable,
+-- nested. text is the command's words joined by one space, quotes resolved and
+-- redirections left out; full has the files it is redirected to as well, when
+-- there are any. readable is false when the text does not settle what will
+-- run: it does not lex, or an expansion or a brace list stands for words it
+-- does not show. nested is the text of each command substitution in it.
 local function simple_commands(line)
   local readable = true
   local toks = sh_lex(line)
@@ -1349,42 +1425,65 @@ local function simple_commands(line)
   if toks.expands then readable = false end
   -- cmd.exe has its own quoting, which this reader does not know
   if sys.caps().shell_kind == "cmd" and (line:find("['^%%]") or line:find('\\[&|<>"]')) then readable = false end
-  local out, words, masks, target = {}, {}, {}, false
-  local function flush()
-    while words[1] and GRAMMAR[words[1]] and not masks[1]:find("q", 1, true) do
-      table.remove(words, 1); table.remove(masks, 1)
-    end
-    if words[1] and not (#words == 1 and CLOSERS[words[1]]) then
-      out[#out + 1] = { text = table.concat(words, " "), plain = plain_words(words) }
-    end
-    words, masks, target = {}, {}, false
-  end
-  for _, t in ipairs(toks) do
-    if t.op then
-      -- dash reads `a &>f` as `a &` and `>f`, bash as one redirection
-      if CMD_SEP[t.op] or t.op == "&>" then flush()
-      elseif t.glued and not target and (words[#words] or ""):find("^%d+$") then
-        words[#words], masks[#masks] = nil, nil   -- the 2 of 2>f
+  local out = {}
+  -- dash reads `a &>f` as `a &` and `>f`, bash as one redirection: split says
+  -- which, and a line with one is read both ways
+  local function read(split)
+    local words, masks, target, files = {}, {}, nil, {}
+    local function flush()
+      while words[1] and GRAMMAR[words[1]] and not masks[1]:find("q", 1, true) do
+        local w = table.remove(words, 1); table.remove(masks, 1)
+        if w == "time" and words[1] == "-p" then table.remove(words, 1); table.remove(masks, 1) end
       end
-      target = not CMD_SEP[t.op]
-    elseif target then target = false             -- the file it names
-    else
-      words[#words + 1], masks[#masks + 1] = t.w, t.m
+      if words[1] == "function" and masks[1] == "uuuuuuuu" then
+        table.remove(words, 1); table.remove(masks, 1); table.remove(words, 1); table.remove(masks, 1)
+        return flush()
+      end
+      local text = table.concat(words, " ")
+      -- a redirection of its own, or of a whole compound, still opens the file
+      if #files > 0 or (words[1] and not (#words == 1 and CLOSERS[words[1]])) then
+        out[#out + 1] = { text = text, full = #files > 0 and text .. table.concat(files) or nil,
+          plain = plain_words(words) }
+      end
+      words, masks, target, files = {}, {}, nil, {}
     end
+    for _, t in ipairs(toks) do
+      if t.op then
+        if CMD_SEP[t.op] or (t.op == "&>" and split) then flush()
+        elseif t.glued and not target and (words[#words] or ""):find("^%d+$") then
+          words[#words], masks[#masks] = nil, nil   -- the 2 of 2>f
+        end
+        target = not CMD_SEP[t.op] and t.op or nil
+      elseif target then                            -- the file it names
+        local dup = target:sub(-1) == "&" and t.w:find("^[%d-]+$")
+        if not dup and not target:find("^<<") and not M.BASH_DEVICES[t.w] then
+          files[#files + 1] = " " .. target .. " " .. t.w
+        end
+        target = nil
+      else
+        words[#words + 1], masks[#masks + 1] = t.w, t.m
+      end
+    end
+    flush()
+  end
+  local both = false
+  for _, t in ipairs(toks) do
+    both = both or t.op == "&>"
     if t.w and t.w:find("{", 1, true) then
       local bare = t.w:gsub("()(.)", function(p, c) return t.m:sub(p, p) == "u" and c or "_" end)
       if bare:find("{.*,.*}") or bare:find("{.*%.%..*}") then readable = false end
     end
   end
-  flush()
-  return out, readable
+  read(true)
+  if both then read(false) end
+  return out, readable, toks.subs
 end
 
 local function catches_all(pat) return pat == "*" or pat == "**" end
 
 bash_rule = function(line, list)
-  local cmds, readable = simple_commands(line)
-  if #cmds == 0 then return last_match(list, function(pat) return M.glob(pat, line, false) end) end
+  local cmds, readable, nested = simple_commands(line)
+  if #cmds == 0 and #nested == 0 then return last_match(list, function(pat) return M.glob(pat, line, false) end) end
 
   -- The tables no later tool-wide verdict replaces, and whether one of them
   -- names something it does not allow.
@@ -1405,7 +1504,20 @@ bash_rule = function(line, list)
     if v ~= "allow" then verdict = stricter(verdict, v) end
   end
   restrict(line)
-  for _, c in ipairs(cmds) do restrict(c.text); restrict(c.plain) end
+  local left = 200                       -- substitutions read; past it, ask
+  local function restrict_all(list_, subs)
+    for _, c in ipairs(list_) do
+      restrict(c.text)
+      for _, p in ipairs(c.plain) do restrict(p) end
+    end
+    for _, sub in ipairs(subs) do
+      left = left - 1
+      if left < 0 then if limits then verdict = stricter(verdict, "ask") end; return end
+      local inner, _, deeper = simple_commands(sub)
+      restrict_all(inner, deeper)
+    end
+  end
+  restrict_all(cmds, nested)
 
   -- Then what each command gets. On an unreadable line a pattern's allow
   -- counts for nothing, so what is left is the catch-all.
@@ -1416,7 +1528,9 @@ bash_rule = function(line, list)
   end
   local covered = readable or not limits
   for _, c in ipairs(cmds) do
-    local v = judge(c.text)
+    -- a command that opens a file is more than the command: an allow has to
+    -- match the redirection too
+    local v = judge(c.full or c.text)
     -- a pattern may spell quotes and spaces as the line does
     if #cmds == 1 and v ~= "allow" then
       local raw = judge(line)

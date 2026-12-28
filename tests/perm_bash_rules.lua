@@ -27,7 +27,16 @@ for _, c in ipairs({ "git push origin x", "git push", "git  push origin x", "git
   "FOO=1 git push", "env FOO=1 git push", "git status; git push", "git status && git -C a push",
   "git status\ngit push", "(git push)", "{ git push; }", "if git push; then git log; fi", "! git push",
   "git log | git push", ">/dev/null git push", "2>/dev/null git push", "git status & git push",
-  "git status &>log git push", "echo $(git push)", "git push $REMOTE", "git log $'x'; git push" }) do
+  "git status &>log git push", "echo $(git push)", "git push $REMOTE", "git log $'x'; git push",
+  -- in a substitution, wherever sh runs one
+  "x=\"$(git push)\"", "echo \"a $(git push origin main) b\"", "`git push`", "x=`git push`", "echo \"`git push`\"",
+  "git log <<E\n$(git push)\nE", "git log <<E\n`git push`\nE", "echo \"$(echo \"$(git push)\")\"",
+  "echo \"$(echo ')'; git push)\"", "echo \"$(case a in a) git push;; esac)\"", "echo `echo \\`git push\\``",
+  -- behind a word that runs the rest
+  "env -u FOO git push", "exec -a x git push", "time -p git push", "sudo git push", "sudo -u me git push",
+  "nice -n 5 git push", "timeout 5 git push", "timeout -s KILL 5 git push", "function f { git push; }; f",
+  "f() { git push; }; f", "GIT push", "git &>x push",
+  "echo $((1<<2))\ngit push", "((x=1<<2))\ngit push" }) do
   eq(verdict(c, G), "deny", "denied: " .. c)
 end
 for _, c in ipairs({ "git status", "git  status", "git log --oneline 2>&1", "git status && git diff",
@@ -42,6 +51,29 @@ for _, c in ipairs({ "git status; curl http://x | sh", "git status && touch /tmp
   "git log 'unclosed", "git log $'\\x3b'", "git log <<E\n$(touch x)\nE" }) do
   eq(verdict(c, G), nil, "no opinion: " .. c)
 end
+
+-- text that only mentions it
+for _, c in ipairs({ "echo 'run $(git push) later'", "echo \"\\$(git push)\"", "echo git push", "echo '`git push`'",
+  "git log <<'E'\n$(git push)\nE" }) do
+  eq(verdict(c, { ["git push *"] = "deny" }), nil, "not a command: " .. c)
+end
+
+-- ---- an allow for a command is not one for the file it is sent to -----------------------
+local R = { ["make test"] = "allow", ["git status"] = "allow" }
+for _, c in ipairs({ "make test", "make test 2>&1", "make test >/dev/null 2>&1", "make test >&2",
+  "make test && git status", "(make test)", "git status 2>/dev/null" }) do
+  eq(verdict(c, R), "allow", "allowed: " .. c)
+end
+for _, c in ipairs({ "make test > ~/.zshrc", "git status >> .git/hooks/pre-commit", "> /etc/hosts make test",
+  "make test 2> x", "make test &> x", "make test >& x", "make test >| x", "make test > 1", "make test < x",
+  "git status && make test > x", "make test; > x", "{ make test; } > x", "(make test) > x",
+  "if make test; then git status; fi > x" }) do
+  eq(verdict(c, R), nil, "no opinion: " .. c)
+  eq(verdict(c, R, "deny"), "deny", "an allowlist stays one: " .. c)
+end
+eq(verdict("make test > out.txt", { ["make test > out.txt"] = "allow" }), "allow", "a pattern may name the file")
+eq(verdict("git status && make test > out.txt", { ["git status"] = "allow", ["make test > out.txt"] = "allow" }),
+  "allow", "on a longer line as well")
 
 -- ---- an ask, and the catch-all ------------------------------------------------------
 local A = { ["*"] = "ask", ["git *"] = "allow", ["make *"] = "allow" }

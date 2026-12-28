@@ -45,13 +45,15 @@ end
 -- Is `src` data and nothing else: a chunk that reads no global and returns a
 -- value with no function in it? Such a file does nothing when it is loaded and
 -- leaves nothing to call: a tool define_tool saved (its body is a string, run
--- in the tool sandbox), a prose skill, permissions.lua, mcp_servers.lua. Run
--- twice, since require passes a chunk its name and another loader may not.
+-- in the tool sandbox), a prose skill, permissions.lua, mcp_servers.lua. A
+-- chunk that reads what its loader passes it (`...`) can be one thing here and
+-- another when it is required, so it is code.
 local DATA_STEPS = 1000000
-local function data_only(src, module)
+local function data_only(src)
   local function no() error("not data", 0) end
   local f = load(src, "=overlay", "t", setmetatable({}, { __index = no, __newindex = no }))
-  if not f then return false end
+  -- `...` does not compile inside a function that takes no arguments
+  if not f or not load("return function() " .. src .. "\nend", "=overlay", "t") then return false end
   local seen = {}
   local function plain(v)
     if type(v) ~= "table" then return type(v) ~= "function" end
@@ -60,13 +62,10 @@ local function data_only(src, module)
     for k, x in pairs(v) do if not plain(k) or not plain(x) then return false end end
     return true
   end
-  for _, args in ipairs({ {}, { (module:gsub("/", ".")), "" } }) do
-    local co = coroutine.create(f)
-    debug.sethook(co, no, "", DATA_STEPS)
-    local ok, v = coroutine.resume(co, table.unpack(args))
-    if not ok or coroutine.status(co) ~= "dead" or not plain(v) then return false end
-  end
-  return true
+  local co = coroutine.create(f)
+  debug.sethook(co, no, "", DATA_STEPS)
+  local ok, v = coroutine.resume(co)
+  return ok and coroutine.status(co) == "dead" and plain(v)
 end
 
 -- The baked-in source a file at `module` is loaded instead of, or nil: the
@@ -80,9 +79,9 @@ end
 -- place of a module that is code; a skill is only ever read by lua/skills.lua.
 local function changes(src, module)
   if src == boggart.embedded(module) then return false end
-  if not data_only(src, module) then return true end
+  if not data_only(src) then return true end
   local b = baked(module)
-  return b ~= nil and not module:find("^skills/") and not data_only(b, module)
+  return b ~= nil and not module:find("^skills/") and not data_only(b)
 end
 
 -- The Lua under <home>/lua that can change this Boggart, sorted by path:

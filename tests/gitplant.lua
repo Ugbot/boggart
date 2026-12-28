@@ -126,6 +126,8 @@ edit()
 local out, code = git.read(repo, { "diff" })
 ok(code == 0 and out:find("+two", 1, true), "a patch is git's own")
 eq(ran(), "", "a patch starts nothing")
+git.read(repo, { "log", "-p", "-1" }); git.read(repo, { "-C", repo, "show" })
+eq(ran(), "", "nor does a log or a show of one")
 
 -- a missing object is not fetched: the remote names a program too
 sh("git config extensions.partialClone evil && git config remote.evil.promisor true && git config protocol.ext.allow always"

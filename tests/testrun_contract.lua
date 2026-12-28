@@ -221,6 +221,8 @@ do
     { "skills/code.lua", "return { description = 'd', before = function() end }\n", "a skill holding a function" },
     { "skills/sly.lua", "if os then package.loaded['testrun.verdict'] = nil end\nreturn {}\n", "a file that looks at a global" },
     { "skills/args.lua", "if ... then package.loaded.x = nil end\nreturn {}\n", "one that acts only when required" },
+    { "skills/path.lua", "local _, p = ...\nif p and p ~= '' then package.loaded.x = nil end\nreturn {}\n",
+      "one that acts only when given its path" },
     { "skills/spin.lua", "while true do end\n", "a file that never returns" },
     { "testrun/verdict.lua", "return {}\n", "a runner module" },
     { "testrun.lua", "return {}\n", "a runner package by its short name" },

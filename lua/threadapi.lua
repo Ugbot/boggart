@@ -655,14 +655,22 @@ local function fu_restore()
   followups, fu_seq = {}, 0
   local okl, rows = pcall(TS().list, {})
   if not okl then return end
+  -- ids go on from the highest any row names: a finished turn keeps the id of
+  -- the prompt it ran, and a client waiting on a new one must not find that
+  local function seen(id)
+    local n = math.tointeger(tonumber(tostring(id or ""):match("^q_(%d+)$") or ""))
+    if n and n > fu_seq then fu_seq = n end
+  end
   for _, r in ipairs(rows) do
+    for _, t in ipairs(type(r.meta) == "table" and type(r.meta.recent_turns) == "table" and r.meta.recent_turns or {}) do
+      if type(t) == "table" then seen(t.item) end
+    end
     local q = type(r.meta) == "table" and r.meta.queued or nil
     if type(q) == "table" and r.state ~= "removed" then
       local list = {}
       for _, it in ipairs(q) do
         if type(it) == "table" and type(it.text) == "string" and it.text ~= "" then
-          local n = math.tointeger(tonumber(tostring(it.id or ""):match("^q_(%d+)$") or ""))
-          if n and n > fu_seq then fu_seq = n end
+          seen(it.id)
           list[#list + 1] = { id = type(it.id) == "string" and it.id or nil, text = it.text,
             queued_at = tonumber(it.queued_at) or os.time(),
             approvals = (it.approvals == "headless") and "headless" or "park", from_steer = it.from_steer == true or nil }
