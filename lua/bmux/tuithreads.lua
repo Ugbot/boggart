@@ -373,13 +373,14 @@ function UI:event(e)
     -- per repository in a multi-repo thread, and what failed said (BMUX-221)
     local text = View.ship_text(name, r)
     self:note(text:sub(1, 1):upper() .. text:sub(2) .. (type(r.warning) == 'string' and ('; ' .. View.clean_text(r.warning)) or ''))
-  elseif name == 'thread:op_failed' and d.kind == 'revert' and (d.code == 'tree_changed' or d.code == 'compacted')
+  elseif name == 'thread:op_failed' and d.kind == 'revert' and (d.code == 'tree_changed' or d.code == 'compacted'
+    or d.code == 'rewritten')
     and self.pending_revert and self.pending_revert.id == id then
     -- BMUX-141: a revert over edits no turn made needs discard_foreign (its
-    -- own yes, not force: BMUX-269); over a compacted conversation it can
+    -- own yes, not force: BMUX-269); over a compacted or rewritten conversation it can
     -- restore the files alone. Asked, typed.
     local pr = self.pending_revert; self.pending_revert = nil
-    local files = d.code == 'compacted'
+    local files = d.code ~= 'tree_changed'
     self:edit(tostring(d.error or d.code) .. (files and ': type files to restore the files alone'
       or ': type yes to revert anyway'), function(text)
       self.editor = nil

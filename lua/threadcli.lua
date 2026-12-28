@@ -1307,7 +1307,7 @@ function C.fork(ctx, pos)
     if ctx.o.json then emit_json({ op = op }) else
       errw("boggart thread: " .. tostring(op.error) .. (isnull(op.code) and "" or (" (" .. tostring(op.code) .. ")")) .. "\n")
     end
-    local codes = { forbidden = M.EXIT.refused, conflict = M.EXIT.conflict, compacted = M.EXIT.conflict,
+    local codes = { forbidden = M.EXIT.refused, conflict = M.EXIT.conflict, compacted = M.EXIT.conflict, rewritten = M.EXIT.conflict,
       not_found = M.EXIT.not_found, bad_request = M.EXIT.usage }
     return codes[op.code] or M.EXIT.failed
   end
@@ -1725,7 +1725,7 @@ local function run_op(ctx, id, kind, body)
     errw("boggart thread: " .. kind .. " failed: " .. tostring(op.error) .. (isnull(op.code) and "" or (" (" .. tostring(op.code) .. ")")) .. "\n")
     if kind == "revert" and op.code == "tree_changed" then
       errw("  edits no turn made would be dropped; run again with --discard-foreign (a pre-revert ref keeps them)\n")
-    elseif kind == "revert" and op.code == "compacted" then
+    elseif kind == "revert" and (op.code == "compacted" or op.code == "rewritten") then
       errw("  run again with --files-only to restore the files and keep the conversation\n")
     elseif kind == "merge" and (op.code == "checks_failed" or op.code == "checks_pending"
         or op.code == "changes_requested") then
@@ -1734,7 +1734,7 @@ local function run_op(ctx, id, kind, body)
   end
   if op.state == "done" then return (type(op.result) == "table" and op.result.partial == true) and M.EXIT.failed or 0 end
   local codes = { forbidden = M.EXIT.refused, confirm_required = M.EXIT.refused, conflict = M.EXIT.conflict,
-    tree_changed = M.EXIT.conflict, compacted = M.EXIT.conflict, head_moved = M.EXIT.conflict,
+    tree_changed = M.EXIT.conflict, compacted = M.EXIT.conflict, rewritten = M.EXIT.conflict, head_moved = M.EXIT.conflict,
     not_mergeable = M.EXIT.conflict, checks_failed = M.EXIT.conflict, checks_pending = M.EXIT.conflict,
     changes_requested = M.EXIT.conflict,
     busy = M.EXIT.conflict, not_found = M.EXIT.not_found, bad_request = M.EXIT.usage }

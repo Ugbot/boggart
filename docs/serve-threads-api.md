@@ -1156,19 +1156,24 @@ drop commits that are on no remote-tracking branch, it refuses with
 never waits for a turn to finish: every wait has a deadline, and this one's
 is zero.
 
-Two more checks run in the op, before anything moves (BMUX-141); each fails
+Three more checks run in the op, before anything moves (BMUX-141); each fails
 the op with its code and moves nothing:
 - `tree_changed`: the worktree differs from the newest turn's checkpoint, so
   something other than a turn edited it (a person, a discard, a tool outside a
   turn). `discard_foreign: true` reverts anyway; the pre-revert ref keeps
   those edits. `force` does not cover this: it answers only for unpushed
-  commits, so dropping both kinds of work takes both flags (BMUX-269).
+  commits, so dropping both kinds of work takes both flags (BMUX-269). A
+  worktree or checkpoint that cannot be read is refused with the same code: it
+  cannot be called unchanged (BMUX-268).
 - `compacted`: the conversation was compacted since turn N, so cutting it at
   turn N's message count would keep the wrong messages. Each turn row records
   a digest of its anchor (the first message and the last one it counted);
   a compaction rewrites the first. `files_only: true` restores the files, drops
   the later turns' rows and leaves the conversation as it is (`files_only` in
   the result).
+- `rewritten`: the digest differs with no compaction since: a message up to
+  turn N was edited, or a prompt sent after a failed turn was merged into the
+  user message that turn left unanswered. `files_only: true` as above.
 
 The REPL has the same revert for the thread its conversation belongs to:
 `/turns` lists the turns (n, the checkpoint's 7-character sha, messages) and
@@ -1532,7 +1537,8 @@ ref (each has its own branch and `refs/boggart/<id>/`). The work runs in an
 actor; the reply is an op of kind `fork`, and `GET /threads/open/:op` gives
 `{thread, from, turn, sha, messages, exact}` when it is done (`exact`: the
 new worktree's tree equals the checkpoint's). The op fails `compacted` when
-the conversation was compacted since turn n, `not_found` for a turn never
+the conversation was compacted since turn n, `rewritten` when its messages up
+to turn n were changed in place since, `not_found` for a turn never
 recorded. `thread:forked` is emitted on the new thread.
 
 An attached thread (`POST /threads/attach`) has no worktree of its own, so

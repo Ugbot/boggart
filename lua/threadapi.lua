@@ -2409,7 +2409,7 @@ local function routes(C)
       end
       return table.unpack(resp)
     end)
-  end, "files and conversation back to turn N together: {turn, confirm, force?, discard_foreign?, files_only?} -> 202 {op}; 428 without confirm; 409 while a turn or run job runs, while another process holds the thread's lease, or when unpushed commits would be dropped (force); the op fails tree_changed (edits no turn made; discard_foreign) or compacted (files_only)")
+  end, "files and conversation back to turn N together: {turn, confirm, force?, discard_foreign?, files_only?} -> 202 {op}; 428 without confirm; 409 while a turn or run job runs, while another process holds the thread's lease, or when unpushed commits would be dropped (force); the op fails tree_changed (edits no turn made; discard_foreign), compacted or rewritten (files_only)")
 
   -- ---- review comments (BMUX-211) ---------------------------------------------------
   -- Pending comments live on the thread row (meta.comments), so they survive a
@@ -2698,7 +2698,7 @@ local function routes(C)
     return ok({ accepted = true, op = op_view(o) }, 202)
   end, "fork the thread at the end of turn N: {turn, title?, branch?} -> 202 {op}; GET /threads/open/<op> for the "
     .. "new thread (parent_thread = this one, its worktree the turn's checkpoint, its transcript cut there). "
-    .. "The source is not touched. The op fails compacted when the conversation was compacted since turn N. "
+    .. "The source is not touched. The op fails compacted or rewritten when the conversation up to turn N was compacted or changed since. "
     .. "An attached thread forks its conversation only: a new thread attached to the same cwd, turn optional "
     .. "(the whole transcript when omitted)")
 

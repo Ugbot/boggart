@@ -708,6 +708,24 @@ local function msg_digest(msgs, n)
 end
 M._msg_digest = msg_digest
 
+-- anchor_lost(msgs, turn, kept) -> code, why | nil. Do the first `kept`
+-- messages still read as they did when the turn counted them? "compacted": a
+-- compaction replaced them (fewer are left, or the first is its summary).
+-- "rewritten": they changed some other way; a prompt after a failed turn, for
+-- one, is merged into the user message that turn left unanswered (BMUX-268).
+local COMPACTED = "[Earlier conversation compacted"   -- api.lua and ctxgraph.lua open a summary so
+local function anchor_lost(msgs, turn, kept)
+  local fewer = #msgs < kept
+  if not fewer and not (kept > 0 and turn.msg_hash and msg_digest(msgs, kept) ~= turn.msg_hash) then return nil end
+  local c = type(msgs[1]) == "table" and msgs[1].content
+  if type(c) == "table" then c = type(c[1]) == "table" and c[1].text end
+  if fewer or (type(c) == "string" and c:sub(1, #COMPACTED) == COMPACTED) then
+    return "compacted", "the conversation was compacted since turn " .. turn.n
+  end
+  return "rewritten", "the messages up to turn " .. turn.n
+    .. " were changed since it ended (not by a compaction: a message was edited, or a later prompt merged into one)"
+end
+
 -- ---- the other repositories' turn checkpoints, off the loop (BMUX-237) ----------
 -- The first repository's checkpoint is taken where the turn ends, as before
 -- (a revert and the timeline need it at once). The other repositories of a
@@ -1054,8 +1072,9 @@ end
 -- revert(id, n, {force?, discard_foreign?, files_only?, on_done?}) -> result | {pending=true} | nil, code, why[, extra]
 -- Refused (tree_changed) when the worktree differs from the newest turn's
 -- checkpoint, unless discard_foreign (BMUX-269: a separate yes from force,
--- which covers unpushed commits only; two kinds of loss, two answers); refused (compacted) when the conversation was
--- compacted since turn n, unless files_only (files only, messages kept).
+-- which covers unpushed commits only; two kinds of loss, two answers); refused
+-- (compacted, rewritten) when the conversation up to turn n is not what it was
+-- when the turn ended, unless files_only (files only, messages kept).
 -- Restores the worktree to turn n's checkpoint and cuts the conversation back
 -- to that turn's anchor, together. The branch is reset to the HEAD the turn
 -- ended on; commits made since that are on no remote are refused
@@ -1181,7 +1200,13 @@ function M.revert(id, n, opts)
       if last and last.sha then
         local now_tree = snapshot_async(cwd)
         local last_tree = rgit(cwd, { "rev-parse", "--verify", "-q", last.sha .. "^{tree}" })
-        if now_tree and last_tree and now_tree ~= last_tree then
+        -- a tree that cannot be read cannot be called unchanged (BMUX-268)
+        if not (now_tree and last_tree) then
+          return nil, "tree_changed", string.format("the tree could not be compared with turn %d's (%s cannot be read), "
+            .. "so edits no turn made may be in it; discard_foreign reverts anyway", last.n,
+            now_tree and "its checkpoint" or "the worktree")
+        end
+        if now_tree ~= last_tree then
           return nil, "tree_changed", string.format("the tree changed since turn %d (edits no turn made); "
             .. "discard_foreign reverts anyway, and the pre-revert ref keeps them", last.n)
         end
@@ -1189,7 +1214,12 @@ function M.revert(id, n, opts)
           local xtree = require("gitdiff").snapshot(x.e.cwd)
           local xlast = rgit(x.e.cwd, { "rev-parse", "--verify", "-q",
             "refs/boggart/" .. row.id .. "/turn-" .. last.n .. "^{tree}" })
-          if xtree and xlast and xtree ~= xlast then
+          if not (xtree and xlast) then
+            return nil, "tree_changed", string.format("%s could not be compared with its turn %d (%s cannot be read), "
+              .. "so edits no turn made may be in it; discard_foreign reverts anyway", x.e.name, last.n,
+              xtree and "its checkpoint" or "its worktree")
+          end
+          if xtree ~= xlast then
             return nil, "tree_changed", string.format("%s changed since turn %d (edits no turn made); "
               .. "discard_foreign reverts anyway, and the pre-revert ref keeps them", x.e.name, last.n)
           end
@@ -1202,12 +1232,9 @@ function M.revert(id, n, opts)
     -- conversation alone.
     local kept0 = turn.msg_count or 0
     if row.session_id ~= nil and kept0 > 0 and not opts.files_only then
-      local msgs = session_messages(row)
-      local compacted = #msgs < kept0
-      if not compacted and turn.msg_hash then compacted = msg_digest(msgs, kept0) ~= turn.msg_hash end
-      if compacted then
-        return nil, "compacted", "the conversation was compacted since turn " .. n
-          .. "; revert with files_only to restore the files and keep the conversation"
+      local lost, lwhy = anchor_lost(session_messages(row), turn, kept0)
+      if lost then
+        return nil, lost, lwhy .. "; revert with files_only to restore the files and keep the conversation"
       end
     end
     -- the way back: everything as it is now
@@ -1392,8 +1419,8 @@ end
 -- and refs are not written, its session is not saved. The fork shares no
 -- mutable ref with it (refs/boggart/<fork id>/..., its own branch); the
 -- commits both point at are immutable objects.
--- Refused (compacted) when the transcript was compacted since turn n: the
--- anchor then no longer counts the messages it did.
+-- Refused (compacted, rewritten) when the transcript up to turn n is not what
+-- it was: the anchor then no longer counts the messages it did.
 M.FORK_TITLE_MAX = 200
 
 -- An attached thread (unmanaged, BTEAM-79) has no worktree or branch of its
@@ -1411,12 +1438,8 @@ local function fork_attached(row, n, opts)
     local turn = ts().turn(row.id, n)
     if not turn then return nil, "not_found", "thread " .. row.id .. " has no recorded turn " .. n end
     kept = math.tointeger(turn.msg_count) or 0
-    local compacted = #msgs < kept
-    if not compacted and kept > 0 and turn.msg_hash then compacted = msg_digest(msgs, kept) ~= turn.msg_hash end
-    if compacted then
-      return nil, "compacted", "the conversation was compacted since turn " .. n
-        .. "; its messages up to that turn no longer exist as they were"
-    end
+    local lost, lwhy = anchor_lost(msgs, turn, kept)
+    if lost then return nil, lost, lwhy .. "; its messages no longer exist as they were" end
   end
   local cut = {}
   for i = 1, kept do cut[i] = msgs[i] end
@@ -1492,14 +1515,8 @@ function M.fork(id, n, opts)
   -- the transcript up to the turn's anchor, copied (never the live tables)
   local kept = math.tointeger(turn.msg_count) or 0
   local msgs = session_messages(row)
-  if kept > 0 then
-    local compacted = #msgs < kept
-    if not compacted and turn.msg_hash then compacted = msg_digest(msgs, kept) ~= turn.msg_hash end
-    if compacted then
-      return nil, "compacted", "the conversation was compacted since turn " .. n
-        .. "; its messages up to that turn no longer exist as they were"
-    end
-  end
+  local lost, lwhy = anchor_lost(msgs, turn, kept)
+  if lost then return nil, lost, lwhy .. "; its messages no longer exist as they were" end
   local cut = {}
   for i = 1, kept do cut[i] = msgs[i] end
   local okc, copy = pcall(function() return json.decode(json.encode(cut)) end)

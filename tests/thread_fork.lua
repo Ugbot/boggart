@@ -8,7 +8,8 @@
 --         transcript are byte-identical before and after the fork;
 --   the fork shares no mutable ref with the source (its own branch, its own
 --   refs/boggart/<id>/...), and a turn in the fork changes nothing in the
---   source; a compaction since turn N refuses (compacted); a missing turn is
+--   source; a compaction since turn N refuses (compacted), as does
+--   an in-place change of its messages (rewritten); a missing turn is
 --   not_found.
 --
 -- Runs against a real throwaway repo; skips (77) when git is not on PATH.
@@ -190,7 +191,14 @@ local result_ok, err = xpcall(function()
   -- ---- refused: a compaction since the turn ------------------------------------------
   assert(T.bind(t.id))
   local S2 = bog.active_session()
-  S2.messages = { { role = "user", content = "summary of everything" }, S2.messages[#S2.messages] }
+  local first = S2.messages[1]
+  S2.messages[1] = { role = "user", content = "another first prompt" }
+  pcall(bog.save_session)
+  local w, wcode, wwhy = T.fork(t.id, 1)
+  eq(w, nil, "no fork across a changed message")
+  eq(wcode, "rewritten", "it says rewritten, not compacted: " .. tostring(wwhy))
+  S2.messages[1] = first
+  S2.messages = { { role = "user", content = "[Earlier conversation compacted. Durable summary follows.] everything" }, S2.messages[#S2.messages] }
   pcall(bog.save_session)
   local c, ccode, cwhy = T.fork(t.id, 1)
   eq(c, nil, "no fork across a compaction")
