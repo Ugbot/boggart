@@ -217,7 +217,9 @@ end
 -- systemd quoting: one double-quoted word, \ and " escaped, % doubled
 local function sdq(v) return '"' .. tostring(v):gsub("\\", "\\\\"):gsub('"', '\\"'):gsub("%%", "%%%%") .. '"' end
 
--- the same in a command line, where systemd also expands $VAR
+-- the same for an argument in a command line, where systemd also expands $VAR.
+-- Not for the program itself: that path is taken without expansion, so a
+-- doubled $ would name another file.
 local function xdq(v) return (sdq(v):gsub("%$", "$$")) end
 
 local function unitfile(s)
@@ -229,7 +231,7 @@ local function unitfile(s)
     "",
     "[Service]",
     "Type=simple",
-    "ExecStart=" .. table.concat({ xdq(s.bin), "serve", "--host", xdq(s.host), "--port", tostring(s.port) }, " "),
+    "ExecStart=" .. table.concat({ sdq(s.bin), "serve", "--host", xdq(s.host), "--port", tostring(s.port) }, " "),
     "Environment=" .. sdq("BOGGART_HOME=" .. s.home),
     "Environment=" .. sdq("BOGGART_SERVE_TOKEN_FILE=" .. s.token_file),
     -- a restart continues the threads its drain cut off (BSWARM-55)
