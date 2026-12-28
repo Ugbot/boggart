@@ -125,7 +125,8 @@ local last_activity = {}      -- thread id -> unix seconds of its newest event
 local sid_cache = {}          -- tostring(sid) -> thread id | false
 local running_job             -- id of the serve job whose turn is running
 local followups = {}          -- thread id -> queued follow-ups, oldest first (BMUX-196)
-local fu_drain                -- defined with the queue below; resume_thread sends from it
+-- defined with the queue below; resume_thread and prompt_thread use them
+local fu_drain, fu_push, fu_view, fu_list
 local fu_seq = 0
 
 local seq = 0
@@ -484,6 +485,25 @@ function M.prompt_thread(row, text, opts)
   if approvals ~= "park" and approvals ~= "headless" then
     return err(400, "bad_request", "`approvals` must be park or headless")
   end
+  -- A drain cut a prompt off before its turn began and nothing resumed it:
+  -- it is older than this one, so it runs first and this one waits behind it
+  -- (BSWARM-64). A send from the queue itself, or by the op holding the
+  -- thread, is the prompt it names.
+  local intr = type(row.meta) == "table" and row.meta.interrupted or nil
+  if type(intr) == "table" and intr.unstarted and followups[row.id] and followups[row.id][1]
+      and not opts.from_queue and not opts.from_op then
+    if not fu_drain(row.id) then
+      return err(409, "conflict", "thread " .. row.id .. " could not start the prompt it holds from before the restart")
+    end
+    local turn = turn_view(active[row.id])
+    -- a bound trigger's prompt is never held (it would lose its authority)
+    if opts.decorate then
+      return err(409, "turn_active", "thread " .. row.id .. " is running the prompt it held", { turn = turn })
+    end
+    local it = fu_push(row.id, text, approvals, nil, nil, true)
+    return ok({ accepted = true, delivery = "queue", thread_id = row.id, id = turn.id, turn = turn,
+      item = fu_view(it), queue = arr(fu_list(row.id)) }, 202)
+  end
   local jid = control.enqueue_prompt(text, opts.source or "threads",
     { thread_id = row.id, approvals = approvals, decorate = opts.decorate })
   local t = { id = jid, thread_id = row.id, state = "queued", queued_at = os.time() }
@@ -582,11 +602,11 @@ end
 -- the front of the queue, so it is never lost and never rides into a turn
 -- silently. The queue is written through to the thread row (fu_save), so a
 -- drain or a restart keeps it (BSWARM-63).
-local function fu_view(it)
+function fu_view(it)
   return { id = it.id, text = it.text, queued_at = it.queued_at, approvals = it.approvals,
     from_steer = it.from_steer or nil }
 end
-local function fu_list(tid)
+function fu_list(tid)
   local out = {}
   for _, it in ipairs(followups[tid] or {}) do out[#out + 1] = fu_view(it) end
   return out
@@ -594,7 +614,8 @@ end
 -- The queue is kept on the thread row too (meta.queued), so a restart or a
 -- drain does not lose a prompt nobody has run yet (BSWARM-63). Every change
 -- to followups[tid] is written through fu_save; M.start reads them back.
--- The read-modify-write does not yield.
+-- The read-modify-write does not yield, and this is the only writer: every
+-- other meta write leaves the stored list as it is (threadstore.set).
 local function fu_save(tid)
   local okg, row = pcall(TS().get, tid)
   if not okg or not row then return end
@@ -610,7 +631,7 @@ local function fu_save(tid)
   else
     meta.queued = list
   end
-  pcall(TS().set, tid, { meta = meta })
+  pcall(TS().set, tid, { meta = meta }, { queued = true })
 end
 M.fu_save = fu_save
 
@@ -643,7 +664,7 @@ local function fu_restore()
 end
 
 -- force: past QUEUE_MAX (a drained turn's prompt is never dropped for room)
-local function fu_push(tid, text, approvals, front, from_steer, force)
+function fu_push(tid, text, approvals, front, from_steer, force)
   local list = followups[tid] or {}
   if #list >= M.QUEUE_MAX and not force then return nil end
   fu_seq = fu_seq + 1
@@ -741,7 +762,8 @@ fu_drain = function(tid)
   if not row then followups[tid] = nil; return end
   local it = table.remove(list, 1)
   if #list == 0 then followups[tid] = nil end
-  local status, body = M.prompt_thread(row, it.text, { approvals = it.approvals, source = "followup" })
+  local status, body = M.prompt_thread(row, it.text, { approvals = it.approvals, source = "followup",
+    from_queue = true })
   if status ~= 202 then
     -- could not start (archived, worktree gone): the item stays first
     followups[tid] = followups[tid] or {}
@@ -2073,7 +2095,8 @@ local function routes(C)
     if not active[row.id] then
       -- nothing running: it starts the next turn now
       fu_take(row.id, qid)
-      local status, body, headers = M.prompt_thread(row, found.text, { approvals = found.approvals, source = "followup" })
+      local status, body, headers = M.prompt_thread(row, found.text, { approvals = found.approvals, source = "followup",
+        from_queue = true })
       if status ~= 202 then
         followups[row.id] = followups[row.id] or {}
         table.insert(followups[row.id], 1, found)

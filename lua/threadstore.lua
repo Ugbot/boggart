@@ -166,12 +166,21 @@ function M.create(fields) return insert(fields) end
 
 -- set(id, fields) -> row | nil, err. Only the fields given change; a nil value
 -- leaves its column alone, so clear a text column with an empty string.
-function M.set(id, fields)
+-- meta.queued (the follow-ups waiting on the thread) has one writer,
+-- threadapi's fu_save, which passes opts.queued. Any other meta write keeps
+-- the list stored now, in the same statement: a snapshot read before a yield
+-- must not bring back a follow-up already sent (BSWARM-64).
+local KEEP_QUEUED = "meta=CASE WHEN json_valid(meta) AND json_type(meta,'$.queued') IS NOT NULL "
+  .. "THEN json_set(?,'$.queued',json_extract(meta,'$.queued')) ELSE json_remove(?,'$.queued') END"
+function M.set(id, fields, opts)
   local sets, vals = {}, {}
   for name, v in pairs(fields or {}) do
     local c, err = coerce(name, v)
     if err then return nil, err end
-    if c ~= nil then sets[#sets + 1], vals[#vals + 1] = name .. "=?", c end
+    if c ~= nil and name == "meta" and not (opts and opts.queued) then
+      sets[#sets + 1] = KEEP_QUEUED
+      vals[#vals + 1] = c; vals[#vals + 1] = c
+    elseif c ~= nil then sets[#sets + 1], vals[#vals + 1] = name .. "=?", c end
   end
   sets[#sets + 1], vals[#vals + 1] = "updated=?", os.time()
   vals[#vals + 1] = id

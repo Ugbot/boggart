@@ -57,6 +57,33 @@ eq(g2.state, "idle", "set changes state")
 eq(g2.title, "fix the parser, properly", "set changes title")
 eq(g2.meta.note, "x", "set replaces meta")
 eq(g2.branch, "boggart/parser", "set leaves other fields alone")
+-- meta.queued has one writer (threadapi's fu_save, opts.queued): a snapshot
+-- read before the queue changed can neither bring a sent follow-up back nor
+-- drop a new one (BSWARM-64)
+do
+  local fresh = ts.get(t.id)
+  fresh.meta.queued = { { id = "q_1", text = "caf\u{e9} \"one\"" } }
+  ts.set(t.id, { meta = fresh.meta }, { queued = true })
+  local stale = ts.get(t.id)
+  eq(stale.meta.queued and stale.meta.queued[1].text, "caf\u{e9} \"one\"", "the queue's writer stores it")
+  local sent = ts.get(t.id); sent.meta.queued = nil
+  ts.set(t.id, { meta = sent.meta }, { queued = true })
+  stale.meta.pinned = true
+  ts.set(t.id, { meta = stale.meta })
+  local after = ts.get(t.id)
+  eq(after.meta.queued, nil, "a stale meta write does not bring a sent follow-up back")
+  eq(after.meta.pinned, true, "its own key is written")
+  eq(after.meta.note, "x", "and the rest is kept")
+  stale = ts.get(t.id)
+  local added = ts.get(t.id); added.meta.queued = { { id = "q_2", text = "two" } }
+  ts.set(t.id, { meta = added.meta }, { queued = true })
+  stale.meta.pinned = nil
+  ts.set(t.id, { meta = stale.meta })
+  after = ts.get(t.id)
+  eq(after.meta.queued and after.meta.queued[1] and after.meta.queued[1].text, "two",
+    "nor does it drop one queued since")
+  eq(after.meta.pinned, nil, "while a removed key goes")
+end
 local bad, why = ts.set(t.id, { state = "bogus" })
 eq(bad, nil, "an unknown state is refused")
 ok(why ~= nil, "with a reason")

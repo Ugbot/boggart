@@ -16,7 +16,8 @@
 --   D. (BSWARM-63) a thread's turn is running with a follow-up queued on it,
 --      and a second thread's prompt waits behind it as a job that never
 --      started. After SIGTERM the follow-up and the unstarted prompt are kept
---      on their threads (meta.queued, interrupted.unstarted); a restart with
+--      on their threads (meta.queued, interrupted.unstarted; without
+--      resume on start the next prompt sent goes behind them); a restart with
 --      resume_on_start continues the first thread and then runs its
 --      follow-up, and runs the second thread's prompt as its turn.
 --   C. a second signal during the drain exits at once and still kills the
@@ -33,6 +34,7 @@ local q = F.q
 -- (and kill) the children of other serve_drain runs on the same machine
 local RUN = math.floor(require("uv").hrtime() / 1000) % 1000000
 local SLEEP, SLEEP_C, SLEEP_D = string.format("45.1%06d", RUN), string.format("45.2%06d", RUN), string.format("45.3%06d", RUN)
+local SLEEP_E = string.format("45.4%06d", RUN)
 
 local function alive(pid) return pid and os.execute(string.format("kill -0 %d 2>/dev/null", pid)) end
 
@@ -86,6 +88,9 @@ local function body()
       { tool_use = { id = "toolu_d", name = "bash", input = { command = "echo d >> " .. count .. ".d; sleep " .. SLEEP_D } } },
       { text = "D continued" }, { text = "D followed" } } },
     { match = "queued D2", replies = { { text = "D2 ran" } } },
+    { match = "slow E", replies = {
+      { tool_use = { id = "toolu_e", name = "bash", input = { command = "echo e >> " .. count .. ".e; sleep " .. SLEEP_E } } },
+      { text = "E" } } },
     { match = "slow C", replies = {
       { tool_use = { id = "toolu_c", name = "bash", input = { command = "echo c >> " .. count .. ".c; sleep " .. SLEEP_C } } },
       { text = "C" } } },
@@ -241,6 +246,33 @@ local function body()
   local htxt = json.encode(hist)
   F.ck(not htxt:find("continued after an interruption", 1, true), "D2's transcript has no continuation turn")
   F.eq(stored(D).queued, nil, "D's stored queue is cleared")
+
+  -- E: no resume on start, and the person sends a new prompt instead of
+  -- resuming: the stored one, which never ran, still goes first (BSWARM-64)
+  s, b = F.http("POST", "/threads", { repo = F.repo, title = "E" })
+  local E = type(b) == "table" and b.thread and b.thread.id
+  s, b = F.http("POST", "/threads", { repo = F.repo, title = "E2" })
+  local E2 = type(b) == "table" and b.thread and b.thread.id
+  F.ck(E and E2, "open E and E2")
+  if not (E and E2) then return end
+  F.eq((F.http("POST", "/threads/" .. E .. "/prompt", { text = "slow E" })), 202, "prompt E")
+  F.ck(F.wait_for(function() return (F.read(count .. ".e") or ""):find("e") end, 600), "E's bash child started")
+  F.eq((F.http("POST", "/threads/" .. E2 .. "/prompt", { text = "older E2 prompt" })), 202, "prompt E2 (queued behind E)")
+  F.ck(term_and_time(), "E's serve drained")
+  F.sh("pkill -f 'sleep " .. SLEEP_E .. "' 2>/dev/null")
+  if not restart("BOGGART_SERVE_DRAIN_GRACE=10") then return end
+  s, b = F.http("POST", "/threads/" .. E2 .. "/prompt", { text = "newer E2 prompt" })
+  F.eq(s, 202, "a new prompt for E2 is accepted [" .. F.oneline(json.encode(b)) .. "]")
+  b = type(b) == "table" and b or {}
+  F.eq(b.delivery, "queue", "... and queued behind the stored one")
+  F.eq(type(b.item) == "table" and b.item.text, "newer E2 prompt", "... as the item it reports")
+  F.ck(type(b.turn) == "table" and b.turn.id == b.id, "... with the stored prompt's turn")
+  F.ck(settled(E2), "both of E2's prompts ran")
+  local first
+  for l in (F.read(F.reqlog) or ""):gmatch("[^\n]+") do
+    if not first and l:find("newer E2 prompt", 1, true) then first = l:find("older E2 prompt", 1, true) and "older" or "newer" end
+  end
+  F.eq(first, "older", "the stored prompt reached the model before the newer one")
 
   -- C: a second signal while draining exits at once, children killed
   s, b = F.http("POST", "/threads", { repo = F.repo, title = "C" })
