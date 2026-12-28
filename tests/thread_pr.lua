@@ -463,6 +463,22 @@ F.finish(xpcall(function()
   perm.rules = { bash = { ["gh pr create*"] = "deny" } }
   ok(tostring(slash(repo2, "").text):find("permission denied", 1, true), "a deny rule holds for /pr too")
   perm.rules = {}
+  -- a remote whose default branch is neither main nor known here: only the
+  -- remote can say so, and nothing reaches it
+  local repo3, G3 = F.new_repo("rdev")
+  sh(G3 .. "checkout -q -b develop"); sh(G3 .. "push -q origin develop")
+  sh("git --git-dir=" .. q(repo3 .. ".git") .. " symbolic-ref HEAD refs/heads/develop")
+  sh(G3 .. "remote set-head origin -d")
+  local function remote3() return (sh("git --git-dir=" .. q(repo3 .. ".git") .. " rev-parse develop")) end
+  local dev0 = remote3()
+  write(repo3 .. "/d.txt", "d\n"); sh(G3 .. "add d.txt"); sh(G3 .. "commit -q -m 'on develop'")
+  local r4 = slash(repo3, "")
+  ok(tostring(r4.text):find("it is a default branch of origin", 1, true),
+    "/pr on the remote's default branch is refused: " .. tostring(r4.text or r4.run))
+  eq(remote3(), dev0, "and nothing was pushed to it")
+  sh(G3 .. "checkout -q -b feat/dev")
+  r4 = slash(repo3, "")
+  ok(tostring(r4.text):find("(feat/dev -> main)", 1, true), "a work branch there still opens one: " .. tostring(r4.text or r4.run))
 
   -- ---- the serve's poll is woken by a new PR and by a push (BMUX-275, BMUX-276) -------------
   -- tick 0: the poller without its timer, so this test is its clock
