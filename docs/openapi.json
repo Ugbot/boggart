@@ -3947,7 +3947,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "after landing: archive the thread, remove its worktree, delete its branch, collapse its refs (only once its commits are in the default branch or its PR merged): {gh?, fetch?, discard?, dry_run?} -> 202 {op}",
+        "summary": "after landing: archive the thread, remove its worktree, delete its branch, collapse its refs (only once its commits are in the default branch or its PR merged): {gh?, fetch?, discard?, dry_run?, force?} -> 202 {op}; 409 bound for the thread this serve is bound to (force)",
         "tags": [
           "threads"
         ]
@@ -4478,7 +4478,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "fork the thread at the end of turn N: {turn, title?, branch?} -> 202 {op}; GET /threads/open/<op> for the new thread (parent_thread = this one, its worktree the turn's checkpoint, its transcript cut there). The source is not touched. The op fails compacted when the conversation was compacted since turn N. An attached thread forks its conversation only: a new thread attached to the same cwd, turn optional (the whole transcript when omitted)",
+        "summary": "fork the thread at the end of turn N: {turn, title?, branch?} -> 202 {op}; GET /threads/open/<op> for the new thread (parent_thread = this one, its worktree the turn's checkpoint, its transcript cut there). The source is not touched. The op fails compacted or rewritten when the conversation up to turn N was compacted or changed since. An attached thread forks its conversation only: a new thread attached to the same cwd, turn optional (the whole transcript when omitted)",
         "tags": [
           "threads"
         ]
@@ -4836,7 +4836,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "a commit or push operation's state and result",
+        "summary": "an operation's state and result (commit, push, revert..., or the cleanup or removal holding the thread)",
         "tags": [
           "threads"
         ]
@@ -5550,7 +5550,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "files or hunks back to the base or to turn N: {paths?, hunks?: [{path, hunk}], to?: base|turn:N, confirm, force?} -> 202 {op}; worktree only (index and branch unchanged), a pre-reject ref keeps the state before; 428 without confirm; 409 while a turn runs unless force",
+        "summary": "files or hunks back to the base or to turn N: {paths?, hunks?: [{path, hunk, expect?}], to?: base|turn:N, confirm, force?} -> 202 {op}; worktree only (index and branch unchanged), a pre-reject ref keeps the state before; 428 without confirm; 409 while a turn runs unless force. expect is the sha256 of the hunk as shown: the op fails hunk_changed, nothing moved, when that hunk has another text by then",
         "tags": [
           "threads"
         ]
@@ -5618,7 +5618,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "files and conversation back to turn N together: {turn, confirm, force?, discard_foreign?, files_only?} -> 202 {op}; 428 without confirm; 409 while a turn or run job runs, while another process holds the thread's lease, or when unpushed commits would be dropped (force); the op fails tree_changed (edits no turn made; discard_foreign) or compacted (files_only)",
+        "summary": "files and conversation back to turn N together: {turn, confirm, force?, discard_foreign?, files_only?} -> 202 {op}; 428 without confirm; 409 while a turn or run job runs, while another process holds the thread's lease, or when unpushed commits would be dropped (force); the op fails tree_changed (edits no turn made; discard_foreign), compacted or rewritten (files_only)",
         "tags": [
           "threads"
         ]

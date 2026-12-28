@@ -29,6 +29,7 @@ M.TURNS_KEPT = 20             -- finished turns remembered per thread
 M.TURNS_STORED = 10           -- of those, kept on the thread row (meta.recent_turns)
 M.DIFF_MAX = 1024 * 1024      -- largest patch a client may ask for
 M.DIFF_OPS_KEPT = 20          -- finished POST /threads/:id/diff results kept
+M.CLAIM_OPS_KEPT = 50         -- removals by gc, the auto cleanup or DELETE that ops/:op still finds
 M.TEXT_MAX = 256 * 1024       -- largest prompt accepted
 M.COMMENT_MAX = 8192          -- bytes in one review comment (BMUX-211)
 M.COMMENTS_MAX = 100          -- pending review comments per thread
@@ -112,6 +113,7 @@ local ops = {}                -- op id -> op
 local op_of = {}              -- thread id -> op in flight
 local op_seq = 0
 local diff_ops = {}          -- ids of diff ops, oldest first (capped at DIFF_OPS_KEPT)
+local claim_ops = {}         -- ids of claims, oldest first (capped at CLAIM_OPS_KEPT)
 local gc_ops, gc_running = {}, nil   -- gc operations (not per thread)
 local open_ops, open_order = {}, {}  -- POST /threads from a PR or issue: op id -> op (BMUX-200/202)
 local opening = {}            -- "<repo>\0pr:<n>" -> op while that open runs
@@ -655,6 +657,18 @@ local function fu_take(tid, qid)
   return nil
 end
 
+-- fu_clear(tid): the thread was archived or removed: what was queued for it
+-- will not run, now or after an unarchive or a restart (BMUX-292)
+local function fu_clear(tid)
+  local list = followups[tid]
+  if not list then return end
+  followups[tid] = nil
+  fu_save(tid)
+  for _, it in ipairs(list) do
+    record(tid, "thread:followup_removed", { thread_id = tid, item = fu_view(it) })
+  end
+end
+
 -- steer(row, text) -> true | nil, code, why: into the running turn
 local function steer(row, text)
   local t = active[row.id]
@@ -854,6 +868,13 @@ local function bound_here(id, row)
 end
 M.bound_here = bound_here
 
+-- child_busy(id) -> an error response | nil: active[] holds only turns the
+-- serve queued; a child thread's agent runs inside its parent's (BMUX-285).
+local function child_busy(id)
+  local why = K().busy(id)
+  if why then return err(409, "turn_active", "thread " .. id .. " is a child thread and " .. why) end
+end
+
 -- claim(id, kind) -> release | nil. Takes the thread for an op that does not
 -- go through start_op: gc and the auto cleanup removing it. Refused (nil)
 -- while a turn or another op is in it. Taken, it is op_of[id], so every
@@ -863,16 +884,26 @@ M.bound_here = bound_here
 -- worktree removed under it (BMUX-237, BMUX-258). The claim itself is the
 -- second result: start_op takes over a thread held by it (sopts.held).
 -- A guard hold (guard = true) takes no op id: the op it becomes takes one,
--- and a refusal uses none, as before.
+-- and a refusal uses none, as before. Any other claim is an op like the rest:
+-- GET /threads/:id names it, so GET /threads/:id/ops/:op finds it, running and
+-- then done, or failed with the code and why release(code, why) was given.
 local function claim(id, kind, guard)
-  if active[id] or op_of[id] then return nil end
+  if active[id] or op_of[id] or K().busy(id) then return nil end
   local oid
   if guard then oid = "guard_" .. tostring(kind) else op_seq = op_seq + 1; oid = "op_" .. op_seq end
   local o = { id = oid, kind = kind or "cleanup", thread_id = id, state = "running",
     started_at = os.time() }
   op_of[id] = o
-  return function()
+  if not guard then
+    ops[oid] = o
+    claim_ops[#claim_ops + 1] = oid
+    while #claim_ops > M.CLAIM_OPS_KEPT do ops[table.remove(claim_ops, 1)] = nil end
+  end
+  return function(code, why)
     if op_of[id] == o then op_of[id] = nil end
+    if o.state ~= "running" then return end
+    o.state, o.ended_at = code and "failed" or "done", os.time()
+    if code then o.code, o.error = tostring(code), tostring(why or code) end
   end, o
 end
 M.claim = claim
@@ -882,6 +913,8 @@ local function start_op(row, kind, fn, sopts)
   if active[row.id] and not (sopts and sopts.allow_active) then
     return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread")
   end
+  local cs, cb, ch = child_busy(row.id)
+  if cs then return cs, cb, ch end
   if op_of[row.id] and not (sopts and sopts.held and op_of[row.id] == sopts.held) then
     return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread")
   end
@@ -949,6 +982,7 @@ local function cleanup_work(row, b)
     return nil, code, why
   end
   dirty[row.id], diffsum[row.id] = nil, nil
+  if not opts.dry_run then fu_clear(row.id) end
   bog.events.emit("thread:updated", { thread = T().public(new) })
   return { state = new.state, landed = rep.landed, checkpoint = rep.checkpoint,
     branch_deleted = rep.branch_deleted, refs_collapsed = rep.refs_collapsed, dry_run = b.dry_run == true }
@@ -1184,6 +1218,8 @@ local function held_offloop(req, row, kind, fn)
     return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread",
       { turn = turn_view(active[row.id]) })
   end
+  local cs, cb, ch = child_busy(row.id)
+  if cs then return cs, cb, ch end
   local release, held = claim(row.id, kind, true)
   if not release then
     return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread")
@@ -1239,7 +1275,7 @@ local function routes(C)
       return require("threadlife").gc({ older_than_days = b.older_than_days, dry_run = b.dry_run == true,
         gh = b.gh, fetch = b.fetch == true, discard = b.discard == true, orphans = b.orphans == true,
         -- a thread this serve is driving holds our own lease: skip it by name
-        busy = function(id) return active[id] ~= nil or op_of[id] ~= nil end,
+        busy = function(id) return active[id] ~= nil or op_of[id] ~= nil or K().busy(id) ~= nil end,
         claim = function(id) return claim(id, "cleanup") end,
         bound = bound_here })
     end, function(res, c, w)
@@ -1248,10 +1284,12 @@ local function routes(C)
       if res then o.state, o.result = "done", res
       else o.state, o.code, o.error = "failed", c or "internal", tostring(w or c) end
       for _, t in ipairs(res and res.cleaned or {}) do
+        if b.dry_run ~= true then fu_clear(t.id) end
         local row = TS().get(t.id)
         if row then bog.events.emit("thread:updated", { thread = T().public(row) }) end
       end
       for _, t in ipairs(res and res.removed or {}) do
+        if b.dry_run ~= true then fu_clear(t.id) end
         local row = TS().get(t.id)
         if row then bog.events.emit("thread:updated", { thread = T().public(row) }) end
       end
@@ -1837,12 +1875,15 @@ local function routes(C)
     local archived_change
     if b.archived == true and row.state ~= "archived" then
       if active[row.id] then return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread") end
+      local cs, cb, ch = child_busy(row.id)
+      if cs then return cs, cb, ch end
       if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
       if T().current() == row.id then
         local u, c, w = T().unbind()
         if not u then return op_err(c, w) end
       end
       fields.state, archived_change = "archived", "thread:archived"
+      fu_clear(row.id)
     elseif b.archived == false and row.state == "archived" then
       fields.state, archived_change = "idle", "thread:unarchived"
     end
@@ -1879,6 +1920,8 @@ local function routes(C)
       return ok({ api = M.API, thread = view(row) })
     end
     if active[row.id] then return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread") end
+    local cs, cb, ch = child_busy(row.id)
+    if cs then return cs, cb, ch end
     if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
     local function flag(v) return v == "1" or v == "true" end
     local opts = { discard = discard, force = flag(q.force), delete_branch = flag(q.delete_branch),
@@ -1918,6 +1961,7 @@ local function routes(C)
           end
         end
         dirty[row.id], diffsum[row.id] = nil, nil
+        fu_clear(row.id)
         local purged = require("threadattach").purge(row.id)
         bog.events.emit("thread:removed", { thread_id = row.id,
           branch_kept = (not report.branch_deleted) and row.branch or nil,
@@ -1926,7 +1970,13 @@ local function routes(C)
         return ok({ api = M.API, thread = view(new), checkpoint = report.checkpoint or json.null,
           branch_deleted = report.branch_deleted == true, repos = report.repos, attachments_removed = purged })
       end)
-      release()
+      if not okr then release("internal", a1)
+      elseif a1 == 200 then release()
+      else
+        local okd, d = pcall(json.decode, a2)
+        d = okd and type(d) == "table" and d or {}
+        release(d.code or "internal", d.error)
+      end
       if not okr then error(a1, 0) end
       return a1, a2, a3
     end)
@@ -2359,7 +2409,7 @@ local function routes(C)
       end
       return table.unpack(resp)
     end)
-  end, "files and conversation back to turn N together: {turn, confirm, force?, discard_foreign?, files_only?} -> 202 {op}; 428 without confirm; 409 while a turn or run job runs, while another process holds the thread's lease, or when unpushed commits would be dropped (force); the op fails tree_changed (edits no turn made; discard_foreign) or compacted (files_only)")
+  end, "files and conversation back to turn N together: {turn, confirm, force?, discard_foreign?, files_only?} -> 202 {op}; 428 without confirm; 409 while a turn or run job runs, while another process holds the thread's lease, or when unpushed commits would be dropped (force); the op fails tree_changed (edits no turn made; discard_foreign), compacted or rewritten (files_only)")
 
   -- ---- review comments (BMUX-211) ---------------------------------------------------
   -- Pending comments live on the thread row (meta.comments), so they survive a
@@ -2478,9 +2528,10 @@ local function routes(C)
     return start_op(row, "reject", function(on_done)
       return T().reject(row.id, { paths = b.paths, hunks = b.hunks, to = b.to, force = b.force == true, on_done = on_done })
     end, { allow_active = b.force == true })
-  end, "files or hunks back to the base or to turn N: {paths?, hunks?: [{path, hunk}], to?: base|turn:N, confirm, force?} "
+  end, "files or hunks back to the base or to turn N: {paths?, hunks?: [{path, hunk, expect?}], to?: base|turn:N, confirm, force?} "
     .. "-> 202 {op}; worktree only (index and branch unchanged), a pre-reject ref keeps the state before; 428 without "
-    .. "confirm; 409 while a turn runs unless force")
+    .. "confirm; 409 while a turn runs unless force. expect is the sha256 of the hunk as shown: the op fails "
+    .. "hunk_changed, nothing moved, when that hunk has another text by then")
 
   R("POST", "/threads/([^/]+)/resume", function(req, raw)
     local row, e1, e2, e3 = load(raw)
@@ -2648,7 +2699,7 @@ local function routes(C)
     return ok({ accepted = true, op = op_view(o) }, 202)
   end, "fork the thread at the end of turn N: {turn, title?, branch?} -> 202 {op}; GET /threads/open/<op> for the "
     .. "new thread (parent_thread = this one, its worktree the turn's checkpoint, its transcript cut there). "
-    .. "The source is not touched. The op fails compacted when the conversation was compacted since turn N. "
+    .. "The source is not touched. The op fails compacted or rewritten when the conversation up to turn N was compacted or changed since. "
     .. "An attached thread forks its conversation only: a new thread attached to the same cwd, turn optional "
     .. "(the whole transcript when omitted)")
 
@@ -3118,12 +3169,20 @@ local function routes(C)
     if not row then return e1, e2, e3 end
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
+    if b.force ~= nil and type(b.force) ~= "boolean" then return err(400, "bad_request", "`force` must be a boolean") end
     if active[row.id] then return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread") end
+    -- gc and the auto pass keep the thread this serve is bound to; naming it
+    -- here takes a yes of its own (BMUX-265)
+    if b.force ~= true and b.dry_run ~= true and bound_here(row.id, row) then
+      return err(409, "bound", "thread " .. row.id .. " is the one this serve is bound to (its current thread, or it "
+        .. "runs inside the worktree); send force: true (--force) to clean it up anyway")
+    end
     return start_op(row, "cleanup", function(on_done)
       return require("threadlife").async(function() return cleanup_work(row, b) end, on_done, "cleanup")
     end)
   end, "after landing: archive the thread, remove its worktree, delete its branch, collapse its refs "
-    .. "(only once its commits are in the default branch or its PR merged): {gh?, fetch?, discard?, dry_run?} -> 202 {op}")
+    .. "(only once its commits are in the default branch or its PR merged): {gh?, fetch?, discard?, dry_run?, force?} -> 202 {op}; "
+    .. "409 bound for the thread this serve is bound to (force)")
 
   R("GET", "/threads/([^/]+)/ops/([%w_]+)", function(req, raw, oid)
     local row, e1, e2, e3 = load(raw)
@@ -3131,7 +3190,7 @@ local function routes(C)
     local o = ops[oid]
     if not o or o.thread_id ~= row.id then return err(404, "not_found", "no operation " .. oid) end
     return ok({ api = M.API, op = op_view(o) })
-  end, "a commit or push operation's state and result")
+  end, "an operation's state and result (commit, push, revert..., or the cleanup or removal holding the thread)")
 end
 
 -- ---- lifecycle -------------------------------------------------------------------
@@ -3177,7 +3236,7 @@ function M.auto_tick()
   auto_running = o
   require("threadlife").async(function()
     return require("threadlife").gc({ landed_only = true, fetch = true, pid = require("uv").os_getpid(),
-      busy = function(id) return active[id] ~= nil or op_of[id] ~= nil end,
+      busy = function(id) return active[id] ~= nil or op_of[id] ~= nil or K().busy(id) ~= nil end,
       claim = function(id) return claim(id, "cleanup") end, bound = bound_here })
   end, function(res, c, w)
     o.ended_at = os.time()
@@ -3187,6 +3246,7 @@ function M.auto_tick()
     M.last_auto = o
     for _, t in ipairs(res and res.cleaned or {}) do
       dirty[t.id], diffsum[t.id] = nil, nil
+      fu_clear(t.id)
       local row = TS().get(t.id)
       if row then
         bog.events.emit("thread:cleaned", { thread_id = t.id, auto = true, how = t.how })
@@ -3277,12 +3337,13 @@ function M.start(opts)
   -- the serve's own model, before any thread's turn sets one (BMUX-204)
   pcall(function() require("threadmodel").install() end)
   active, turns_by_job, finished, ops, op_of, dirty, dirty_job = {}, {}, {}, {}, {}, {}, {}
-  diff_ops = {}
+  diff_ops, claim_ops = {}, {}
   gc_ops, gc_running = {}, nil
   open_ops, open_order, opening, integrating = {}, {}, {}, nil
   diffsum = {}
   last_activity, sid_cache, logs, global_log, seq, running_job = {}, {}, {}, {}, 0, nil
   epoch = (serve and serve.token and serve.token(6)) or tostring(os.time())
+  K().detached = true
   -- queued follow-ups the rows kept across the restart (BSWARM-63)
   fu_restore()
   local okl, rows = pcall(TS().list, { state = "running" })
@@ -3352,6 +3413,7 @@ end
 function M.stop()
   for _, h in ipairs(handles) do pcall(bog.events.off, h) end
   handles = {}
+  K().detached = false
   M.stop_auto_cleanup()
   stop_pr_poll()
   pr_fixing = {}

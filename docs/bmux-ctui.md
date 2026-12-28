@@ -333,7 +333,7 @@ child. A `qN` badge counts follow-ups queued for the thread's next turns.
 | `D` | Diff (branch mode): discard the cursor's hunk, or on a file header the whole file, back to the base, `y` to confirm (a `pre-reject` ref keeps it) |
 | `[` / `]` | Turns: select an earlier / later turn |
 | Enter / `d` | Turns: open the selected turn's diff (turn mode) |
-| `R` | Turns: revert files and conversation to the selected turn, `y` to confirm; unpushed commits or edits no turn made ask you to type `yes`, a conversation compacted since asks you to type `files` (files only). The revert runs on the server; the status line says when it is done |
+| `R` | Turns: revert files and conversation to the selected turn, `y` to confirm; unpushed commits or edits no turn made ask you to type `yes`, a conversation compacted or rewritten since asks you to type `files` (files only). The revert runs on the server; the status line says when it is done |
 | `b` | A multi-repo thread (BMUX-221): step through its repositories, then back to all. A picked repository scopes the diff panel (`[diff:branch @lib]`) and `c`, `P`, `o`; with all, the diff is the first repository's and commit, push and PR act on every repository, the result line naming each (`app, lib FAILED`) with the server's warning when one failed |
 | `c` | Commit everything: message, then `y` to confirm |
 | `P` | Push the branch to origin, `y` to confirm (never the default branch) |

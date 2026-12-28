@@ -285,10 +285,12 @@ function M.lease_other(id, pid)
   return row
 end
 
--- lease(id, pid, ttl_s) -> row | nil, err. Takes or renews the lease. Refused
+-- lease(id, pid, ttl_s, quiet) -> row | nil, err. Takes or renews the lease. Refused
 -- while another process holds a live one. The update is conditional on the
 -- owner columns read, so two takers racing for an expired lease cannot both win.
-function M.lease(id, pid, ttl_s)
+-- quiet leaves `updated` as it is: a removal that is then refused is not use of
+-- the thread, and must not restart its idle clock (gc's older_than_days).
+function M.lease(id, pid, ttl_s, quiet)
   pid = math.tointeger(pid)
   if not pid or pid < 1 then return nil, "lease needs a pid" end
   ttl_s = tonumber(ttl_s) or 30
@@ -299,25 +301,26 @@ function M.lease(id, pid, ttl_s)
     return nil, string.format("thread %s is leased by pid %s on %s", id,
       tostring(row.owner_pid), tostring(row.owner_host))
   end
-  local r, err = db():run("UPDATE threads SET owner_pid=?, owner_host=?, lease_until=?, updated=? "
+  local r, err = db():run("UPDATE threads SET owner_pid=?, owner_host=?, lease_until=?, "
+    .. "updated=CASE WHEN ?=1 THEN updated ELSE ? END "
     .. "WHERE id=? AND COALESCE(owner_pid,-1)=? AND COALESCE(owner_host,'')=? "
     .. "AND COALESCE(lease_until,-1)=?",
     -- Sentinels rather than NULLs: a nil in the middle of a parameter array
     -- is a hole, and the binder may stop counting at it.
-    { pid, host, now_ms() + math.floor(ttl_s * 1000), os.time(), id,
+    { pid, host, now_ms() + math.floor(ttl_s * 1000), quiet and 1 or 0, os.time(), id,
       row.owner_pid or -1, row.owner_host or "", row.lease_until or -1 })
   if not r then return nil, err end
   if r.changes == 0 then return nil, "thread " .. id .. " lease changed underneath; retry" end
   return M.get(id)
 end
 
--- release(id, pid) -> true | nil, err. Drops the lease if pid holds it.
-function M.release(id, pid)
+-- release(id, pid, quiet) -> true | nil, err. Drops the lease if pid holds it.
+function M.release(id, pid, quiet)
   pid = math.tointeger(pid)
   if not pid then return nil, "release needs a pid" end
   local r, err = db():run("UPDATE threads SET owner_pid=NULL, owner_host=NULL, lease_until=NULL, "
-    .. "updated=? WHERE id=? AND owner_pid=? AND owner_host=?",
-    { os.time(), id, pid, hostname() })
+    .. "updated=CASE WHEN ?=1 THEN updated ELSE ? END WHERE id=? AND owner_pid=? AND owner_host=?",
+    { quiet and 1 or 0, os.time(), id, pid, hostname() })
   if not r then return nil, err end
   return r.changes > 0 or nil, r.changes > 0 and nil or "not the lease holder"
 end
@@ -986,12 +989,12 @@ function M.remove(id, opts)
     local took = false
     local cur = db():query("SELECT owner_pid,owner_host,lease_until FROM threads WHERE id=?", { row.id })[1]
     if not (live(cur) and cur.owner_pid == me and cur.owner_host == hostname()) then
-      local okl, lerr = M.lease(row.id, me, M.REMOVE_LEASE_S)
+      local okl, lerr = M.lease(row.id, me, M.REMOVE_LEASE_S, true)
       if not okl then return nil, "in_use", "thread " .. row.id .. " was taken while it was checked: " .. tostring(lerr) end
       took = true
     end
     local function fail(code, why)
-      if took then pcall(M.release, row.id, me) end
+      if took then pcall(M.release, row.id, me, true) end
       return nil, code, why
     end
     -- the status and unpushed checks may have yielded: judge the head again
@@ -1088,6 +1091,9 @@ function M.remove(id, opts)
   end
   pcall(M.release, row.id, me)
   local new = M.set(row.id, { state = opts.state or "removed" }) or row
+  -- its "always" grants in this process end with it (BMUX-261)
+  local tm = package.loaded.threadmode
+  if tm then tm.forget(row.id) end
   return new, report
 end
 

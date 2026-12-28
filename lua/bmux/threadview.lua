@@ -312,13 +312,18 @@ function M.diff_lines(diff)
     if #pf.hunks == 0 then add("  (binary or mode change)", "note", fi) end
     for _, h in ipairs(pf.hunks) do
       add(h.header, "hunk", fi)
+      lines[#lines].hunk = h
       for _, l in ipairs(h.lines) do
         local c = l:sub(1, 1)
         add(l, c == "+" and "add" or c == "-" and "del" or c == "\\" and "note" or "ctx", fi)
       end
     end
   end
-  if diff.truncated then add("... patch truncated (max_bytes)", "note") end
+  if diff.truncated then
+    -- the last hunk is cut short: it is not the server's, so it is not named
+    for i = #lines, 1, -1 do if lines[i].hunk then lines[i].hunk = nil; break end end
+    add("... patch truncated (max_bytes)", "note")
+  end
   return lines, index
 end
 
@@ -332,6 +337,14 @@ function M.hunk_at(lines, i)
     if l.kind == "file" and l.text:sub(1, 3) == "== " then path = l.text:sub(4); break end
   end
   return path, header, at
+end
+
+-- hunk_expect(lines, i) -> digest | nil: the hunk diff line i is in, as the
+-- server sent it (`expect` in POST /threads/:id/reject, BMUX-298)
+function M.hunk_expect(lines, i)
+  local _, _, at = M.hunk_at(lines, i)
+  local h = at and lines[at].hunk
+  return h and require("review").hunk_digest(h.header .. "\n" .. table.concat(h.lines, "\n")) or nil
 end
 
 -- line_at(lines, i) -> {path, hunk, side, line, kind} | nil

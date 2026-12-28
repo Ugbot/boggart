@@ -1186,7 +1186,8 @@ local function handle_command(line)
     --                              commits, discard drops edits no turn made
     --                              (BMUX-269: separate answers), files restores
     --                              the files alone
-    --                              when the conversation was compacted since
+    --                              when the conversation was compacted or
+    --                              rewritten since
     local T, TS = require("threadops"), require("threadstore")
     local sess = (bog.active_session and bog.active_session()) or bog.session
     local row = T.current() and TS.get(T.current())
@@ -1218,7 +1219,7 @@ local function handle_command(line)
             io.write("revert: " .. tostring(why) .. " (" .. tostring(code) .. ")\n")
             if code == "tree_changed" then io.write("  /revert " .. n .. " discard reverts anyway (drops those edits)\n")
             elseif code == "unpushed" then io.write("  /revert " .. n .. " force reverts anyway (drops those commits)\n")
-            elseif code == "compacted" then io.write("  /revert " .. n .. " files restores the files alone\n") end
+            elseif code == "compacted" or code == "rewritten" then io.write("  /revert " .. n .. " files restores the files alone\n") end
           end
         end
       end

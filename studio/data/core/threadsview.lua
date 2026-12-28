@@ -595,6 +595,8 @@ function ThreadsView:at_cursor()
   if not d or not d.lines then return nil, "Load the diff first" end
   local at = TV.line_at(d.lines, self.cursor[id] or 0)
   if not at then return nil, "Click a file, a hunk or a line of the diff first" end
+  -- which hunk was on the screen: the agent may edit before the Yes (BMUX-298)
+  at.expect = at.hunk and TV.hunk_expect(d.lines, self.cursor[id]) or nil
   return at
 end
 
@@ -637,7 +639,7 @@ function ThreadsView:discard(after)
   if not at then self:note(why, true); return end
   local body, what
   if at.hunk and at.hunk > 0 then
-    body, what = { hunks = { { path = at.path, hunk = at.hunk } } }, "hunk " .. at.hunk .. " of " .. at.path
+    body, what = { hunks = { { path = at.path, hunk = at.hunk, expect = at.expect } } }, "hunk " .. at.hunk .. " of " .. at.path
   else
     body, what = { paths = { at.path } }, at.path
   end

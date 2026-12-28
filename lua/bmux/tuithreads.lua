@@ -375,13 +375,14 @@ function UI:event(e)
     -- per repository in a multi-repo thread, and what failed said (BMUX-221)
     local text = View.ship_text(name, r)
     self:note(text:sub(1, 1):upper() .. text:sub(2) .. (type(r.warning) == 'string' and ('; ' .. View.clean_text(r.warning)) or ''))
-  elseif name == 'thread:op_failed' and d.kind == 'revert' and (d.code == 'tree_changed' or d.code == 'compacted')
+  elseif name == 'thread:op_failed' and d.kind == 'revert' and (d.code == 'tree_changed' or d.code == 'compacted'
+    or d.code == 'rewritten')
     and self.pending_revert and self.pending_revert.id == id then
     -- BMUX-141: a revert over edits no turn made needs discard_foreign (its
-    -- own yes, not force: BMUX-269); over a compacted conversation it can
+    -- own yes, not force: BMUX-269); over a compacted or rewritten conversation it can
     -- restore the files alone. Asked, typed.
     local pr = self.pending_revert; self.pending_revert = nil
-    local files = d.code == 'compacted'
+    local files = d.code ~= 'tree_changed'
     self:edit(tostring(d.error or d.code) .. (files and ': type files to restore the files alone'
       or ': type yes to revert anyway'), function(text)
       self.editor = nil
@@ -1104,8 +1105,11 @@ end
 function UI:diff_cursor(row)
   local d = self.diffs[row.id]
   if not d or not d.lines then return nil, 'Load the diff first (d)' end
-  local at = View.line_at(d.lines, (self.scroll[row.id .. ':diff'] or 0) + 1)
+  local i = (self.scroll[row.id .. ':diff'] or 0) + 1
+  local at = View.line_at(d.lines, i)
   if not at then return nil, 'Move the top line onto a file or a hunk ({ } [ ] ctrl-e ctrl-y)' end
+  -- which hunk was on the screen: the agent may edit before the yes (BMUX-298)
+  at.expect = at.hunk and View.hunk_expect(d.lines, i) or nil
   return at
 end
 
@@ -1149,7 +1153,7 @@ function UI:discard(row)
   end
   local body, what
   if at.hunk and at.hunk > 0 then
-    body, what = { hunks = { { path = at.path, hunk = at.hunk } } }, 'hunk ' .. at.hunk .. ' of ' .. at.path
+    body, what = { hunks = { { path = at.path, hunk = at.hunk, expect = at.expect } } }, 'hunk ' .. at.hunk .. ' of ' .. at.path
   else
     body, what = { paths = { at.path } }, at.path
   end

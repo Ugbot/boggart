@@ -708,6 +708,24 @@ local function msg_digest(msgs, n)
 end
 M._msg_digest = msg_digest
 
+-- anchor_lost(msgs, turn, kept) -> code, why | nil. Do the first `kept`
+-- messages still read as they did when the turn counted them? "compacted": a
+-- compaction replaced them (fewer are left, or the first is its summary).
+-- "rewritten": they changed some other way; a prompt after a failed turn, for
+-- one, is merged into the user message that turn left unanswered (BMUX-268).
+local COMPACTED = "[Earlier conversation compacted"   -- api.lua and ctxgraph.lua open a summary so
+local function anchor_lost(msgs, turn, kept)
+  local fewer = #msgs < kept
+  if not fewer and not (kept > 0 and turn.msg_hash and msg_digest(msgs, kept) ~= turn.msg_hash) then return nil end
+  local c = type(msgs[1]) == "table" and msgs[1].content
+  if type(c) == "table" then c = type(c[1]) == "table" and c[1].text end
+  if fewer or (type(c) == "string" and c:sub(1, #COMPACTED) == COMPACTED) then
+    return "compacted", "the conversation was compacted since turn " .. turn.n
+  end
+  return "rewritten", "the messages up to turn " .. turn.n
+    .. " were changed since it ended (not by a compaction: a message was edited, or a later prompt merged into one)"
+end
+
 -- ---- the other repositories' turn checkpoints, off the loop (BMUX-237) ----------
 -- The first repository's checkpoint is taken where the turn ends, as before
 -- (a revert and the timeline need it at once). The other repositories of a
@@ -1054,8 +1072,9 @@ end
 -- revert(id, n, {force?, discard_foreign?, files_only?, on_done?}) -> result | {pending=true} | nil, code, why[, extra]
 -- Refused (tree_changed) when the worktree differs from the newest turn's
 -- checkpoint, unless discard_foreign (BMUX-269: a separate yes from force,
--- which covers unpushed commits only; two kinds of loss, two answers); refused (compacted) when the conversation was
--- compacted since turn n, unless files_only (files only, messages kept).
+-- which covers unpushed commits only; two kinds of loss, two answers); refused
+-- (compacted, rewritten) when the conversation up to turn n is not what it was
+-- when the turn ended, unless files_only (files only, messages kept).
 -- Restores the worktree to turn n's checkpoint and cuts the conversation back
 -- to that turn's anchor, together. The branch is reset to the HEAD the turn
 -- ended on; commits made since that are on no remote are refused
@@ -1181,7 +1200,13 @@ function M.revert(id, n, opts)
       if last and last.sha then
         local now_tree = snapshot_async(cwd)
         local last_tree = rgit(cwd, { "rev-parse", "--verify", "-q", last.sha .. "^{tree}" })
-        if now_tree and last_tree and now_tree ~= last_tree then
+        -- a tree that cannot be read cannot be called unchanged (BMUX-268)
+        if not (now_tree and last_tree) then
+          return nil, "tree_changed", string.format("the tree could not be compared with turn %d's (%s cannot be read), "
+            .. "so edits no turn made may be in it; discard_foreign reverts anyway", last.n,
+            now_tree and "its checkpoint" or "the worktree")
+        end
+        if now_tree ~= last_tree then
           return nil, "tree_changed", string.format("the tree changed since turn %d (edits no turn made); "
             .. "discard_foreign reverts anyway, and the pre-revert ref keeps them", last.n)
         end
@@ -1189,7 +1214,12 @@ function M.revert(id, n, opts)
           local xtree = require("gitdiff").snapshot(x.e.cwd)
           local xlast = rgit(x.e.cwd, { "rev-parse", "--verify", "-q",
             "refs/boggart/" .. row.id .. "/turn-" .. last.n .. "^{tree}" })
-          if xtree and xlast and xtree ~= xlast then
+          if not (xtree and xlast) then
+            return nil, "tree_changed", string.format("%s could not be compared with its turn %d (%s cannot be read), "
+              .. "so edits no turn made may be in it; discard_foreign reverts anyway", x.e.name, last.n,
+              xtree and "its checkpoint" or "its worktree")
+          end
+          if xtree ~= xlast then
             return nil, "tree_changed", string.format("%s changed since turn %d (edits no turn made); "
               .. "discard_foreign reverts anyway, and the pre-revert ref keeps them", x.e.name, last.n)
           end
@@ -1202,12 +1232,9 @@ function M.revert(id, n, opts)
     -- conversation alone.
     local kept0 = turn.msg_count or 0
     if row.session_id ~= nil and kept0 > 0 and not opts.files_only then
-      local msgs = session_messages(row)
-      local compacted = #msgs < kept0
-      if not compacted and turn.msg_hash then compacted = msg_digest(msgs, kept0) ~= turn.msg_hash end
-      if compacted then
-        return nil, "compacted", "the conversation was compacted since turn " .. n
-          .. "; revert with files_only to restore the files and keep the conversation"
+      local lost, lwhy = anchor_lost(session_messages(row), turn, kept0)
+      if lost then
+        return nil, lost, lwhy .. "; revert with files_only to restore the files and keep the conversation"
       end
     end
     -- the way back: everything as it is now
@@ -1392,8 +1419,8 @@ end
 -- and refs are not written, its session is not saved. The fork shares no
 -- mutable ref with it (refs/boggart/<fork id>/..., its own branch); the
 -- commits both point at are immutable objects.
--- Refused (compacted) when the transcript was compacted since turn n: the
--- anchor then no longer counts the messages it did.
+-- Refused (compacted, rewritten) when the transcript up to turn n is not what
+-- it was: the anchor then no longer counts the messages it did.
 M.FORK_TITLE_MAX = 200
 
 -- An attached thread (unmanaged, BTEAM-79) has no worktree or branch of its
@@ -1411,12 +1438,8 @@ local function fork_attached(row, n, opts)
     local turn = ts().turn(row.id, n)
     if not turn then return nil, "not_found", "thread " .. row.id .. " has no recorded turn " .. n end
     kept = math.tointeger(turn.msg_count) or 0
-    local compacted = #msgs < kept
-    if not compacted and kept > 0 and turn.msg_hash then compacted = msg_digest(msgs, kept) ~= turn.msg_hash end
-    if compacted then
-      return nil, "compacted", "the conversation was compacted since turn " .. n
-        .. "; its messages up to that turn no longer exist as they were"
-    end
+    local lost, lwhy = anchor_lost(msgs, turn, kept)
+    if lost then return nil, lost, lwhy .. "; its messages no longer exist as they were" end
   end
   local cut = {}
   for i = 1, kept do cut[i] = msgs[i] end
@@ -1492,14 +1515,8 @@ function M.fork(id, n, opts)
   -- the transcript up to the turn's anchor, copied (never the live tables)
   local kept = math.tointeger(turn.msg_count) or 0
   local msgs = session_messages(row)
-  if kept > 0 then
-    local compacted = #msgs < kept
-    if not compacted and turn.msg_hash then compacted = msg_digest(msgs, kept) ~= turn.msg_hash end
-    if compacted then
-      return nil, "compacted", "the conversation was compacted since turn " .. n
-        .. "; its messages up to that turn no longer exist as they were"
-    end
-  end
+  local lost, lwhy = anchor_lost(msgs, turn, kept)
+  if lost then return nil, lost, lwhy .. "; its messages no longer exist as they were" end
   local cut = {}
   for i = 1, kept do cut[i] = msgs[i] end
   local okc, copy = pcall(function() return json.decode(json.encode(cut)) end)
@@ -1588,7 +1605,11 @@ end
 --                                          that did not exist there is deleted
 --   hunks = { {path = "a.txt", hunk = 2} } hunk k (from 1) of that file's diff
 --                                          from the target to the worktree,
---                                          applied in reverse to the worktree
+--                                          applied in reverse to the worktree;
+--                                          expect = its review.hunk_digest as
+--                                          the person saw it: another text
+--                                          there by now is refused, before
+--                                          anything moves (hunk_changed)
 -- Only files that differ between the target and the worktree (the safety
 -- checkpoint below) are touched; any other named path -- a directory, an
 -- ignored file, a path through a symlinked directory -- is reported
@@ -1638,7 +1659,8 @@ function M.reject(id, opts)
     if not sp then return nil, "bad_request", "hunk path: " .. tostring(perr) end
     local k = type(h) == "table" and math.tointeger(h.hunk) or nil
     if not k or k < 1 then return nil, "bad_request", "hunk must be an integer >= 1" end
-    hunks[#hunks + 1] = { path = sp, hunk = k }
+    if h.expect ~= nil and type(h.expect) ~= "string" then return nil, "bad_request", "`expect` must be a string" end
+    hunks[#hunks + 1] = { path = sp, hunk = k, expect = h.expect }
   end
   if #paths + #hunks == 0 then return nil, "bad_request", "name at least one path or hunk" end
   if #paths + #hunks > M.REJECT_MAX then return nil, "bad_request", "at most " .. M.REJECT_MAX .. " paths and hunks" end
@@ -1752,6 +1774,30 @@ function M.reject(id, opts)
     if not names then return nil, "internal", "listing the changed paths failed: " .. tostring(nerr) end
     local differs = {}
     for n in names:gmatch("([^\0]+)") do differs[n] = true end
+    -- p's hunks, numbered in the diff from the target to the worktree as it is
+    -- before this reject touches it (the safety checkpoint's tree)
+    local function hunks_of(p)
+      local patch, perr = g({ "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+        "--src-prefix=a/", "--dst-prefix=b/", target, safety, "--", p }, true)
+      if not patch then return nil, "diff of " .. p .. " failed: " .. tostring(perr) end
+      if patch:find("\nBinary files ", 1, true) or patch:find("^Binary files ") then
+        return nil, p .. " is binary; reject the whole file"
+      end
+      return parse_hunks(patch)
+    end
+    -- a hunk is named by its number, and the agent may have edited since the
+    -- person looked: the ones that say what they expect must still be it
+    for _, h in ipairs(hunks) do
+      if h.expect then
+        local _, hs = hunks_of(h.path)
+        local cur = type(hs) == "table" and hs[h.hunk]
+        if not cur or review.hunk_digest(table.concat(cur, "\n")) ~= h.expect:lower() then
+          g({ "update-ref", "-d", safety_ref })
+          return nil, "hunk_changed", string.format("hunk %d of %s is not the one that was shown any more "
+            .. "(the file was edited since); nothing was discarded, load the diff again", h.hunk, h.path)
+        end
+      end
+    end
     local touched = {}
     local function undo(msg)
       -- every file the reject touched back as it was
@@ -1764,6 +1810,14 @@ function M.reject(id, opts)
       end
       return nil, "internal", msg .. " (the files were put back; the previous state is at " .. safety_ref .. ")"
     end
+    -- inside(p) and the git step after it are two steps, and the worktree is
+    -- live (force allows a running turn): a parent swapped for a symlink
+    -- between them is not written through, git replaces the link (restore) or
+    -- refuses the path (apply). Looked at again after the step, so a reject
+    -- never reports a file it put back somewhere p no longer names (BMUX-270).
+    local function swapped(p)
+      return "a parent of " .. p .. " stopped being a directory in the worktree while it was put back"
+    end
     local done_paths, done_hunks = {}, {}
     for _, p in ipairs(paths) do
       if not differs[p] then
@@ -1775,6 +1829,7 @@ function M.reject(id, opts)
         touched[#touched + 1] = p
         local okr, rerr = g({ "restore", "--source=" .. target, "--worktree", "--", p })
         if not okr then return undo("restoring " .. p .. " failed: " .. tostring(rerr)) end
+        if not inside(p) then return undo(swapped(p)) end
         done_paths[#done_paths + 1] = { path = p, action = "restored" }
       else
         touched[#touched + 1] = p
@@ -1784,8 +1839,6 @@ function M.reject(id, opts)
       end
     end
     if #hunks > 0 then
-      -- hunks are numbered in the diff from the target to the worktree as it
-      -- was before this reject touched it (the safety checkpoint's tree)
       local by_path, order = {}, {}
       for _, h in ipairs(hunks) do
         if not by_path[h.path] then by_path[h.path] = {}; order[#order + 1] = h.path end
@@ -1794,13 +1847,8 @@ function M.reject(id, opts)
       for _, p in ipairs(order) do
         if not differs[p] then return undo(p .. " does not differ from the target; it has no hunks") end
         if not inside(p) then return undo("a parent of " .. p .. " is not a directory in the worktree") end
-        local patch, perr = g({ "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-          "--src-prefix=a/", "--dst-prefix=b/", target, safety, "--", p }, true)
-        if not patch then return undo("diff of " .. p .. " failed: " .. tostring(perr)) end
-        if patch:find("\nBinary files ", 1, true) or patch:find("^Binary files ") then
-          return undo(p .. " is binary; reject the whole file")
-        end
-        local header, hs = parse_hunks(patch)
+        local header, hs = hunks_of(p)
+        if not header then return undo(hs) end
         local pick = {}
         for kk in pairs(by_path[p]) do
           if not hs[kk] then return undo(p .. " has no hunk " .. kk .. " (it has " .. #hs .. ")") end
@@ -1820,6 +1868,7 @@ function M.reject(id, opts)
         local oka, aerr = g({ "apply", "-R", "--whitespace=nowarn", gp })
         os.remove(gp)
         if not oka then return undo("reverse-applying " .. p .. " failed: " .. tostring(aerr)) end
+        if not inside(p) then return undo(swapped(p)) end
         local ks = {}
         for kk in pairs(by_path[p]) do ks[#ks + 1] = kk end
         table.sort(ks)

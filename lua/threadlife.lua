@@ -256,7 +256,7 @@ end
 
 -- gc{older_than_days=7, dry_run, gh, fetch, discard, orphans, busy, bound,
 --    claim, landed_only} -> report
--- claim(id) -> release | nil: the serve takes the thread for the length of
+-- claim(id) -> release(code?, why?) | nil: the serve takes the thread for the length of
 -- each removal (no turn or op can start in it meanwhile); nil keeps it.
 -- Every managed thread that is not removed:
 --   bound to this process (bound(id,row)
@@ -303,7 +303,9 @@ function M.gc(opts)
       return nil, "in_use", "a turn or op started in this serve while gc was checking it"
     end
     local okf, a, b, c = pcall(fn)
-    release()
+    if not okf then release("internal", a)
+    elseif not a then release(b or "internal", c)
+    else release() end
     if not okf then error(a, 0) end
     return a, b, c
   end

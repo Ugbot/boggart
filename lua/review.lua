@@ -55,6 +55,17 @@ local function diff_args(extra)
   return a
 end
 
+-- hunk_digest(text) -> hex sha256 of one hunk, its "@@" line and its lines: what
+-- a client sends with a discard so that the server can tell the hunk it was
+-- shown from another that has its number by then (BMUX-298). Both sides call
+-- this: line endings, the final newline and bytes that JSON does not carry
+-- must not make the same hunk differ.
+function M.hunk_digest(text)
+  text = tostring(text or ""):gsub("\r\n", "\n"):gsub("[\r\n]+$", "")
+  local okj, t = pcall(function() local json = require("json"); return json.decode(json.encode({ text }))[1] end)
+  return require("hash_c").sha256(okj and t or text)
+end
+
 -- split a -z output into its NUL-separated tokens
 local function tokens(s)
   local t = {}

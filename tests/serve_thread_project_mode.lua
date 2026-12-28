@@ -12,6 +12,8 @@
 --   * a repository can narrow: smart under an auto serve parks a write. A
 --     mode a client sets replaces it and is the thread's own (edits writes
 --     unasked under a smart serve).
+--   * an "always" answered in such a thread holds for that thread, inside the
+--     worktree and under the serve's mode (BMUX-254).
 --   * a plan turn that cannot be queued leaves the thread in the mode it had.
 --
 -- Needs BOGGART_TEST_BIN (set by CMake), git, python3, curl and a POSIX shell.
@@ -88,6 +90,19 @@ write_file(root .. "/script.json", json.encode({
   -- 7-8: E after a client sets it to edits: the write runs
   tool("toolu_e2", "write", { path = "e2.txt", content = "e2\n" }),
   { text = "E2 done" },
+  -- 9-13: F (the repository's smart, under a smart serve): the first write is
+  -- answered "always", the second runs unasked, one outside still asks
+  tool("toolu_f1", "write", { path = "f1.txt", content = "f1\n" }),
+  tool("toolu_f2", "write", { path = "f2.txt", content = "f2\n" }),
+  tool("toolu_f3", "write", { path = root .. "/outside.txt", content = "out\n" }),
+  tool("toolu_f4", "bash", { command = "echo hi > f4.txt" }),
+  { text = "F done" },
+  -- 14-15: F again with the serve in manual: its lower mode is F's too
+  tool("toolu_f5", "read", { path = "a.txt" }),
+  { text = "F2 done" },
+  -- 16-17: another thread of the same repository still asks
+  tool("toolu_g1", "write", { path = "g1.txt", content = "g1\n" }),
+  { text = "G done" },
 }))
 local srv = io.popen(string.format("python3 %q %q 120 %q",
   cwd .. "/tests/fixtures/http/messages_server.py", reqlog, root .. "/script.json"), "r")
@@ -230,6 +245,52 @@ local result_ok, err = xpcall(function()
   eq((http("POST", "/threads/" .. tostring(E.id) .. "/prompt", { text = "write again" })), 202, "prompt E again")
   ck(idle(E.id), "E's second turn ends")
   eq(read_file((E.cwd or "") .. "/e2.txt"), "e2\n", "E's write ran without an approval in the client's edits mode")
+
+  -- 4. an "always" in a thread whose mode is the repository's holds for that
+  -- thread (it used to widen only the thread's state while the process state
+  -- kept asking), and widens nothing else
+  local function answer(id, a, decision, what)
+    local st2 = http("POST", "/threads/" .. id .. "/approvals/" .. tostring(a and a.request_id), { decision = decision })
+    eq(st2, 200, what)
+  end
+  local function next_ask(id, seen)
+    return wait_for(function()
+      local a = first_ask(id)
+      return a and a.request_id ~= (seen and seen.request_id) and a
+    end, 300)
+  end
+  s, b = http("POST", "/threads", { repo = repo_smart, title = "foxtrot" })
+  local F = type(b) == "table" and b.thread or {}
+  eq(F.perm_mode_source, "project", "F runs in the repository's mode")
+  eq((http("POST", "/threads/" .. tostring(F.id) .. "/prompt", { text = "write twice", approvals = "park" })), 202, "prompt F")
+  ask = first_ask(F.id)
+  ck(ask and ask.tool == "write", "F: the first write parks")
+  answer(F.id, ask, "always", "F: answered always")
+  ask = next_ask(F.id, ask)
+  eq(read_file((F.cwd or "") .. "/f1.txt"), "f1\n", "F's first write ran")
+  eq(read_file((F.cwd or "") .. "/f2.txt"), "f2\n", "F's second write ran without another ask")
+  ck(ask and ask.tool == "write" and json.encode(ask):find("outside.txt", 1, true) ~= nil,
+    "F: a write outside the worktree still asks [" .. oneline(ask and json.encode(ask)) .. "]")
+  answer(F.id, ask, "deny", "F: the write outside is denied")
+  ask = next_ask(F.id, ask)
+  ck(ask and ask.tool == "bash", "F: another tool still asks")
+  answer(F.id, ask, "deny", "F: bash denied")
+  ck(idle(F.id), "F's turn ends")
+  eq(read_file(root .. "/outside.txt"), nil, "nothing was written outside")
+  eq((http("POST", "/permissions", { mode = "manual" })), 200, "serve to manual")
+  eq((http("POST", "/threads/" .. tostring(F.id) .. "/prompt", { text = "read", approvals = "park" })), 202, "prompt F again")
+  ask = first_ask(F.id)
+  ck(ask and ask.tool == "read", "F: a read parks under the manual serve (the serve's mode still caps it)")
+  if ask then answer(F.id, ask, "deny", "F: read denied") end
+  ck(idle(F.id), "F's second turn ends")
+  eq((http("POST", "/permissions", { mode = "smart" })), 200, "serve back to smart")
+  s, b = http("POST", "/threads", { repo = repo_smart, title = "golf" })
+  local G2 = type(b) == "table" and b.thread or {}
+  eq((http("POST", "/threads/" .. tostring(G2.id) .. "/prompt", { text = "write", approvals = "park" })), 202, "prompt G")
+  ask = first_ask(G2.id)
+  ck(ask and ask.tool == "write", "G: F's always does not reach another thread")
+  if ask then answer(G2.id, ask, "deny", "G: denied") end
+  ck(idle(G2.id), "G's turn ends")
 
   -- a plan turn that cannot be queued does not leave the thread in plan
   eq((http("POST", "/threads/" .. tostring(E.id) .. "/plan", { text = "plan", approvals = "bogus" })), 400,

@@ -89,6 +89,7 @@ breaking change gets a new version string, documented here.
 | 409 | `unpushed` | DELETE on a branch with commits no remote, default branch or base has (no `?force=1`) |
 | 409 | `in_use` | DELETE while another live process holds the thread's lease (a job or another serve) |
 | 403 | `forbidden` (`reason: outside`) | DELETE of a worktree outside `$BOGGART_HOME/worktrees` |
+| 409 | `bound` | cleanup of the thread this serve is bound to (no `force: true`) |
 | 409 | `head_moved` | a merge whose reviewed sha is not the PR's head on GitHub |
 | 409 | `not_mergeable` | a merge of a PR that conflicts, is a draft, or GitHub has not called mergeable |
 | 409 | `checks_failed` / `checks_pending` / `changes_requested` | a merge refused by the PR's checks or review (`force` merges anyway) |
@@ -237,7 +238,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads/:id` | | 200 `{api, thread}` |
 | PATCH | `/threads/:id` | `{title?, pinned?, settled?, archived?, mode?}` | 200 `{api, thread}` |
 | DELETE | `/threads/:id` | `?discard=1&force=1&delete_branch=1` | 200 `{api, thread, checkpoint, branch_deleted}` (state `removed`) |
-| POST | `/threads/:id/cleanup` | `{gh?, fetch?, discard?, dry_run?}` | 202 `{accepted, op}`; the op fails `conflict` unless the thread landed, `head_moved` if its branch moved after it was judged |
+| POST | `/threads/:id/cleanup` | `{gh?, fetch?, discard?, dry_run?, force?}` | 202 `{accepted, op}`; 409 `bound` for the thread the serve is bound to, without `force`; the op fails `conflict` unless the thread landed, `head_moved` if its branch moved after it was judged |
 | POST | `/threads/:id/setup` | `{confirm?, trust?, retry?}` | 202 `{accepted, op}`; 428 for an untrusted setup command |
 | POST | `/threads/gc` | `{older_than_days?, dry_run?, gh?, fetch?, discard?, orphans?}` | 202 `{accepted, op}` |
 | GET | `/threads/gc/:op` | | 200 `{api, op}` (the gc report in `op.result`) |
@@ -624,7 +625,8 @@ queued text, `DELETE .../queue/:qid` drops one and `POST
 .../queue/:qid/send-now` steers it into the running turn (or starts it as the
 next turn when nothing is active). Without `delivery` the old contract holds.
 The queue is kept on the thread row (`meta.queued`), so it survives a drain
-and a restart (BSWARM-63); nothing is sent from it while the serve drains. The
+and a restart (BSWARM-63); nothing is sent from it while the serve drains.
+Archiving, deleting or cleaning up the thread empties it. The
 thread's log keeps `thread:followup_queued`, `thread:followup_sent`,
 `thread:followup_removed`, `thread:followup_edited`, `thread:followup_blocked`
 and `thread:steered`. The thread object carries `queued`, the queue's length.
@@ -660,11 +662,16 @@ awaiting it). Children stay out of `GET /threads` unless the query has
 A child lives inside its parent's turn. Cancelling the parent's turn cancels
 every child it started, with their processes; a turn that ends stops the
 children it never awaited. `POST /threads/<child>/cancel` stops one child and
-tells its parent's `await` at once. A child is not prompted directly (`409
+tells its parent's `await` at once. While a child's agent runs, DELETE,
+archive, cleanup (gc's too) and every op on the child answer `409 turn_active`:
+cancel it first. A stopped child's row has its `outcome` at once; its git work
+(diff stat, giving an unused tree back) follows off the serve loop, and until it
+is done the child still answers 409. A child is not prompted directly (`409
 child_thread`); its events, history and approvals are under its own id. A
 child's ask is the parent turn's ask (it parks, is bounded and expires the
 same way) and carries `agent` (the child's name), `agent_id` and
-`child_thread_id`; it is listed under the parent thread and under the child.
+`child_thread_id`; it is listed under the parent thread and under the child, and
+is rejected and leaves the inbox when the child is stopped.
 The `await` tool has a deadline too: `timeout_s` (default
 `BOGGART_AWAIT_TIMEOUT`, 1800 s, at most a day), after which it returns what
 arrived and names the agents still running.
@@ -839,9 +846,12 @@ choice, so it can only narrow. It is capped at the serve's mode when the
 thread opens (a repository asking for `auto` under a `smart` serve gets
 `smart`; `project_requested` shows what it asked for, `project_default` what
 it gets), the thread is marked `perm_mode_source: "project"` (`source` on
-`GET /mode`), its `effective_mode` is never looser than the serve's, and its
-turns do not own their mode: the serve's state still decides every call and
-the strictest answer wins. A mode a client sets replaces it and clears the
+`GET /mode`), and its `effective_mode` is never looser than the serve's: every
+call its turns make is judged at the lower of the two modes, read again each
+time. An approval answered `always` in such a thread holds for that tool in
+that thread, as in any other: other tools still ask, and a denied tool, chat
+or plan mode and a path outside the worktree are not covered. It ends with the
+serve process, a change of the thread's mode, or the thread's removal. A mode a client sets replaces it and clears the
 mark. Otherwise a cloned or untrusted repository could raise its own
 threads above the serve, and a prompt injection in it would run commands
 unasked. A client the serve gives scoped capabilities gets `403` for every
@@ -1149,19 +1159,24 @@ drop commits that are on no remote-tracking branch, it refuses with
 never waits for a turn to finish: every wait has a deadline, and this one's
 is zero.
 
-Two more checks run in the op, before anything moves (BMUX-141); each fails
+Three more checks run in the op, before anything moves (BMUX-141); each fails
 the op with its code and moves nothing:
 - `tree_changed`: the worktree differs from the newest turn's checkpoint, so
   something other than a turn edited it (a person, a discard, a tool outside a
   turn). `discard_foreign: true` reverts anyway; the pre-revert ref keeps
   those edits. `force` does not cover this: it answers only for unpushed
-  commits, so dropping both kinds of work takes both flags (BMUX-269).
+  commits, so dropping both kinds of work takes both flags (BMUX-269). A
+  worktree or checkpoint that cannot be read is refused with the same code: it
+  cannot be called unchanged (BMUX-268).
 - `compacted`: the conversation was compacted since turn N, so cutting it at
   turn N's message count would keep the wrong messages. Each turn row records
   a digest of its anchor (the first message and the last one it counted);
   a compaction rewrites the first. `files_only: true` restores the files, drops
   the later turns' rows and leaves the conversation as it is (`files_only` in
   the result).
+- `rewritten`: the digest differs with no compaction since: a message up to
+  turn N was edited, or a prompt sent after a failed turn was merged into the
+  user message that turn left unanswered. `files_only: true` as above.
 
 The REPL has the same revert for the thread its conversation belongs to:
 `/turns` lists the turns (n, the checkpoint's 7-character sha, messages) and
@@ -1182,10 +1197,17 @@ absolute path is a 400. A file whose parent directory was deleted (the agent
 removed or moved the whole directory) is put back with its directories. A
 file whose existing parent is a symlink or a file (a tracked directory swapped
 for a link) fails the op and nothing is written through the link; reject the
-link itself first. `hunks` is `[{path, hunk}]` with `hunk` counted from 1
+link itself first. The parents are looked at again after git has run, so a
+directory swapped for a link meanwhile fails the op too. `hunks` is `[{path, hunk}]` with `hunk` counted from 1
 in that file's diff from the target to the worktree, so the numbering follows
 `to`: for `base` it is the order the thread diff shows them in, for `turn:N`
-it is the diff against turn N's content, not the branch diff. The chosen
+it is the diff against turn N's content, not the branch diff. A number can
+name another hunk once the agent has edited the file, so a hunk may carry
+`expect`: the hex sha256 of the hunk as the diff showed it, its `@@` line and
+its lines joined by newlines (CRLF as LF), with no final newline. When the hunk
+with that number has another text, the op fails `hunk_changed` and nothing
+moves; load the diff again. bmux and Studio always send it (not for a hunk cut
+short by `max_bytes`). The chosen
 hunks are applied in reverse to the worktree. Only
 the worktree changes: the index, HEAD, the branch and the conversation do not.
 Before anything moves the current state is checkpointed to
@@ -1343,11 +1365,12 @@ thread holds at most 4 live terminals. The shell has `BOGGART_THREAD_ID` and
 the server pane context (`boggart ctl`, `boggart thread`; see
 docs/bmux-manual-agents.md). Attach, type and read the screen through
 `/terminals/:id/...` like any server terminal. `GET /threads/:id/terminals`
-lists them; the thread object carries the same list as `terminals`.
+lists the open ones; the thread object carries the same list as `terminals`.
 
 When the thread ends (archived through PATCH, landed and cleaned up, removed),
 its idle terminals are closed; a terminal whose foreground is a running
-command is kept and listed, so nothing the person started is killed. PATCH
+command is kept and listed, so nothing the person started is killed, and is
+closed within a second or so of that command ending. PATCH
 `{archived: true}` answers with `terminals_closed` and `terminals_kept`.
 Terminals and their thread binding live in the serve process: a restart ends
 both.
@@ -1384,7 +1407,9 @@ deleted only with `orphans: true` (never one git still has registered).
 
 Two guards hold for gc and cleanup alike. The thread the serve is bound to
 (its current thread, or the worktree its process sits in) is never removed
-by gc: it is kept with `reason: "bound"` (BMUX-249). And the removal is
+by gc: it is kept with `reason: "bound"` (BMUX-249). `POST /threads/:id/cleanup`
+naming it answers `409 bound` and changes nothing; `force: true` unbinds the
+serve and cleans it up (`dry_run` needs no force). And the removal is
 pinned to the branch head `landed()` judged: a commit made after that (while
 gh or a fetch was being asked) refuses with `head_moved` and keeps the
 worktree and the branch (BMUX-248). The branch itself goes by
@@ -1411,11 +1436,15 @@ the setting and the last pass's report; a cleaned thread sends
 the in-process serve of a `boggart thread` command.
 
 **Nothing starts in a thread while it is removed.** gc and the auto pass take
-the thread for the length of each removal: it shows `op: {kind: "cleanup"}`,
+the thread for the length of each removal: it shows `op: {id, kind: "cleanup"}`
+(found at `GET /threads/:id/ops/:op` like any op, `failed` with the refusal's
+code when the thread was kept after all; the newest 50 such ops are kept),
 and a prompt, a resumed turn or an op on it answers `409 busy` until the
 removal ends (`POST /threads/:id/cleanup` holds it the same way, as an op).
 The removal also holds the thread's lease, so a run job in another process
-cannot take it meanwhile. The branch head is judged again just before the
+cannot take it meanwhile; one that took it while the removal was still checking
+keeps the thread (`in_use`). A removal that fails leaves `updated` as it was, so
+it does not restart the idle time `older_than_days` counts. The branch head is judged again just before the
 branch is deleted with `git branch -D`, which refuses a branch that is checked
 out in any worktree, so a user's own checkout of it is never broken.
 
@@ -1518,7 +1547,8 @@ ref (each has its own branch and `refs/boggart/<id>/`). The work runs in an
 actor; the reply is an op of kind `fork`, and `GET /threads/open/:op` gives
 `{thread, from, turn, sha, messages, exact}` when it is done (`exact`: the
 new worktree's tree equals the checkpoint's). The op fails `compacted` when
-the conversation was compacted since turn n, `not_found` for a turn never
+the conversation was compacted since turn n, `rewritten` when its messages up
+to turn n were changed in place since, `not_found` for a turn never
 recorded. `thread:forked` is emitted on the new thread.
 
 An attached thread (`POST /threads/attach`) has no worktree of its own, so
