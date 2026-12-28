@@ -787,7 +787,14 @@ local function handle_command(line)
       local n = tonumber(rest)
       if n and list[n] then bog.set_model(list[n])
       elseif require("presets").load()[rest] then
-        require("presets").apply(rest); io.write("switched to preset '", rest, "'\n")
+        local presets = require("presets")
+        local up, why = presets.check(presets.load()[rest])
+        if not up then
+          io.write(why, "\nstill on ", tostring(bog.api.status().model),
+            "; `/endpoint ", rest, "` switches without asking\n")
+          return
+        end
+        presets.apply(rest); io.write("switched to preset '", rest, "'\n")
       else bog.set_model(rest) end
       local s = bog.api.status()
       local where = s.is_local and ("local  " .. s.host) or (s.provider .. "  (remote)")
@@ -940,9 +947,10 @@ local function handle_command(line)
       io.write("endpoint presets (", #names, "):\n")
       for _, n in ipairs(names) do
         local p = t[n]
-        io.write(string.format("  %-14s %-26s wire=%-9s model=%s%s\n", n,
+        io.write(string.format("  %-14s %-26s wire=%-9s model=%s%s%s\n", n,
           p.url or "(anthropic cloud)", p.wire or "anthropic", p.model or "?",
-          (p.url == cur) and "  *" or ""))
+          (p.url == cur) and "  *" or "",
+          p.readonly and string.format("  (from %s, active: %s)", p.source, tostring(p.active)) or ""))
       end
       if #names == 0 then io.write("  (none yet)\n") end
       io.write("  /endpoint save <name>   store the current url+wire+model\n")
@@ -956,6 +964,7 @@ local function handle_command(line)
       end
     elseif sub == "rm" or sub == "remove" or sub == "delete" then
       io.write(presets.remove(arg) and ("removed '" .. arg .. "'\n")
+        or presets.load()[arg] and ("'" .. arg .. "' comes from " .. presets.load()[arg].source .. ", not from your presets\n")
         or ("no such preset: " .. arg .. "\n"))
     else
       local p = presets.apply(sub)

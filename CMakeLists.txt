@@ -1783,6 +1783,8 @@ list(APPEND BOGGART_LUA_SUITES studio)
 list(APPEND BOGGART_LUA_SUITES events)
 list(APPEND BOGGART_LUA_SUITES lifecycle)
 list(APPEND BOGGART_LUA_SUITES presets_mode)
+# presets: the merged read-only catalog, and /model asking the endpoint first
+list(APPEND BOGGART_LUA_SUITES presets)
 list(APPEND BOGGART_LUA_SUITES plan)
 list(APPEND BOGGART_LUA_SUITES goap)
 # BSWARM-81/82: HTN methods, backtracking, replan, unordered work items

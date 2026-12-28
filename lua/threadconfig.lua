@@ -87,6 +87,9 @@ M.KEYS = {
   -- repository cannot put you in a team.
   ["teams"] = { valid = function(v) return type(v) == "string" and #v <= 4096 and v:match("^[%w_,%s%-]*$") ~= nil end,
     user_only = true, help = "comma-separated teams you are in; MCP servers tagged for other teams stay off" },
+  -- another program's endpoint presets, merged read-only (lua/presets.lua)
+  ["presets.catalog"] = { valid = valid_text, user_only = true,
+    help = "JSON file of endpoint presets merged read-only under your own" },
   ["skills.import_claude"] = { valid = function(v) return v == "on" or v == "off" end, default = "on",
     user_only = true, help = "on: offer Claude Code skills (~/.claude/skills, project .claude/skills, plugins)" },
   -- A TUI started by hand in a bmux pane joins that server's Fleet as an
