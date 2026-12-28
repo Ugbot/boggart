@@ -2458,6 +2458,14 @@ add_test(NAME turn_checkpoint
     $<TARGET_FILE:boggart> --eval tests/turn_checkpoint.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(turn_checkpoint PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+# driving_docs: the routes, commands and links docs/driving.md and
+# docs/threads.md name all exist (BMUX-180, BMUX-150)
+add_test(NAME driving_docs
+  COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/driving_docs
+    BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+    $<TARGET_FILE:boggart> --eval tests/driving_docs.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(driving_docs PROPERTIES TIMEOUT 180)
 # BPROJ-24/25: per-turn checkpoints for a plain session (turn:end hook) and
 # the `history` tool over refs/boggart/, against a real throwaway repo.
 add_test(NAME session_checkpoint
