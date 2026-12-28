@@ -230,7 +230,7 @@ gets a key of their own through an invitation.
 # on the hub
 boggart team hub invite bo --team eng          # prints http://hub:port/#join=CODE
 # on bo's machine
-boggart team hub join 'http://hub:port/#join=CODE'
+boggart team hub join 'http://hub:port/#join=CODE'   # or: boggart team join '<the link>'
 boggart team sync                              # push what is new here, pull what is new there
 ```
 
