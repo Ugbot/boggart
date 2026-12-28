@@ -1,0 +1,8 @@
+describe("math", function()
+  it("adds", function() print("a test printed this"); assert.are.equal(2, 1 + 1) end)
+  it("subtracts", function() assert.are.equal(2, 2 - 1) end)
+  it("divides", function() local n; return n / 2 end)
+  pending("later", function() end)
+  it("same name", function() end)
+  it("same name", function() end)
+end)

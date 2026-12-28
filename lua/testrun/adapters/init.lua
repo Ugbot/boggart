@@ -17,6 +17,9 @@
 --              (nextest writes under its store dir); default junit.xml
 --   needs_cmd  true when the suite must declare cmd (the plan checks it)
 --   env_allow  parent variables the tool needs, added to the step's allow-list
+--   env_home   { NAME = subdir }: a tool's installation dir under the real HOME,
+--              set when the parent does not set NAME and the dir exists (the
+--              step's own HOME is private)
 --   env        variables set for the tool; the suite's own env overrides them
 --   argv(suite, ctx) -> argv, nil, note | nil, err
 --              the command, forcing machine output. ctx.vars are the token

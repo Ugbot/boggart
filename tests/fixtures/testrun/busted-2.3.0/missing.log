@@ -1,0 +1,2 @@
+
+{"successes":[],"failures":[],"pendings":[],"errors":[{"name":"","element":[],"message":"Cannot find file or directory: nosuch"},{"name":"","element":[],"message":"No test files found matching Lua pattern: _spec"}],"duration":9.00006853044033e-06}

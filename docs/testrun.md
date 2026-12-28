@@ -512,11 +512,10 @@ has `argv(suite, ctx)`, which builds the command and forces machine-readable out
 | `cargo` | `cmd` (default `cargo test`) + `args` | the exit code, like `exit` | `exit_only` |
 | `vitest` | `cmd` (default `npx vitest run`) `--reporter=junit --outputFile=$TEST_REPORT --retry=0` + `args` | the JUnit report | `parsed` |
 | `jest` | `cmd` (default `npx jest`) + `args` + `--ci --reporters=default --reporters=jest-junit`, with `JEST_JUNIT_OUTPUT_FILE=$TEST_REPORT` | the JUnit report (needs `jest-junit` in the project) | `parsed` |
-| `busted` | `cmd` (default `busted`) `-o json` + `args` | the json handler's object, the last line of the step's output that decodes to one | `parsed` |
+| `busted` | `cmd` (default `busted`) `-o <report>/busted_json.lua` + `args` | the handler's JSON object, the last line of the step's output that decodes to one | `parsed` |
 
 Wave 2 (`go` to `busted`) in brief; each adapter file's header has the details and the tool version its fixtures
-come from (`tests/fixtures/testrun/README.md`: go's, vitest's and jest's are recorded; nextest's and busted's are
-written to each tool's documented report shape until a recorded one replaces them):
+come from (all recorded from the real tools, `tests/fixtures/testrun/README.md`):
 
 - **go**: one record per test and subtest, id `<package>::<test>`. `-count=1` turns the test cache off. A test
   with no outcome is `error`; a package that failed outside any test is one `error` record, `<pkg>::(build)` when
@@ -524,18 +523,23 @@ written to each tool's documented report shape until a recorded one replaces the
   refused; `GOFLAGS` in the environment lowers trust to `exit_only`. A package with no test files is not a test.
 - **nextest** takes its JUnit path from a config file, so the adapter writes one per step (retries 0, the store
   dir under `report/`) and passes it with `--config-file`, which replaces the project's `.config/nextest.toml`.
-  Exit 101 (the build failed) is one `error` record, exit 4 `no_tests`. `<flakyFailure>`/`<rerunFailure>` entries
+  An `#[ignore]`d test is a skip (`report-skipped = "ignored"`; an older nextest warns about that key and leaves
+  such tests out). Exit 101 (the build failed) is one `error` record, exit 4 `no_tests`. `<flakyFailure>`/`<rerunFailure>` entries
   are `error`. `--config-file`, `--tool-config-file`, `--profile`/`-P`, `--retries` and the archive options are
   refused; `NEXTEST_PROFILE`/`NEXTEST_TOOL_CONFIG_FILE` lower trust.
 - **cargo**: stable `cargo test` has no per-test machine output (libtest's JSON needs `-Z unstable-options`), so
   it is `exit_only` and a profile with `require_trust = "parsed"` gets an inconclusive pass. Use `nextest`.
+- **`RUSTUP_HOME`** (`nextest`, `cargo`): when it is not set, a step gets `~/.rustup` of the real home if that
+  exists, because rustup cannot find a toolchain from the step's private HOME. `CARGO_HOME` is not filled in, as
+  it can hold a registry token: set it, and it passes through, to share the crate cache.
 - **vitest** and **jest** read JUnit; `--retry=0` beats a config's `test.retry`, but a retry set inside a test
   file (Vitest's `{ retry }`, Jest's `retryTimes`) does not show in either report. Watch mode, `--changed`,
   `--onlyFailures`, snapshot updates (`-u`), other configs and shards are refused. Jest's `args` go before its
   reporter flags: `--reporters` takes a list, and a path after it would be loaded as a reporter. Both tools exit 1
   when nothing matches and still write an empty report, which is `no_tests`.
 - **busted**: successes, failures, errors and pendings become pass, fail, error and skip; a spec file that does
-  not load is an `error` record named after it. `-o`, `--repeat`, `--run` and `--config-file` are refused.
+  not load is an `error` record named after it. The adapter writes its own output handler, because busted 2.3.0's
+  `json` one prints no report at all when a spec has a `pending()` block. `-o`, `--repeat`, `--run` and `--config-file` are refused.
 
 An adapter's own environment values (jest's `JEST_JUNIT_OUTPUT_FILE`) take the same tokens as a suite's `env`.
 

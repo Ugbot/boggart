@@ -1,0 +1,2 @@
+
+{"failures":[],"errors":[{"message":"bad/bad_spec.lua:1: syntax error near 'x'","name":"bad/bad_spec.lua","element":{"name":"bad/bad_spec.lua","descriptor":"file"}}],"pendings":[],"duration":6.00004568696022e-06,"successes":[]}

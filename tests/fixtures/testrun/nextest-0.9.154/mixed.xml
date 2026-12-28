@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="6" skipped="1" failures="1" errors="0" uuid="e5cb545d-ba4b-4c07-b4b6-47eca68290f5" timestamp="2026-12-28T10:16:56.374+00:00" time="0.014">
+    <testsuite name="fixture" tests="5" skipped="1" errors="0" failures="1">
+        <testcase name="tests::later" classname="fixture" time="0.000">
+            <skipped message="Skipped: test does not match the run-ignored option"/>
+        </testcase>
+        <testcase name="tests::table::zero" classname="fixture" timestamp="2026-12-28T10:16:56.375+00:00" time="0.010"/>
+        <testcase name="tests::adds" classname="fixture" timestamp="2026-12-28T10:16:56.375+00:00" time="0.011"/>
+        <testcase name="tests::broken" classname="fixture" timestamp="2026-12-28T10:16:56.375+00:00" time="0.011">
+            <failure message="thread &apos;tests::broken&apos; (1) panicked at src/lib.rs:16:9" type="test failure with exit code 101">thread &apos;tests::broken&apos; (1) panicked at src/lib.rs:16:9:
+assertion `left == right` failed
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test tests::broken ... FAILED
+
+failures:
+
+failures:
+    tests::broken
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::broken&apos; (1) panicked at src/lib.rs:16:9:
+assertion `left == right` failed
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="tests::sometimes" classname="fixture" timestamp="2026-12-28T10:16:56.375+00:00" time="0.013"/>
+    </testsuite>
+    <testsuite name="fixture::integration" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="round_trip" classname="fixture::integration" timestamp="2026-12-28T10:16:56.375+00:00" time="0.010"/>
+    </testsuite>
+</testsuites>

@@ -92,16 +92,22 @@ end
 
 do
   local nx = adapters.get("nextest")
-  local mixed = nx.parse(read(FIX .. "/nextest-0.9/mixed.xml"), 100)
+  local mixed = nx.parse(read(FIX .. "/nextest-0.9.154/mixed.xml"), 100)
   ok(mixed.status == "ok" and mixed.trust == "parsed", "nextest mixed: parsed")
-  ok(shape(mixed) == "fixture::tests::adds=pass,fixture::tests::broken=fail,fixture::tests::table::zero=pass,"
-    .. "fixture::integration::round_trip=pass", "nextest mixed: records " .. shape(mixed))
-  ok(by_id(mixed, "fixture::tests::broken").ms == 6, "nextest: time in ms")
-  local pass = nx.parse(read(FIX .. "/nextest-0.9/pass.xml"), 0)
+  local function st(id) local t = by_id(mixed, id); return t and t.status end
+  ok(#mixed.tests == 6 and st("fixture::tests::adds") == "pass" and st("fixture::tests::broken") == "fail"
+    and st("fixture::tests::table::zero") == "pass" and st("fixture::tests::sometimes") == "pass"
+    and st("fixture::integration::round_trip") == "pass", "nextest mixed: records " .. shape(mixed))
+  ok(st("fixture::tests::later") == "skip", "nextest mixed: an ignored test is a skip")
+  ok((by_id(mixed, "fixture::tests::broken").ms or 0) > 0, "nextest: time in ms")
+  local pass = nx.parse(read(FIX .. "/nextest-0.9.154/pass.xml"), 0)
   ok(pass.status == "ok" and pass.counts.pass == 2 and pass.counts.fail == 0, "nextest pass: all pass")
-  ok(nx.parse(read(FIX .. "/nextest-0.9/zero.xml"), 4).status == "no_tests", "nextest: an empty report is no_tests")
+  ok(nx.parse(read(FIX .. "/nextest-0.9.154/zero.xml"), 4).status == "no_tests",
+    "nextest: exit 4 is no_tests though the report lists an ignored test")
+  ok(nx.parse('<testsuites name="nextest-run" tests="0"></testsuites>', 0).status == "no_tests",
+    "nextest: an empty report is no_tests")
   ok(nx.parse(nil, 4).status == "no_tests", "nextest: exit 4 with no report is no_tests")
-  local flaky = nx.parse(read(FIX .. "/nextest-0.9/flaky.xml"), 0)
+  local flaky = nx.parse(read(FIX .. "/nextest-0.9.154/flaky.xml"), 0)
   ok(flaky.status == "error" and flaky.reason:find("retry", 1, true), "nextest: a <flakyFailure> is error")
   local bf = nx.parse(nil, 101, { name = "unit" })
   ok(bf.status == "ok" and shape(bf) == "unit::(build)=error", "nextest: exit 101 is a build error record")
@@ -118,6 +124,7 @@ do
   local cfg = wrote["nextest.toml"] or ""
   ok(cfg:find('dir = "/r/report/nextest"', 1, true) and cfg:find("retries = 0", 1, true)
     and cfg:find('path = "junit.xml"', 1, true), "nextest: the config puts the store under report/, retries off")
+  ok(cfg:find('report-skipped = "ignored"', 1, true), "nextest: the config asks for ignored tests in the report")
   ok(nx.report_file == "nextest/default/junit.xml", "nextest: reads report/nextest/default/junit.xml")
   for _, bad in ipairs({ "--retries=2", "--profile=ci", "-Pci", "--config-file=x.toml", "--archive-file=a.tar.zst" }) do
     local none, err = nx.argv({ name = "u", args = { bad } }, ctx)
@@ -188,21 +195,33 @@ end
 
 do
   local b = adapters.get("busted")
-  local mixed = b.parse(read(FIX .. "/busted-2/mixed.log"), 2)
+  local mixed = b.parse(read(FIX .. "/busted-2.3.0/mixed.log"), 1)
   ok(mixed.status == "ok" and mixed.trust == "parsed", "busted mixed: parsed despite printed noise")
-  ok(shape(mixed) == "math adds=pass,math same name @spec/math_spec.lua:17=pass,math same name @spec/math_spec.lua:20=pass,"
+  ok(shape(mixed) == "math adds=pass,math same name @spec/math_spec.lua:6=pass,math same name @spec/math_spec.lua:7=pass,"
     .. "math subtracts=fail,math divides=error,math later=skip", "busted mixed: " .. shape(mixed))
-  ok(by_id(mixed, "math adds").ms == 1, "busted: duration in ms")
+  ok(b.parse(read(FIX .. "/busted-2.3.0/pass.log"), 0).counts.pass == 1, "busted pass: all pass")
+  ok(by_id(b.parse(read(FIX .. "/busted-2.3.0/pass.log"), 0), "math adds").ms == 6, "busted: duration in ms")
   ok(by_id(mixed, "math subtracts").message:find("Expected", 1, true), "busted: the failure message is kept")
-  local le = b.parse(read(FIX .. "/busted-2/loaderror.log"), 1)
-  ok(shape(le) == "(load) spec/bad_spec.lua:1=error", "busted: a spec that does not load is an error record")
-  ok(b.parse(read(FIX .. "/busted-2/zero.log"), 0).status == "no_tests", "busted: an empty report is no_tests")
+  local le = b.parse(read(FIX .. "/busted-2.3.0/loaderror.log"), 1)
+  ok(shape(le) == "bad/bad_spec.lua=error", "busted: a spec that does not load is an error record " .. shape(le))
+  local gone = b.parse(read(FIX .. "/busted-2.3.0/missing.log"), 1)
+  ok(gone.counts.error == 2 and gone.tests[1].id == "(load) Cannot find file or directory: nosuch",
+    "busted: a missing path is named by its message " .. shape(gone))
+  -- busted's own json handler cannot encode a pending() block; ours replaces it.
+  ok(b.parse(read(FIX .. "/busted-2.3.0/builtin_json.log"), 1).status == "error",
+    "busted: its own handler's encode failure is error, not a pass")
+  ok(b.parse(read(FIX .. "/busted-2.3.0/zero.log"), 0).status == "no_tests", "busted: an empty report is no_tests")
   ok(b.parse("lua: busted not found\n", 127).status == "error", "busted: no json report is error")
   ok(b.parse(nil, 0).status == "error", "busted: no output is error")
-  local argv = b.argv({ name = "b", args = { "spec/" } }, { vars = {} })
-  ok(argv and table.concat(argv, " ") == "busted -o json spec/", "busted argv: " .. table.concat(argv or {}, " "))
+  local wrote = {}
+  local ctx = { vars = {}, write = function(name, text) wrote[name] = text; return "/r/report/" .. name end }
+  local argv = b.argv({ name = "b", args = { "spec/" } }, ctx)
+  ok(argv and table.concat(argv, " ") == "busted -o /r/report/busted_json.lua spec/",
+    "busted argv: " .. table.concat(argv or {}, " "))
+  ok(wrote["busted_json.lua"] == b.HANDLER and load(b.HANDLER), "busted argv: writes its output handler, which compiles")
+  ok(b.argv({ name = "b" }, { vars = {} }) == nil, "busted argv: no report dir is refused")
   for _, bad in ipairs({ "-o", "-oTAP", "--output=TAP", "--repeat=3", "-r", "--run=ci" }) do
-    local n, err = b.argv({ name = "b", args = { bad } }, { vars = {} })
+    local n, err = b.argv({ name = "b", args = { bad } }, ctx)
     ok(n == nil and err and err:find("refused", 1, true), "busted argv: " .. bad .. " refused")
   end
 end
@@ -215,7 +234,7 @@ if caps.shell_kind ~= "cmd" then
   assert(sys.mkdir_p(base .. "/proj"))
   local cwd = sys.cwd()
   -- Stand-ins: each copies a recorded report to where its tool would write it.
-  local nextest_fx = cwd .. "/" .. FIX .. "/nextest-0.9/mixed.xml"
+  local nextest_fx = cwd .. "/" .. FIX .. "/nextest-0.9.154/mixed.xml"
   local jest_fx = cwd .. "/" .. FIX .. "/jest-30.5.2-junit-16.0.0/mixed.xml"
   -- jest refuses -c (a config file), so its stand-in is a script, not sh -c.
   local fake_jest = base .. "/fake-jest"
@@ -241,6 +260,22 @@ profile "strict" { require_trust = "parsed" }
   ok(S.js.status == "fail" and S.js.counts and S.js.counts.pass == 2,
     "run: jest wrote to the expanded JEST_JUNIT_OUTPUT_FILE: " .. tostring(S.js.status) .. " " .. tostring(S.js.reason))
   ok(S.rust.status == "pass" and S.rust.trust == "exit_only", "run: plain cargo test is stamped exit_only")
+  -- rustup finds its toolchains through $HOME, which is private to a step.
+  assert(sys.mkdir_p(base .. "/realhome/.rustup"))
+  local function rustup_seen(parent_env)
+    parent_env.PATH = os.getenv("PATH")
+    local manifest = assert(testrun.load_source([[suite "r" { adapter = "cargo", cmd = { "sh", "-c",
+      'echo "rustup=$RUSTUP_HOME cargo=$CARGO_HOME"' } }]], { root = base .. "/proj" }))
+    local rr = testrun.run(assert(testrun.plan(manifest, {})),
+      { base = base .. "/runs", disk_floor = 0, parent_env = parent_env })
+    return read(rr.suites[1].log):match("rustup=[^\n]*")
+  end
+  local seen = rustup_seen({ HOME = base .. "/realhome" })
+  ok(seen == "rustup=" .. base .. "/realhome/.rustup cargo=", "run: a rust step is told where rustup lives: " .. tostring(seen))
+  seen = rustup_seen({ HOME = base .. "/realhome", RUSTUP_HOME = "/opt/rustup" })
+  ok(seen == "rustup=/opt/rustup cargo=", "run: the parent's own RUSTUP_HOME wins: " .. tostring(seen))
+  seen = rustup_seen({ HOME = base .. "/nohome" })
+  ok(seen == "rustup= cargo=", "run: no ~/.rustup, nothing set: " .. tostring(seen))
   local v = testrun.verdict(p, res, { literals = {}, sha = false })
   local rust
   for _, e in ipairs(v.suites) do if e.name == "rust" then rust = e end end

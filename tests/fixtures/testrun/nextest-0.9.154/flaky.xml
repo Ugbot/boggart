@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="2" skipped="1" failures="0" errors="0" uuid="5fe5d20f-7fda-49c1-b04b-0817a1e2ec0c" timestamp="2026-12-28T10:16:56.861+00:00" time="0.023">
+    <testsuite name="fixture" tests="2" skipped="1" errors="0" failures="0">
+        <testcase name="tests::later" classname="fixture" time="0.000">
+            <skipped message="Skipped: test does not match the run-ignored option"/>
+        </testcase>
+        <testcase name="tests::sometimes" classname="fixture" timestamp="2026-12-28T10:16:56.875+00:00" time="0.009">
+            <flakyFailure timestamp="2026-12-28T10:16:56.862+00:00" time="0.012" message="thread &apos;tests::sometimes&apos; (1) panicked at src/lib.rs:29:17" type="test failure with exit code 101">thread &apos;tests::sometimes&apos; (1) panicked at src/lib.rs:29:17:
+first run
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+                <system-out>
+running 1 test
+test tests::sometimes ... FAILED
+
+failures:
+
+failures:
+    tests::sometimes
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+</system-out>
+                <system-err>
+thread &apos;tests::sometimes&apos; (1) panicked at src/lib.rs:29:17:
+first run
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+            </flakyFailure>
+        </testcase>
+    </testsuite>
+</testsuites>

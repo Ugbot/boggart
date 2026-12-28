@@ -33,11 +33,17 @@ edit in place.
   matches nothing (zero.xml, exit 1, report still written). Recorded; the
   checkout path in the failure's stack is replaced with `/fixture` and the
   stack cut to three frames.
-- `nextest-0.9/`, `busted-2/` (BTEST-15): written by hand to the report
-  shape each tool documents for that version (nextest's JUnit with
-  `<flakyFailure>` for retries; busted's json output handler, one object on
-  the last line). They were not recorded from a run: the tools were not
-  installed where they were written. Replace each with a recorded report, in
-  a directory named for the exact version, when one is.
+- `nextest-0.9.154/` (BTEST-15): `cargo nextest run --config-file <file>
+  --profile default --retries 0 --no-fail-fast` on `nextest_project/`, with the
+  config the adapter writes (mixed.xml, exit 100; `-E 'test(adds) + test(zero)'`:
+  pass.xml, exit 0; a filterset that matches nothing: zero.xml, exit 4).
+  flaky.xml is `test(sometimes)` with `FLAKY_MARK` set and `retries = 2`
+  (exit 0). Recorded; thread numbers in panic messages are replaced with 1.
+- `busted-2.3.0/` (BTEST-15, Lua 5.5): `busted -o busted_json.lua <dir>` in
+  `busted_project/`, with the output handler the adapter writes: `spec`
+  (mixed.log, exit 1), `spec --filter=adds` (pass.log, exit 0), `bad`
+  (loaderror.log, exit 1), `empty` (zero.log, exit 0) and a path that does not
+  exist (missing.log, exit 1). builtin_json.log is `spec` with busted's own
+  `-o json`, which fails on a `pending()` block. Recorded.
 
 Host names in the pytest and vitest reports are replaced with `fixture-host`.

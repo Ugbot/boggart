@@ -164,8 +164,9 @@ The one class left:
 
 Every recorded stream matches once its DEL bytes are removed
 (`minimize_divergence.py --all --strip-del`), and a trial build that prints
-DEL in ground matched all 244 cases of the corpus of the day. Whether to do that is a product decision,
-not a fix, so the core still ignores DEL.
+DEL in ground matched all 244 cases of the corpus of the day. The core ignores
+DEL on purpose, as xterm does (decided 2026-12-28), so these 29 recorded
+differences are deliberate and stay in the record.
 
 Fresh seeds of the live generator find one more difference. The generator does
 not use it, so 5,300 fresh streams with ED 22 and XTSAVE in them matched on
@@ -226,8 +227,9 @@ needs a reason, and a changed vttest page has to be read again.
 
 ## Not done yet
 
-- **Zero divergence.** The P1 gate requires an empty record; 29 entries remain,
-  all of them DEL (above).
+- **Zero divergence.** The P1 gate asks for an empty record. 29 entries remain,
+  all of them the deliberate DEL difference (above), so the record will not
+  become empty; no other recorded stream diverges.
 - **DECCOLM** (modes 3 and 40, 80/132 columns): Ghostty has it and the core does
   not. It resizes the grid, which here belongs to the host's layout.
 - **fzf and the Claude Code TUI.** fzf is not installed here, and a recorded

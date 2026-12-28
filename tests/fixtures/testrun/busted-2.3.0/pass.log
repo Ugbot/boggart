@@ -1,0 +1,3 @@
+a test printed this
+
+{"pendings":[],"duration":0.0068950001150369644,"failures":[],"successes":[{"element":{"duration":0.0060539999976754189,"name":"adds","descriptor":"it"},"trace":{"short_src":"spec/math_spec.lua","currentline":2},"name":"math adds"}],"errors":[]}

@@ -267,6 +267,17 @@ local function step_env(ctx, kind, step, run)
   -- Expanded like the suite's own env, so an adapter can point a tool at
   -- $TEST_REPORT through a variable (jest-junit's JEST_JUNIT_OUTPUT_FILE).
   for k, v in pairs(ad and ad.env or {}) do set[k] = dsl.expand(tostring(v), vars) end
+  -- A tool that finds its own installation through $HOME (rustup) would not
+  -- find it from the private one: name the real place when the parent does not.
+  local function from_parent(k)
+    if ctx.parent_env then return ctx.parent_env[k] end
+    return os.getenv(k)
+  end
+  local real_home = from_parent("HOME") or from_parent("USERPROFILE")
+  for k, sub in pairs(ad and ad.env_home or {}) do
+    local dir = real_home and real_home ~= "" and (real_home .. "/" .. sub)
+    if from_parent(k) == nil and dir and sys.stat(dir) == "dir" then set[k] = dir end
+  end
   for k, v in pairs(step.env or {}) do
     if M.RESERVED[k] then reserved[#reserved + 1] = k else set[k] = dsl.expand(tostring(v), vars) end
   end

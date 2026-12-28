@@ -3,8 +3,8 @@
 --   cargo nextest run --config-file <report>/nextest.toml --profile default
 --                     --retries 0 --no-fail-fast <args>
 --
--- Fixtures: tests/fixtures/testrun/nextest-0.9/, written to the JUnit shape
--- nextest 0.9 documents (not recorded from a run; see the README there).
+-- Versions recorded: cargo-nextest 0.9.154 (tests/fixtures/testrun/
+-- nextest-0.9.154/).
 --
 -- nextest takes its JUnit path from a config file, not the command line, so
 -- argv() writes one into the step's report dir: profile "default" with
@@ -12,14 +12,16 @@
 -- the report at report/nextest/default/junit.xml. --config-file replaces the
 -- project's .config/nextest.toml, so a project's retries, overrides and test
 -- groups cannot rerun a flake behind the runner's back (they do not apply
--- under testrun at all). --retries 0 also beats NEXTEST_RETRIES.
+-- under testrun at all). --retries 0 also beats NEXTEST_RETRIES. The config
+-- asks for #[ignore]d tests in the report (report-skipped = "ignored"), which
+-- nextest leaves out by default; a test a filterset leaves out is not listed.
 --
 -- Per test: <failure> -> fail; <error> -> error; <skipped> -> skip; else
 -- pass. <flakyFailure>/<rerunFailure> entries or a test listed twice mean it
 -- ran more than once: error. The id is <binary id>::<test name>.
 --
 -- Exit codes (nextest's NextestExitCode): 0 ok, 100 tests failed, 4 no tests
--- ran, 101 the build failed (one error record, <suite>::(build), so the suite
+-- ran (whatever the report lists as ignored), 101 the build failed (one error record, <suite>::(build), so the suite
 -- fails rather than going inconclusive); anything else with no report is an
 -- error (setup, filter or list failures).
 local common = require("testrun.adapters.common")
@@ -28,6 +30,9 @@ local junit = require("testrun.junit")
 local M = {
   name = "nextest", trust = "parsed", report = "junit", report_file = "nextest/default/junit.xml",
   env_allow = { "CARGO_HOME", "RUSTUP_HOME", "CARGO_TARGET_DIR", "RUSTUP_TOOLCHAIN", "RUSTFLAGS" },
+  -- The toolchains only. CARGO_HOME can hold a registry token, so it passes
+  -- through when the parent sets it and is never pointed at ~/.cargo here.
+  env_home = { RUSTUP_HOME = ".rustup" },
 }
 
 M.REFUSED = {
@@ -63,6 +68,7 @@ function M.config(store_dir)
     "",
     "[profile.default.junit]",
     'path = "junit.xml"',
+    'report-skipped = "ignored"',
     "",
   }, "\n")
 end
@@ -121,10 +127,8 @@ function M.parse(report, code, suite)
     common.add(res, { id = c.classname ~= "" and (c.classname .. "::" .. c.name) or c.name, status = st,
                       ms = junit.ms(c.time) })
   end
-  if #cases == 0 then
-    return common.fail(res, "no_tests", code == M.EXIT.no_tests and "nextest ran no tests (exit 4)"
-      or "nextest report has no tests")
-  end
+  if code == M.EXIT.no_tests then return common.fail(res, "no_tests", "nextest ran no tests (exit 4)") end
+  if #cases == 0 then return common.fail(res, "no_tests", "nextest report has no tests") end
   return common.check_unique(res, "nextest")
 end
 

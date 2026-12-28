@@ -11,7 +11,7 @@
 local common = require("testrun.adapters.common")
 
 local M = { name = "cargo", trust = "exit_only", env_allow = { "CARGO_HOME", "RUSTUP_HOME", "CARGO_TARGET_DIR",
-  "RUSTUP_TOOLCHAIN", "RUSTFLAGS" } }
+  "RUSTUP_TOOLCHAIN", "RUSTFLAGS" }, env_home = { RUSTUP_HOME = ".rustup" } }
 
 function M.argv(suite, ctx)
   local vars = ctx and ctx.vars or {}

@@ -137,6 +137,5 @@ cancels what is running and exits 0.
 
 - **Client terminals** (`terminal/*`). The agent runs commands itself:
   `bash` keeps its OS jail (docs/sandbox.md), its own timeouts and its output
-  handling, none of which a client terminal would honour. Running commands
-  in the editor's terminal instead is a product decision that has not been
-  made.
+  handling, none of which a client terminal would honour. This is on
+  purpose (decided 2026-12-28): commands never run in the editor's terminal.
