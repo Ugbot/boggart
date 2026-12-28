@@ -456,7 +456,10 @@ local function tool_bash(a)
   local cmd = a.command
   local root = M.bash_dir()
   if root and root ~= "" and sys.stat(root) == "dir" and root ~= sys.cwd() then
-    cmd = "cd " .. string.format("%q", root) .. " && " .. cmd
+    -- Single quotes: inside double quotes the shell still expands a $ or a
+    -- backtick in the directory's name.
+    local dir = sys.caps().shell_kind == "cmd" and '"' .. root .. '"' or "'" .. root:gsub("'", "'\\''") .. "'"
+    cmd = "cd " .. dir .. " && " .. cmd
   end
   local spec, flush = M.bash_spec(M.mark_agent_shell(cmd), timeout)
   -- The OS jail (lua/jail.lua): the text check in perm.lua cannot see what a

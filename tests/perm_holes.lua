@@ -265,6 +265,17 @@ do
   -- tools.bash_dir names the bound thread's worktree when there is one
   local T = require("tools")
   eq(type(T.bash_dir), "function", "tools.bash_dir exists")
+  -- a root whose name the shell would expand inside double quotes (BMUX-262)
+  local real_dir = T.bash_dir
+  for _, nm in ipairs({ "a $HOME b", "c`touch ran`d", "it's", "e$(touch ran)f" }) do
+    sys.mkdir_p(W .. "/" .. nm)
+    T.bash_dir = function() return W .. "/" .. nm end
+    local out = T.registry.bash.run({ command = "pwd -P; touch here" })
+    ck(tostring(out):find("/" .. nm .. "\n", 1, true) ~= nil and exists(W .. "/" .. nm .. "/here"),
+      "bash starts in a root named [" .. nm .. "]: " .. tostring(out))
+  end
+  T.bash_dir = real_dir
+  ck(not exists(W .. "/ran"), "and nothing in the name ran")
   uv.chdir(W)
 end
 

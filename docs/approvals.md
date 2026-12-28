@@ -158,7 +158,7 @@ came from:
 
 The workspace the guards judge against (BMUX-244): a thread turn's workspace
 is its worktree, and only that. A relative path resolves from it, a thread's
-`bash` starts in it, and the serve's own checkout and the project's other
+`bash` starts in it (whatever characters its name has), and the serve's own checkout and the project's other
 roots are outside it.
 
 `diff` is the write or edit hunk (`{path, added, removed, hunk, truncated}`),
