@@ -19,6 +19,9 @@
 -- A child with no checkout of its own is not judged by default: the process
 -- directory is whatever the host was started in, and a manifest found there
 -- would test the host's project, not the child's work.
+-- Nor is a child spawned inside a test run (the run marks its processes with
+-- BOGGART_RUN_MARKER): that run is already judging, and a suite that spawned a
+-- child in the checkout would start the same run again, without end.
 local M = {}
 
 -- The kind a verify value asks for, or nil when it is not a runner request.
@@ -58,7 +61,7 @@ function M.want(rec)
     root = root or require("testrun.cli").find_root(require("uv").cwd())
     return { kind = kind, root = root, explicit = true }
   end
-  if not has_manifest(root) then return nil end
+  if os.getenv("BOGGART_RUN_MARKER") or not has_manifest(root) then return nil end
   return { kind = (rec.task_key ~= nil and rec.task_key ~= "") and "gate" or "quick", root = root }
 end
 

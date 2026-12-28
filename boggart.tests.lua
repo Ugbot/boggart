@@ -1,0 +1,24 @@
+-- boggart.tests.lua -- how Boggart tests itself, for `boggart test`
+-- (docs/testrun.md). The labels are ctest's own, set in CMakeLists.txt:
+--   quick  hermetic, no network, no keys, fast
+--   gate   quick plus the slow ones: what a change must pass
+--   live   needs a network, a key or an installed program
+-- An agent spawned in a worktree of this repository is held to `quick`, and
+-- one closing a ticket to `gate`, before it may say it is done.
+project "boggart" {}
+
+build "configure" { cmd = { "cmake", "-S", ".", "-B", "build" }, size = "enormous" }
+build "build" { cmd = { "cmake", "--build", "build", "--parallel", "4" }, size = "enormous" }
+
+local function labelled(label)
+  return { adapter = "ctest", cmd = { "ctest", "--test-dir", "build" },
+           args = { "-L", "^" .. label .. "$", "--parallel", "4" },
+           needs = { "configure", "build" }, labels = { label }, size = "enormous" }
+end
+suite "quick" (labelled("quick"))
+suite "gate" (labelled("gate"))
+suite "live" (labelled("live"))
+
+profile "quick" { labels = { "quick" } }
+profile "gate" { labels = { "gate" }, no_tests = "fail" }
+profile "live" { labels = { "live" } }

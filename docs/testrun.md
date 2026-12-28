@@ -914,7 +914,9 @@ It runs when
 
 `gate` and `quick` are profile names: a manifest that declares them gets that profile, one that does not gets its
 default selection in that mode. Any other name must be a declared profile. A child with no checkout of its own is
-not judged by default: the process directory is the host's, and its manifest would test the host's project.
+not judged by default: the process directory is the host's, and its manifest would test the host's project. Nor is a
+child spawned inside a test run (`BOGGART_RUN_MARKER` is set): that run is already judging, and a suite that spawned
+a child in the checkout would start the same run again, without end.
 
 The completion record carries the run: `rec.testrun = { status, kind, profile, mode, run_id, digest, failing }` on
 the child, in its `agent:exit` telemetry record and in the result message its parent receives. `digest` is the
