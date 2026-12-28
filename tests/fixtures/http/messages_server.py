@@ -3,6 +3,17 @@
 # POSTed request body (one JSON object per line) to the file named by argv[1],
 # and answers each with a short streamed reply.
 #
+# To drive the real binary against it by hand (no key, no model, nothing of
+# yours read or written), start it, note the port it prints, and in another
+# shell run, with a scratch directory for D:
+#
+#   HOME=$D BOGGART_HOME=$D/.boggart ANTHROPIC_API_KEY=anything \\
+#     ANTHROPIC_BASE_URL=http://127.0.0.1:PORT \\
+#     ./boggart -p "hello" --model stand-in
+#
+# Any model name does: one the catalog does not know is sent as it is. The
+# request file then holds exactly what was asked.
+#
 # argv[3], optional, names a JSON file holding a script: a list of replies,
 # used one per POST in order. Each entry is one of
 #   {"text": "..."}                                   a text reply, end_turn
