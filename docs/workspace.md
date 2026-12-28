@@ -178,8 +178,10 @@ borrowing from t3code, generalised so it does not require git.
   are removed with the directories that empties, and ignored files, the index,
   HEAD and the branch are left alone. The tree as it was is saved first on
   `refs/boggart/checkpoints/pre-restore-<time>`, a file ignored since the
-  checkpoint and about to be overwritten included, so a restore can be undone
-  by restoring that ref. It returns `{removed, written, safety}`. A bad ref, or
+  checkpoint and about to be overwritten included (also one standing where the
+  checkpoint has a directory), so a restore can be undone by restoring that
+  ref. It returns `{removed, written, safety}`; the counts are of files, and a
+  repository or worktree nested inside is neither touched nor counted. A bad ref, or
   a directory holding ignored files where the checkpoint has a file, is refused
   with nothing changed.
 - **git-free backend (built, `lua/snapshot.lua`).** For a folder with no repo,

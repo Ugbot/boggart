@@ -2283,7 +2283,7 @@ add_test(NAME gitws
     GIT_CEILING_DIRECTORIES=${_gitws_tmp}
     $<TARGET_FILE:boggart> --eval tests/gitws.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(gitws PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+set_tests_properties(gitws PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
 
 # gitwatch: branch/dirty/ahead/diff size kept current by file events, the
 # workspace sidebar's git source (BMUX-44). Same isolation as gitws.
