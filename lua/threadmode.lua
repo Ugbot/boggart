@@ -23,10 +23,10 @@
 -- A mode from project.json is repository content, not a person's choice: a
 -- cloned or untrusted repository must not raise its own threads above the
 -- serve's mode (a prompt injection in it would then run commands unasked).
--- So it is capped at the process mode when the thread opens, and its turns
--- never own their mode (hooks_for): the process state and every other state
--- in the chain still decide, and the strictest verdict wins. It can narrow a
--- thread, never widen one. A mode set by an authenticated client (POST
+-- So it is capped at the process mode when the thread opens, and again at
+-- every call its turns make (follow_state): it can narrow a thread, never
+-- widen one. An "always" a person answers in such a thread holds for that
+-- thread, as in any other (BMUX-254). A mode set by an authenticated client (POST
 -- /threads {mode}, POST /threads/:id/mode, PATCH) replaces it and is the
 -- thread's mode authority as before.
 local M = {}
@@ -122,17 +122,22 @@ end
 
 -- A turn running now sees a new mode at its next call; "always" grants end
 -- with the mode they were given in.
-function M.sync_live(id, mode)
+-- source "project": the mode is the repository's, so it stays capped at the
+-- process's, now and at each later call.
+function M.sync_live(id, mode, source)
   M.grants[tostring(id)] = nil
   local st = M.live[id]
   if not st then return end
   if mode then
-    st.mode, st.approve_all, st.follows_process = mode, false, nil
+    local project = source == "project" and mode or nil
+    st.mode = project and perm().cap_mode(mode, perm().state().mode or "smart") or mode
+    st.approve_all, st.project_mode, st.follows_process = false, project, project and true or nil
     st.tool_policy = M.grants_for(id)
   else
     -- back to the process: the running turn continues at the process mode,
     -- not looser than it
     M.live[id] = nil
+    st.project_mode = nil
     st.mode, st.tool_policy, st.approve_all = perm().state().mode or "smart", {}, false
   end
 end
@@ -162,7 +167,7 @@ function M.set(id, mode, opts)
   meta.perm_mode_source = (mode ~= nil and opts.source == "project") and "project" or nil
   local new, why = TS().set(id, { meta = meta })
   if not new then return nil, "internal", tostring(why) end
-  M.sync_live(id, mode)
+  M.sync_live(id, mode, meta.perm_mode_source)
   -- a client's choice is what the next thread in this repository opens in
   -- (BMUX-336); open's own sets are quiet, and a project's mode is not a choice
   if not opts.quiet and opts.source ~= "project" and mode ~= "plan" then
@@ -194,7 +199,7 @@ function M.leave_plan(id, why)
   meta.plan_prev, meta.plan_prev_source = nil, nil
   local new = TS().set(id, { meta = meta })
   if not new then return row end
-  M.sync_live(id, meta.perm_mode)
+  M.sync_live(id, meta.perm_mode, meta.perm_mode_source)
   emit(new, "plan", why)
   return new
 end
@@ -244,7 +249,7 @@ function M.decide_plan(id, accept)
   end
   local new, why = TS().set(id, { meta = meta })
   if not new then return nil, "internal", tostring(why) end
-  if prev == "plan" then M.sync_live(id, meta.perm_mode) end
+  if prev == "plan" then M.sync_live(id, meta.perm_mode, meta.perm_mode_source) end
   bog.events.emit("thread:plan", { thread_id = id, turn = p.turn, state = p.state })
   if prev == "plan" then emit(new, prev, accept and "plan accepted" or "plan rejected") end
   return new, p
@@ -276,7 +281,7 @@ function M.undo_decide(id, snap)
   for _, k in ipairs(M.PLAN_FIELDS) do meta[k] = snap[k] end
   local new, why = TS().set(id, { meta = meta })
   if not new then return nil, tostring(why) end
-  if M.get(new) ~= before then M.sync_live(id, meta.perm_mode) end
+  if M.get(new) ~= before then M.sync_live(id, meta.perm_mode, meta.perm_mode_source) end
   local p = M.plan(new)
   bog.events.emit("thread:plan", { thread_id = id, turn = p and p.turn, state = p and p.state })
   if M.get(new) ~= before then emit(new, before, "plan accept undone: its turn was not queued") end
@@ -290,10 +295,7 @@ end
 -- ---- the turn side (lua/serveloop.lua) -------------------------------------
 -- hooks_for(job) -> hooks for perm.turn_opts. A job for a thread with its own
 -- mode runs under perm.thread_state(mode) as the mode authority (owns_mode);
--- any other job gets {} and runs exactly as before. A mode from the
--- repository (source "project") is not an authority: its state runs without
--- owns_mode, so the process state and the rest of the chain still decide
--- every call and it can only narrow them. Parked jobs answer a
+-- any other job gets {} and runs exactly as before. Parked jobs answer a
 -- profile sub-agent's asks with deny (nobody can be asked for it).
 --
 -- Every thread turn runs under a state of its own, whose workspace is the
@@ -302,14 +304,18 @@ end
 -- process: at every admission it takes the process's mode, "always allow"
 -- and rules, and the process's tool policy under the thread's own grants, so
 -- it behaves as the process does except that an "always" answered for it
--- stays with it.
-function M.follow_state(row)
+-- stays with it. A mode from the repository (project, BMUX-254) follows the
+-- process too: the lower of the two modes at every admission, without the
+-- process's "always allow" or per-tool allows (its asks and denies bind
+-- through the process floor, invoke.lua), so it only ever narrows what a
+-- thread with no mode would get, and the thread's own grants still count.
+function M.follow_state(row, project)
   local P = perm()
   local id = tostring(row.id)
   local st = M.live[id]
-  if not (st and st.follows_process) then
+  if not (st and st.follows_process and st.project_mode == project) then
     st = P.thread_state(P.state().mode or "smart", { thread_id = row.id, workspace = row.cwd })
-    st.follows_process = true
+    st.follows_process, st.project_mode = true, project
     M.live[id] = st
   end
   st.workspace = row.cwd
@@ -321,8 +327,11 @@ function M.follow_state(row)
     st.mode = g.mode or "smart"
     st.approve_all = g.approve_all == true
     st.rules = g.rules
+    if st.project_mode then st.mode, st.approve_all = P.cap_mode(st.project_mode, st.mode), false end
     local policy = {}
-    for k, v in pairs(g.tool_policy or {}) do policy[k] = v end
+    for k, v in pairs(g.tool_policy or {}) do
+      if not st.project_mode or v ~= "allow" then policy[k] = v end
+    end
     -- the process's deny stays a deny; the thread's grants add allows
     for k, v in pairs(M.grants_for(id)) do
       if policy[k] ~= "deny" then policy[k] = v end
@@ -339,8 +348,10 @@ function M.hooks_for(job)
   local okg, row = pcall(TS().get, job.thread_id)
   if not okg or not row then return {} end
   local mode = M.get(row)
-  if not mode then
-    local st, refresh = M.follow_state(row)
+  local project = M.source(row) == "project" and mode or nil
+  if not mode or project then
+    job.thread_mode = mode
+    local st, refresh = M.follow_state(row, project)
     st.headless = job.approvals == "park" and "deny" or nil
     return { state = st, owns_mode = true, follow = refresh }
   end
@@ -355,7 +366,7 @@ function M.hooks_for(job)
   end
   st.workspace = row.cwd
   st.headless = job.approvals == "park" and "deny" or nil
-  return { state = st, owns_mode = M.source(row) ~= "project" }
+  return { state = st, owns_mode = true }
 end
 
 -- After a plan-mode turn: store what it ended with as the thread's plan.

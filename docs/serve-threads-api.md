@@ -836,9 +836,11 @@ choice, so it can only narrow. It is capped at the serve's mode when the
 thread opens (a repository asking for `auto` under a `smart` serve gets
 `smart`; `project_requested` shows what it asked for, `project_default` what
 it gets), the thread is marked `perm_mode_source: "project"` (`source` on
-`GET /mode`), its `effective_mode` is never looser than the serve's, and its
-turns do not own their mode: the serve's state still decides every call and
-the strictest answer wins. A mode a client sets replaces it and clears the
+`GET /mode`), and its `effective_mode` is never looser than the serve's: every
+call its turns make is judged at the lower of the two modes, read again each
+time. An approval answered `always` in such a thread holds for that tool in
+that thread, as in any other: other tools still ask, and a denied tool, chat
+or plan mode and a path outside the worktree are not covered. A mode a client sets replaces it and clears the
 mark. Otherwise a cloned or untrusted repository could raise its own
 threads above the serve, and a prompt injection in it would run commands
 unasked. A client the serve gives scoped capabilities gets `403` for every
