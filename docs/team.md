@@ -26,7 +26,7 @@ carries all of it between machines over HTTP. Team artifacts and the
 | portable export (SKILL.md, AGENTS.md, .mcp.json) | `lua/portable.lua` | `tests/export_round_trip.lua` | BTEAM-71 done |
 | team secrets, sealed per member on sync | `lua/teamsecrets.lua`, `src/lauth.c` | `tests/team_secrets.lua`, `tests/teamhub.lua` | BTEAM-75 done |
 | handoffs, and handoffs between machines | `lua/handoff.lua` | `tests/handoff.lua`, `tests/team_handoffs.lua` | BTEAM-20 done, BTEAM-78 |
-| the hub: `/team` routes, invitations, watermark sync | `lua/teamhub.lua` | `tests/teamhub.lua` | BTEAM-22 done |
+| the hub: `/team` routes, invitations, watermark sync | `lua/teamhub.lua` | `tests/teamhub.lua`, `tests/teamhub_drill.lua` | BTEAM-22 done |
 | session shares and followers | `lua/teamhub.lua` | `tests/teamhub.lua` | BTEAM-31 done, BTEAM-32 open |
 | signed skill packs | `lua/skillpack.lua`, `lua/packcli.lua` | `tests/skillpack.lua` | BTEAM-18 done |
 | pack trust tiers, blessings | `lua/packtrust.lua`, [extensions.md](extensions.md#trust-what-a-pack-may-do) | `tests/packtrust.lua` | BTEAM-19 |
@@ -44,10 +44,8 @@ Still open, each with its own ticket:
 - **GitHub client and CI/daemon homes**: a native `lua/github.lua` (BTEAM-11),
   the CI home (BTEAM-15) and the daemon home (BTEAM-16).
 - **Sync and the hub**: the station sync-engine port (BTEAM-23), the hosted
-  hub on Postgres (BTEAM-26), the two-machine hub drill as a quickstart with
-  a hub killed mid-sync (BTEAM-25), team folders beyond one repository
-  (BTEAM-73), and invitations that merge without clobbering local work
-  (BTEAM-74).
+  hub on Postgres (BTEAM-26), and team folders beyond one repository
+  (BTEAM-73).
 - **Memory**: tiers and scopes in the schema (BTEAM-27), the consolidation
   job (BTEAM-29), and memory as moot artifacts (BTEAM-30).
 - **Presence**: a live, token-by-token shared transcript (BTEAM-32) and chat
@@ -233,6 +231,29 @@ boggart team hub invite bo --team eng          # prints http://hub:port/#join=CO
 boggart team hub join 'http://hub:port/#join=CODE'   # or: boggart team join '<the link>'
 boggart team sync                              # push what is new here, pull what is new there
 ```
+
+### Quickstart: a second machine
+
+The second machine needs Boggart, the link and nothing else.
+
+1. On the hub, start a serve the other machine can reach
+   (`boggart serve --host ADDR --port N --token SECRET`), then `boggart team join eng` and
+   `boggart team hub invite bo --team eng`. It prints a one-time link.
+2. On the second machine, in a clone of the repository:
+   `boggart team join '<the link>'`, then `boggart team sync`. The team's
+   skills load by name from now on, and `boggart team handoff inbox` lists the
+   work waiting for you.
+3. Answer (`boggart team handoff accept ho_...`) or hand something back
+   (`boggart team handoff to ana review the parser --team eng`), then
+   `boggart team sync` again. It is in ana's inbox.
+
+A sync that is cut off, by the network or by the hub going down, is safe to
+repeat. Each page pulled is kept with its watermark, and a batch whose answer
+was lost is sent again and found to be there already. Versions you wrote
+before you joined are pushed; an edit of an artifact the team also edited is
+kept beside theirs as a conflict ([moot](moot.md)), and nothing you have is
+overwritten. Tests: `tests/teamhub_drill.lua` kills the hub during a pull and
+during a push; `tests/teamhub.lua` (section 4c) joins with local edits.
 
 - **Invitations** are one-time codes in a URL fragment, with a deadline
   (`--ttl`, default a day). The code is only a bearer for `POST /team/join`.
