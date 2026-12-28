@@ -73,12 +73,43 @@ do
   ck(#r.calls == 2, "the request is sent once more (sent " .. #r.calls .. " times)")
   ck(r.compactions >= 1, "after a compaction")
   ck((r.calls[2] or 0) < r.calls[1], "and is smaller than the refused one")
-  ck(api.learned_context()["cl-model"] == 200000,
+  local kept = api.learned_context()["127.0.0.1:9"]
+  ck(kept and kept["cl-model"] and kept["cl-model"].window == 200000,
      "learned.context has the stated window (" .. tostring(bog.store.kv_get("learned.context")) .. ")")
   ck(bog.store.kv_get("config.context") == config_before, "config.context is unchanged")
   local n, from = api.context_window{ model = "cl-model", messages = {} }
   ck(n == 200000 and from:find("learned", 1, true), "a later session starts from it (" .. n .. ", " .. from .. ")")
   ck(api.context_limit{ model = "cl-other", messages = {} } == 1000000, "another model is unaffected")
+end
+
+-- A learned window is what one endpoint said at one time: it does not size the
+-- same model elsewhere, a local server's own report beats it, and it lapses.
+do
+  local s = { model = "cl-model", messages = {} }
+  local here = { model = "cl-model", url = "http://127.0.0.1:9/v1" }
+  local function win(route) return (api.context_window(s, route)) end
+  ck(win(here) == 200000, "the endpoint that stated it is sized by it (" .. win(here) .. ")")
+  local there = { model = "cl-model", url = "https://other.example" }
+  ck(win(there) == 1000000, "the same model at another endpoint is not (" .. win(there) .. ")")
+
+  local local_context, base = api.local_context, auth.base_url()
+  auth.set("base_url", "http://127.0.0.1:9")
+  api.local_context = function() return 131072 end
+  local n, from = api.context_window(s, here)
+  ck(n == 131072 and from == "the local server", "a server's current window beats the learned one (" .. n .. ", " .. from .. ")")
+  ck(win() == 131072, "and before the first turn")
+  ck(win(there) == 1000000, "but it says nothing about another endpoint (" .. win(there) .. ")")
+  api.local_context = local_context
+  if base then auth.set("base_url", base) else auth.clear("base_url") end
+
+  local time = os.time
+  os.time = function(t) return t and time(t) or time() + api.LEARNED_TTL_S + 1 end
+  local later = win(here)
+  os.time = time
+  ck(later == 1000000, "a learned window lapses (" .. later .. ")")
+  bog.store.kv_set("learned.context", json.encode({ ["cl-model"] = 32768 }))
+  ck(win(here) == 1000000, "an entry that names no endpoint is not used")
+  bog.store.kv_set("learned.context", json.encode({ ["127.0.0.1:9"] = { ["cl-model"] = { window = 200000, at = time() } } }))
 end
 
 -- A model that refuses the second one too is not asked a third time.
