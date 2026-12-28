@@ -69,7 +69,8 @@ commands:
                             (text from the arguments, or stdin with - or a pipe;
                             --seed sends the thread's issue or ticket seed first;
                             --queue holds it for the next turn and --steer folds
-                            it into the running turn, when one is active;
+                            it into the running turn, when one is active
+                            (with no serve running both just run it);
                             --attach PATH[,PATH] sends files, stored under the
                             thread; @thread:<id> and #N are references)
   queue <id> [drop|send|edit QID] [text]
@@ -509,7 +510,7 @@ local function start_local(o)
   local loop = require("serveloop").start({ control = control, actor = "serve:cli" })
   local conn = new_conn({ socket = sock, where = "in-process", in_process = true })
   conn.close = function()
-    loop:stop()
+    loop:stop("shutdown")
     -- let the loop actor see the stop and cancel a parked turn
     for _ = 1, 100 do
       if loop:done() then break end
@@ -807,6 +808,16 @@ end
 
 -- Follow one turn on the thread's event stream until it ends. Returns the
 -- turn object as the API last described it.
+--
+-- start_turn() -> the accepted turn (taken(body)), or nil and an exit code. A
+-- prompt queued behind an older one has no turn yet, only its item: the turns
+-- before it are waited for (their asks are still asked, their text goes to
+-- stderr) and the one that sends it is the one followed.
+local function taken(body)
+  if body.delivery ~= "queue" then return body.turn end
+  errw("note: a prompt from before the restart had not run; it runs first and yours is queued after it\n")
+  return { waiting = body.item.id }
+end
 local function follow_turn(ctx, id, start_turn)
   local o = ctx.o
   -- 1. where the log is now, so the stream replays nothing older
@@ -835,9 +846,15 @@ local function follow_turn(ctx, id, start_turn)
     if stream then stream:cancel() end
     return nil, accepted
   end
-  if o.json then emit_json({ type = "accepted", thread_id = id, turn = turn }) end
-  local tid = turn.id
+  local tid, waiting = turn.id, turn.waiting
+  if o.json then
+    emit_json({ type = "accepted", thread_id = id, turn = (not waiting) and turn or nil, item = waiting })
+  end
   local result, interrupted, cancel_sent = nil, false, false
+  local function not_sent(why)
+    result = { id = waiting, state = "not started", error = why }
+  end
+  local STILL = "it is still queued; `boggart thread queue " .. id .. "` lists it"
   local sigint = uv.new_signal()
   pcall(function() sigint:start("sigint", function() interrupted = true end) end)
   local text_open = false
@@ -865,8 +882,25 @@ local function follow_turn(ctx, id, start_turn)
     local name, d = ev.event, type(ev.data) == "table" and ev.data or {}
     if o.json then emit_json(ev) end
     if name == "thread:turn_end" and type(d.turn) == "table" and d.turn.id == tid then
-      result = d.turn
+      if not waiting then result = d.turn
+      elseif d.turn.state == "cancelled" or d.turn.state == "interrupted" then
+        not_sent("the turn before it was " .. d.turn.state .. "; " .. STILL)
+      end
       return
+    end
+    if waiting then
+      local item = type(d.item) == "table" and d.item.id or nil
+      if name == "thread:turn_queued" and type(d.turn) == "table" then
+        tid = d.turn.id
+        if d.turn.item == waiting then waiting = nil end
+      elseif name == "thread:followup_sent" and d.steered and item == waiting then
+        waiting = nil   -- someone steered it into the turn that is running
+      elseif name == "thread:followup_removed" and item == waiting then
+        not_sent("it was removed from the queue")
+      elseif name == "thread:followup_blocked" then
+        not_sent("the thread could not start its next turn; " .. STILL)
+      end
+      if result then return end
     end
     if o.json then
       if name == "permission:ask" and o.ask_interactive then ask_person(d) end
@@ -874,7 +908,7 @@ local function follow_turn(ctx, id, start_turn)
       return
     end
     if name == "turn:text" and type(d.text) == "string" then
-      out(d.text); text_open = true
+      if waiting then errw(d.text) else out(d.text); text_open = true end
     elseif name == "tool:before" then
       if text_open then out("\n"); text_open = false end
       errw("[tool] " .. tostring(d.name or "?") .. "\n")
@@ -920,7 +954,15 @@ local function follow_turn(ctx, id, start_turn)
       local st, b = ctx.conn:call("GET", "/threads/" .. esc(id))
       if st == 200 and type(b.thread) == "table" then
         local at = b.thread.active_turn
-        if isnull(at) or at.id ~= tid then
+        if waiting then
+          -- the turn that took it off the queue says so
+          local mine = not isnull(at) and at.item == waiting and at or nil
+          for _, r in ipairs(b.thread.recent_turns or {}) do if r.item == waiting then mine = r end end
+          if mine then tid, waiting = mine.id, nil
+          elseif isnull(at) then not_sent("the turn before it ended; " .. STILL)
+          else tid = at.id end
+        end
+        if not waiting and (isnull(at) or at.id ~= tid) then
           for _, r in ipairs(b.thread.recent_turns or {}) do if r.id == tid then result = r end end
           result = result or { id = tid, state = "unknown" }
         end
@@ -975,6 +1017,14 @@ local function read_attachments(spec)
   return out
 end
 
+-- --detach: the id of the turn, or of the queued item when an older prompt
+-- runs first
+local function print_accepted(ctx, body)
+  if ctx.o.json then emit_json(body); return end
+  local t = taken(body)
+  out(tostring(t and (t.waiting or t.id)) .. "\n")
+end
+
 local function run_prompt(ctx, id, text, seed)
   local o = ctx.o
   local mode = approvals_mode(ctx)
@@ -982,10 +1032,12 @@ local function run_prompt(ctx, id, text, seed)
   local atts, awhy = read_attachments(o.attach)
   if o.attach and not atts then errw("boggart thread prompt: " .. tostring(awhy) .. "\n"); return M.EXIT.usage end
   o.ask_interactive = mode == "park" and interactive()
-  if o.queue or o.steer then
+  if o.queue and o.steer then errw("boggart thread prompt: --queue or --steer, not both\n"); return M.EXIT.usage end
+  -- with no serve there is no running turn to wait for or steer, and nothing
+  -- left behind to run it: it is run and followed like any prompt
+  if (o.queue or o.steer) and not ctx.conn.in_process then
     -- a follow-up (BMUX-196): queued or steered while a turn is active; with
     -- no active turn the serve starts it as a turn, which is not followed here
-    if o.queue and o.steer then errw("boggart thread prompt: --queue or --steer, not both\n"); return M.EXIT.usage end
     local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/prompt", { text = text, approvals = mode,
       seed = seed, delivery = o.steer and "steer" or "queue", attachments = atts }, 202)
     if not body then return code end
@@ -1003,17 +1055,14 @@ local function run_prompt(ctx, id, text, seed)
     local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/prompt", { text = text, approvals = mode,
       seed = seed, attachments = atts }, 202)
     if not body then return code end
-    if o.json then emit_json(body) else out(body.id .. "\n") end
+    print_accepted(ctx, body)
     return 0
   end
   local turn, code, interrupted = follow_turn(ctx, id, function()
     local body, c = api(ctx, "POST", "/threads/" .. esc(id) .. "/prompt", { text = text, approvals = mode,
       seed = seed, attachments = atts }, 202)
     if not body then return nil, c end
-    if body.delivery == "queue" then
-      errw("note: a prompt from before the restart had not run; it runs first and yours is queued after it\n")
-    end
-    return body.turn
+    return taken(body)
   end)
   if not turn then return code end
   return turn_exit(ctx, turn, interrupted)
@@ -1072,13 +1121,13 @@ function C.comments(ctx, pos)
   if o.detach and not ctx.conn.in_process then
     local body, code = api(ctx, "POST", path, { text = extra, approvals = mode }, 202)
     if not body then return code end
-    if o.json then emit_json(body) else out(tostring(body.turn and body.turn.id) .. "\n") end
+    print_accepted(ctx, body)
     return 0
   end
   local turn, code, interrupted = follow_turn(ctx, id, function()
     local body, c = api(ctx, "POST", path, { text = extra, approvals = mode }, 202)
     if not body then return nil, c end
-    return body.turn
+    return taken(body)
   end)
   if not turn then return code end
   return turn_exit(ctx, turn, interrupted)
@@ -1241,6 +1290,15 @@ function C.queue(ctx, pos)
   if not qid then errw("boggart thread queue: " .. tostring(verb) .. " needs a queued id\n"); return M.EXIT.usage end
   if verb == "drop" or verb == "delete" then
     body, code = api(ctx, "DELETE", base .. "/" .. esc(qid), nil, 200)
+  elseif (verb == "send" or verb == "send-now") and ctx.conn.in_process then
+    -- no serve is left to run it once this command ends: follow it
+    local turn, c, interrupted = follow_turn(ctx, id, function()
+      local b, c2 = api(ctx, "POST", base .. "/" .. esc(qid) .. "/send-now", {}, 202)
+      if not b then return nil, c2 end
+      return b.turn
+    end)
+    if not turn then return c end
+    return turn_exit(ctx, turn, interrupted)
   elseif verb == "send" or verb == "send-now" then
     body, code = api(ctx, "POST", base .. "/" .. esc(qid) .. "/send-now", {}, 202)
   elseif verb == "edit" then
@@ -1579,7 +1637,7 @@ function C.plan(ctx, pos)
   local turn, code, interrupted = follow_turn(ctx, id, function()
     local body, c = api(ctx, "POST", "/threads/" .. esc(id) .. "/plan", { text = text, approvals = mode }, 202)
     if not body then return nil, c end
-    return body.turn
+    return taken(body)
   end)
   if not turn then return code end
   if turn.state == "done" and not interrupted then
@@ -1600,14 +1658,14 @@ function C.accept(ctx, pos)
   if o.detach and not ctx.conn.in_process then
     local body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/plan/accept", { approvals = mode }, 202)
     if not body then return code end
-    if o.json then emit_json(body) else out(tostring(body.id) .. "\n") end
+    print_accepted(ctx, body)
     return 0
   end
   local turn, code, interrupted = follow_turn(ctx, id, function()
     local body, c = api(ctx, "POST", "/threads/" .. esc(id) .. "/plan/accept", { approvals = mode }, 202)
     if not body then return nil, c end
     if not o.json then errw("plan accepted; mode " .. tostring(isnull(body.mode) and "serve" or body.mode) .. "\n") end
-    return body.turn
+    return taken(body)
   end)
   if not turn then return code end
   return turn_exit(ctx, turn, interrupted)
@@ -2268,6 +2326,7 @@ function M.main(args)
         end
       end
       if not conn then
+        require("threadapi").one_shot = true
         local c2, w2 = start_local(o)
         if not c2 then
           errw("boggart thread: " .. tostring(w2) .. "\n")

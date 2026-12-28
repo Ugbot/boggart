@@ -33,8 +33,9 @@ local function fake(o)
     if path:find("/events/log", 1, true) then return 200, { last_seq = 0 } end
     if method == "POST" and path:match("/prompt$") then
       if o.on_prompt then o.on_prompt() end
-      return 202, { turn = { id = "turn1" } }
+      return 202, o.accepted or { turn = { id = "turn1" } }
     end
+    if method == "DELETE" and path:match("/queue/") then f.dropped = path; return 200, {} end
     if method == "POST" and path:match("/cancel$") then f.cancels = f.cancels + 1; return 200, {} end
     if method == "GET" and path:match("/approvals$") then return 200, { approvals = {} } end
     if method == "GET" and path:match("^/threads/[^/]+$") then
@@ -72,6 +73,28 @@ do
   local f2 = fake({ close_stream = true, row = function() return ended("cancelled") end })
   local ok2, res2 = run(f2)
   eq(ok2 and res2.stopReason, "cancelled", "a cancelled turn from the row answers cancelled")
+end
+
+-- ---- queued behind a prompt the thread held --------------------------------------------
+do
+  local held = { delivery = "queue", item = { id = "q_2" }, running = { id = "turn0" } }
+  local older = { active_turn = { id = "turn0" }, recent_turns = {} }
+  local f = fake({ accepted = held, close_stream = true, row = function(n)
+    if n < 3 then return older end
+    if n < 5 then return { active_turn = { id = "turn1", item = "q_2" }, recent_turns = { { id = "turn0", state = "failed" } } } end
+    return { active_turn = json.null, recent_turns = { { id = "turn1", item = "q_2", state = "done" }, { id = "turn0", state = "failed" } } }
+  end })
+  local okp, res = run(f)
+  ok(okp, "a queued prompt answers: " .. tostring(type(res) == "table" and (res.message or json.encode(res)) or res))
+  eq(okp and res.stopReason, "end_turn", "with its own turn's end, not the older one's")
+  eq(f.gets, 5, "after its own turn ended")
+  local s = session()
+  local f2
+  f2 = fake({ accepted = held, on_prompt = function() s.prompting.cancel, s.prompting.cancel_at = true, clock() end,
+    row = function() return older end })
+  local ok2, res2 = run(f2, s)
+  eq(ok2 and res2.stopReason, "cancelled", "a cancel while it waits answers cancelled")
+  ok(f2.dropped and f2.dropped:find("q_2", 1, true), "and takes the prompt off the queue")
 end
 
 -- ---- row poll: the stream stays open but never ends the turn --------------------------

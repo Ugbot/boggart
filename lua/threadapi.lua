@@ -142,7 +142,7 @@ local function turn_view(t)
   return { id = t.id, thread_id = t.thread_id, state = t.state, queued_at = t.queued_at,
     started_at = t.started_at, ended_at = t.ended_at, ok = t.ok, error = t.error,
     reason = t.reason, resumed = t.resumed or nil,
-    cancel_requested = t.cancel_requested or nil }
+    item = t.item, cancel_requested = t.cancel_requested or nil }
 end
 
 local function op_view(o)
@@ -261,6 +261,9 @@ local function diff_script(base)
     "GIT_INDEX_FILE=\"$idx\" git add -A",
     "printf '%s\\n' \"$mb\"",
     "GIT_INDEX_FILE=\"$idx\" git diff --cached --numstat -z --no-renames HEAD",
+    -- what add cannot stage: uncommitted work inside a submodule, which git
+    -- status (and so DELETE's guard) counts. submodule.<name>.ignore still holds.
+    "GIT_INDEX_FILE=\"$idx\" git -c diff.ignoreSubmodules=none diff --numstat -z --no-renames",
     "printf '\\0'",             -- an empty record ends the first list
     "[ \"$mb\" = - ] || GIT_INDEX_FILE=\"$idx\" git diff --cached --numstat -z --no-renames \"$mb\"",
   }, "\n")
@@ -271,8 +274,12 @@ local function parse_diff_summary(out)
   local mb, rest = (out or ""):match("^([%x%-]+)\n(.*)$")
   if not mb then return nil end
   local cut = rest:sub(1, 1) == "\0" and 1 or (rest:find("\0\0", 1, true) or #rest) + 1
-  local uncommitted = 0
-  for _ in rest:sub(1, cut - 1):gmatch("[^%z]+") do uncommitted = uncommitted + 1 end
+  local uncommitted, seen = 0, {}
+  for rec in rest:sub(1, cut - 1):gmatch("[^%z]+") do
+    -- a submodule with a new commit and uncommitted work is in both lists
+    local path = rec:match("^[%d%-]+\t[%d%-]+\t(.+)$") or rec
+    if not seen[path] then seen[path], uncommitted = true, uncommitted + 1 end
+  end
   if mb == "-" then return uncommitted end
   rest = rest:sub(cut + 1)
   local files, added, removed = 0, 0, 0
@@ -448,7 +455,8 @@ local function stored_turns(row)
     if type(t) == "table" and t.id ~= nil and type(t.state) == "string" then
       out[#out + 1] = { id = t.id, thread_id = row.id, state = t.state, queued_at = t.queued_at,
         started_at = t.started_at, ended_at = t.ended_at, ok = t.ok, error = t.error,
-        reason = type(t.reason) == "string" and t.reason or nil }
+        reason = type(t.reason) == "string" and t.reason or nil,
+        item = type(t.item) == "string" and t.item or nil }
     end
   end
   return out
@@ -491,7 +499,10 @@ function M.prompt_thread(row, text, opts)
   -- A drain cut a prompt off before its turn began and nothing resumed it:
   -- it is older than this one, so it runs first and this one waits behind it
   -- (BSWARM-64). A send from the queue itself, or by the op holding the
-  -- thread, is the prompt it names.
+  -- thread, is the prompt it names. The answer is a queued one: `item` is the
+  -- caller's prompt and `running` the older one's turn. There is no `id` or
+  -- `turn`, which would name a turn that is not the caller's; the turn that
+  -- sends the item carries `item`.
   local intr = type(row.meta) == "table" and row.meta.interrupted or nil
   if type(intr) == "table" and intr.unstarted and followups[row.id] and followups[row.id][1]
       and not opts.from_queue and not opts.from_op then
@@ -504,12 +515,13 @@ function M.prompt_thread(row, text, opts)
       return err(409, "turn_active", "thread " .. row.id .. " is running the prompt it held", { turn = turn })
     end
     local it = fu_push(row.id, text, approvals, nil, nil, true)
-    return ok({ accepted = true, delivery = "queue", thread_id = row.id, id = turn.id, turn = turn,
+    it.awaited = true
+    return ok({ accepted = true, delivery = "queue", thread_id = row.id, running = turn,
       item = fu_view(it), queue = arr(fu_list(row.id)) }, 202)
   end
   local jid = control.enqueue_prompt(text, opts.source or "threads",
     { thread_id = row.id, approvals = approvals, decorate = opts.decorate })
-  local t = { id = jid, thread_id = row.id, state = "queued", queued_at = os.time() }
+  local t = { id = jid, thread_id = row.id, state = "queued", queued_at = os.time(), item = opts.item }
   active[row.id], turns_by_job[jid] = t, t
   record(row.id, "thread:turn_queued", { thread_id = row.id, turn = turn_view(t) })
   return ok({ accepted = true, id = jid, turn = turn_view(t), thread_id = row.id }, 202)
@@ -752,7 +764,7 @@ function M.trigger_prompt(target, text, source, decorate)
     if st ~= 202 then
       return nil, okj and type(dec) == "table" and dec.code or "conflict", okj and type(dec) == "table" and dec.error or body
     end
-    return { thread_id = row.id, turn = okj and dec.turn or nil }
+    return { thread_id = row.id, turn = okj and dec.turn or nil, item = okj and dec.item or nil }
   end
   local nt = target.new_thread
   if type(nt) ~= "table" or type(nt.repo) ~= "string" or nt.repo:sub(1, 1) ~= "/" then
@@ -778,7 +790,7 @@ fu_drain = function(tid)
   local it = table.remove(list, 1)
   if #list == 0 then followups[tid] = nil end
   local status, body = M.prompt_thread(row, it.text, { approvals = it.approvals, source = "followup",
-    from_queue = true })
+    from_queue = true, item = it.id })
   if status ~= 202 then
     -- could not start (archived, worktree gone): the item stays first
     followups[tid] = followups[tid] or {}
@@ -852,6 +864,16 @@ local function on_running(_, ev)
   bog.events.emit("thread:turn_start", { thread_id = t.thread_id, turn = turn_view(t) })
 end
 
+-- one_shot: this process ends with its command (`boggart thread` with no serve
+-- running). A follow-up started as it leaves would be cut off, so the queue
+-- goes on only while the prompt the command gave still waits in it.
+M.one_shot = false
+local function queue_goes_on(tid)
+  if not M.one_shot then return true end
+  for _, it in ipairs(followups[tid] or {}) do if it.awaited then return true end end
+  return false
+end
+
 local function on_done(_, ev)
   if type(ev) ~= "table" then return end
   if running_job == ev.id then running_job = nil end
@@ -860,7 +882,10 @@ local function on_done(_, ev)
   turns_by_job[ev.id] = nil
   if active[t.thread_id] == t then active[t.thread_id] = nil end
   t.ended_at = os.time()
-  if ev.cancelled and ev.interrupted and ev.unstarted then
+  if ev.cancelled and t.cancel_requested then
+    -- a person cancelled it: a stop that came first changes nothing
+    t.state, t.ok = "cancelled", false
+  elseif ev.cancelled and ev.interrupted and ev.unstarted then
     -- the serve drained before this turn started (BSWARM-63): its prompt goes
     -- back to the front of the thread's (stored) queue, and the thread is
     -- marked so resume (or resume_on_start) sends it as the next turn. A
@@ -888,7 +913,7 @@ local function on_done(_, ev)
       if type(txt) == "string" and txt ~= "" then fu_push(t.thread_id, txt, "park", true, true) end
     end
   end
-  if t.state ~= "cancelled" and t.state ~= "interrupted" then fu_drain(t.thread_id) end
+  if t.state ~= "cancelled" and t.state ~= "interrupted" and queue_goes_on(t.thread_id) then fu_drain(t.thread_id) end
 end
 
 -- bound_here(id, row) -> bool: the thread this serve is bound to (its
@@ -2157,7 +2182,7 @@ local function routes(C)
       -- nothing running: it starts the next turn now
       fu_take(row.id, qid)
       local status, body, headers = M.prompt_thread(row, found.text, { approvals = found.approvals, source = "followup",
-        from_queue = true })
+        from_queue = true, item = found.id })
       if status ~= 202 then
         followups[row.id] = followups[row.id] or {}
         table.insert(followups[row.id], 1, found)
@@ -2657,23 +2682,23 @@ local function routes(C)
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
     local decision = ({ approve = "approve", allow = "approve", deny = "reject", reject = "reject",
-      always = "always" })[b.decision or ""]
-    if not decision then return err(400, "bad_request", "`decision` must be approve, deny or always") end
+      always = "always", block = "block" })[b.decision or ""]
+    if not decision then return err(400, "bad_request", "`decision` must be approve, deny, always or block") end
     local found
     for _, p in ipairs(pending_for(row)) do
       if p.id == rid then found = p end
     end
     if not found then return err(404, "not_found", "no pending ask " .. rid .. " in thread " .. row.id) end
     local A = require("approvals")
-    local res, code, why = A.decide(rid, decision == "approve" and "allow"
-      or decision == "reject" and "deny" or "always", A.decider(req))
+    local res, code, why = A.decide(rid, decision, A.decider(req), b.scope)
     if not res then
       return err(code == "stale_request" and 409 or code == "unsupported" and 501 or 400,
         code == "stale_request" and "conflict" or code, tostring(why))
     end
     return ok({ api = M.API, request_id = rid, decision = decision, outcome = res.outcome, job = res.job,
-      decided_by = res.decided_by })
-  end, "answer a pending ask: {decision: approve|deny}")
+      scope = res.scope, rule_error = res.rule_error, decided_by = res.decided_by })
+  end, "answer a pending ask: {decision: approve|deny|always|block, scope?: one of the ask's scopes}; always and "
+    .. "block also keep a rule for the tool, in scope (default: the thread)")
 
   -- ---- permission mode, plan, questions (BMUX-194, BMUX-195, BMUX-197) ----
   -- ---- model (BMUX-204) and fork (BMUX-205) ------------------------------------------
@@ -2985,7 +3010,7 @@ local function routes(C)
       return st, body, hdrs
     end
     local okj, decoded = pcall(json.decode, body)
-    if okj then res.turn, res.id = decoded.turn, decoded.id end
+    if okj then res.turn, res.id, res.delivery, res.item = decoded.turn, decoded.id, decoded.delivery, decoded.item end
     return ok(res, 202)
   end
 

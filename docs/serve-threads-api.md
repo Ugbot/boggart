@@ -159,7 +159,8 @@ dot segment gets `400`, never a file or another route.
   in a background `proc` child, never on the request, and is refreshed after
   each open, turn, commit, push and GET of the thread. `dirty_at` says when it
   was measured. It counts uncommitted changes only, so it drops to `false`
-  after a commit.
+  after a commit. Uncommitted work inside a submodule counts, one path for
+  each submodule, as it does for the removal guards.
 - `diff` summarises the branch's change against `base_sha`, counted the way
   `GET /threads/:id/diff` counts it: the working tree, untracked files
   included, against the merge-base of `base_sha` and HEAD. Committed work
@@ -279,7 +280,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/pair` | `{label?}` (bearer: a pairing code) | 201 `{token, id, scope}` |
 | GET | `/threads/:id/files/<path>` | `?max_bytes=` | 200 `{api, path, patch, truncated, thread_id}` |
 | GET | `/threads/:id/approvals` | | 200 `{api, thread_id, approvals:[ask]}` |
-| POST | `/threads/:id/approvals/:request_id` | `{decision: "approve"\|"deny"}` | 200 `{api, request_id, decision}` |
+| POST | `/threads/:id/approvals/:request_id` | `{decision: "approve"\|"deny"\|"always"\|"block", scope?}` | 200 `{api, request_id, decision, outcome, scope?, rule_error?, decided_by}`; `always` and `block` keep a rule for the tool in `scope` (one of the ask's `scopes`, default the thread) and are 403 for a scoped token, as on `POST /approvals/:id` |
 | POST | `/threads/:id/commit` | `{message?, confirm?}` | 202 `{accepted, op}` |
 | POST | `/threads/:id/push` | `{remote?, confirm?}` | 202 `{accepted, op}` |
 | POST | `/threads/:id/pr` | `{title?, body?, base?, remote?, confirm?}` | 202 `{accepted, op}` |
@@ -1270,7 +1271,9 @@ link itself first. The parents are looked at again after git has run, so a
 directory swapped for a link meanwhile fails the op too. `hunks` is `[{path, hunk}]` with `hunk` counted from 1
 in that file's diff from the target to the worktree, so the numbering follows
 `to`: for `base` it is the order the thread diff shows them in, for `turn:N`
-it is the diff against turn N's content, not the branch diff. A number can
+it is the diff against turn N's content, not the branch diff. A hunk of a file
+those diffs show as renamed is taken back in the file under its new name; the
+rename stays. A number can
 name another hunk once the agent has edited the file, so a hunk may carry
 `expect`: the hex sha256 of the hunk as the diff showed it, its `@@` line and
 its lines joined by newlines (CRLF as LF), with no final newline. When the hunk
@@ -1287,7 +1290,8 @@ hunks:[{path, hunks}], safety_ref, safety_sha}` and `thread:rejected` carries
 it. While a turn is queued or running it answers `409 turn_active` unless
 `force: true`; a thread another live process holds is refused (`409 leased`)
 either way. A hunk that does not exist, or a binary file's hunk, fails the op
-and puts the touched files back from the safety checkpoint. The CLI's
+and puts the touched files back from the safety checkpoint; one that cannot be
+put back is named in the error (`not put back: ...`). The CLI's
 `boggart thread discard <id> PATH... [--hunk PATH:N] [--to turn:N]` and bmux's
 `D` in the diff panel use it.
 
@@ -1900,7 +1904,9 @@ back to the front of the thread's stored queue and the mark says `unstarted`,
 so a resume (or resume on start) sends that prompt as the next turn rather
 than a continuation (BSWARM-63). If a new prompt is sent instead, the stored one
 still runs first: the answer is 202 with `delivery: "queue"`, the new prompt's
-`item`, and the stored prompt's `turn` (BSWARM-64). Other queued jobs end `cancelled`. The process exits when that is done;
+`item`, and the stored prompt's turn as `running`; there is no `id` or `turn`,
+since the new prompt has none yet (BSWARM-64). The turn that sends a queued item
+carries `item`, its id, in every turn object. Other queued jobs end `cancelled`. The process exits when that is done;
 past `BOGGART_SERVE_DRAIN_TIMEOUT` seconds (default 20) it kills any child
 process still running and exits anyway. A second signal exits at once.
 With `BOGGART_SERVE_RESUME_ON_START=1` the next serve continues each thread a drain cut off, under the same thread

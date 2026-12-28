@@ -1079,7 +1079,8 @@ end
 
 -- boggart_run over HTTP answers with the turn's answer (BTEAM-67). The tool
 -- queues the job (the loop cannot run a turn inside a request); this route
--- then holds the reply (src/lserve.c "defer") until serve:done names the job,
+-- then holds the reply (src/lserve.c "defer") until serve:done names the job
+-- (for a prompt queued behind an older one, the job of the turn that sends it),
 -- or until the wait runs out, when it answers the queued result: the job id
 -- and how to follow it. The default wait is under the 60 s an MCP client
 -- (src/lmcp.c) gives one request, so a boggart delegating to another gets the
@@ -1097,14 +1098,21 @@ end
 
 local function await_run(reply, r, sc, wait)
   local uv = require("uv")
-  local sub, timer
+  local sub, started, timer
   local function finish(msg)
     if sub then pcall(bog.events.off, sub); sub = nil end
+    if started then pcall(bog.events.off, started); started = nil end
     if timer then pcall(uv.timer_stop, timer); pcall(uv.close, timer); timer = nil end
     pcall(reply.send, reply, 200, json.encode(msg), { content_type = "application/json" })
   end
+  if not sc.job_id then
+    started = bog.events.on("thread:turn_start", function(_, d)
+      local t = type(d) == "table" and type(d.turn) == "table" and d.turn or {}
+      if d.thread_id == sc.thread_id and t.item == sc.item_id then sc.job_id = t.id end
+    end, { desc = "POST /mcp boggart_run waits for follow-up " .. tostring(sc.item_id), source = "control" })
+  end
   sub = bog.events.on("serve:done", function(_, d)
-    if type(d) ~= "table" or d.id ~= sc.job_id then return end
+    if type(d) ~= "table" or sc.job_id == nil or d.id ~= sc.job_id then return end
     local done = d.ok == true
     local answer = type(d.text) == "string" and d.text or ""
     local why = not done and (d.cancelled and "cancelled" or tostring(d.result or "the turn failed")) or nil
@@ -1114,12 +1122,13 @@ local function await_run(reply, r, sc, wait)
     finish({ jsonrpc = "2.0", id = r.id, result = {
       content = { { type = "text", text = done and (answer ~= "" and answer or "(no text)") or ("Tool error: " .. why) } },
       structuredContent = out, isError = not done } })
-  end, { desc = "POST /mcp boggart_run waits for job " .. tostring(sc.job_id), source = "control" })
+  end, { desc = "POST /mcp boggart_run waits for " .. tostring(sc.job_id or sc.item_id), source = "control" })
   timer = uv.new_timer()
   uv.timer_start(timer, math.max(1, math.floor(wait * 1000)), 0, function()
     sc.still_running, sc.waited_s = true, wait
-    r.result.content = { { type = "text", text = "still running after " .. tostring(wait) .. "s as job "
-      .. tostring(sc.job_id) .. "; follow it with boggart_sessions and boggart_transcript" } }
+    r.result.content = { { type = "text", text = (sc.job_id and "still running" or "still queued") .. " after "
+      .. tostring(wait) .. "s as " .. (sc.job_id and "job " or "follow-up ")
+      .. tostring(sc.job_id or sc.item_id) .. "; follow it with boggart_sessions and boggart_transcript" } }
     finish(r)
   end)
   return "defer"
@@ -1150,7 +1159,7 @@ M.route("POST", "/mcp", function(req)
   local r = require("mcpserve").handle_line(req.body or "", ctx, nil)
   if r == nil then return 202, "", { content_type = "application/json" } end
   local sc = type(r.result) == "table" and not r.result.isError and r.result.structuredContent
-  if type(sc) == "table" and sc.accepted and sc.job_id and type(req.reply) == "userdata" then
+  if type(sc) == "table" and sc.accepted and (sc.job_id or sc.item_id) and type(req.reply) == "userdata" then
     local okm, msg = pcall(json.decode, req.body or "")
     local wait = okm and run_wait_s(msg)
     if wait and wait > 0 then return await_run(req.reply, r, sc, wait) end

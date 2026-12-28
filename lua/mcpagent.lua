@@ -183,6 +183,14 @@ tool {
           if tonumber(status) == nil or tonumber(status) >= 300 then
             return tool_error(require("toolresult").kind_for(b.code or status), tostring(b.code or status) .. ": " .. tostring(b.error or "refused"))
           end
+          if b.delivery == "queue" then
+            -- behind a prompt the thread held from before a restart: the job
+            -- that will run this one does not exist yet
+            local item = type(b.item) == "table" and b.item.id or nil
+            return result({ accepted = true, item_id = item, session_id = sid, thread_id = row.id },
+              "queued as follow-up " .. tostring(item) .. " on thread " .. row.id .. ", behind an older prompt it held; "
+              .. "follow it with boggart_sessions and boggart_transcript")
+          end
           return result({ accepted = true, job_id = b.id, session_id = sid, thread_id = row.id },
             "queued as job " .. tostring(b.id) .. " on thread " .. row.id
             .. "; follow it with boggart_sessions and boggart_transcript")

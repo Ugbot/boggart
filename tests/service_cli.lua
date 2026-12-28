@@ -180,7 +180,9 @@ local function body()
   ck(not read(odd .. "/serve/service-odd.token"), "so --purge-token finds the token file [" .. oneline(out) .. "]")
   local dollar = svc("install --dry-run --platform linux --port " .. port .. " --bin " .. q("/opt/a$HOME/boggart")
     .. " --home " .. q(root .. "/h$x"))
-  ck(dollar:find('ExecStart="/opt/a$$HOME/boggart" serve', 1, true), "ExecStart escapes $ [" .. oneline(dollar) .. "]")
+  -- systemd takes the program path literally ($$ would be two dollars) and
+  -- expands only the arguments after it
+  ck(dollar:find('ExecStart="/opt/a$HOME/boggart" serve', 1, true), "ExecStart's program keeps its $ [" .. oneline(dollar) .. "]")
   ck(dollar:find('Environment="BOGGART_HOME=' .. root .. '/h$x"', 1, true), "Environment, which is not expanded, does not")
   -- the captured PATH: absolute directories, each once
   local pathed = shout(string.format("cd %q && PATH=%s:.::/usr/bin:rel/bin:/bin:/usr/bin %s %q service install --dry-run --platform linux </dev/null",

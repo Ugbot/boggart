@@ -99,7 +99,8 @@ M.DETAIL = {
       approvals = { type = "string", enum = { "park", "headless" } } })),
     responses = { ["200"] = reply("queued; serve:running and serve:done on /events follow it",
       obj({ accepted = BOOL, id = STR, session_id = INT })),
-      ["202"] = reply("queued in a thread", obj({ accepted = BOOL, id = STR, thread_id = STR, turn = ANY_OBJ })),
+      ["202"] = reply("queued in a thread; behind an older prompt the thread held: delivery \"queue\", item and running, no id or turn",
+        obj({ accepted = BOOL, id = STR, thread_id = STR, turn = ANY_OBJ, delivery = STR, item = ANY_OBJ, running = ANY_OBJ })),
       ["400"] = reply("no text, or a bad field"), ["404"] = reply("no such session or thread") } },
   ["GET /threads"] = {
     parameters = {
@@ -126,8 +127,17 @@ M.DETAIL = {
       seed = BOOL, delivery = { type = "string", enum = { "queue", "steer" } },
       attachments = { type = "array", items = obj({ name = STR, content = STR, content_base64 = STR }) } },
       { "text" })),
-    responses = { ["202"] = reply("the turn is queued", obj({ accepted = BOOL, id = STR, thread_id = STR,
-      turn = ANY_OBJ })), ["409"] = reply("a turn is active and no delivery was given") } },
+    responses = { ["202"] = reply("the turn is queued; or, with delivery \"queue\", the prompt waits as item and "
+      .. "the turn that sends it carries that item's id", obj({ accepted = BOOL, id = STR, thread_id = STR,
+      turn = ANY_OBJ, delivery = STR, item = ANY_OBJ, running = ANY_OBJ })), ["409"] = reply("a turn is active and no delivery was given") } },
+  ["POST /threads/{thread_id}/approvals/{request_id}"] = {
+    requestBody = body(obj({ decision = { type = "string", enum = { "approve", "allow", "deny", "reject", "always", "block" } },
+      scope = { type = "string", enum = { "thread", "process", "project", "global" },
+        description = "where always or block keeps its rule; one of the ask's scopes" } }, { "decision" })),
+    responses = { ["200"] = reply("answered; scope says where the rule was kept, rule_error why it was not",
+      obj({ request_id = STR, decision = STR, outcome = STR, scope = STR, rule_error = STR, decided_by = ANY_OBJ })),
+      ["400"] = reply("a bad decision, or a scope the ask does not offer"), ["403"] = reply("always or block with a scoped token"),
+      ["404"] = reply("no such pending ask in the thread"), ["409"] = reply("already decided") } },
   ["GET /threads/{thread_id}/history"] = {
     parameters = { { name = "before", ["in"] = "query", schema = INT }, { name = "limit", ["in"] = "query", schema = INT } } },
   ["POST /mcp"] = {

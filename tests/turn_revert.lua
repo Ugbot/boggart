@@ -199,6 +199,46 @@ local result_ok, err = xpcall(function()
   eq(read(t.cwd .. "/h1.txt"), "h1\n", "h1 stays")
   eq(#S.messages, 4, "and the conversation is kept")
 
+  -- a hunk of a file that was renamed and edited, numbered as the thread diff
+  -- (made with -M) shows it: only that edit goes back, the rename stays
+  do
+    local View = require("bmux.threadview")
+    local lines = {}
+    for i = 1, 40 do lines[i] = "line " .. i end
+    write(repo .. "/old name.txt", table.concat(lines, "\n") .. "\n")
+    sh(G .. "add -A"); sh(G .. "commit -q -m old")
+    local x = assert(T.open({ repo = repo, title = "renamed" }))
+    sh("git -C " .. q(x.cwd) .. " mv 'old name.txt' 'new name.txt'")
+    lines[5], lines[30] = "changed 5", "changed 30"
+    write(x.cwd .. "/new name.txt", table.concat(lines, "\n") .. "\n")
+    local function shown(opts)
+      local ls = View.diff_lines(assert(T.diff(x.id, opts)))
+      for i, l in ipairs(ls) do
+        if l.kind == "hunk" then
+          local at = View.line_at(ls, i)
+          return { path = at.path, hunk = at.hunk, expect = View.hunk_expect(ls, i) }, i
+        end
+      end
+    end
+    local h = shown({})
+    eq(h and h.path, "new name.txt", "the diff shows the renamed file's hunk")
+    -- an edit made since is still refused
+    write(x.cwd .. "/new name.txt", "top\n" .. table.concat(lines, "\n") .. "\n")
+    local r0, c0 = T.reject(x.id, { hunks = { h } })
+    ok(r0 == nil and c0 == "hunk_changed", "a renamed file edited since is refused (" .. tostring(c0) .. ")")
+    write(x.cwd .. "/new name.txt", table.concat(lines, "\n") .. "\n")
+    local r1, c1, w1 = T.reject(x.id, { hunks = { h } })
+    ok(r1 ~= nil, "a hunk of a renamed file is discarded (" .. tostring(c1) .. ": " .. tostring(w1) .. ")")
+    lines[5] = "line 5"
+    eq(read(x.cwd .. "/new name.txt"), table.concat(lines, "\n") .. "\n", "that edit alone went back")
+    eq(sys.lstat(x.cwd .. "/old name.txt"), nil, "and the rename stays")
+    -- the one-file diff knows no rename: its single hunk is the whole file
+    local whole = shown({ path = "new name.txt" })
+    local r2, c2, w2 = T.reject(x.id, { hunks = { whole } })
+    ok(r2 ~= nil, "a hunk shown by the one-file diff is found too (" .. tostring(c2) .. ": " .. tostring(w2) .. ")")
+    eq(sys.lstat(x.cwd .. "/new name.txt"), nil, "which is the whole new file")
+  end
+
   -- a directory swapped for a symlink around a reject's git step (BMUX-270)
   local proc = require("proc")
   local real_run = proc.run
@@ -233,6 +273,11 @@ local result_ok, err = xpcall(function()
     if sys.lstat(x.cwd .. "/sub") == "link" then
       ok(r1 == nil, name .. ": with the link in place the reject fails (" .. tostring(c1) .. ")")
       ok(r1 ~= nil or tostring(w1):find("sub/f.txt", 1, true) ~= nil, name .. ": and names the path: " .. tostring(w1))
+    end
+    if after and r1 == nil and read(x.cwd .. "/sub.was/f.txt") == "base\n" then
+      -- the edit was discarded in the directory that was moved away
+      ok(not tostring(w1):find("were put back", 1, true) and tostring(w1):find("not put back: sub/f.txt", 1, true) ~= nil,
+        name .. ": and does not claim the file was put back: " .. tostring(w1))
     end
   end
   assert(sys.mkdir_p(repo .. "/sub")); write(repo .. "/sub/f.txt", "base\n")

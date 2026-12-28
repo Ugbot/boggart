@@ -860,8 +860,9 @@ function UI:prompt(row)
     self.client:prompt(row.id, text, function(why, value)
       if self.closed then return end
       if why then self:note('Prompt refused: ' .. problem_text(why)); return end
-      if delivery then
-        local how = type(value) == 'table' and value.delivery or delivery
+      -- also without a delivery: the thread may hold an older prompt
+      local how = type(value) == 'table' and value.delivery or delivery
+      if how then
         self:note(how == 'steer' and ('Steered into the running turn of ' .. row.title)
           or ('Queued for the next turn of ' .. row.title .. '; Q lists the queue'))
         self:refresh(); return
@@ -1089,7 +1090,21 @@ end
 function UI:cleanup(row)
   self:ask_confirm('Clean up ' .. row.title .. ' if it has landed (worktree and branch removed)?', function()
     self.confirm = nil
-    self.client:cleanup(row.id, accepted(self, 'Clean up'))
+    local done = accepted(self, 'Clean up')
+    self.client:cleanup(row.id, function(why, value)
+      if self.closed then return end
+      -- the serve stays bound to the thread its last turn ran in; leaving it
+      -- for the cleanup takes a yes of its own
+      if why and why.code == 'bound' then
+        self:edit(row.title .. ' is the thread the server is in: type yes to clean it up anyway', function(text)
+          self.editor = nil
+          if text ~= 'yes' then self:note('Kept ' .. row.title); return end
+          self.client:cleanup(row.id, done, true)
+        end)
+        return
+      end
+      done(why, value)
+    end)
   end)
 end
 

@@ -167,6 +167,21 @@ local result_ok, result_err = xpcall(function()
     t1 = refreshed()
     eq(t1.dirty, false, "a committed thread is clean"); eq(t1.dirty_files, 0, "... with no dirty files")
     eq(t1.diff.files, 3, "... and its diff has what it committed")
+    -- uncommitted work inside a submodule: DELETE refuses it as dirty (git
+    -- status shows it), so the thread says so too
+    local sub = snap.cwd .. "/sub"
+    local GS = "git -C " .. q(sub) .. " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "
+    sh("git init -q " .. q(sub)); write(sub .. "/s.txt", "one\n")
+    sh(GS .. "add -A"); sh(GS .. "commit -q -m sub")
+    F.commit_in(snap, "r4.txt", "x\n", "with a submodule")
+    eq(refreshed().dirty, false, "a clean submodule is not a change")
+    write(sub .. "/s.txt", "two\n")
+    t1 = refreshed()
+    eq(t1.dirty, true, "an edit inside a submodule is uncommitted work"); eq(t1.dirty_files, 1, "... of one path")
+    os.remove(sub .. "/s.txt"); sh(GS .. "checkout -q -- s.txt"); write(sub .. "/new.txt", "new\n")
+    eq(refreshed().dirty, true, "so is a new file inside it")
+    sh(GS .. "add -A"); sh(GS .. "commit -q -m more"); write(sub .. "/s.txt", "three\n")
+    eq(refreshed().dirty_files, 1, "a submodule that moved and is edited counts once")
     uv.os_setenv("PATH", path1)
   end
 
@@ -296,12 +311,35 @@ local result_ok, result_err = xpcall(function()
         { now - i // 10, 1, i % 50, 0, "span:turn", '{"model":"m' .. (i % 7) .. '","provider":"local","in_tokens":10,"out_tokens":1}' })
     end
     assert(bog.db:exec("COMMIT"))
-    local rr, ms, ticks, gap = timed(function() return request("GET", "/usage?range=7d", nil, 120000) end)
+    -- the summary gives the loop a turn between pages, and the route runs it
+    -- where it can. Counted, not timed: a stall of the machine is not a held
+    -- loop. The first pause is held until another request has been answered,
+    -- which only happens when a pause does hand the loop back.
+    local usage = require("usage")
+    local real, pauses, answered = usage.summary, 0, false
+    usage.summary = function(o)
+      local pause = o.pause
+      local limit = uv.hrtime() + 60e9
+      o.pause = pause and function()
+        pauses = pauses + 1
+        repeat pause() until answered or uv.hrtime() > limit
+      end
+      return real(o)
+    end
+    local rr, ms, ticks, gap = timed(function()
+      local wait = start_request("GET", "/usage?range=7d")
+      drive(60000, function() return pauses > 0 end)
+      eq((request("GET", "/health")), 200, "another request is answered while the summary is being read")
+      eq(pauses, 1, "... before it went on")
+      answered = true
+      return wait(120000)
+    end)
+    usage.summary = real
     eq(rr[1], 200, "GET /usage over " .. N .. " records")
     local tot = type(rr[2]) == "table" and rr[2].totals or {}
     eq(tot.calls, N, "... counts every one"); eq(tot.input_tokens, 10 * N, "... and sums them")
     io.write(string.format("thread_offloop: GET /usage took %d ms; %d ticks, longest gap %d ms\n", ms, ticks, gap))
-    ok(ticks >= 5 and gap * 3 < ms, string.format("... the loop kept turning: %d ticks, longest gap %d of %d ms", ticks, gap, ms))
+    ok(pauses >= N // usage.PAGE, "... the loop had a turn between pages (" .. pauses .. " pauses)")
     bog.db:run("DELETE FROM records WHERE kind='span:turn'", {})
   end
 

@@ -2647,12 +2647,14 @@ if(NOT WIN32)
   # scoped-token refusals (BMUX-158)
   # serve_overlay_rules: $BOGGART_HOME/lua/permissions.lua applies at boot: its
   # git push and gh pr create denies are 403 forbidden over HTTP (BPROJ-21)
+  # thread_held_prompt: a prompt behind an older stored one is run or kept,
+  # and every client follows its own turn
   # serve_sessions: POST /prompt {session: "new"|id}, session_id on the reply and
   # the events, 404 and 400 up front (BMUX-177, BTEAM-63)
   foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
           thread_resume serve_drain waitpoint_reenter serve_pair mcp_serve openapi_spec connect thread_move service_cli spawn_foreign_backend
           spawn_foreign_ask usage_route thread_tool_output thread_commands tracker_routes fleet_actions
-          thread_reuse_worktree serve_overlay_rules serve_sessions)
+          thread_reuse_worktree serve_overlay_rules serve_sessions thread_held_prompt)
     add_test(NAME ${_tfs}
       COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
         BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
