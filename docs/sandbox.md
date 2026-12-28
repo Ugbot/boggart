@@ -46,8 +46,12 @@ in `mcphost.list()`, `mcphost.servers()` (doctor, `/mcp`) and the `mcp` tool.
 | `workspace-write` | the workspace, its linked-worktree git metadata, the temp dirs, `/dev/null` and the tty |
 | `read-only` | nothing but `/dev/null` and the tty |
 
-The workspace is the directory `bash` starts in: a thread's worktree, else the
-project root, else the current directory. For a linked git worktree the
+The workspace is the agent's own: a thread's worktree, else the project root,
+else the current directory. `bash`'s `cwd` argument only says where a command
+starts. It never changes what is writable: from a subdirectory the whole
+workspace still is, and a `cwd` outside it is no more writable than any other
+outside path, even when a person approved the call. To let commands write in
+another directory, name it in `BOGGART_SANDBOX_WRITE`. For a linked git worktree the
 worktree's own git dir and the main repository's `objects`, `refs`, `logs` and
 `packed-refs` are writable too, so a commit works; that repository's `hooks`
 and `config` are not, since a hook written there would later run outside the
