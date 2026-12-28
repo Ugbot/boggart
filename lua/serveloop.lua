@@ -548,6 +548,10 @@ function M.replay(job)
         same = false
         rec.reason = "the write's target changed since it was approved: it was " .. was
           .. ", it is now " .. tostring(now)
+        if bog.events then
+          pcall(bog.events.emit, "permission:target_changed", { request_id = row.request_id, tool = row.tool,
+            was = was, now = tostring(now), thread_id = row.thread_id })
+        end
       end
       rec.decision = same and "approve" or "reject"
     end,

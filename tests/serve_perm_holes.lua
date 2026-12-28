@@ -360,6 +360,9 @@ local result_ok, err = xpcall(function()
     eq(applied.data.ok, false, "and was refused")
     ck(tostring(applied.data.result):find("target changed", 1, true), "saying why [" .. oneline(applied.data.result) .. "]")
   end
+  local moved = find_event(C.id, "permission:target_changed", function(d) return li and d.request_id == li.id end)
+  ck(moved and tostring(moved.data.was):find("in-a.txt", 1, true) and tostring(moved.data.now):find("in-b.txt", 1, true),
+    "permission:target_changed names both [" .. oneline(json.encode(moved)) .. "]")
   eq(sys.stat(IA), nil, "nothing was written at the old target")
   eq(sys.stat(IB), nil, "nothing was written at the new one")
   stop_serve()
