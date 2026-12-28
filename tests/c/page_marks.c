@@ -154,6 +154,14 @@ static void erase_marks(void) {
   /* ED 1 from the last cell wipes the whole screen */
   feed(t,"\033[8;20H\033[1J");
   CHECK(all_marks(bterm_screen(t))==0);
+  /* DECSTR keeps the screen, so it keeps the marks; DECALN writes over every
+   * line, so none of them starts a prompt or an output any more */
+  feed(t,"\033[H\033]133;A\a$ ls\r\n\033]133;C\aout\033[!p");
+  s=bterm_screen(t);
+  CHECK(lpage_visible(s,0)->mark==LP_MARK_PROMPT && lpage_visible(s,1)->mark==LP_MARK_OUTPUT);
+  feed(t,"\033#8");
+  s=bterm_screen(t);
+  CHECK(lpage_codepoint(s,&lpage_visible(s,0)->cells[0])=='E' && all_marks(s)==0);
   bterm_destroy(t);
 }
 
