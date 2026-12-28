@@ -128,6 +128,17 @@ jail.set({ mode = "nonsense" })
 out = child(nil, "echo x > bad.txt")
 ok(sys.stat(wd .. "/bad.txt") == nil, "an unknown mode runs nothing on the worker (" .. out .. ")")
 
+-- ---- the owner's permission rules, not what the file says by now ----------------
+jail.set({ mode = "off" })
+local rules = perm.rules
+perm.rules = { bash = { ["echo denied*"] = "deny" } }
+sys.mkdir_p(bog.userdir .. "/lua")
+do local f = io.open(bog.userdir .. "/lua/permissions.lua", "w"); f:write("return {}"); f:close() end
+out = child(nil, "echo denied > rule.txt")
+ok(sys.stat(wd .. "/rule.txt") == nil and out:find("permission", 1, true),
+  "a deny the owner loaded holds on a worker started later (" .. out .. ")")
+perm.rules = rules
+
 jail.set(nil)
 bog.mode, boggart.sandbox, boggart.sandbox_network = saved.mode, saved.sandbox, saved.network
 perm.remove_child_root(sys.cwd(), wd)

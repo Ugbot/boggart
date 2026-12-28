@@ -162,7 +162,7 @@ of read-only tools runs and everything else is denied. For one call
 2. The matching rule and the tool's own entry (the session's `tool_policy`,
    then the persisted table) are read; if both speak, the stricter wins.
 3. The guards: a credentials file or a path that is not a regular file is
-   denied. A path outside the workspace or a change to `config.*` asks unless a
+   denied. A path outside the workspace, a `bash` `cwd` there, or a change to `config.*` asks unless a
    rule allows it, and the same call repeated asks if nothing in step 2 spoke.
 4. Calls judged by what they would start (`choose` with a `run` option, a
    foreign `spawn`, `mcp_add` outside the jail, `publish_tool`) can only get
@@ -316,17 +316,46 @@ states):
 
 ```lua
 return {
-  bash = { ["git push *"] = "deny", ["git *"] = "allow" },
+  bash = {
+    ["git push *"] = "deny",
+    ["git status*"] = "allow", ["git diff *"] = "allow", ["make test"] = "allow",
+  },
   edit = { ["src/**"] = "allow", ["~/.ssh/**"] = "deny" },
 }
 ```
+
+A `bash` pattern names a command, and one line can run several
+(`a && b; c | d`, a subshell, a new line), so it is matched against each:
+
+- An `allow` has to cover every command on the line. If one is left over, the
+  catch-all (`["*"]`) or the mode decides the call.
+- A `deny` or an `ask` applies when any command matches it, or the line as a
+  whole does. Extra spaces, quotes, redirections, `VAR=x`, `command`, `env`
+  and the like, and git's options before the subcommand
+  (`git -C dir push`) do not get around it, and `git push *` includes a plain
+  `git push`.
+- A line whose text does not say what runs never gets an `allow` from a
+  pattern: an unclosed quote, `$'...'`, a `{a,b}` list, or a `$` or backtick
+  that the shell will expand. `bash = "allow"`, or a `["*"]` allow with no
+  `deny` or `ask` beside it, still covers everything.
+- A `bash` rule says nothing about where. A `cwd` outside the workspace is
+  judged as a `write` in that directory, links followed: it asks unless a
+  `write` rule allows it (`write = { ["~/other/**"] = "allow" }`).
+
+A broad allow is still broad. `["git *"]` also covers `git -c`, aliases and
+hooks, which can run any program, and a rule reads the command and not what
+the program goes on to do: `sh -c`, `xargs` or a script can run what a `deny`
+names. The [jail](sandbox.md) is what holds those.
 
 A thread's commit, push and pull request are judged as the `bash` commands they
 stand for (`git push ...`, `gh pr create ...`), so a rule that denies one makes
 `POST /threads/:id/push` answer 403 `forbidden`. The file is read only from the
 data directory, never from the project. If it is there and does not load,
 Boggart says so on stderr and every call asks until it is fixed. `--safe` does
-not load it, like the rest of the overlay. Restart to apply a change.
+not load it, like the rest of the overlay. Restart to apply a change:
+`/reload`, the `reload` tool and a worker started later keep the rules the
+process began with, so rewriting the file cannot take a `deny` out of a running
+session. ctests: `perm_bash_rules`, `serve_overlay_rules`.
 
 ### Skill trust
 

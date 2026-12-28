@@ -46,10 +46,14 @@ in `mcphost.list()`, `mcphost.servers()` (doctor, `/mcp`) and the `mcp` tool.
 | `workspace-write` | the workspace, its linked-worktree git metadata, the temp dirs, `/dev/null` and the tty |
 | `read-only` | nothing but `/dev/null` and the tty |
 
-The workspace is the directory `bash` starts in: a thread's worktree, else the
-project root, else the current directory. For a linked git worktree the
+The workspace is the agent's own: a thread's worktree, else the project root,
+else the current directory. `bash`'s `cwd` argument only says where a command
+starts. It never changes what is writable: from a subdirectory the whole
+workspace still is, and a `cwd` outside it is no more writable than any other
+outside path, even when a person approved the call. To let commands write in
+another directory, name it in `BOGGART_SANDBOX_WRITE`. For a linked git worktree the
 worktree's own git dir and the main repository's `objects`, `refs`, `logs` and
-`packed-refs` are writable too, so a commit works; that repository's `hooks`
+`packed-refs` (with its lock) are writable too, so a commit works; that repository's `hooks`
 and `config` are not, since a hook written there would later run outside the
 jail. The temp dirs are `$TMPDIR`, `/tmp` and, on macOS, the per-user temp and
 cache dirs compilers keep their caches in. `BOGGART_SANDBOX_WRITE` adds more
@@ -87,6 +91,12 @@ checks the port, not the address. Without ports the default there is `deny`,
 and an explicit `loopback` is refused before anything runs.
 Unix-domain sockets are not network here: they are files, and the write rules
 decide which can be created.
+
+A program whose connection is stopped reports an ordinary network error, so a
+failed command whose output looks like one gets a line naming the policy and
+`--sandbox-network` as a possible cause. The default holds for a spawned
+child's commands too, on a worker thread or not: in an unattended run
+`npm install` or `git fetch` needs `--sandbox-network allow`.
 
 Fetches the agent makes itself (`web_fetch`) are not jailed commands; they
 follow the egress policy in [egress.md](egress.md).
@@ -193,6 +203,9 @@ papering over them:
 - Writes: the write roots, `$TMPDIR`, `/tmp`, `/var/tmp`, `/dev/shm`, the XDG
   cache dir, and `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/tty`,
   `/dev/pts`. A refused write is `EACCES` ("Permission denied").
+- A write root that does not exist when the command starts is left out, so in
+  a linked worktree git cannot create `packed-refs.lock` in the main
+  repository: a commit works, deleting a branch or a tag there does not.
 - `deny`: a seccomp filter makes `socket()` for `AF_INET`, `AF_INET6` and
   `AF_PACKET` fail with `EACCES`, and `io_uring_setup` too, since io_uring can
   open sockets without `socket()`. `AF_UNIX` is untouched. A syscall from

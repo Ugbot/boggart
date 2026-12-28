@@ -41,6 +41,13 @@ F.finish(xpcall(function()
   local probe = 'local v = require("perm").decide("bash", {command = "git push x"}, {mode = "auto", tool_policy = {}})\n'
     .. 'io.write("VERDICT=", v, "\\n")\n'
   ck(F.eval(probe):find("VERDICT=deny", 1, true), "--eval has the rules")
+  -- a reload, which the model can call, does not read the file again: a deny
+  -- taken out of it holds until the next start
+  local rewritten = F.eval('local f = io.open(bog.userdir .. "/lua/permissions.lua", "w"); f:write("return {}"); f:close()\n'
+    .. 'local ok, err = bog.reload(); io.write("RELOADED=", tostring(ok ~= false), "\\n")\n' .. probe)
+  ck(rewritten:find("RELOADED=true", 1, true) and rewritten:find("VERDICT=deny", 1, true),
+    "a reload keeps the rules the process started with: " .. F.oneline(rewritten))
+  ck(F.eval(probe):find("VERDICT=allow", 1, true), "a new process reads the changed file")
   F.write(RULES, "return { bash = \n")
   local out = F.eval(probe)
   ck(out:find("VERDICT=ask", 1, true) and out:find("permissions.lua", 1, true), "a broken file asks and is named: " .. F.oneline(out))

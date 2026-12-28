@@ -99,6 +99,8 @@ Resolution, first answer wins: an explicit per-tool entry (the runtime
 `tool_policy`, then the persisted Allow/Ask/Block table below) → a guard
 verdict → a rule match (last match wins; a tool's own table beats a tool-name
 glob such as `mcp__panel__*`, which beats `"*"`) → the mode enum, unchanged.
+A `bash` rule is matched against every command on the line: an allow has to
+cover them all (docs/policy.md, "Rules of your own").
 Tool names in `tool_policy` and rules may be globs (see docs/policy.md). Three
 guards ship on by default because every peer has them and boggart had none:
 **secrets** (`perm.SECRETS`: `.env`, ssh keys, `.aws/credentials`,

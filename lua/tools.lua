@@ -463,21 +463,23 @@ local function tool_bash(a)
   -- A thread's turn runs in the thread's worktree (BMUX-244), never in the
   -- project's first root, which is the serve's own checkout.
   --
-  -- `cwd` is where this one command runs, relative to that directory. The
-  -- permission guard judges it apart from the command (perm.guard), so a rule
-  -- that names the command still matches it.
+  -- `cwd` is where this one command starts, relative to that directory. The
+  -- permission layer judges it apart from the command (perm.bash_cwd). It never
+  -- moves the jail: the model names it, and what the jail leaves writable is
+  -- the agent's own workspace whatever the model says.
   local cmd = a.command
-  local root = M.bash_dir()
+  local workspace = M.bash_dir() or sys.cwd()
+  local start = workspace
   if type(a.cwd) == "string" and a.cwd ~= "" then
     local dir = a.cwd
-    if dir:sub(1, 1) ~= "/" and not dir:match("^%a:[/\\]") then dir = (root or sys.cwd()) .. "/" .. dir end
+    if dir:sub(1, 1) ~= "/" and not dir:match("^%a:[/\\]") then dir = workspace .. "/" .. dir end
     if sys.stat(dir) ~= "dir" then return M.err(M.ERR.validation, "bash: no such directory: %s", a.cwd) end
-    root = dir
+    start = dir
   end
-  if root and root ~= "" and sys.stat(root) == "dir" and root ~= sys.cwd() then
+  if start ~= "" and sys.stat(start) == "dir" and start ~= sys.cwd() then
     -- Single quotes: inside double quotes the shell still expands a $ or a
     -- backtick in the directory's name.
-    local dir = sys.caps().shell_kind == "cmd" and '"' .. root .. '"' or "'" .. root:gsub("'", "'\\''") .. "'"
+    local dir = sys.caps().shell_kind == "cmd" and '"' .. start .. '"' or "'" .. start:gsub("'", "'\\''") .. "'"
     cmd = "cd " .. dir .. " && " .. cmd
   end
   local spec, flush = M.bash_spec(M.mark_agent_shell(cmd), timeout)
@@ -485,7 +487,7 @@ local function tool_bash(a)
   -- program does once it starts; the jail holds it to the workspace.
   -- the table form takes its timeout from the spec, not the second argument
   if type(spec) == "string" then spec = { cmd = spec, timeout_s = timeout } end
-  local jspec, jail_info = require("jail").wrap(spec, root or sys.cwd())
+  local jspec, jail_info = require("jail").wrap(spec, workspace)
   if not jspec then return M.err(M.ERR.permission, "%s", jail_info) end
   local r = require("proc").run(jspec, timeout)
   flush()
@@ -494,6 +496,10 @@ local function tool_bash(a)
   local status = string.format("[exit=%d%s]", r.code, r.timed_out and " TIMED OUT" or "")
   if jail_info and r.code ~= 0 and require("jail").denied(out) then
     return M.err(M.ERR.permission, "%s\n%s\n%s", require("jail").explain(jail_info), status, shaped)
+  end
+  if jail_info and r.code ~= 0 then
+    local note = require("jail").network_note(jail_info, out)
+    if note then shaped = shaped .. "\n" .. note end
   end
   if shaped == "" then return status .. " (no output)" end
   return status .. "\n" .. shaped
@@ -764,6 +770,9 @@ primitive_runners["sys.exec"] = function(cmd, timeout_sec)
   if info and r.code ~= 0 and require("jail").denied(r.out) then
     r.out = (r.out or "") .. "\n" .. require("jail").explain(info) .. "\n"
     r.sandbox_denied = true
+  elseif info and r.code ~= 0 then
+    local note = require("jail").network_note(info, r.out)
+    if note then r.out = (r.out or "") .. "\n" .. note .. "\n" end
   end
   return r
 end

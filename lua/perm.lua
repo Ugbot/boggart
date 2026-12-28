@@ -644,6 +644,7 @@ M.rules = M.rules or {}
 
 local RANK = { allow = 1, ask = 2, deny = 3 }
 local tool_globs  -- below, with the tool-name globs
+local bash_rule   -- below, with the shell reader it needs
 local function stricter(a, b)
   if not a then return b end
   if not b then return a end
@@ -854,6 +855,29 @@ function M.subject(name, input)
   return one and tostring(one) or ""
 end
 
+-- last_match(list, hit) -> the verdict a list of rule tables gives, later ones
+-- winning. An entry is a table of pattern -> verdict, or a verdict standing for
+-- every call. hit(pattern, verdict) says whether a pattern applies.
+-- Rule tables are keyed by pattern, and pairs order is not stable, so "last
+-- match wins" is taken over a sorted key list to keep the answer the same for
+-- the same table.
+local function last_match(list, hit)
+  local verdict
+  for _, tbl in ipairs(list) do
+    if type(tbl) == "string" then verdict = tbl
+    elseif type(tbl) == "table" then
+      local keys = {}
+      for k in pairs(tbl) do keys[#keys + 1] = tostring(k) end
+      table.sort(keys)
+      for _, pat in ipairs(keys) do
+        local v = tbl[pat]
+        if type(v) == "string" and hit(pat, v) then verdict = v end
+      end
+    end
+  end
+  return verdict
+end
+
 -- Resolve a rule table. Returns "allow"/"ask"/"deny" or nil for "no opinion".
 -- Within one tool's table the LAST matching pattern wins, so a broad rule can
 -- be written first and the exceptions after it, which is how everyone else's
@@ -861,36 +885,22 @@ end
 function M.rule_for(name, input, rules)
   rules = rules or M.rules
   if type(rules) ~= "table" then return nil end
-  local subject = M.subject(name, input)
-  local segmented = M.PATH_TOOLS[name] or false
-  local verdict
-  local function scan(tbl)
-    if type(tbl) == "string" then verdict = tbl; return end
-    if type(tbl) ~= "table" then return end
-    -- ipairs-free: rule tables are keyed by pattern, and pairs order is not
-    -- stable, so "last match wins" is taken over a sorted key list to keep the
-    -- answer deterministic for the same table.
-    local keys = {}
-    for k in pairs(tbl) do keys[#keys + 1] = tostring(k) end
-    table.sort(keys)
-    for _, pat in ipairs(keys) do
-      local v = tbl[pat]
-      if type(v) == "string" and M.glob(pat, subject, segmented) then verdict = v end
-    end
-  end
-  scan(rules["*"])              -- the catch-all first...
+  local list = { rules["*"] }   -- the catch-all first...
+  local function add(v) if v ~= nil then list[#list + 1] = v end end
   -- an edit rule speaks for every tool that edits the way edit does, so a
   -- deny on edit cannot be stepped around with multi_edit or apply_patch
   if name ~= "edit" and M.EDIT_CLASS[name] then
-    for _, k in ipairs(tool_globs(rules, "edit")) do scan(rules[k]) end
-    scan(rules.edit)
+    for _, k in ipairs(tool_globs(rules, "edit")) do add(rules[k]) end
+    add(rules.edit)
   end
   -- then the tool-name globs that match, broadest first, so the most specific
   -- one has the last word ("mcp__panel__*" then "mcp__panel__panel_list_*")
-  for _, k in ipairs(tool_globs(rules, name)) do scan(rules[k]) end
-  local own = rules[name]
-  if own ~= nil then scan(own) end   -- ...so the tool's own table wins
-  return verdict
+  for _, k in ipairs(tool_globs(rules, name)) do add(rules[k]) end
+  add(rules[name])              -- ...so the tool's own table wins
+  if name == "bash" then return bash_rule(M.subject(name, input), list) end
+  local subject = M.subject(name, input)
+  local segmented = M.PATH_TOOLS[name] or false
+  return last_match(list, function(pat) return M.glob(pat, subject, segmented) end)
 end
 
 -- ---- guards ---------------------------------------------------------------
@@ -1175,17 +1185,26 @@ local SH_OPS = { "<<<", "<<-", "&&", "||", ";;", "<<", ">>", ">&", "<&", "&>", "
 -- than failing. sh stops with a syntax error at that quote, so it runs at
 -- most the commands before it; reading the rest as one quoted word (which is
 -- then read again as a command, below) judges more than sh could run, never
--- less. Used for nested text, where a stray apostrophe is common.
+-- less. Used for nested text, where a stray apostrophe is common, and
+-- to find denied commands in text that does not lex ($'...' is read as '...').
+--
+-- toks.expands: a $ or a backtick will be replaced before the command runs. An
+-- op's glued: a word ended right against it (`2>x`).
 local function sh_lex(s, open_to_end)
   local toks, bodies, pending = {}, {}, {}
   local i, n = 1, #s
   local w, m, started = {}, {}, false
   local want_delim = nil
+  local function expansion(p)
+    local c = s:sub(p, p)
+    if c == "`" or (c == "$" and s:find("^[%w_{(@*#?!$-]", p + 1)) then toks.expands = true end
+  end
   local function finish()
     if started then
       local tok = { w = table.concat(w), m = table.concat(m) }
       if want_delim then
-        pending[#pending + 1] = { delim = tok.w, strip = want_delim == "<<-" }
+        pending[#pending + 1] = { delim = tok.w, strip = want_delim == "<<-",
+                                  quoted = tok.m:find("q", 1, true) ~= nil }
         want_delim = nil
       end
       toks[#toks + 1] = tok
@@ -1206,6 +1225,7 @@ local function sh_lex(s, open_to_end)
         lines[#lines + 1] = line
       end
       bodies[#bodies + 1] = table.concat(lines, "\n")
+      if not h.quoted and bodies[#bodies]:find("[`$]") then toks.expands = true end
     end
     pending = {}
   end
@@ -1237,11 +1257,12 @@ local function sh_lex(s, open_to_end)
           if e == "$" or e == "`" or e == '"' or e == "\\" then buf[#buf + 1] = e; j = j + 2
           elseif e == "\n" then j = j + 2
           else buf[#buf + 1] = "\\"; j = j + 1 end
-        else buf[#buf + 1] = d; j = j + 1 end
+        else expansion(j); buf[#buf + 1] = d; j = j + 1 end
       end
       add(table.concat(buf), "q"); started = true; i = j + 1
     elseif c == "$" and (s:sub(i + 1, i + 1) == "'" or s:sub(i + 1, i + 1) == '"') then
-      return nil, "$'...' quoting"
+      if not open_to_end then return nil, "$'...' quoting" end
+      toks.expands = true; i = i + 1
     elseif c == " " or c == "\t" then
       finish(); i = i + 1
     elseif c == "\n" then
@@ -1251,16 +1272,17 @@ local function sh_lex(s, open_to_end)
       local e = s:find("\n", i, true)
       i = e or (n + 1)
     elseif c:find("[;&|<>()]") then
+      local glued = started
       finish()
       local op
       for _, o in ipairs(SH_OPS) do
         if s:sub(i, i + #o - 1) == o then op = o; break end
       end
-      toks[#toks + 1] = { op = op }
+      toks[#toks + 1] = { op = op, glued = glued }
       i = i + #op
       if op == "<<" or op == "<<-" then want_delim = op end
     else
-      add(c, "u"); i = i + 1
+      expansion(i); add(c, "u"); i = i + 1
     end
   end
   finish()
@@ -1275,6 +1297,135 @@ local CMD_KEEP = { ["if"] = true, ["then"] = true, ["else"] = true, ["elif"] = t
                    ["exec"] = true, ["command"] = true, ["builtin"] = true, ["nohup"] = true,
                    ["eval"] = true, ["coproc"] = true }
 local GLOB_MAX = 512
+
+-- ---- rules over a command line --------------------------------------------
+--
+-- One line can run many commands, so a bash rule is matched against each of
+-- them and not only against the text as a whole: an allow has to cover them
+-- all, and a deny or an ask applies when any one matches.
+
+-- words that may stand in front of a command in the shell's grammar, and the
+-- ones that end a compound
+local GRAMMAR = { ["if"] = true, ["then"] = true, ["else"] = true, ["elif"] = true, ["do"] = true,
+                  ["while"] = true, ["until"] = true, ["!"] = true, ["{"] = true, ["time"] = true }
+local CLOSERS = { ["}"] = true, ["fi"] = true, ["done"] = true, ["esac"] = true }
+-- commands that run the rest of their words
+local RUNNERS = { command = true, builtin = true, exec = true, nohup = true, eval = true, env = true,
+                  coproc = true }
+-- git's options before the subcommand that take the next word
+local GIT_VALUED = { ["-C"] = true, ["-c"] = true, ["--git-dir"] = true, ["--work-tree"] = true,
+                     ["--namespace"] = true, ["--config-env"] = true, ["--attr-source"] = true }
+
+-- plain_words(words) -> the command itself: no assignments, runner words or
+-- directory in front of it, and for git no options before the subcommand.
+local function plain_words(words)
+  local i, n = 1, #words
+  while i <= n do
+    local w = words[i]
+    if RUNNERS[w:match("[^/]*$")] then
+      i = i + 1
+      while i <= n and words[i]:sub(1, 1) == "-" do i = i + 1 end
+    elseif w:find("^[%a_][%w_]*%+?=") then i = i + 1
+    else break end
+  end
+  if i > n then return "" end
+  local out = { words[i]:match("[^/]+$") or words[i] }
+  i = i + 1
+  if out[1] == "git" then
+    while i <= n and words[i]:sub(1, 1) == "-" do i = i + (GIT_VALUED[words[i]] and 2 or 1) end
+  end
+  for k = i, n do out[#out + 1] = words[k] end
+  return table.concat(out, " ")
+end
+
+-- simple_commands(line) -> { { text =, plain = }, ... }, readable. text is the
+-- command's words joined by one space, quotes resolved and redirections left
+-- out. readable is false when the text does not settle what will run: it does
+-- not lex, or an expansion or a brace list stands for words it does not show.
+local function simple_commands(line)
+  local readable = true
+  local toks = sh_lex(line)
+  if not toks then readable, toks = false, sh_lex(line, true) end
+  if toks.expands then readable = false end
+  -- cmd.exe has its own quoting, which this reader does not know
+  if sys.caps().shell_kind == "cmd" and (line:find("['^%%]") or line:find('\\[&|<>"]')) then readable = false end
+  local out, words, masks, target = {}, {}, {}, false
+  local function flush()
+    while words[1] and GRAMMAR[words[1]] and not masks[1]:find("q", 1, true) do
+      table.remove(words, 1); table.remove(masks, 1)
+    end
+    if words[1] and not (#words == 1 and CLOSERS[words[1]]) then
+      out[#out + 1] = { text = table.concat(words, " "), plain = plain_words(words) }
+    end
+    words, masks, target = {}, {}, false
+  end
+  for _, t in ipairs(toks) do
+    if t.op then
+      -- dash reads `a &>f` as `a &` and `>f`, bash as one redirection
+      if CMD_SEP[t.op] or t.op == "&>" then flush()
+      elseif t.glued and not target and (words[#words] or ""):find("^%d+$") then
+        words[#words], masks[#masks] = nil, nil   -- the 2 of 2>f
+      end
+      target = not CMD_SEP[t.op]
+    elseif target then target = false             -- the file it names
+    else
+      words[#words + 1], masks[#masks + 1] = t.w, t.m
+    end
+    if t.w and t.w:find("{", 1, true) then
+      local bare = t.w:gsub("()(.)", function(p, c) return t.m:sub(p, p) == "u" and c or "_" end)
+      if bare:find("{.*,.*}") or bare:find("{.*%.%..*}") then readable = false end
+    end
+  end
+  flush()
+  return out, readable
+end
+
+local function catches_all(pat) return pat == "*" or pat == "**" end
+
+bash_rule = function(line, list)
+  local cmds, readable = simple_commands(line)
+  if #cmds == 0 then return last_match(list, function(pat) return M.glob(pat, line, false) end) end
+
+  -- The tables no later tool-wide verdict replaces, and whether one of them
+  -- names something it does not allow.
+  local tables, limits = {}, false
+  for _, tbl in ipairs(list) do
+    if type(tbl) == "string" then tables = {} else tables[#tables + 1] = tbl end
+  end
+  last_match(tables, function(pat, v) limits = limits or (v ~= "allow" and not catches_all(pat)) end)
+
+  local verdict
+  -- A deny or an ask for any command, or for the line as a whole. "git push *"
+  -- is `git push` with any arguments, none included. The catch-all waits for
+  -- the pass below, so a command allowed as it is written stays allowed.
+  local function restrict(text)
+    local v = last_match(tables, function(pat)
+      return not catches_all(pat) and (M.glob(pat, text, false) or M.glob(pat, text .. " ", false))
+    end)
+    if v ~= "allow" then verdict = stricter(verdict, v) end
+  end
+  restrict(line)
+  for _, c in ipairs(cmds) do restrict(c.text); restrict(c.plain) end
+
+  -- Then what each command gets. On an unreadable line a pattern's allow
+  -- counts for nothing, so what is left is the catch-all.
+  local function judge(text)
+    return last_match(list, function(pat, v)
+      return catches_all(pat) or ((readable or v ~= "allow") and M.glob(pat, text, false))
+    end)
+  end
+  local covered = readable or not limits
+  for _, c in ipairs(cmds) do
+    local v = judge(c.text)
+    -- a pattern may spell quotes and spaces as the line does
+    if #cmds == 1 and v ~= "allow" then
+      local raw = judge(line)
+      v = raw == "allow" and raw or stricter(v, raw)
+    end
+    if v ~= "allow" then covered = false; verdict = stricter(verdict, v) end
+  end
+  return verdict or (covered and "allow" or nil)
+end
 
 -- bash_reach(command, st) -> nil when every path the command names is inside
 -- the workspace, else the word that is not (or why it cannot be judged).
@@ -1775,11 +1926,6 @@ function M.guard(name, input, st)
   if M.CWD_TOOLS[name] and M.outside_workspace(subject, st.workspace) and not waived then
     return "ask", "outside the workspace", "boundary"
   end
-  -- a bash call that names its directory: that directory is inside or it asks
-  if name == "bash" and type(input.cwd) == "string" and input.cwd ~= ""
-     and M.outside_workspace(input.cwd, st.workspace) and not waived then
-    return "ask", "outside the workspace", "boundary"
-  end
   -- boggart's own settings are not the model's to change (BSWARM-59)
   if M.writes_config(name, input) and not waived then
     return "ask", "changes boggart's settings (config.*)", "config"
@@ -1790,6 +1936,8 @@ function M.guard(name, input, st)
   -- retry loop is sometimes legitimate and the human can say so.
   st.recent = st.recent or {}
   local key = name .. "\0" .. subject
+  -- the same command in another directory is another call
+  if name == "bash" and type(input.cwd) == "string" then key = key .. "\0" .. input.cwd end
   local last = st.recent[#st.recent]
   if last and last.key == key then
     last.n = last.n + 1
@@ -1801,6 +1949,35 @@ function M.guard(name, input, st)
     if #st.recent > 8 then table.remove(st.recent, 1) end
   end
   return nil
+end
+
+-- bash_cwd(input, st) -> nil | verdict, why for a bash call whose `cwd` is
+-- outside the workspace. It gets the answer a write in that directory would:
+-- the rules for `write` speak for it, a credentials directory is denied, and
+-- otherwise it asks. A rule for bash names commands, not places, so it has no
+-- say here. An allow has to name where the directory really is, links
+-- followed; a deny counts for the path as written too.
+function M.bash_cwd(input, st)
+  local cwd = type(input) == "table" and input.cwd
+  if type(cwd) ~= "string" or cwd == "" then return nil end
+  -- where the tool will go: taken from the directory bash starts in
+  local base = bash_base(st) or base_dir(st.workspace, uv_mod())
+  local dir = join(cwd, base)
+  if not M.outside_workspace(dir, base) or not M.outside_workspace(dir, st.workspace) then return nil end
+  local real = M.target_of(dir)
+  local function rule_at(d)
+    return d and M.rule_for("write", { path = (d:gsub("/+$", "")) .. "/.boggart-cwd" }, st.rules or M.rules)
+  end
+  local rule = rule_at(real)
+  local why = "starts outside the workspace, in " .. (real or cwd)
+  if rule == "deny" or rule_at(dir) == "deny" then return "deny", why end
+  if st.guards == false then return nil end
+  if not real or M.is_credential(real .. "/.boggart-cwd") then
+    return "deny", "that directory holds credentials or is a link loop"
+  end
+  if rule == "ask" then return "ask", why end
+  if rule == "allow" or st.approve_all == true then return nil end
+  return "ask", why
 end
 
 -- The full decision for one call. Returns verdict, why.
@@ -1871,6 +2048,10 @@ function decide_one(name, input, st, effect)
       verdict, why = "ask", "outside the workspace: " .. tostring(reach)
         .. " (an always for bash covers commands inside the workspace)"
     end
+  end
+  if name == "bash" and verdict ~= "deny" then
+    local cv, cwhy = M.bash_cwd(input, st)
+    if cv and RANK[cv] > (RANK[verdict or "allow"] or 1) then verdict, why = cv, cwhy end
   end
   -- A choose option that carries `run` makes that call when it is picked
   -- (BMUX-245): the question is judged as the strictest of those calls. A
@@ -2049,7 +2230,20 @@ end
 -- must not supply its own rules. Safe mode loads no overlay, this file
 -- included. A file that is there and does not load is reported, and every call
 -- asks until it is fixed: a deny that fell away in silence is worse.
+--
+-- Read once per process: a reload (which the model can call) builds this
+-- module again and gets the same rules back, so rewriting the file cannot take
+-- a deny out of a running session.
 function M.load_rules()
+  if bog and type(bog.user_rules) == "table" then
+    M.rules = bog.user_rules
+    return M.rules
+  end
+  local mod, err = M.read_rules()
+  if bog then bog.user_rules = M.rules end
+  return mod, err
+end
+function M.read_rules()
   if not (bog and bog.userdir) or bog.safe_mode then return nil end
   local path = bog.userdir .. "/lua/permissions.lua"
   if sys.stat(path) == nil then return nil end
@@ -2061,7 +2255,7 @@ function M.load_rules()
     return mod
   end
   io.stderr:write("boggart: ", path, ": ", ok and "does not return a table" or tostring(mod),
-    "; every tool call asks until it is fixed\n")
+    "; every tool call asks until it is fixed and Boggart is restarted\n")
   M.rules = { ["*"] = "ask" }
   return nil, tostring(mod)
 end
