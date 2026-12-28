@@ -718,7 +718,9 @@ for a CLI that logs in by an API key in the environment.
 own, cut from the parent's HEAD (the parent's uncommitted edits are not in
 it). The child's file tools resolve relative paths in its tree, bash starts
 there, its git tools (`git_diff`, `checkpoint`, `history`, `restore`,
-`worktree`) work on its tree, its permission workspace is its tree, and the parent thread's workspace
+`worktree`) work on its tree, `code_search`, `symbol_search` and
+`find_references` search its files with grep (the indexes cover the process's
+own directory), its permission workspace is its tree, and the parent thread's workspace
 takes in exactly that tree while the child runs, so a write there does not ask
 as "outside the workspace". When the child succeeds its changes are committed
 on its branch (with the `Boggart-Thread` trailer of the child); the spawn

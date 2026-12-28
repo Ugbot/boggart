@@ -2084,8 +2084,9 @@ list(APPEND BOGGART_LUA_SUITES perm_thread_mode)
 # worktree, choose run actions are gated, always widens one thread, an approved
 # write re-resolves its target
 list(APPEND BOGGART_LUA_SUITES perm_holes)
-# BMUX-146: the git tools work in the calling agent's root
+# BMUX-146/147: the git, file and search tools work in the calling agent's root
 list(APPEND BOGGART_LUA_SUITES agent_root_git)
+list(APPEND BOGGART_LUA_SUITES agent_root_tools)
 # BSWARM-25/59/61/62: tool-name globs in policies, config.* writes ask, wider
 # credential list, FIFOs refused and an ask's diff read from the thread's cwd
 list(APPEND BOGGART_LUA_SUITES perm_hardening)
