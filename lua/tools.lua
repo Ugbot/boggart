@@ -1209,7 +1209,7 @@ local function tool_env(sources)
     end,
     -- search(q, {limit=, offset=}) -> {query, total, offset, results={{name,
     -- signature, score}}}; describe(name | {names}) -> {{name, description,
-    -- signature, input_schema} | {name, error}}. A program finds a tool by
+    -- signature, declaration, input_schema} | {name, error}}. A program finds a tool by
     -- what it does instead of guessing from names().
     search=function(q,opts)
       opts=type(opts)=="table" and opts or {}

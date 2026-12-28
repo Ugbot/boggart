@@ -174,6 +174,40 @@ do
   ok(d == "plan_step|table|not found", "tools.describe returns schemas and says what is missing (" .. tostring(d) .. ")")
   ok(prog([[return tools.describe("plan_step")[1].name]]) == "plan_step", "describe takes one name too")
 
+  -- the declaration: the whole input type, a shared shape written once
+  local point = { type = "object", required = { "x" },
+    properties = { x = { type = "number" }, y = { type = "number", description = "up" } } }
+  local function at(desc) local p = { description = desc }; for k, v in pairs(point) do p[k] = v end; return p end
+  bog.tools.register("_draw", { description = "Draw.", effect = "read", run = function() return "" end,
+    input_schema = { type = "object", required = { "from" },
+      ["$defs"] = { Node = { type = "object", properties = { kids = { type = "array", items = { ["$ref"] = "#/$defs/Node" } } } } },
+      properties = { from = at("where the line starts"), to = at(), via = { type = "array", items = point },
+        style = { type = "object", properties = { dash = { enum = { "solid", "dotted" } } } },
+        label = { anyOf = { { type = "string" }, { type = "array", items = { type = "integer" } } } },
+        tree = { ["$ref"] = "#/$defs/Node" } } } })
+  local decl = prog([[return tools.describe("_draw")[1].declaration]])
+  local want = table.concat({
+    "type From = {", "  x: number", "  y?: number -- up", "}",
+    "type Node = {", "  kids?: Node[]", "}",
+    "_draw(args: {",
+    "  from: From -- where the line starts",
+    "  label?: string | integer[]",
+    "  style?: {",
+    '    dash?: "solid"|"dotted"',
+    "  }",
+    "  to?: From",
+    "  tree?: Node",
+    "  via?: From[]",
+    "})" }, "\n")
+  ok(decl == want, "describe carries a full declaration with shared named types:\n" .. tostring(decl))
+  bog.tools.registry._draw = nil
+  local bad
+  for _, n in ipairs(bog.tools.names()) do
+    local okd, text = pcall(require("toolindex").declaration, n, bog.tools.registry[n])
+    if not okd or type(text) ~= "string" or not text:find(n .. "(", 1, true) then bad = n .. ": " .. tostring(text) end
+  end
+  ok(not bad, "every registered tool has a declaration (" .. tostring(bad) .. ")")
+
   -- policy: what the caller may not run is not listed or described
   local st = require("perm").state()
   local saved = st.tool_policy
