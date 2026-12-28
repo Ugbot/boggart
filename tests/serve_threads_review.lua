@@ -259,7 +259,34 @@ local result_ok, err = xpcall(function()
   s, b = http("GET", "/threads/" .. id .. "/diff?format=stat")
   eq(s == 200 and files_of(b), "M big.txt", "the thread diff is big.txt alone")
 
-  s, b = http("POST", "/threads/" .. id .. "/reject", { hunks = { { path = "big.txt", hunk = 1 } }, confirm = true })
+  -- the agent edits between the diff and the yes: hunk 1 is another hunk by
+  -- then, and the one that was shown is not discarded in its place (BMUX-298)
+  local View = require("bmux.threadview")
+  local function shown(k)
+    local _, d = http("GET", "/threads/" .. id .. "/diff")
+    local ls, n = View.diff_lines(d), 0
+    for i, l in ipairs(ls) do
+      if l.kind == "hunk" then n = n + 1; if n == k then return View.hunk_expect(ls, i), l.text end end
+    end
+  end
+  local expect1 = shown(1)
+  ck(type(expect1) == "string", "the shown hunk has a digest")
+  local moved = BIG1:gsub("^[^\n]*\n", "agent was here\n", 1)
+  write_file(W .. "/big.txt", moved)
+  local refs0 = git_in(W, "for-each-ref --format='%(refname)' refs/boggart/" .. id .. "/")
+  s, b = http("POST", "/threads/" .. id .. "/reject",
+    { hunks = { { path = "big.txt", hunk = 1, expect = expect1 } }, confirm = true })
+  r = op_result(id, b)
+  eq(r.state, "failed", "a hunk edited since it was shown is refused [" .. oneline(json.encode(r)) .. "]")
+  eq(r.code, "hunk_changed", "... code hunk_changed")
+  eq(read_file(W .. "/big.txt"), moved, "... and nothing moved")
+  eq(git_in(W, "for-each-ref --format='%(refname)' refs/boggart/" .. id .. "/"), refs0, "... and no ref is left behind")
+  eq((http("POST", "/threads/" .. id .. "/reject", { hunks = { { path = "big.txt", hunk = 1, expect = 1 } }, confirm = true })),
+    400, "expect must be a string")
+  write_file(W .. "/big.txt", BIG1)
+
+  s, b = http("POST", "/threads/" .. id .. "/reject",
+    { hunks = { { path = "big.txt", hunk = 1, expect = expect1 } }, confirm = true })
   r = op_result(id, b)
   eq(r.state, "done", "reject hunk 1 of big.txt [" .. oneline(json.encode(r)) .. "]")
   local want = {}

@@ -124,6 +124,21 @@ application.add_thread(function()
     F.await(function() local dd = tv.diffs[t.id]; return dd and not dd.loading and not text(dd.lines):find('X19', 1, true) end, 'diff without hunk 2')
     assert(tv.cursor[t.id] == nil, 'the discarded hunk\'s cursor is dropped, not moved to line '
       .. tostring(tv.cursor[t.id]) .. ' (' .. tostring(tv.cursor[t.id] and tv.diffs[t.id].lines[tv.cursor[t.id]].text) .. ')')
+    -- edited between Discard and Yes: the hunk that was shown is not there any
+    -- more, so nothing is discarded (BMUX-298)
+    local was = F.read(t.cwd .. '/big.txt')
+    click_line(line_index('^@@ '))
+    button('Discard')
+    local edited = was:gsub('line 3\n', 'agent 3\n', 1)
+    assert(edited ~= was)
+    F.write(t.cwd .. '/big.txt', edited)
+    button('Yes')
+    F.await(function() return tv.message and tv.message.bad and tv.message.text:find('not the one that was shown', 1, true) end,
+      'the discard is refused')
+    assert(F.read(t.cwd .. '/big.txt') == edited, 'nothing was discarded')
+    F.write(t.cwd .. '/big.txt', was)
+    tv:load_diff(t.id); loaded(tv)
+
     -- the whole new file
     F.await(function() local dd = tv.diffs[t.id]; return dd and not dd.loading and text(dd.lines):find('== new.txt', 1, true) end, 'diff reloaded')
     click_line(line_index('^== new%.txt$'))

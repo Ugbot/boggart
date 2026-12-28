@@ -199,6 +199,23 @@ do
   local c20 = View.line_at(ls, idx(' line 20'))
   ck(c20 and c20.side == 'new' and c20.line == 20, 'line_at: a context line has its new number')
   eq(View.line_at(ls, 1), nil, 'line_at: the summary line anchors to nothing')
+  -- hunk_expect: which hunk a discard means (BMUX-298)
+  local digest = require('review').hunk_digest
+  local want2 = digest('@@ -16,5 +16,5 @@\n line 16\n line 17\n line 18\n-line 19\n+X19\n line 20\n')
+  eq(View.hunk_expect(ls, idx('+X19')), want2, 'hunk_expect: the second hunk, from a line in it')
+  eq(View.hunk_expect(ls, idx('@@ -16,5 +16,5 @@')), want2, 'hunk_expect: and from its header')
+  ck(View.hunk_expect(ls, idx('+X2')) ~= want2, 'hunk_expect: the first hunk is another')
+  eq(View.hunk_expect(ls, idx('== big.txt')), nil, 'hunk_expect: a file header is in no hunk')
+  eq(digest('@@ x @@\r\n+a\r\n'), digest('@@ x @@\n+a'), 'hunk_digest: line endings do not count')
+  local ui, sent = require('bmux.tuithreads').new({}), nil
+  ui.diffs.t_1, ui.scroll['t_1:diff'] = { lines = ls }, idx('+X19') - 1
+  ui.client = { reject = function(_, _, body) sent = body end }
+  ui.ask_confirm = function(_, _, yes) yes() end
+  ui:discard({ id = 't_1' })
+  local sh = sent and sent.hunks and sent.hunks[1] or {}
+  ck(sh.path == 'big.txt' and sh.hunk == 2 and sh.expect == want2, 'D sends which hunk it was shown')
+  local cut = View.diff_lines({ files = {}, patch = patch, truncated = true })
+  eq(View.hunk_expect(cut, #cut - 1), nil, 'hunk_expect: a hunk cut short is not named')
 end
 
 -- the PR's last read (BMUX-46): checks on the row badge and the detail line

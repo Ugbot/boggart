@@ -2528,9 +2528,10 @@ local function routes(C)
     return start_op(row, "reject", function(on_done)
       return T().reject(row.id, { paths = b.paths, hunks = b.hunks, to = b.to, force = b.force == true, on_done = on_done })
     end, { allow_active = b.force == true })
-  end, "files or hunks back to the base or to turn N: {paths?, hunks?: [{path, hunk}], to?: base|turn:N, confirm, force?} "
+  end, "files or hunks back to the base or to turn N: {paths?, hunks?: [{path, hunk, expect?}], to?: base|turn:N, confirm, force?} "
     .. "-> 202 {op}; worktree only (index and branch unchanged), a pre-reject ref keeps the state before; 428 without "
-    .. "confirm; 409 while a turn runs unless force")
+    .. "confirm; 409 while a turn runs unless force. expect is the sha256 of the hunk as shown: the op fails "
+    .. "hunk_changed, nothing moved, when that hunk has another text by then")
 
   R("POST", "/threads/([^/]+)/resume", function(req, raw)
     local row, e1, e2, e3 = load(raw)

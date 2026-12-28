@@ -5550,7 +5550,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "files or hunks back to the base or to turn N: {paths?, hunks?: [{path, hunk}], to?: base|turn:N, confirm, force?} -> 202 {op}; worktree only (index and branch unchanged), a pre-reject ref keeps the state before; 428 without confirm; 409 while a turn runs unless force",
+        "summary": "files or hunks back to the base or to turn N: {paths?, hunks?: [{path, hunk, expect?}], to?: base|turn:N, confirm, force?} -> 202 {op}; worktree only (index and branch unchanged), a pre-reject ref keeps the state before; 428 without confirm; 409 while a turn runs unless force. expect is the sha256 of the hunk as shown: the op fails hunk_changed, nothing moved, when that hunk has another text by then",
         "tags": [
           "threads"
         ]

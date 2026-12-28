@@ -1734,7 +1734,7 @@ local function run_op(ctx, id, kind, body)
   end
   if op.state == "done" then return (type(op.result) == "table" and op.result.partial == true) and M.EXIT.failed or 0 end
   local codes = { forbidden = M.EXIT.refused, confirm_required = M.EXIT.refused, conflict = M.EXIT.conflict,
-    tree_changed = M.EXIT.conflict, compacted = M.EXIT.conflict, rewritten = M.EXIT.conflict, head_moved = M.EXIT.conflict,
+    tree_changed = M.EXIT.conflict, hunk_changed = M.EXIT.conflict, compacted = M.EXIT.conflict, rewritten = M.EXIT.conflict, head_moved = M.EXIT.conflict,
     not_mergeable = M.EXIT.conflict, checks_failed = M.EXIT.conflict, checks_pending = M.EXIT.conflict,
     changes_requested = M.EXIT.conflict,
     busy = M.EXIT.conflict, not_found = M.EXIT.not_found, bad_request = M.EXIT.usage }

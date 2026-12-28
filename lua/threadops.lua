@@ -1605,7 +1605,11 @@ end
 --                                          that did not exist there is deleted
 --   hunks = { {path = "a.txt", hunk = 2} } hunk k (from 1) of that file's diff
 --                                          from the target to the worktree,
---                                          applied in reverse to the worktree
+--                                          applied in reverse to the worktree;
+--                                          expect = its review.hunk_digest as
+--                                          the person saw it: another text
+--                                          there by now is refused, before
+--                                          anything moves (hunk_changed)
 -- Only files that differ between the target and the worktree (the safety
 -- checkpoint below) are touched; any other named path -- a directory, an
 -- ignored file, a path through a symlinked directory -- is reported
@@ -1655,7 +1659,8 @@ function M.reject(id, opts)
     if not sp then return nil, "bad_request", "hunk path: " .. tostring(perr) end
     local k = type(h) == "table" and math.tointeger(h.hunk) or nil
     if not k or k < 1 then return nil, "bad_request", "hunk must be an integer >= 1" end
-    hunks[#hunks + 1] = { path = sp, hunk = k }
+    if h.expect ~= nil and type(h.expect) ~= "string" then return nil, "bad_request", "`expect` must be a string" end
+    hunks[#hunks + 1] = { path = sp, hunk = k, expect = h.expect }
   end
   if #paths + #hunks == 0 then return nil, "bad_request", "name at least one path or hunk" end
   if #paths + #hunks > M.REJECT_MAX then return nil, "bad_request", "at most " .. M.REJECT_MAX .. " paths and hunks" end
@@ -1769,6 +1774,30 @@ function M.reject(id, opts)
     if not names then return nil, "internal", "listing the changed paths failed: " .. tostring(nerr) end
     local differs = {}
     for n in names:gmatch("([^\0]+)") do differs[n] = true end
+    -- p's hunks, numbered in the diff from the target to the worktree as it is
+    -- before this reject touches it (the safety checkpoint's tree)
+    local function hunks_of(p)
+      local patch, perr = g({ "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+        "--src-prefix=a/", "--dst-prefix=b/", target, safety, "--", p }, true)
+      if not patch then return nil, "diff of " .. p .. " failed: " .. tostring(perr) end
+      if patch:find("\nBinary files ", 1, true) or patch:find("^Binary files ") then
+        return nil, p .. " is binary; reject the whole file"
+      end
+      return parse_hunks(patch)
+    end
+    -- a hunk is named by its number, and the agent may have edited since the
+    -- person looked: the ones that say what they expect must still be it
+    for _, h in ipairs(hunks) do
+      if h.expect then
+        local _, hs = hunks_of(h.path)
+        local cur = type(hs) == "table" and hs[h.hunk]
+        if not cur or review.hunk_digest(table.concat(cur, "\n")) ~= h.expect:lower() then
+          g({ "update-ref", "-d", safety_ref })
+          return nil, "hunk_changed", string.format("hunk %d of %s is not the one that was shown any more "
+            .. "(the file was edited since); nothing was discarded, load the diff again", h.hunk, h.path)
+        end
+      end
+    end
     local touched = {}
     local function undo(msg)
       -- every file the reject touched back as it was
@@ -1810,8 +1839,6 @@ function M.reject(id, opts)
       end
     end
     if #hunks > 0 then
-      -- hunks are numbered in the diff from the target to the worktree as it
-      -- was before this reject touched it (the safety checkpoint's tree)
       local by_path, order = {}, {}
       for _, h in ipairs(hunks) do
         if not by_path[h.path] then by_path[h.path] = {}; order[#order + 1] = h.path end
@@ -1820,13 +1847,8 @@ function M.reject(id, opts)
       for _, p in ipairs(order) do
         if not differs[p] then return undo(p .. " does not differ from the target; it has no hunks") end
         if not inside(p) then return undo("a parent of " .. p .. " is not a directory in the worktree") end
-        local patch, perr = g({ "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-          "--src-prefix=a/", "--dst-prefix=b/", target, safety, "--", p }, true)
-        if not patch then return undo("diff of " .. p .. " failed: " .. tostring(perr)) end
-        if patch:find("\nBinary files ", 1, true) or patch:find("^Binary files ") then
-          return undo(p .. " is binary; reject the whole file")
-        end
-        local header, hs = parse_hunks(patch)
+        local header, hs = hunks_of(p)
+        if not header then return undo(hs) end
         local pick = {}
         for kk in pairs(by_path[p]) do
           if not hs[kk] then return undo(p .. " has no hunk " .. kk .. " (it has " .. #hs .. ")") end

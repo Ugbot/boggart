@@ -1103,8 +1103,11 @@ end
 function UI:diff_cursor(row)
   local d = self.diffs[row.id]
   if not d or not d.lines then return nil, 'Load the diff first (d)' end
-  local at = View.line_at(d.lines, (self.scroll[row.id .. ':diff'] or 0) + 1)
+  local i = (self.scroll[row.id .. ':diff'] or 0) + 1
+  local at = View.line_at(d.lines, i)
   if not at then return nil, 'Move the top line onto a file or a hunk ({ } [ ] ctrl-e ctrl-y)' end
+  -- which hunk was on the screen: the agent may edit before the yes (BMUX-298)
+  at.expect = at.hunk and View.hunk_expect(d.lines, i) or nil
   return at
 end
 
@@ -1148,7 +1151,7 @@ function UI:discard(row)
   end
   local body, what
   if at.hunk and at.hunk > 0 then
-    body, what = { hunks = { { path = at.path, hunk = at.hunk } } }, 'hunk ' .. at.hunk .. ' of ' .. at.path
+    body, what = { hunks = { { path = at.path, hunk = at.hunk, expect = at.expect } } }, 'hunk ' .. at.hunk .. ' of ' .. at.path
   else
     body, what = { paths = { at.path } }, at.path
   end
