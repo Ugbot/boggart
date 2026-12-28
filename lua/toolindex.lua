@@ -127,6 +127,181 @@ function M.signature(name, def)
   return line
 end
 
+-- declaration(def, name) -> the tool's whole input type as text, for a caller
+-- about to write the call: every field on its own line with its description,
+-- and any object shape used more than once (or named with $ref) written once
+-- as a named type above the tool and referred to by that name. The one-line
+-- signature stops at the first level and SIG_BYTES; this does neither.
+--
+--   type Point = {
+--     x: number
+--     y: number
+--   }
+--   draw(args: {
+--     from: Point -- where the line starts
+--     to?: Point
+--   })
+M.DECL_DEPTH = 12
+
+local function camel(s)
+  local out = {}
+  for w in tostring(s):gmatch("%w+") do out[#out + 1] = w:sub(1, 1):upper() .. w:sub(2) end
+  local n = table.concat(out)
+  if n == "" or n:match("^%d") then n = "T" .. n end
+  return n
+end
+
+-- Two objects are the same type when they have the same shape, whatever their
+-- descriptions say.
+local function shape(s, depth)
+  if type(s) ~= "table" then return tostring(s) end
+  if depth > M.DECL_DEPTH then return "..." end
+  local keys, parts = {}, {}
+  for k in pairs(s) do if k ~= "description" and k ~= "title" then keys[#keys + 1] = k end end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  for _, k in ipairs(keys) do
+    -- a property may itself be called description or title
+    local v = s[k]
+    if k == "properties" and type(v) == "table" then
+      local ps, names = {}, {}
+      for n in pairs(v) do names[#names + 1] = tostring(n) end
+      table.sort(names)
+      for i, n in ipairs(names) do ps[i] = string.format("%q", n) .. ":" .. shape(v[n], depth + 1) end
+      parts[#parts + 1] = "properties{" .. table.concat(ps, ",") .. "}"
+    else
+      parts[#parts + 1] = tostring(k) .. "=" .. shape(v, depth + 1)
+    end
+  end
+  return "{" .. table.concat(parts, ",") .. "}"
+end
+
+local function has_fields(s)
+  return type(s) == "table" and type(s.properties) == "table" and next(s.properties) ~= nil
+end
+
+local COMBINE = { "anyOf", "oneOf", "allOf" }
+
+function M.declaration(name, def)
+  def = type(def) == "table" and def or {}
+  local root = type(def.input_schema) == "table" and def.input_schema or {}
+  local defs = type(root["$defs"]) == "table" and root["$defs"]
+    or type(root.definitions) == "table" and root.definitions or {}
+
+  -- first pass: how often each object shape occurs, and the name it was
+  -- first seen under
+  local count, hint, order = {}, {}, {}
+  local function visit(s, as, depth)
+    if type(s) ~= "table" or depth > M.DECL_DEPTH then return end
+    if has_fields(s) and depth > 0 then
+      local k = shape(s, 0)
+      if not count[k] then count[k], hint[k] = 0, s.title or as; order[#order + 1] = k end
+      count[k] = count[k] + 1
+    end
+    local names = {}
+    for n in pairs(type(s.properties) == "table" and s.properties or {}) do names[#names + 1] = tostring(n) end
+    table.sort(names)
+    for _, n in ipairs(names) do visit(s.properties[n], n, depth + 1) end
+    if type(s.items) == "table" then visit(s.items, (as:gsub("s$", "")), depth + 1) end
+    if type(s.additionalProperties) == "table" then visit(s.additionalProperties, as, depth + 1) end
+    for _, c in ipairs(COMBINE) do
+      for _, alt in ipairs(type(s[c]) == "table" and s[c] or {}) do visit(alt, as, depth + 1) end
+    end
+  end
+  visit(root, "Args", 0)
+
+  local taken, named, types = {}, {}, {}
+  local function fresh(want)
+    local n, i = camel(want), 2
+    local base = n
+    while taken[n] do n = base .. i; i = i + 1 end
+    taken[n] = true
+    return n
+  end
+  local write
+  local function declare(key, want, s)
+    if named[key] then return named[key] end
+    local n = fresh(want)
+    named[key] = n
+    local slot = #types + 1
+    types[slot] = false              -- its own fields may add types after it
+    types[slot] = "type " .. n .. " = " .. write(s, 0, true)
+    return n
+  end
+
+  local function comment(s)
+    local d = type(s) == "table" and s.description
+    d = type(d) == "string" and d:gsub("%s+", " "):match("^ ?(.-) ?$") or ""
+    return d ~= "" and (" -- " .. d) or ""
+  end
+
+  function write(s, depth, inline)
+    if type(s) ~= "table" then return "any" end
+    if depth > M.DECL_DEPTH then return "any" end
+    local ref = type(s["$ref"]) == "string" and s["$ref"]:match("([^/]+)$")
+    if ref then
+      if type(defs[ref]) ~= "table" then return "any" end
+      return declare("$ref " .. ref, ref, defs[ref])
+    end
+    if type(s.enum) == "table" and #s.enum > 0 then
+      local parts = {}
+      for i, v in ipairs(s.enum) do parts[i] = type(v) == "string" and string.format("%q", v) or tostring(v) end
+      return table.concat(parts, "|")
+    end
+    if s.const ~= nil then return type(s.const) == "string" and string.format("%q", s.const) or tostring(s.const) end
+    if has_fields(s) then
+      if not inline then
+        local k = shape(s, 0)
+        if (count[k] or 0) > 1 then return declare(k, hint[k], s) end
+      end
+      local req, keys, rest, pad = {}, {}, {}, string.rep("  ", depth + 1)
+      for _, r in ipairs(type(s.required) == "table" and s.required or {}) do
+        if s.properties[r] ~= nil and not req[r] then req[r] = true; keys[#keys + 1] = r end
+      end
+      for k in pairs(s.properties) do if not req[k] then rest[#rest + 1] = k end end
+      table.sort(rest)
+      for _, k in ipairs(rest) do keys[#keys + 1] = k end
+      local lines = { "{" }
+      for _, k in ipairs(keys) do
+        local p = s.properties[k]
+        lines[#lines + 1] = pad .. k .. (req[k] and "" or "?") .. ": " .. write(p, depth + 1) .. comment(p)
+      end
+      lines[#lines + 1] = string.rep("  ", depth) .. "}"
+      return table.concat(lines, "\n")
+    end
+    for _, c in ipairs(COMBINE) do
+      if type(s[c]) == "table" and #s[c] > 0 then
+        local parts = {}
+        for i, alt in ipairs(s[c]) do parts[i] = write(alt, depth) end
+        return table.concat(parts, c == "allOf" and " & " or " | ")
+      end
+    end
+    local function one(t)
+      if t == "array" then
+        local item = write(s.items, depth)
+        if item:find("[|&]") and not item:find("^{") then item = "(" .. item .. ")" end
+        return item .. "[]"
+      end
+      if t == "object" then
+        if type(s.additionalProperties) == "table" then
+          return "{[string]: " .. write(s.additionalProperties, depth) .. "}"
+        end
+        return "object"
+      end
+      return type(t) == "string" and t or "any"
+    end
+    if type(s.type) == "table" then
+      local parts = {}
+      for i, t in ipairs(s.type) do parts[i] = one(t) end
+      return #parts > 0 and table.concat(parts, "|") or "any"
+    end
+    return one(s.type)
+  end
+
+  local call = name .. "(" .. (has_fields(root) and ("args: " .. write(root, 0, true)) or "") .. ")"
+  types[#types + 1] = call
+  return table.concat(types, "\n")
+end
+
 -- ---- the index -------------------------------------------------------------
 local function params_text(def)
   local schema = type(def.input_schema) == "table" and def.input_schema or {}
@@ -345,7 +520,7 @@ function M.search(query, opts, visible)
 end
 
 -- describe(paths, visible) -> { { name=, description=, signature=,
---   input_schema= } | { name=, error="not found" }, ... } in the order asked.
+--   declaration=, input_schema= } | { name=, error="not found" }, ... } in the order asked.
 function M.describe(paths, visible)
   if type(paths) == "string" then paths = { paths } end
   if type(paths) ~= "table" then
@@ -361,7 +536,7 @@ function M.describe(paths, visible)
     local d = live[n] and tools.registry[n]
     if d and (not visible or visible(n)) then
       out[#out + 1] = { name = n, description = d.description or "",
-        signature = M.signature(n, d),
+        signature = M.signature(n, d), declaration = M.declaration(n, d),
         input_schema = d.input_schema or { type = "object", properties = {} } }
     else
       out[#out + 1] = { name = n, error = "not found" }

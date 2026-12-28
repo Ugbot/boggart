@@ -462,8 +462,18 @@ local function tool_bash(a)
   --
   -- A thread's turn runs in the thread's worktree (BMUX-244), never in the
   -- project's first root, which is the serve's own checkout.
+  --
+  -- `cwd` is where this one command runs, relative to that directory. The
+  -- permission guard judges it apart from the command (perm.guard), so a rule
+  -- that names the command still matches it.
   local cmd = a.command
   local root = M.bash_dir()
+  if type(a.cwd) == "string" and a.cwd ~= "" then
+    local dir = a.cwd
+    if dir:sub(1, 1) ~= "/" and not dir:match("^%a:[/\\]") then dir = (root or sys.cwd()) .. "/" .. dir end
+    if sys.stat(dir) ~= "dir" then return M.err(M.ERR.validation, "bash: no such directory: %s", a.cwd) end
+    root = dir
+  end
   if root and root ~= "" and sys.stat(root) == "dir" and root ~= sys.cwd() then
     -- Single quotes: inside double quotes the shell still expands a $ or a
     -- backtick in the directory's name.
@@ -1205,6 +1215,11 @@ local function tool_env(sources)
     return setmetatable({}, {__index=function() error(name .. " unavailable in generated tools; use a registered capability",2) end,
       __metatable=false})
   end
+  local function policy_call(id,args)
+    local result,err=require("invoke").call(nil,id,args)
+    if err then error("Tool error: ["..err.code.."] "..err.message,0) end
+    return result
+  end
   local env = {
     sys=safe_sys, db=unavailable("db"), gold={re=nil,fs={read=safe_sys.read,write=safe_sys.write,glob=safe_sys.glob}}, data=unavailable("data"),
     json=isolated_json(),
@@ -1215,7 +1230,7 @@ local function tool_env(sources)
     end,
     -- search(q, {limit=, offset=}) -> {query, total, offset, results={{name,
     -- signature, score}}}; describe(name | {names}) -> {{name, description,
-    -- signature, input_schema} | {name, error}}. A program finds a tool by
+    -- signature, declaration, input_schema} | {name, error}}. A program finds a tool by
     -- what it does instead of guessing from names().
     search=function(q,opts)
       opts=type(opts)=="table" and opts or {}
@@ -1241,6 +1256,12 @@ local function tool_env(sources)
       if r.ok and run and run.pins then run.pins[r.name]=M.registry[r.name] end
       return r
     end},
+    -- policy.get() -> {entries, project, max_rules}: the persisted per-tool
+    -- Allow/Ask/Block table. policy.update{ {scope=, provider=, tool=, verdict=
+    -- allow|ask|block|default}, ... } -> {applied, entries}: 1 to 100 rules, all
+    -- or none, after a person approves them (lua/toolpolicy.lua).
+    policy={get=function() return policy_call("policy.get",{}) end,
+      update=function(rules) return policy_call("policy.update",{rules=rules}) end},
     events={notify=function(...) M.check_restricted();return events.notify(...) end},
     string=clone(safe_strings), table=bounded_tables(), math=clone(math), utf8=clone(utf8), os=clone(SAFE_OS),
     ipairs=ipairs, pairs=pairs, next=next, select=select,
@@ -2641,7 +2662,29 @@ local registry_reads = {
     return require("toolindex").describe(a.paths, permitted)
   end,
 }
+-- The persisted Allow/Ask/Block table from inside a program (BBONE-144).
+-- Reading it is a read. Writing it changes what later calls may do unasked, so
+-- policy.update is a write that asks in every mode (perm.writes_config).
+local function table_view()
+  local P=require("project")
+  local entries=require("toolpolicy").list()
+  local current=P.current()
+  return {entries=entries,project=current~=P.GLOBAL and current or nil,max_rules=require("toolpolicy").UPDATE_MAX}
+end
+local policy_calls = {
+  ["policy.get"] = {effect="read", run=table_view},
+  ["policy.update"] = {effect="write", run=function(a)
+    local r,why=require("toolpolicy").update(a.rules)
+    if not r then error("Tool error: [validation_error] "..tostring(why),0) end
+    return r
+  end},
+}
 local function descriptor(name)
+  if policy_calls[name] then
+    local p=policy_calls[name]
+    return {id=name,version="1",effect=p.effect,declared_effect=p.effect,_entry=M,_runner=p.run,
+      resources=function() return {} end}
+  end
   if name=="registry.names" then return {id=name,version="1",effect="read",declared_effect="read",legacy_name="tools",_entry=M,_runner=M.names} end
   if registry_reads[name] then return {id=name,version="1",effect="read",declared_effect="read",legacy_name="tools",_entry=M,_runner=registry_reads[name]} end
   if primitive_runners[name] then
@@ -2691,6 +2734,7 @@ end
 require("invoke").bind(M,descriptor,function(name,args)
   if name=="registry.names" then return M.names() end
   if registry_reads[name] then return registry_reads[name](args) end
+  if policy_calls[name] then return policy_calls[name].run(args) end
   if primitive_runners[name] then
     return table.pack(primitive_runners[name](table.unpack(args.values,1,args.values.n)))
   end
@@ -2714,6 +2758,7 @@ local DECLARED = { read = true, pure = true, mediated = true, record = true, wri
   exec = true, destructive = true, unknown = true }
 function M.declared_effect(name)
   if name == "registry.names" or registry_reads[name] then return "read", true end
+  if policy_calls[name] then return policy_calls[name].effect, true end
   if primitive_runners[name] then return primitive_effects[name:sub(5)] or "write", true end
   -- a built-in that is not registered in this run (the swarm tools outside a
   -- swarm) still has its audited effect, so a front end asking about the name
@@ -2950,6 +2995,7 @@ M.register("bash", {
     type = "object",
     properties = {
       command = { type = "string" },
+      cwd = { type = "string", description = "directory to run in (default: the project's)" },
       timeout_sec = { type = "integer", description = "wall-clock timeout (default 120)" },
     },
     required = { "command" },
@@ -2959,7 +3005,7 @@ M.register("bash", {
   -- See lua/searchroute.lua for exactly which forms route and why.
   run = function(a)
     local cmd = type(a) == "table" and a.command or nil
-    if type(cmd) == "string" then
+    if type(cmd) == "string" and a.cwd == nil then -- it searches the project's directory only
       local okr, sr = pcall(require, "searchroute")
       if okr then
         local ok, out = pcall(sr.run, cmd)

@@ -315,6 +315,7 @@ child. A `qN` badge counts follow-ups queued for the thread's next turns.
 | `y` / `N` | Accept the proposed plan (back to the earlier mode; a turn carries it out) / reject it |
 | `?` | Answer the agent's open question: a letter picks an option, words answer in your own words |
 | `I` | Open the approval inbox: every pending ask across threads, serve jobs and Fleet agents |
+| `A` | Open the tool rules: the saved Allow/Ask/Block table |
 | `T` | Start a thread from a tracker ticket: pick one of the open tickets (`/` filters by title), give the repository, and the thread opens on `<key>-<slug>` with the ticket as its seed (Enter opens it, `s` opens it and sends the ticket as the first turn). The row shows the key |
 | `i` | Cancel the thread's queued or running turn |
 | `p` during a turn | A follow-up (BMUX-196): the composer opens in `queue` mode (held for the next turn); Tab switches to `steer` (folded into the running turn's next request) and back |
@@ -365,9 +366,25 @@ turns, plain serve jobs, Fleet agents, and asks parked before a serve restart
 | Up/Down or `j`/`k` | Select an ask |
 | `a` | Approve it |
 | `r` | Deny it |
-| `A` | Approve it and stop asking for that tool in this serve process |
+| `A` `A` | Approve it and stop asking for that tool: in the thread (or, for an ask from no thread, the serve process) unless Tab between the presses picks the project or everywhere |
+| `B` `B` | Deny it and block that tool, with the same choice of where |
 | Enter | Jump to the ask's thread |
 | `R` | Refetch the inbox |
+| Escape / `q` | Back to Threads |
+
+**The tool rules** (`A` in Threads) are the saved per-tool table
+([policy.md](policy.md), "The persisted per-tool table"), one row an entry with
+its verdict, provider, tool and scope. It edits the table through
+`GET`/`POST /permissions/tools`.
+
+| Rules key | Action |
+| --- | --- |
+| Up/Down or `j`/`k` | Select an entry |
+| `a` | Allow (asks for a `y` first) |
+| `s` / `b` | Ask / block |
+| `x` | Clear the entry; the tool follows the mode again |
+| `n` | New entry: `allow\|ask\|block [provider/]tool [in project]` |
+| `R` | Refetch |
 | Escape / `q` | Back to Threads |
 
 ## Ownership and limits

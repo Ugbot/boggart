@@ -35,8 +35,8 @@ M.PLAN_MAX = 64 * 1024        -- bytes of plan text kept on the row
 M.EXECUTE_PREFIX = "Carry out this plan, which I have accepted:\n\n"
 
 M.live = {}                   -- thread id -> its permission state (hooks_for)
--- thread id -> {tool = "allow"}: the "always" answers given for that thread's
--- asks in this process (BMUX-246). They widen that thread only, never the
+-- thread id -> {tool = "allow" | "deny"}: the "always" and "block" answers
+-- given for that thread's asks in this process (BMUX-246). They change that thread only, never the
 -- process and never another thread, and end with the process (or when the
 -- thread's mode changes). A thread's state reads its tool policy from here.
 M.grants = {}
@@ -49,13 +49,15 @@ function M.grants_for(id)
   return g
 end
 
--- grant(id, tool): an "always" answered for one of the thread's asks.
-function M.grant(id, tool)
+-- grant(id, tool, verdict): an "always" answered for one of the thread's asks,
+-- or with verdict "deny" a "block".
+function M.grant(id, tool, verdict)
   if id == nil or type(tool) ~= "string" or tool == "" then return false end
-  M.grants_for(id)[tool] = "allow"
+  verdict = verdict or "allow"
+  M.grants_for(id)[tool] = verdict
   local st = M.live[tostring(id)]
   if st and st.tool_policy ~= M.grants[tostring(id)] and not st.follows_process then
-    st.tool_policy[tool] = "allow"
+    st.tool_policy[tool] = verdict
   end
   return true
 end

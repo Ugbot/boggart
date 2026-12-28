@@ -446,6 +446,24 @@ local result_ok, err = xpcall(function()
     eq(jobs[1] and jobs[1].source, "test", "and the source")
     control.enqueue_prompt("hi", "test")
     eq(jobs[2] and jobs[2].sid, nil, "no sid: the active session")
+    local jid = control.enqueue_prompt("x", "test")
+    ok(jid ~= nil and jobs[3] and jobs[3].id == jid and jobs[3].text == "x", "enqueue_prompt returns the id of the job it queued")
+    for _, bad in ipairs({ "", false }) do
+      local none, why = control.enqueue_prompt(bad, "test")
+      ok(none == nil and type(why) == "string", "enqueue_prompt refuses " .. string.format("%q", bad))
+    end
+    eq(#jobs, 3, "and queues nothing for it")
+    jobs[3] = nil
+    -- control.cancel is what POST /cancel calls
+    local was = bog.cancel
+    bog.cancel = false
+    control.cancel()
+    eq(bog.cancel, true, "control.cancel sets bog.cancel")
+    bog.cancel = false
+    local c = require("proc").run("curl -sS --max-time 5 --unix-socket " .. q(sock) .. " -X POST http://localhost/cancel", 8)
+    ok(c.out:find('"cancelled":true', 1, true) ~= nil, "POST /cancel answers cancelled [" .. c.out .. "]")
+    eq(bog.cancel, true, "and cancels the same way")
+    bog.cancel = was
     local r = require("proc").run("curl -sS --max-time 5 --unix-socket " .. q(sock)
       .. " -H 'content-type: application/json' -X POST -d '{\"text\":\"x\",\"sid\":\"" .. tostring(hs) .. "\"}' http://localhost/prompt", 8)
     ok(r.out:find('"accepted":true', 1, true) ~= nil, "POST /prompt with a sid is accepted [" .. r.out .. "]")

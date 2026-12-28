@@ -136,7 +136,8 @@ static void acp_isolate_stdout(void) {
 static const char *const BUILTIN_SUBCOMMANDS[] = {
   "init", "swarm", "doctor", "serve", "bmux", "models", "tracker", "story",
   "config", "mcp", "connect", "service", "thread", "threads", "acp", "ctl", "review", "build",
-  "keys", "update", "uninstall", "ssh", "store", NULL
+  "keys", "update", "uninstall", "ssh", "store", "sessions", "test", "export", "role", "team",
+  "auth", "jail", "extension-host", NULL
 };
 
 static int is_builtin_subcommand(const char *w) {
@@ -409,6 +410,21 @@ static void configure(lua_State *L, int argc, char **argv) {
       lua_setfield(L, -2, "safe");
     } else if (strcmp(a, "--") == 0) {
       consumed = i + 1;
+      /* `boggart -- review the auth code`: what follows is the prompt, whatever
+       * its first word (docs/be-driven.md). The words are joined with spaces;
+       * the registry keeps the joined string alive. */
+      if (strcmp(mode, "repl") == 0 && i + 1 < argc) {
+        luaL_Buffer b;
+        luaL_buffinit(L, &b);
+        for (int k = i + 1; k < argc; k++) {
+          if (k > i + 1) luaL_addchar(&b, ' ');
+          luaL_addstring(&b, argv[k]);
+        }
+        luaL_pushresult(&b);
+        prompt = lua_tostring(L, -1);
+        lua_setfield(L, LUA_REGISTRYINDEX, "boggart.prompt_words");
+        mode = "oneshot"; prompt_index = i + 1;
+      }
       break;
     } else if (a[0] != '-') {
       /* a bare argument is a one-shot prompt (repl) or the task (swarm) */
@@ -529,7 +545,8 @@ static void print_core_help(void) {
         "usage:\n"
         "  boggart                    interactive REPL (may spawn a fleet)\n"
         "  boggart --tui              full-screen chat: transcript + agents pane\n"
-        "  boggart \"<prompt>\"         one-shot\n"
+        "  boggart \"<prompt>\"         one-shot; -p \"<prompt>\" or `-- <words>` when it starts\n"
+        "                             with a command's name\n"
         "  boggart --headless         read the prompt from stdin\n"
         "  boggart swarm \"<task>\"     swarm mode (coordinator; --tui watches it full-screen)\n"
         "  boggart serve              run as a service: control plane + webhooks\n"

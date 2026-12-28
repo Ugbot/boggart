@@ -1246,7 +1246,7 @@ add_test(NAME ssh_route COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BIN
 set_tests_properties(ssh_route PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 180)
 # Extension hooks (lua/ext.lua, lua/modes.lua): run the real binary with
 # private homes, so they need BOGGART_TEST_BIN like help above.
-foreach(suite ext_boot modes_registry ext_lifecycle ext_packs codemode_pack)
+foreach(suite ext_boot modes_registry cli_namespace ext_lifecycle ext_packs codemode_pack)
   add_test(NAME ${suite} COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite} BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite} BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/${suite}.lua)
   set_tests_properties(${suite} PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 endforeach()
@@ -1710,6 +1710,8 @@ list(APPEND BOGGART_LUA_SUITES integration)
 list(APPEND BOGGART_LUA_SUITES swarm)
 list(APPEND BOGGART_LUA_SUITES mockwire)
 list(APPEND BOGGART_LUA_SUITES context_catalog)
+# a provider's "prompt is too long" teaches the window; compact_at_tokens
+list(APPEND BOGGART_LUA_SUITES context_learn)
 list(APPEND BOGGART_LUA_SUITES usage_accounting)
 list(APPEND BOGGART_LUA_SUITES compact_call)
 list(APPEND BOGGART_LUA_SUITES compact_size)
@@ -1781,6 +1783,8 @@ list(APPEND BOGGART_LUA_SUITES studio)
 list(APPEND BOGGART_LUA_SUITES events)
 list(APPEND BOGGART_LUA_SUITES lifecycle)
 list(APPEND BOGGART_LUA_SUITES presets_mode)
+# presets: the merged read-only catalog, and /model asking the endpoint first
+list(APPEND BOGGART_LUA_SUITES presets)
 list(APPEND BOGGART_LUA_SUITES plan)
 list(APPEND BOGGART_LUA_SUITES goap)
 # BSWARM-81/82: HTN methods, backtracking, replan, unordered work items

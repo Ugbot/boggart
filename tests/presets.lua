@@ -1,0 +1,115 @@
+-- tests/presets.lua -- presets from a catalog, and asking an endpoint before
+-- `/model <preset>` switches to it.
+--   * a registered provider's entries and the config.presets.catalog file are
+--     merged read-only; a user preset of the same name wins; nothing merged is
+--     written to presets.json
+--   * /model refuses a preset whose port is closed, answers something that is
+--     not a model list, or does not serve the model, and changes nothing
+-- The second half needs python3 and a POSIX shell, and says so when it skips.
+-- Run: boggart --eval tests/presets.lua
+bog.store.open()
+local json = require("json")
+local presets = require("presets")
+
+local fails = 0
+local function ck(ok, msg) if not ok then fails = fails + 1; io.write("  FAIL: ", msg, "\n") end end
+local function eq(a, b, msg) ck(a == b, string.format("%s (got %s, want %s)", msg, tostring(a), tostring(b))) end
+
+sys.mkdir_p((presets.path():match("^(.*)/[^/]*$")))
+presets.save{ mine = { url = "http://127.0.0.1:9", wire = "openai", model = "my-model" } }
+
+-- ---- the catalog hook --------------------------------------------------------------
+local file = os.tmpname()
+do
+  local f = assert(io.open(file, "w"))
+  f:write(json.encode({ filed = { url = "http://127.0.0.1:12", model = "f-model" },
+                        up = { url = "http://127.0.0.1:13", model = "shadowed" } }))
+  f:close()
+end
+presets.register_provider("fixture", function()
+  return { mine = { url = "http://127.0.0.1:10", model = "theirs" },
+           up = { url = "http://127.0.0.1:11", wire = "openai", model = "up-model", active = true },
+           down = { url = "http://127.0.0.1:11", model = "down-model", active = false } }
+end)
+presets.register_provider("broken", function() error("catalog is away") end)
+bog.store.kv_set("config.presets.catalog", file)
+
+local names, t = presets.list()
+eq(table.concat(names, " "), "down filed mine up", "every source is listed")
+eq(t.mine and t.mine.model, "my-model", "the user's preset wins over a catalog entry of the same name")
+eq(t.mine and t.mine.readonly, nil, "and is not read-only")
+eq(t.up and t.up.readonly, true, "a catalog entry is read-only")
+eq(t.up and t.up.source, "fixture", "and names its source")
+eq(t.up and t.up.active, true, "active = true is kept")
+eq(t.down and t.down.active, false, "active = false is kept")
+eq(t.filed and t.filed.active, "unknown", "and is unknown when the source does not say")
+eq(require("route").resolve("up").model, "up-model", "a catalog entry can be routed to by name")
+
+presets.set("second", { url = "http://127.0.0.1:14", model = "s" })
+presets.save(presets.load())
+local f = assert(io.open(presets.path())); local saved = json.decode(f:read("a")); f:close()
+ck(saved.mine and saved.second and not saved.up and not saved.filed, "only the user's presets are written")
+eq(presets.remove("up"), false, "a catalog entry cannot be removed")
+ck(presets.load().up ~= nil, "and is still there")
+
+presets.register_provider("fixture", nil)
+presets.register_provider("broken", nil)
+bog.store.kv_del("config.presets.catalog")
+os.remove(file)
+eq(presets.load().up, nil, "an unregistered provider's entries are gone")
+
+-- ---- /model <preset> asks first ------------------------------------------------------
+local function python()
+  if package.config:sub(1, 1) ~= "/" then return false end
+  local p = io.popen("command -v python3 2>/dev/null"); if not p then return false end
+  local s = p:read("l"); p:close(); return s ~= nil and s ~= ""
+end
+if python() then
+  local srv = io.popen("python3 tests/fixtures/http/models_server.py 120", "r")
+  local at = "http://127.0.0.1:" .. tostring(srv:read("l"))
+  auth.set("model", "before-model")
+  auth.set("base_url", "http://127.0.0.1:9")
+  presets.save{
+    good   = { url = at .. "/llm", wire = "openai", model = "served-model" },
+    v1     = { url = at .. "/llm/v1", wire = "openai", model = "served-model" },
+    absent = { url = at .. "/llm", wire = "openai", model = "other-model" },
+    page   = { url = at .. "/page", wire = "openai", model = "served-model" },
+    other  = { url = at .. "/other", wire = "anthropic", model = "served-model" },
+    closed = { url = "http://127.0.0.1:1", wire = "openai", model = "served-model" },
+  }
+  local function switch(name)
+    local out, write = {}, io.write
+    io.write = function(...) for _, s in ipairs({ ... }) do out[#out + 1] = tostring(s) end return io.stdout end
+    local ok, err = pcall(bog.handle_command, "/model " .. name)
+    io.write = write
+    ck(ok, "/model " .. name .. " runs: " .. tostring(err))
+    return table.concat(out)
+  end
+  for name, want in pairs({
+    closed = "no answer from http://127.0.0.1:1",
+    page = "not an LLM endpoint", other = "not an LLM endpoint",
+    absent = "model other-model not served at " .. at .. "/llm",
+  }) do
+    local said = switch(name)
+    ck(said:find(want, 1, true) ~= nil, name .. ": says '" .. want .. "' (said: " .. said .. ")")
+    eq(auth.model(), "before-model", name .. ": the model is unchanged")
+    eq(auth.base_url(), "http://127.0.0.1:9", name .. ": the endpoint is unchanged")
+  end
+  for _, name in ipairs({ "good", "v1" }) do
+    auth.set("model", "before-model")
+    switch(name)
+    eq(auth.model(), "served-model", name .. ": a served model is switched to")
+  end
+  pcall(http.request, { url = at .. "/quit", method = "GET", timeout = 5 })
+  srv:close()
+  auth.clear("base_url")
+else
+  io.write("presets: endpoint half skipped (needs python3, a POSIX shell)\n")
+end
+
+if fails == 0 then
+  io.write("ok  presets: catalog entries merge read-only; /model asks the endpoint first\n")
+else
+  io.write(string.format("FAIL presets: %d check(s) failed\n", fails))
+  os.exit(1)
+end

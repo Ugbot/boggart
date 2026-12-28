@@ -203,6 +203,45 @@ for _, c in ipairs(cases) do
       "verify " .. label .. " reason names '" .. must .. "' (got " .. tostring(reason) .. ")")
   end
 end
+-- 5b. verify = {tool, args} still names a tool; verify = {cmd, cwd} is a
+--     command, judged by its exit status, run where cwd says and admitted as a
+--     bash call of the agent that spawned the child.
+do
+  local perm, invoke = require("perm"), require("invoke")
+  local pst = perm.state()
+  local headless = pst.headless
+  pst.headless = "allow"
+  local dir = bog.userdir .. "/verify_dir"
+  local empty = bog.userdir .. "/verify_empty"
+  sys.mkdir_p(dir); sys.mkdir_p(empty)
+  local function verify_with(v, context)
+    local id
+    local function go() id = real_spawn({ task = "verify case", verify = v }) end
+    if context then invoke.with_context(context, go) else go() end
+    bog.sched.run()
+    local e = exits[id] or {}
+    return e.verified, tostring(e.reason)
+  end
+  verify_out = { ok = true }
+  ck(verify_with({ tool = "stub_verify", args = {} }) == true, "verify {tool, args} still runs the tool")
+  local yes, why = verify_with({ cmd = 'sh -c "exit 0"' })
+  ck(yes == true, "verify {cmd}: exit 0 passes (" .. why .. ")")
+  yes, why = verify_with({ cmd = 'sh -c "exit 3"' })
+  ck(yes == false and why:find("exit=3", 1, true), "verify {cmd}: a failing command fails with its status (" .. why .. ")")
+  yes, why = verify_with({ cmd = "pwd > here", cwd = dir })
+  ck(yes == true and sys.stat(dir .. "/here") ~= nil, "verify {cmd, cwd}: the command runs in cwd (" .. why .. ")")
+  yes, why = verify_with({ cmd = "auto", cwd = empty })
+  ck(yes == false and why:find("unverified", 1, true), "verify {cmd = 'auto'} with no known test command says so (" .. why .. ")")
+  -- the spawning agent may not run bash: its verify may not either
+  local denied = invoke.context({ state = { mode = "auto", tool_policy = { bash = "deny" } } })
+  yes, why = verify_with({ cmd = "touch ran", cwd = dir }, denied)
+  ck(yes == false and why:find("verify denied", 1, true), "verify {cmd}: denied where the spawner's bash is (" .. why .. ")")
+  ck(sys.stat(dir .. "/ran") == nil, "and the command never runs")
+  -- through the spawn tool: a malformed command is refused before any child
+  local bad = bog.tools_swarm.defs and bog.tools_swarm.defs.spawn or bog.tools.registry.spawn
+  ck(tostring(bad.run({ task = "x", verify = { cmd = " " } })):find("validation_error", 1, true), "the spawn tool refuses an empty verify.cmd")
+  pst.headless = headless
+end
 bog.telemetry.agent_exit = real_exit
 bog.tools.registry.stub_verify = nil
 

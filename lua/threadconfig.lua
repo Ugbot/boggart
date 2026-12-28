@@ -69,6 +69,11 @@ M.KEYS = {
   ["thread.perm_mode"] = { valid = valid_mode, help = "permission mode a new thread opens in (a project's only narrows)" },
   ["thread.branch_prefix"] = { valid = valid_prefix, default = "boggart/", help = "prefix of a new thread's branch" },
   ["thread.setup"] = { valid = valid_text, help = "bootstrap command run once in a new worktree" },
+  -- api.compact_threshold: a cap, so it can only compact earlier than the
+  -- model's window does. User layer only, like every other compaction setting.
+  ["compact_at_tokens"] = { valid = function(v)
+      local n = math.tointeger(tonumber(v)); return n ~= nil and n >= 1000 end, number = true,
+    user_only = true, help = "compact a conversation at this many tokens, when its window would allow more" },
   ["thread.handoff_tokens"] = { valid = valid_count, default = 2000, number = true,
     help = "token cap of the handoff summary a model switch carries" },
   -- MCP import (lua/mcpconfig.lua, BPROJ-11): user layer only; a repository
@@ -82,6 +87,9 @@ M.KEYS = {
   -- repository cannot put you in a team.
   ["teams"] = { valid = function(v) return type(v) == "string" and #v <= 4096 and v:match("^[%w_,%s%-]*$") ~= nil end,
     user_only = true, help = "comma-separated teams you are in; MCP servers tagged for other teams stay off" },
+  -- another program's endpoint presets, merged read-only (lua/presets.lua)
+  ["presets.catalog"] = { valid = valid_text, user_only = true,
+    help = "JSON file of endpoint presets merged read-only under your own" },
   ["skills.import_claude"] = { valid = function(v) return v == "on" or v == "off" end, default = "on",
     user_only = true, help = "on: offer Claude Code skills (~/.claude/skills, project .claude/skills, plugins)" },
   -- A TUI started by hand in a bmux pane joins that server's Fleet as an

@@ -148,6 +148,37 @@ do
   ts.mode = saved
 end
 
+-- ---- what a fresh session is offered, and loading a big tool (BBENCH-34) -------
+-- As a run has it: the swarm and story tools registered too. Every byte here
+-- is sent with every request, so the bound is what it costs today: a change
+-- that grows a core tool's schema past it has to be a decision. The aim is
+-- 12,000; spawn's schema alone is over half of that.
+do
+  local saved = ts.mode
+  ts.mode = function() return "select" end
+  require("tools_swarm").register()
+  require("story").register()
+  local list = bog.tools.schemas()
+  local s2 = { messages = { { role = "user", content = "hello" } } }
+  local fresh, bytes = ts.offer(list, s2), 0
+  for _, t in ipairs(fresh) do bytes = bytes + #json.encode(t) end
+  ok(names(fresh).spawn and names(fresh).tool_search, "a fresh offer has spawn and tool_search")
+  ok(bytes <= 20000, "a fresh session is offered at most 20,000 bytes of tools (" .. bytes .. ")")
+  ok(not names(fresh).story, "story is not among them")
+  local found = ts.run({ query = "story" })
+  ok(found:find('"story"', 1, true) ~= nil, "tool_search('story') finds the story tool")
+  s2.messages[#s2.messages + 1] = use("tool_search", { query = "story" })
+  ok(names(ts.offer(list, s2)).story, "and the next request offers it")
+  local st = require("perm").state()
+  local headless = st.headless
+  st.headless = "allow"
+  local got = bog.tools.run("story", { noun = "book", action = "get", book = sys.cwd() .. "/tests/fixtures/story/structured" })
+  st.headless = headless
+  ok(type(got) == "string" and got:find("structured", 1, true) and not got:find("^Error") and not got:find("^Tool error"),
+    "a story call then works (" .. tostring(got):sub(1, 200) .. ")")
+  ts.mode = saved
+end
+
 -- ---- a deferred tool still dispatches ------------------------------------
 local r = bog.tools.run("tool_search", { query = "select:kv" })
 ok(type(r) == "string" and r:find("\"kv\""), "tool_search runs through the registry")
@@ -173,6 +204,40 @@ do
     return r[1].name .. "|" .. type(r[1].input_schema) .. "|" .. tostring(r[2].error)]])
   ok(d == "plan_step|table|not found", "tools.describe returns schemas and says what is missing (" .. tostring(d) .. ")")
   ok(prog([[return tools.describe("plan_step")[1].name]]) == "plan_step", "describe takes one name too")
+
+  -- the declaration: the whole input type, a shared shape written once
+  local point = { type = "object", required = { "x" },
+    properties = { x = { type = "number" }, y = { type = "number", description = "up" } } }
+  local function at(desc) local p = { description = desc }; for k, v in pairs(point) do p[k] = v end; return p end
+  bog.tools.register("_draw", { description = "Draw.", effect = "read", run = function() return "" end,
+    input_schema = { type = "object", required = { "from" },
+      ["$defs"] = { Node = { type = "object", properties = { kids = { type = "array", items = { ["$ref"] = "#/$defs/Node" } } } } },
+      properties = { from = at("where the line starts"), to = at(), via = { type = "array", items = point },
+        style = { type = "object", properties = { dash = { enum = { "solid", "dotted" } } } },
+        label = { anyOf = { { type = "string" }, { type = "array", items = { type = "integer" } } } },
+        tree = { ["$ref"] = "#/$defs/Node" } } } })
+  local decl = prog([[return tools.describe("_draw")[1].declaration]])
+  local want = table.concat({
+    "type From = {", "  x: number", "  y?: number -- up", "}",
+    "type Node = {", "  kids?: Node[]", "}",
+    "_draw(args: {",
+    "  from: From -- where the line starts",
+    "  label?: string | integer[]",
+    "  style?: {",
+    '    dash?: "solid"|"dotted"',
+    "  }",
+    "  to?: From",
+    "  tree?: Node",
+    "  via?: From[]",
+    "})" }, "\n")
+  ok(decl == want, "describe carries a full declaration with shared named types:\n" .. tostring(decl))
+  bog.tools.registry._draw = nil
+  local bad
+  for _, n in ipairs(bog.tools.names()) do
+    local okd, text = pcall(require("toolindex").declaration, n, bog.tools.registry[n])
+    if not okd or type(text) ~= "string" or not text:find(n .. "(", 1, true) then bad = n .. ": " .. tostring(text) end
+  end
+  ok(not bad, "every registered tool has a declaration (" .. tostring(bad) .. ")")
 
   -- policy: what the caller may not run is not listed or described
   local st = require("perm").state()

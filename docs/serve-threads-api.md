@@ -53,7 +53,7 @@ breaking change gets a new version string, documented here.
   then gone (a second use is `401`) and it expires after `--ttl` seconds
   (default 600). A `read` token may only `GET`/`HEAD` (anything else is
   `403`); a `write` token may also write, and allow or deny a parked
-  approval, but not change a permission mode or answer an approval `always`
+  approval, but not change a permission mode or answer an approval `always` or `block`
   (`403`, like any scoped client); a pairing code opens nothing but
   `POST /pair`. `boggart serve tokens [list] [--json]` lists ids and scopes,
   never a secret, and `boggart serve tokens rm <id>` revokes one: its next
@@ -872,7 +872,7 @@ threads above the serve, and a prompt injection in it would run commands
 unasked. A client the serve gives scoped capabilities gets `403` for every
 request that sets a mode: `POST /permissions`, `POST /threads/:id/mode`,
 `POST /threads/:id/plan`, `POST /threads` or `PATCH /threads/:id` with a
-`mode`, and an approval answered `always`, which adds a lasting rule
+`mode`, and an approval answered `always` or `block`, which add a lasting rule
 (`control.mode_changing`). Plan accept and reject are allowed: they
 only return a thread to the mode it had.
 

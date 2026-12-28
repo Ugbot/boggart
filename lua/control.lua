@@ -230,11 +230,11 @@ function M.mode_changing(req)
   -- a process-wide deletion policy (BMUX-258), not a per-thread action
   if path == "/threads/auto_cleanup" then return true end
   if path:match("^/threads/[^/]+/mode$") or path:match("^/threads/[^/]+/plan$") then return true end
-  -- "always" on an approval adds a lasting permission rule (BMUX-217): a
-  -- scoped client may allow or deny the one call, not widen what is allowed.
+  -- "always" and "block" on an approval add a lasting permission rule
+  -- (BMUX-217): a scoped client may allow or deny the one call, not that.
   if method == "POST" and (path:match("^/approvals/[^/]+$") or path:match("^/threads/[^/]+/approvals/[^/]+$")) then
     local d = body_table(req).decision
-    return type(d) == "string" and d:lower() == "always"
+    return type(d) == "string" and (d:lower() == "always" or d:lower() == "block")
   end
   -- Approving a repository's .mcp.json server (BPROJ-12) lets that repo's
   -- command run now and on every later start: a lasting widening, like
@@ -670,7 +670,9 @@ end, "cancel the running turn / fleet")
 -- it when the job reaches the front of the queue (lua/threadops.lua), so a
 -- prompt queued for one session never runs in whichever session is active by
 -- then. Without a sid the turn runs in the active session, as before.
+-- -> the job's id, or nil and why when there is no text to run.
 function M.enqueue_prompt(text, source, opts)
+  if type(text) ~= "string" or text == "" then return nil, "a prompt needs text" end
   opts = opts or {}
   local id = tostring(os.time()) .. "-" .. tostring(math.random(1e6))
   local sid = opts.sid ~= nil and tostring(opts.sid) or nil

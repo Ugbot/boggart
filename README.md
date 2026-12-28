@@ -192,6 +192,16 @@ BOGGART_EFFORT=high BOGGART_CONTEXT_WINDOW=131072 BOGGART_MAX_OUTPUT=32000 ./bog
 | `--max-output <n>` | `BOGGART_MAX_OUTPUT` | longest reply in tokens; default the catalog's figure for the model, else 16,000 |
 | `--memory <tier>` | `BOGGART_MEMORY` | how a long conversation is compacted: `summary` (default), `local`, or a registered backend's name |
 
+Without `--context-window` the window is the model catalog's. A provider that
+refuses a request as too long and states its window ("prompt is too long:
+230000 tokens > 200000 maximum") is believed: the number is kept for that model
+(kv `learned.context`; an entry in `config.context` overrides it), the
+conversation is compacted, and the request is sent once more. `/doctor` prints
+the window in force and where it came from.
+
+`boggart config set compact_at_tokens 200000` compacts at that many tokens when
+the window would allow more, for cheaper turns on a 1M-token model.
+
 Each request's reply limit is lowered to the room the prompt leaves in the
 window (never below 1,024), so a provider that enforces prompt + reply <=
 window is never sent a request it must refuse. Sub-agents inherit all three.

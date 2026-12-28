@@ -197,7 +197,10 @@ defs.spawn = {
       model = { type = "string", description = "model for this child. Either a model id, or the NAME of a configured endpoint preset -- which carries its own server, wire and credential, so a child can run on a different provider entirely (e.g. a cheap local model for a mechanical subtask). `preset/model-id` picks a specific model at that endpoint." },
       skills = { type = "array", description = "skill names the child carries out. Each skill's setup code runs before the child's first turn (and may answer for it with no model call), and its code checks gate the child's result." },
       deliverables = { type = "array", description = "absolute paths the agent must create for success" },
-      verify = { type = "string", description = "a checker tool run (trusted) on the deliverable to confirm success, or testrun:gate / testrun:quick to have the project's declared tests (boggart.tests.lua) decide. A child with its own worktree and a manifest there is held to them by default." },
+      verify = { anyOf = { { type = "string" }, { type = "object", properties = {
+          cmd = { type = "string" }, cwd = { type = "string" }, timeout_sec = { type = "integer" },
+          tool = { type = "string" }, args = { type = "object" } } } },
+        description = "how success is confirmed: the name of a checker tool run (trusted) on the deliverable; {tool, args}; {cmd, cwd, timeout_sec}, a command that must exit 0, run where the child worked unless cwd is given, under YOUR bash permissions (cmd 'auto': the project's own test command); or testrun:gate / testrun:quick to have the project's declared tests (boggart.tests.lua) decide. A child with its own worktree and a manifest there is held to them by default." },
       task_key = { type = "string", description = "the tracker task the child is closing: its declared tests then run in gate mode, not quick" },
       effort = { type = "string", description = "reasoning effort for this child: minimal|low|medium|high, or none (default: the parent's, else medium). Use low for simple tasks, high for hard ones. none sends no effort setting at all, so the endpoint's own default applies (which on some models is high, not no reasoning)." },
       schema = { type = "object", description = "a JSON Schema the child MUST answer with (its reply ends with a matching JSON object). Its `required` keys are enforced by the exit contract, so a prose-only answer is retried. Use this whenever you intend to branch on the result rather than read it." },
@@ -281,6 +284,10 @@ defs.spawn = {
       -- reader shares the parent's checkout
       local kids = require("threadkids")
       worktree = kids.parent_thread_for(bog.sched.current()) ~= nil or nil
+    end
+    if type(a.verify) == "table" and a.verify.cmd ~= nil
+       and (type(a.verify.cmd) ~= "string" or not a.verify.cmd:find("%S") or a.verify.tool ~= nil) then
+      return "Tool error: [validation_error] verify.cmd is a non-empty command, and not combined with verify.tool"
     end
     local okc, id = pcall(bog.thread.spawn, {
       task = a.task, agent = a.agent, model = (not foreign) and a.model or nil, skills = a.skills,

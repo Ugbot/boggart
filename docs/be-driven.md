@@ -11,6 +11,18 @@ boggart -p "fix the failing test" --output-format json
 echo "task" | boggart --headless --output-format stream-json
 ```
 
+Give the prompt with `-p`, or after `--` (`boggart --model M -- review the auth
+code`; the words are joined with spaces). Both always mean a prompt. A bare
+first word does not: `boggart review the auth code` runs the `review` command,
+and only says on stderr how to send the words as a prompt. These words are
+reserved, and no extension can register a mode under one: `acp`, `auth`,
+`bmux`, `build`, `config`, `connect`, `ctl`, `doctor`, `export`,
+`extension-host`, `init`, `jail`, `keys`, `mcp`, `models`, `review`, `role`,
+`serve`, `service`, `sessions`, `ssh`, `store`, `story`, `swarm`, `team`,
+`test`, `thread`, `threads`, `tracker`, `uninstall`, `update`. Extensions add
+commands of their own (`boggart --help` lists them), so a program should use
+`-p` or `--` even when today's list does not have its first word.
+
 `--output-format` (or `BOGGART_OUTPUT_FORMAT`; the flag wins) is `text` (the
 default, for people), `json` or `stream-json`. Anything else exits 2.
 

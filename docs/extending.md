@@ -310,8 +310,9 @@ agent layer is built; a mode that runs turns calls `bog.activate_agents()`.
 Configured MCP servers are not connected unless the spec says `mcp = true`.
 While it runs, `bog.mode` is `"extension"` and `bog.extension_mode` its name.
 
-A built-in subcommand (`boggart.builtin_subcommands`: init, serve, models,
-tracker, ...) cannot be registered: C dispatches those words itself.
+A built-in subcommand (`boggart.builtin_subcommands`, listed in
+[be-driven.md](be-driven.md)) cannot be registered: C dispatches those words
+itself.
 
 `bog.flags.declare{ name = "trace-id", value = true, help = "..." }` declares a
 flag every mode accepts; its value is `bog.flags.get("trace-id")`. A mode's own

@@ -29,7 +29,10 @@
 #           since that env applies after ctest's. Without this, a suite that
 #           sets only BOGGART_HOME reads the developer's ~/.claude.json and
 #           plugins, connects their MCP servers, and fails when one of them is
-#           slow (BMUX-124): a hermetic suite must not see the host's config;
+#           slow (BMUX-124): a hermetic suite must not see the host's config.
+#           For the same reason ANTHROPIC_BASE_URL is unset (unless the suite's
+#           ENVIRONMENT property sets it): it overrides every stored endpoint,
+#           and route and route_override failed in a shell that exports it;
 #         - FRESH (needs HOMES): <HOMES>/<name> is emptied before every run by a
 #           setup test, <name>_fresh_home (FIXTURES_SETUP <name>_home). The
 #           build keeps testhome/ between runs, so a suite whose assertions
@@ -57,6 +60,9 @@ function(_boggart_isolate_home name home)
     endif()
   endif()
   set_property(TEST "${name}" APPEND PROPERTY ENVIRONMENT ${_add})
+  if(NOT _env MATCHES "(^|;)ANTHROPIC_BASE_URL=")
+    set_property(TEST "${name}" APPEND PROPERTY ENVIRONMENT_MODIFICATION "ANTHROPIC_BASE_URL=unset:")
+  endif()
 endfunction()
 
 # ctest pulls a required fixture's setup test in on its own, so `ctest -R

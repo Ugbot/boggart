@@ -103,7 +103,8 @@ end
 -- ---------------------------------------------------------------------------
 local function painter(opts)
   local color = not (opts and opts.color == false)
-  if os.getenv("NO_COLOR") ~= nil then color = false end
+  local nc = os.getenv("NO_COLOR")
+  if nc and nc ~= "" then color = false end   -- empty counts as unset (no-color.org)
   return { enabled = color }
 end
 

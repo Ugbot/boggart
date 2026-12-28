@@ -187,5 +187,54 @@ return json.encode(tools.search("frobnicate widget catalogue"))
   ok(provider == nil or provider.saved == nil, "built-in tools carry no saved block")
 end
 
+-- ---- a saved tool's own calls are asked about (BBONE-145) ------------------------
+-- Saving a tool approves nothing it does later: a call it makes to a tool that
+-- asks parks inside the saved tool's run, which then goes on or is refused.
+do
+  local perm = require("perm")
+  local name = "parks_" .. tag
+  local made = lua(string.format([[return json.encode(tools.save{ name = %q, description = "writes a file",
+    input_schema = { type = "object", properties = { path = { type = "string" } } },
+    fn = function(args) return "tool saw: " .. tools.call("write", { path = args.path, content = "x" }) end })]], name))
+  ok(decoded(made).ok == true, "the tool is saved (" .. tostring(made) .. ")")
+  local function run_parked(path, verdict)
+    local asked
+    local st = { mode = "smart", tool_policy = {}, tool_table = false, workspace = bog.userdir }
+    local run = perm.wrap_run(tools.run, st, { owns_mode = true, on_ask = function(rec) asked = rec end })
+    local out
+    local co = coroutine.create(function() out = run(name, { path = path }) end)
+    local function step()
+      local okr, why = coroutine.resume(co)
+      if not okr then error(debug.traceback(co, tostring(why)), 0) end
+    end
+    for _ = 1, 1000 do
+      if asked or coroutine.status(co) == "dead" then break end
+      step()
+    end
+    ok(asked and asked.name == "write", verdict .. ": the nested write asks (" .. tostring(asked and asked.name or out) .. ")")
+    if not asked then return out end
+    for _ = 1, 3 do step() end
+    eq(coroutine.status(co), "suspended", verdict .. ": the saved tool waits for the answer")
+    ok(perm.pending[asked.request_id] == asked, verdict .. ": and the ask is in the pending list")
+    eq(sys.stat(path), nil, verdict .. ": nothing is written while it waits")
+    assert(perm.resolve(asked.request_id, verdict))
+    for _ = 1, 1000 do
+      if coroutine.status(co) == "dead" then break end
+      step()
+    end
+    eq(coroutine.status(co), "dead", verdict .. ": the answer lets the run finish")
+    eq(perm.pending[asked.request_id], nil, verdict .. ": and settles the ask")
+    return out
+  end
+  local yes, no = bog.userdir .. "/" .. name .. "_yes", bog.userdir .. "/" .. name .. "_no"
+  local out = run_parked(yes, "approve")
+  local f = io.open(yes, "rb")
+  eq(f and f:read("a"), "x", "approve: the parked write ran")
+  ok(tostring(out):find("tool saw: ", 1, true) == 1, "approve: the saved tool went on with its answer (" .. tostring(out) .. ")")
+  out = run_parked(no, "reject")
+  eq(sys.stat(no), nil, "reject: nothing was written")
+  ok(tostring(out):find("permission_error", 1, true) ~= nil, "reject: the saved tool sees the refusal (" .. tostring(out) .. ")")
+end
+
 io.write(string.format("toolsave: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

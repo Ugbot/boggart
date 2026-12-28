@@ -329,7 +329,23 @@ A spec may be `nil` (unchanged behaviour), a bare model id (same endpoint), the
 name of an endpoint **preset** — which already bundled exactly this trio — or
 `preset/model-id`. An unknown name is treated as a model id rather than an
 error, because failing a turn over a typo is worse than letting the endpoint say
-it does not know that model.
+it does not know that model. The effort saved in a preset is used for a turn
+routed to it when neither the call nor the session (nor a child's parent) set
+one.
+
+**`/model <preset>` asks before it switches.** It requests the endpoint's
+`/v1/models` (2 seconds) and stays where it is when there is `no answer from
+<url>`, when the answer is not a model list (`not an LLM endpoint`), or when the
+preset's model is `not served at <url>`. A remote endpoint that answers with an
+error status is accepted, since not every hosted service publishes a list.
+`/endpoint <preset>` switches without asking.
+
+**Presets from another program.** `boggart config set presets.catalog <file>`
+names a JSON file in the shape of `presets.json`, and an extension can call
+`require("presets").register_provider(name, fn)` with a function returning the
+same table. Their entries are merged read-only under the user's own (a user
+preset of the same name wins) and never written to `presets.json`. An entry may
+say `"active": true` or `false`; without it `/endpoint` lists it as `unknown`.
 
 **The C part, and why it had to be C.** `boggart_auth_header()` derived the
 credential from the *globally configured* base URL. That is fine with one

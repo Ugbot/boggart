@@ -283,6 +283,14 @@ cannot reopen a persisted block. An `allow` here is like an "always": it does
 not widen the workspace boundary or the config guard. Control-plane routes
 (`control:*`) are not governed by the table.
 
+A program (the `lua` tool, a saved tool, code mode) reads the table with
+`policy.get()`, which returns `{entries, project, max_rules}`, and changes it with
+`policy.update({ {scope=, provider=, tool=, verdict=}, ... })`: 1 to 100 rules, a
+verdict of `default` removing its entry, applied all together or not at all. The
+update is a write to `config.*`, so it asks in every mode, even after an "always"
+for it; the ask lists every rule, and a run with nobody to ask refuses it unless
+its headless policy allows it.
+
 Editors: `/toolpolicy [project] allow|ask|block|clear <[provider/]tool>` and
 `/toolpolicy check <tool>` in the TUI and REPL; the studio's
 `agent:tool-permission` (scope: this session, this project, or everywhere);

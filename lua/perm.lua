@@ -362,7 +362,10 @@ local summary_of
 function M.summarise(name, input) return printable(summary_of(name, input)) end
 function summary_of(name, input)
   input = input or {}
-  if name == "bash" then return tostring(input.command or "") end
+  if name == "bash" then
+    local cwd = (type(input.cwd) == "string" and input.cwd ~= "") and " (in " .. input.cwd .. ")" or ""
+    return tostring(input.command or "") .. cwd
+  end
   -- integrate: where, what onto what, and whether it moves the base, so the
   -- person approving sees the branch that would move (BSWARM-22)
   if name == "integrate" then
@@ -376,6 +379,8 @@ function summary_of(name, input)
     return string.format("%s: %s -> %s%s", cwd, list ~= "" and list or "(no branches)",
       tostring(input.base or "?"), input.approve == true and " [apply]" or " [plan]")
   end
+  -- a change to the standing per-tool rules: every rule it would write
+  if name == "policy.update" then return require("toolpolicy").describe_update(input.rules) end
   -- the ship tools act on a repository: their subject is where they run
   if M.CWD_TOOLS[name] then
     local cwd = input.cwd
@@ -1723,6 +1728,8 @@ M.CONFIG_PREFIX = "config."
 local SQL_MUTATORS = { "insert", "update", "delete", "replace", "drop", "alter", "create", "attach", "upsert" }
 function M.writes_config(name, input)
   if type(input) ~= "table" then return false end
+  -- the persisted per-tool table is a config.* key (lua/toolpolicy.lua)
+  if name == "policy.update" then return true end
   if name == "kv" then
     if input.op ~= "set" and input.op ~= "del" then return false end
     local key = type(input.key) == "string" and input.key or ""
@@ -1766,6 +1773,11 @@ function M.guard(name, input, st)
     end
   end
   if M.CWD_TOOLS[name] and M.outside_workspace(subject, st.workspace) and not waived then
+    return "ask", "outside the workspace", "boundary"
+  end
+  -- a bash call that names its directory: that directory is inside or it asks
+  if name == "bash" and type(input.cwd) == "string" and input.cwd ~= ""
+     and M.outside_workspace(input.cwd, st.workspace) and not waived then
     return "ask", "outside the workspace", "boundary"
   end
   -- boggart's own settings are not the model's to change (BSWARM-59)
@@ -1849,7 +1861,12 @@ function decide_one(name, input, st, effect)
   -- behind an expansion, still asks. A bash rule names its commands, so a
   -- rule's allow speaks for itself.
   if name == "bash" and explicit == "allow" and rule == nil and verdict == "allow" then
-    local reach = M.bash_reach(input and input.command, st)
+    -- read as it will run: from the directory the call names, if it names one
+    local cmd = input and input.command
+    if input and type(input.cwd) == "string" and input.cwd ~= "" and type(cmd) == "string" then
+      cmd = "cd '" .. input.cwd:gsub("'", "'\\''") .. "' && " .. cmd
+    end
+    local reach = M.bash_reach(cmd, st)
     if reach then
       verdict, why = "ask", "outside the workspace: " .. tostring(reach)
         .. " (an always for bash covers commands inside the workspace)"

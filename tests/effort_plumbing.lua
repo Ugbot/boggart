@@ -55,6 +55,27 @@ eq(sent_by({ model = MODEL, messages = {}, effort = "low" }, {}).reasoning_effor
 eq(sent_by({ model = MODEL, messages = {} }, { effort = "none" }).reasoning_effort, nil,
    "effort none on the call: nothing sent")
 
+-- ---- a preset's effort: the default for a turn routed to it --------------------------
+do
+  require("presets").set("deep", { url = "http://127.0.0.1:9", model = MODEL, effort = "xhigh" })
+  eq(sent_by({ messages = {}, route = "deep" }).reasoning_effort, "xhigh",
+     "a turn routed to a preset takes the preset's effort")
+  eq(sent_by({ messages = {}, route = "deep", effort = "low" }).reasoning_effort, "low",
+     "the session's effort beats it")
+  eq(sent_by({ messages = {}, route = "deep" }, { effort = "high" }).reasoning_effort, "high",
+     "and so does the call's")
+  eq(sent_by({ messages = {}, route = "deep", effort = "none" }).reasoning_effort, nil,
+     "none still sends nothing")
+  local P = bog.session
+  local was = P.effort
+  P.effort = nil
+  local c = thread.new_agent{ task = "x", model = "deep" }
+  eq(c.session.effort, "xhigh", "a child spawned on the preset takes it over the built-in default")
+  P.effort = "low"
+  eq(thread.new_agent{ task = "x", model = "deep" }.session.effort, "low", "the parent's effort beats it")
+  P.effort = was
+end
+
 -- ---- spawn effort none ----------------------------------------------------------------
 local P = bog.session
 P.model, P.route, P.effort = MODEL, nil, "high"

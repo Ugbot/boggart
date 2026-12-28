@@ -159,7 +159,7 @@ Every registered Lua suite gets:
 |  | `gate` for slow suites (`bench_control_unix`, `proc`, `stream_timeouts`) |
 |  | `live` for probes that need a network, a key or an installed program; these are in neither `quick` nor `gate` |
 |  | `slow` for suites that take minutes (`testrun_exec_slow`, about two); in neither `quick` nor `gate` |
-| `ENVIRONMENT` | not `live`: `HOME=<build>/testhome/<name>` (unless the suite sets `HOME` itself) and `CLAUDE_CONFIG_DIR=` empty, so no suite reads the host's MCP servers or plugins |
+| `ENVIRONMENT` | not `live`: `HOME=<build>/testhome/<name>` (unless the suite sets `HOME` itself) and `CLAUDE_CONFIG_DIR=` empty, so no suite reads the host's MCP servers or plugins; `ANTHROPIC_BASE_URL` unset (unless the suite sets it), so no suite follows the shell to another endpoint |
 
 The build keeps `<build>/testhome/` between runs, so a suite's saved state (sessions, triggers, kv) is still there
 the next time it runs. A suite whose checks need an empty store is listed under `FRESH` in the
@@ -888,7 +888,13 @@ decides: `pass` completes; `fail`, `inconclusive` and `infra` block it. The bloc
 `testrun <kind>: <status>; failing: <suite>::<test id>, ...; <the verdict's first reasons>`, and the child's bounded
 retry is fed that reason, so the next attempt knows which test to fix. A runner that raises is `infra` and blocks.
 
-It runs when
+A spawn can also name its own check: `verify = "<tool>"` or `{tool, args}` runs a registered checker tool, and
+`verify = {cmd = "ctest --test-dir build", cwd = ..., timeout_sec = ...}` runs a command that must exit 0. The
+command is admitted as a `bash` call of the agent that spawned the child, under the permissions it had then: a
+refusal is `verify denied: ...` and nothing runs. It runs where the child worked unless `cwd` says otherwise.
+`cmd = "auto"` is the test command the project's files imply, or `unverified: ...` when there is none.
+
+The declared tests run when
 
 - the spawn asks for it: `verify = "testrun:gate"` (or `"testrun:quick"`, `"testrun"` for gate) on the `spawn`
   tool, `verify = { testrun = "gate" | "quick" | <profile> }` on a spawn spec, optionally with `tool` for a checker
