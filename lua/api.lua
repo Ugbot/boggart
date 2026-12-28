@@ -151,6 +151,7 @@ local function fail(kind, message, opts)
     boggart_error = true, kind = kind, message = message,
     hint = opts.hint, retryable = opts.retryable or false,
     fatal = opts.fatal or false, status = opts.status,
+    window = opts.window, prompt = opts.prompt,
   }, ERRMT), 0)
 end
 M.fail = fail
@@ -201,8 +202,38 @@ function classify_status_kind(status, body)
     return M.ERR.server, "Server error (HTTP " .. status .. ").",
            { retryable = true, hint = detail }
   end
+  local limit, prompt = M.context_refusal(body)
   return M.ERR.bad_request, "The API rejected the request (HTTP " .. status .. ").",
-         { hint = detail }
+         { hint = detail, window = limit, prompt = prompt }
+end
+
+-- The window (and the prompt size, when it is given) stated by a provider that
+-- refused a request for being too long, or nil for any other refusal:
+--   Anthropic   prompt is too long: 230000 tokens > 200000 maximum
+--   Anthropic   input length and `max_tokens` exceed context limit: 188240 + 21333 > 200000
+--   OpenAI      maximum context length is 128000 tokens. However, your messages
+--               resulted in 130000 tokens / you requested 140000 tokens (130000 in the messages, ...)
+--   llama.cpp   the request exceeds the available context size, with n_prompt_tokens and
+--               n_ctx beside the message, or "(230000 tokens) ... (200000 tokens)" in it
+function M.context_refusal(body)
+  body = tostring(body or "")
+  local function num(x) x = tonumber(x); return x and x > 0 and math.floor(x) or nil end
+  local prompt, limit = body:match("prompt is too long: (%d+) tokens > (%d+) maximum")
+  if not limit then
+    prompt, limit = body:match("exceed context limit: (%d+) %+ %d+ > (%d+)")
+  end
+  if not limit then
+    limit = body:match("maximum context length is (%d+)")
+    prompt = limit and (body:match("%((%d+) in the messages") or body:match("resulted in (%d+) tokens")
+      or body:match("requested (%d+) tokens"))
+  end
+  if not limit and body:find("available context size", 1, true) then
+    limit = body:match('"n_ctx"%s*:%s*(%d+)') or body:match("available context size %((%d+)")
+    prompt = body:match('"n_prompt_tokens"%s*:%s*(%d+)') or body:match("request %((%d+) tokens%)")
+  end
+  limit = num(limit)
+  if not limit then return nil end
+  return limit, num(prompt)
 end
 
 -- A transport failure: no HTTP status at all. "Couldn't connect" against a
@@ -1982,27 +2013,18 @@ function M.compaction_request(text)
   return old and text:sub(old + #COMPACT_CONTINUES + 2) or nil
 end
 
--- Context windows, by model: the fallback for a model the catalog has no
--- window for (M.context_limit has the whole precedence). Used to decide when
--- to compact and how long a reply may be; sess.context_limit overrides for
--- anything not listed, and a local server can be told its own number.
+-- Context windows, by model, for models the shipped catalog (lua/models.json)
+-- does not list: the catalog is where a model's window lives, so a model is in
+-- one place or the other, never both (tests/catalog.lua). M.context_window has
+-- the whole precedence. To compact earlier than a large window asks for, set
+-- compact_at_tokens; do not state a smaller window here.
 M.CONTEXT = {
   default = 200000,
-  ["claude-opus-5"] = 200000,
-  ["claude-sonnet-5"] = 200000,
-  ["claude-haiku-4-5-20251001"] = 200000,
-  -- The 5.5 / Fable 5.2 generation has 1M windows; 200k keeps compaction where
-  -- the older rows put it (cheaper turns, same behaviour across models).
-  ["claude-opus-5-5"] = 200000,
-  ["claude-sonnet-5-5"] = 200000,
-  ["claude-fable-5-2"] = 200000,
-  ["claude-haiku-5-5"] = 200000,
   -- DeepSeek v4. 100k is what a v4 server reports for itself in /v1/models;
   -- their Anthropic-compatible endpoint does not publish a window, so this is
   -- an observation rather than a documented figure. sess.context_limit
   -- overrides it, and `boggart doctor` prints whichever is in force.
   ["deepseek-v4-flash"] = 100000,
-  ["deepseek-v4-pro"] = 100000,
 }
 
 -- Token pricing, USD per 1,000,000 tokens, as { match, input, output }. These
@@ -2130,6 +2152,24 @@ function M.context_config()
   return ok and type(t) == "table" and t or nil
 end
 
+-- Windows providers have stated while refusing a request (M.context_refusal),
+-- by model, in kv learned.context. Kept apart from config.context, which is
+-- the user's own table and is never written here: a config.context entry
+-- overrides a learned one.
+function M.learned_context()
+  local raw = bog.store and bog.store.kv_get and bog.store.kv_get("learned.context")
+  if not raw then return {} end
+  local ok, t = pcall(json.decode, raw)
+  return ok and type(t) == "table" and t or {}
+end
+
+local function learn_context(model, limit)
+  if not (model and bog.store and bog.store.kv_set) then return end
+  local t = M.learned_context()
+  t[model] = limit
+  pcall(bog.store.kv_set, "learned.context", json.encode(t))
+end
+
 -- Point boggart at a provider: endpoint and model in one action, because
 -- setting one without the other is the mistake people actually make (an
 -- Anthropic model name against a DeepSeek endpoint quietly gets you whatever
@@ -2209,25 +2249,36 @@ end
 --      window raised by a served request -- see run_on); it describes the
 --      session's model, so it applies only to that model;
 --   2. config.context in the store, for the model (the user's own table);
---   3. a local server's self-reported window (llama.cpp /props);
---   4. the model catalog's window for the model;
---   5. M.CONTEXT, the built-in fallback table;
---   6. config.context.default, then M.CONTEXT.default.
+--   3. the window the provider stated when it refused a request (learned);
+--   4. a local server's self-reported window (llama.cpp /props);
+--   5. the model catalog's window for the model;
+--   6. M.CONTEXT, the built-in fallback table;
+--   7. config.context.default, then M.CONTEXT.default.
 -- The session's model is the one its turns resolved to (sess.resolved_route),
 -- else sess.model.
-function M.context_limit(sess, route)
+-- Returns the window and where it came from.
+function M.context_window(sess, route)
   sess = sess or bog.session
   local own = (sess.resolved_route and sess.resolved_route.model) or sess.model
   local model = (route and route.model) or own
   local cfg = M.context_config()
   local same = model == own or model == sess.model
-  return (same and sess.context_limit)      -- an explicit user override always wins
-    or (cfg and cfg[model])
-    or M.local_context()                    -- a local server's real, self-reported window
-    or catalog_context(model)
-    or M.CONTEXT[model]
-    or (cfg and cfg.default)
-    or M.CONTEXT.default
+  -- an explicit user override always wins
+  if same and sess.context_limit then return sess.context_limit, "this session" end
+  if cfg and cfg[model] then return cfg[model], "config.context" end
+  local learned = model and tonumber(M.learned_context()[model])
+  if learned then return learned, "learned from the provider" end
+  local n = M.local_context()               -- a local server's real, self-reported window
+  if n then return n, "the local server" end
+  n = catalog_context(model)
+  if n then return n, "the model catalog" end
+  if M.CONTEXT[model] then return M.CONTEXT[model], "built in" end
+  if cfg and cfg.default then return cfg.default, "config.context default" end
+  return M.CONTEXT.default, "default, window unknown"
+end
+
+function M.context_limit(sess, route)
+  return (M.context_window(sess, route))
 end
 
 -- How full the context is, in tokens, and where the number came from.
@@ -2420,6 +2471,26 @@ local function fit_window(sess, route, body, opts)
     { hint = "Set a larger window if the model has one (--context-window), or start a fresh session." })
 end
 
+-- The provider refused `body` as longer than the model's window, and said what
+-- the window is: `err` carries it (M.context_refusal). Remember it for the
+-- model, and make the request fit it -- fit_window, told the size the provider
+-- counted -- or fail there with a context_window error. The caller sends the
+-- request once more.
+local function learn_window(sess, route, body, opts, err)
+  local model = body.model
+  learn_context(model, err.window)
+  -- A session's or the user's own larger number was wrong about this model;
+  -- the session is corrected, config.context is left as the user wrote it.
+  if M.context_limit(sess) > err.window then sess.context_limit = err.window end
+  bog.log(string.format("the provider says the context window of %s is %d tokens; "
+    .. "making the request fit and sending it once more", tostring(model), err.window))
+  sess.usage = sess.usage or { input = 0, output = 0, cached = 0, cache_write = 0, turns = 0 }
+  sess.usage.last_input = err.prompt or (err.window + 1)
+  sess.usage.last_input_n = #sess.messages
+  fit_window(sess, route, body, opts)
+  body.max_tokens = M.request_max_tokens(sess, route, body)
+end
+
 -- The limits a sub-agent starts with, from the session that spawned it.
 --
 -- A child on the parent's model gets the parent's context window and reply
@@ -2524,9 +2595,15 @@ end
 
 -- The token count at which a session compacts, and that as a fraction of its
 -- window (what a status line shows as "compacts at N%").
+--
+-- compact_at_tokens (`boggart config set compact_at_tokens 200000`) compacts a
+-- large window earlier than its size asks for, for cheaper turns; it never
+-- raises the threshold, and a session's own compact_ratio overrides it.
 function M.compact_threshold(sess)
   sess = sess or bog.session
-  return window.threshold(M.context_limit(sess), sess.compact_ratio)
+  local at = window.threshold(M.context_limit(sess), sess.compact_ratio)
+  local cap = not sess.compact_ratio and require("threadconfig").user("compact_at_tokens")
+  return cap and math.min(at, cap) or at
 end
 function M.compact_fraction(sess)
   sess = sess or bog.session
@@ -3602,7 +3679,13 @@ function M.run_on(sess, user_text, on_text, opts)
       if not okb then return nil, "deadline" end
       return m, st
     end
-    local msg, stop = call_model()
+    local sent, msg, stop = pcall(call_model)
+    if not sent then
+      local err = msg
+      if not (M.is_error(err) and err.window) then error(err, 0) end
+      learn_window(sess, route, body, opts, err)
+      msg, stop = call_model()
+    end
     -- A forced tool some models then ignore (constraint suppression): ask once
     -- more with the choice withdrawn rather than accept a turn with no call.
     if msg and body.tool_choice then

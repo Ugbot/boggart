@@ -34,8 +34,7 @@ ck(limit{ model = "deepseek-v4-flash" } == api.CONTEXT["deepseek-v4-flash"],
    "an uncatalogued model in M.CONTEXT uses it")
 ck(limit{ model = "nobody-has-heard-of-this" } == api.CONTEXT.default, "anything else: the default")
 
--- The shipped catalog knows current Claude windows; M.CONTEXT's 200k is only a
--- fallback for a store without the catalog.
+-- The shipped catalog knows current Claude windows.
 local opus = require("catalog").model("claude-opus-5")
 if opus and tonumber(opus.context) then
   ck(limit{ model = "claude-opus-5" } == tonumber(opus.context),

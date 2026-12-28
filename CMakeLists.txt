@@ -1710,6 +1710,8 @@ list(APPEND BOGGART_LUA_SUITES integration)
 list(APPEND BOGGART_LUA_SUITES swarm)
 list(APPEND BOGGART_LUA_SUITES mockwire)
 list(APPEND BOGGART_LUA_SUITES context_catalog)
+# a provider's "prompt is too long" teaches the window; compact_at_tokens
+list(APPEND BOGGART_LUA_SUITES context_learn)
 list(APPEND BOGGART_LUA_SUITES usage_accounting)
 list(APPEND BOGGART_LUA_SUITES compact_call)
 list(APPEND BOGGART_LUA_SUITES compact_size)

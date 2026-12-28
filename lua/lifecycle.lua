@@ -520,6 +520,14 @@ function M.doctor()
       return bog.db and bog.session and require("route").compaction_line(bog.session)
     end)
     if okc and cl then line("  " .. cl) end
+    -- and how large the model's window is taken to be, and who says so
+    local okw, win, from = pcall(function()
+      if bog.db and bog.session then return bog.api.context_window(bog.session) end
+    end)
+    if okw and win then
+      kv("context", string.format("%d tokens  (%s), compacts at %d", win, from,
+        math.floor(bog.api.compact_threshold(bog.session))))
+    end
   end
   if masked == "(unset)" and not base then
     problem("No credentials and no endpoint: boggart cannot reach a model at all.\n" ..

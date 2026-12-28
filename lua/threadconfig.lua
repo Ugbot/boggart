@@ -69,6 +69,11 @@ M.KEYS = {
   ["thread.perm_mode"] = { valid = valid_mode, help = "permission mode a new thread opens in (a project's only narrows)" },
   ["thread.branch_prefix"] = { valid = valid_prefix, default = "boggart/", help = "prefix of a new thread's branch" },
   ["thread.setup"] = { valid = valid_text, help = "bootstrap command run once in a new worktree" },
+  -- api.compact_threshold: a cap, so it can only compact earlier than the
+  -- model's window does. User layer only, like every other compaction setting.
+  ["compact_at_tokens"] = { valid = function(v)
+      local n = math.tointeger(tonumber(v)); return n ~= nil and n >= 1000 end, number = true,
+    user_only = true, help = "compact a conversation at this many tokens, when its window would allow more" },
   ["thread.handoff_tokens"] = { valid = valid_count, default = 2000, number = true,
     help = "token cap of the handoff summary a model switch carries" },
   -- MCP import (lua/mcpconfig.lua, BPROJ-11): user layer only; a repository

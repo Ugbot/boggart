@@ -33,6 +33,17 @@ ok(#C.providers() > 10, "a fresh store knows providers (" .. #C.providers() .. "
 ok(#C.models{} > 10, "and models (" .. #C.models{} .. ")")
 eq(C.seed_if_empty(), false, "seeding again is a no-op -- a curated catalog is never overwritten")
 
+-- A model's window is stated in one place: the catalog, or api.CONTEXT for a
+-- model the catalog does not list. Two answers for one model drift apart.
+do
+  local both = {}
+  for id in pairs(require("json").decode(boggart.embedded("models.json")).models) do
+    if bog.api.CONTEXT[id] then both[#both + 1] = id end
+  end
+  table.sort(both)
+  eq(table.concat(both, " "), "", "no catalogued model has a second window in api.CONTEXT")
+end
+
 -- ---- rows come back as Lua values, not SQLite ones ------------------------
 -- SQLite has no boolean, so a capability arrives as 0 or 1 -- and BOTH are
 -- truthy in Lua. Every row must leave the module with real booleans or
