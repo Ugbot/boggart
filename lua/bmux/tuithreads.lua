@@ -367,8 +367,10 @@ function UI:event(e)
   local r = type(d.result) == 'table' and d.result or {}
   if name == 'thread:rejected' then
     local ps, hs = type(d.paths) == 'table' and #d.paths or 0, type(d.hunks) == 'table' and #d.hunks or 0
+    local n = 0
+    for i = 1, hs do n = n + (type(d.hunks[i]) == 'table' and type(d.hunks[i].hunks) == 'table' and #d.hunks[i].hunks or 0) end
     self:note('Discarded ' .. (ps > 0 and (ps .. ' file(s)') or '') .. (ps > 0 and hs > 0 and ', ' or '')
-      .. (hs > 0 and (hs .. ' file(s) of hunks') or '') .. '; previous state at ' .. tostring(d.safety_ref or '?'))
+      .. (hs > 0 and (n .. ' hunk(s) in ' .. hs .. ' file(s)') or '') .. '; previous state at ' .. tostring(d.safety_ref or '?'))
   elseif name == 'thread:committed' or name == 'thread:pushed' or name == 'thread:pr_opened' then
     -- per repository in a multi-repo thread, and what failed said (BMUX-221)
     local text = View.ship_text(name, r)

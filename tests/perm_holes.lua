@@ -219,6 +219,10 @@ do
     local v, why = perm.decide("bash", { command = c }, st)
     eq(v, "allow", "always: an in-workspace command runs [" .. c .. "] (" .. tostring(why) .. ")")
   end
+  -- the reason names what the glob is and why it matters (BMUX-272)
+  local _, gwhy = perm.decide("bash", { command = "c* sub && touch x" }, st)
+  ck(tostring(gwhy):find("a glob the shell could expand to cd, which changes where or what the command runs (c*)", 1, true) ~= nil,
+    "a glob's reason is readable: " .. tostring(gwhy))
   -- every trick run for real: under the old reading these were allowed, so
   -- prove the ones the check now asks about would in fact have escaped
   -- (dash, Ubuntu's sh, has no brace expansion and no `time` keyword, so there

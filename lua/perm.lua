@@ -1501,7 +1501,12 @@ local ASSIGNERS = { export = true, declare = true, typeset = true, readonly = tr
 local GLOB_NAMES = { "cd", "pushd", "popd", "source", ".", "alias", "eval", "CDPATH", "cdable_vars" }
 for k in pairs(CMD_KEEP) do GLOB_NAMES[#GLOB_NAMES + 1] = k end
 for k in pairs(ASSIGNERS) do GLOB_NAMES[#GLOB_NAMES + 1] = k end
-table.sort(GLOB_NAMES)
+-- cd first: a glob that could be several of them is reported as the one a
+-- reader knows
+table.sort(GLOB_NAMES, function(a, b)
+  if (a == "cd") ~= (b == "cd") then return a == "cd" end
+  return a < b
+end)
 local GLOB_PREFIXES = { "CDPATH=" }
 
 -- glob_name(word, mask, assigns) -> the checked name a glob in this word could
@@ -1562,7 +1567,10 @@ reach_text = function(command, st, depth, nested, cx)
         return "a change to how cd finds directories (" .. w .. ")"
       end
       local gname = glob_name(w, t.m, assigns)
-      if gname then return "a glob that can expand to " .. gname .. " (" .. w .. ")" end
+      if gname then
+        return "a glob the shell could expand to " .. gname .. ", which changes where or what the command runs ("
+          .. w .. ")"
+      end
       -- an alias changes what later words run; a sourced script runs in this
       -- shell, so it can change directory for the rest of the command
       if name == "alias" then return "an alias, which changes what later words run" end
