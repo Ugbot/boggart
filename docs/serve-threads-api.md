@@ -1350,11 +1350,12 @@ thread holds at most 4 live terminals. The shell has `BOGGART_THREAD_ID` and
 the server pane context (`boggart ctl`, `boggart thread`; see
 docs/bmux-manual-agents.md). Attach, type and read the screen through
 `/terminals/:id/...` like any server terminal. `GET /threads/:id/terminals`
-lists them; the thread object carries the same list as `terminals`.
+lists the open ones; the thread object carries the same list as `terminals`.
 
 When the thread ends (archived through PATCH, landed and cleaned up, removed),
 its idle terminals are closed; a terminal whose foreground is a running
-command is kept and listed, so nothing the person started is killed. PATCH
+command is kept and listed, so nothing the person started is killed, and is
+closed within a second or so of that command ending. PATCH
 `{archived: true}` answers with `terminals_closed` and `terminals_kept`.
 Terminals and their thread binding live in the serve process: a restart ends
 both.

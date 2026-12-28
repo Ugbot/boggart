@@ -53,7 +53,7 @@ function M.new(opts)
     owned=opts.owned,changed=opts.changed}
   -- One sweep for every pane: wrapper heartbeats, attached TUIs that stopped
   -- syncing (gone within 2 s, BMUX-162), dead shells and unwrapped agents in
-  -- the foreground. No per-pane timer.
+  -- the foreground, ended threads' terminals gone idle. No per-pane timer.
   self.timer=uv.new_timer()
   self.timer:start(500,500,function()if self.server then self:sweep()end end)
   self.timer:unref()
@@ -79,6 +79,9 @@ end
 function Host:sweep()
   pcall(self.service.expire,self.service)
   pcall(self.discover.sweep,self.discover,self.by_entry)
+  -- terminals an ended thread left busy (BMUX-290)
+  local terms=package.loaded.threadterm
+  if terms then pcall(terms.sweep)end
 end
 
 function Host:pane_of(entry)return self.by_entry[entry]end

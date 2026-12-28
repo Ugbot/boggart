@@ -4,8 +4,10 @@
 -- #6229: POST /threads/:id/terminals opens a server terminal whose shell cwd
 --        is the thread's worktree (pwd read back from the screen), and
 --        GET /threads/:id lists the terminal id.
--- #6230: archiving the thread closes its idle terminals and keeps a busy one;
---        a thread that ends another way (landed) closes the rest.
+-- #6230: archiving the thread closes its idle terminals and keeps a busy one,
+--        which closes by itself once its command ends (BMUX-290); a thread
+--        that ends another way (landed) closes its idle ones. A closed
+--        terminal is not in the thread's list.
 -- Plus: the workspace boundary (a managed worktree that now resolves outside
 -- $BOGGART_HOME/worktrees is refused), no client cwd, an ended thread gets
 -- no terminal, the pane context reaches the shell, and every pty is closed.
@@ -131,16 +133,32 @@ local result_ok, result_err = xpcall(function()
   local _, st2 = http("GET", "/terminals/" .. t2.id)
   eq(st2.closed, false, "the busy terminal is still open")
   eq((http("POST", "/threads/" .. A.id .. "/terminals", {})), 409, "an archived thread gets no new terminal")
-  -- the command finishes; the thread then ends another way (landed)
+  local function ids_of(tid)
+    local _, gg = http("GET", "/threads/" .. tid .. "/terminals")
+    local out = {}
+    for _, t in ipairs(type(gg) == "table" and gg.terminals or {}) do out[#out + 1] = t.id end
+    return table.concat(out, " ")
+  end
+  eq(ids_of(A.id), t2.id, "the closed terminal is not listed, the busy one is")
+  -- the command finishes: nothing happens to the thread, and it closes
   send(t2.id, "\3")
-  ok(drive(5000, function()
-    local _, gg = http("GET", "/threads/" .. A.id .. "/terminals")
-    for _, t in ipairs(gg.terminals or {}) do if t.id == t2.id then return t.busy == false end end
-  end), "the busy terminal goes idle")
-  local row = assert(ts.set(A.id, { state = "landed" }))
+  ok(drive(30000, function() local _, x = http("GET", "/terminals/" .. t2.id); return x.closed == true end),
+    "the kept terminal closes once its command ends")
+  ok(drive(30000, function() return not uv.kill(t2.pid, 0) end), "... and its shell is gone")
+  eq(ids_of(A.id), "", "... and the thread lists no terminal")
+
+  -- a thread that ends another way (landed) closes its idle terminals
+  local _, bl = http("POST", "/threads/" .. B.id .. "/terminals", {})
+  local t4 = bl.terminal
+  ok(drive(30000, function()
+    local _, gg = http("GET", "/threads/" .. B.id .. "/terminals")
+    return gg.terminals and gg.terminals[1] and gg.terminals[1].busy == false
+  end), "a terminal on B is idle")
+  local row = assert(ts.set(B.id, { state = "landed" }))
   bog.events.emit("thread:updated", { thread = T.public(row) })
-  ok(drive(5000, function() local _, x = http("GET", "/terminals/" .. t2.id); return x.closed == true end),
+  ok(drive(30000, function() local _, x = http("GET", "/terminals/" .. t4.id); return x.closed == true end),
     "a thread that ended by another path closes its idle terminals")
+  assert(ts.set(B.id, { state = "idle" }))
 
   -- ---- stop closes every pty --------------------------------------------------------
   local _, b3 = http("POST", "/threads/" .. B.id .. "/terminals", {})

@@ -24,6 +24,7 @@ local ENDED = { archived = true, removed = true, landed = true }
 M.ENDED = ENDED
 
 local bound = {}              -- thread id -> { terminal id, ... } (open order)
+local waiting = {}            -- ended thread id -> true: a busy terminal was kept
 
 local function TS() return require("threadstore") end
 local function control() return require("control") end
@@ -33,8 +34,8 @@ local function registry()
   return C.terminals
 end
 
--- The terminals of thread `tid` still in the registry, as status tables.
--- Entries the registry evicted are dropped from the binding.
+-- The open terminals of thread `tid`, as status tables. A closed one is not
+-- listed; entries the registry evicted are dropped from the binding.
 function M.list(tid)
   local reg = registry()
   local ids = bound[tid]
@@ -44,9 +45,11 @@ function M.list(tid)
     local entry = reg.entries[id]
     if entry then
       keep[#keep + 1] = id
-      local st = reg:status(entry)
-      out[#out + 1] = { id = st.id, generation = st.generation, state = st.state, closed = st.closed,
-        pid = st.pid, cols = st.cols, rows = st.rows, cwd = st.cwd, busy = M.busy(entry) }
+      if not entry.closed then
+        local st = reg:status(entry)
+        out[#out + 1] = { id = st.id, generation = st.generation, state = st.state, closed = st.closed,
+          pid = st.pid, cols = st.cols, rows = st.rows, cwd = st.cwd, busy = M.busy(entry) }
+      end
     end
   end
   bound[tid] = #keep > 0 and keep or nil
@@ -114,8 +117,8 @@ function M.open(row, opts)
 end
 
 -- Close the thread's idle terminals; busy ones stay (and are reported).
--- -> { closed = {ids}, kept = {ids} }
-function M.close_idle(tid)
+-- -> { closed = {ids}, kept = {ids} }. quiet: announce it only when one closed.
+function M.close_idle(tid, quiet)
   local reg = registry()
   local out = { closed = {}, kept = {} }
   if not reg or not bound[tid] then return out end
@@ -130,20 +133,37 @@ function M.close_idle(tid)
       end
     end
   end
-  if #out.closed > 0 or #out.kept > 0 then
+  if #out.closed > 0 or (#out.kept > 0 and not quiet) then
     pcall(bog.events.emit, "thread:terminals_closed", { thread_id = tid, closed = out.closed, kept = out.kept })
   end
   return out
 end
 
--- The thread ended (archived, removed, landed): close its idle terminals.
-function M.ended(tid)
+-- The thread ended (archived, removed, landed): close its idle terminals. A
+-- busy one is kept, and closed by sweep() once its command has ended.
+function M.ended(tid, quiet)
   if not bound[tid] then return nil end
-  return M.close_idle(tid)
+  local out = M.close_idle(tid, quiet)
+  waiting[tid] = #out.kept > 0 or nil
+  return out
+end
+
+-- sweep(): the terminals kept busy when their thread ended, looked at again
+-- (the pane host's timer, lua/bmux/panes.lua): nothing announces that a
+-- command in a shell ended. A thread that came back keeps its terminals.
+function M.sweep()
+  if next(waiting) == nil then return end
+  local tids = {}
+  for tid in pairs(waiting) do tids[#tids + 1] = tid end
+  for _, tid in ipairs(tids) do
+    local row = TS().get(tid)
+    if row and ENDED[row.state] and bound[tid] then M.ended(tid, true)
+    else waiting[tid] = nil end
+  end
 end
 
 function M.has(tid) return bound[tid] ~= nil end
-function M.reset() bound = {} end
+function M.reset() bound, waiting = {}, {} end
 
 
 -- The thread a terminal was opened for, or nil.
