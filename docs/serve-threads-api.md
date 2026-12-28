@@ -1706,7 +1706,9 @@ are estimates, not a bill. A call to a local endpoint costs 0 and counts under
 `unknown`. A call belongs to a thread when it was made under the thread's
 session (its current one or one a recorded turn used). Each list is sorted by
 cost, then tokens. The `/usage [24h|7d|30d]` command in the REPL and the cTUI
-prints the same totals from the same fold. Any other query field is 400.
+prints the same totals from the same fold. Any other query field is 400. The
+route reads the records a page at a time off the loop, so other requests are
+served meanwhile.
 
 ## Events
 

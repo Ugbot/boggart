@@ -286,6 +286,25 @@ local result_ok, result_err = xpcall(function()
     eq((request("GET", "/threads/" .. id .. "/ops/" .. last)), 200, "the newest is kept")
   end
 
+  -- ---- GET /usage over a large store keeps the loop turning (BMUX-305) ------------
+  do
+    local N = 60000
+    assert(bog.db:exec("BEGIN IMMEDIATE"))
+    local now = os.time()
+    for i = 1, N do
+      bog.db:run("INSERT INTO records(ts,run_id,agent_id,parent_id,kind,payload) VALUES(?,?,?,?,?,?)",
+        { now - i // 10, 1, i % 50, 0, "span:turn", '{"model":"m' .. (i % 7) .. '","provider":"local","in_tokens":10,"out_tokens":1}' })
+    end
+    assert(bog.db:exec("COMMIT"))
+    local rr, ms, ticks, gap = timed(function() return request("GET", "/usage?range=7d", nil, 120000) end)
+    eq(rr[1], 200, "GET /usage over " .. N .. " records")
+    local tot = type(rr[2]) == "table" and rr[2].totals or {}
+    eq(tot.calls, N, "... counts every one"); eq(tot.input_tokens, 10 * N, "... and sums them")
+    io.write(string.format("thread_offloop: GET /usage took %d ms; %d ticks, longest gap %d ms\n", ms, ticks, gap))
+    ok(ticks >= 5 and gap * 3 < ms, string.format("... the loop kept turning: %d ticks, longest gap %d of %d ms", ticks, gap, ms))
+    bog.db:run("DELETE FROM records WHERE kind='span:turn'", {})
+  end
+
   -- ---- POST commit: the guards read git off the loop; 202 {op} as before ---------
   uv.os_setenv("SLOWGIT_S", "0.05")
   s, b = request("POST", "/threads/" .. id .. "/commit", { message = "from the route", confirm = true })

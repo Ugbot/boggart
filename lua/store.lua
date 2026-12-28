@@ -183,6 +183,7 @@ CREATE TABLE IF NOT EXISTS records (
   payload TEXT                  -- JSON detail
 );
 CREATE INDEX IF NOT EXISTS records_run ON records(run_id, id);
+CREATE INDEX IF NOT EXISTS records_kind_ts ON records(kind, ts);  -- a kind over a time window (usage.lua)
 
 -- The model catalog: where each model lives, what it can do, and which model
 -- answers to which role.
