@@ -1785,17 +1785,49 @@ function M.reject(id, opts)
       end
       return parse_hunks(patch)
     end
-    -- a hunk is named by its number, and the agent may have edited since the
-    -- person looked: the ones that say what they expect must still be it
-    for _, h in ipairs(hunks) do
-      if h.expect then
-        local _, hs = hunks_of(h.path)
-        local cur = type(hs) == "table" and hs[h.hunk]
-        if not cur or review.hunk_digest(table.concat(cur, "\n")) ~= h.expect:lower() then
-          g({ "update-ref", "-d", safety_ref })
-          return nil, "hunk_changed", string.format("hunk %d of %s is not the one that was shown any more "
-            .. "(the file was edited since); nothing was discarded, load the diff again", h.hunk, h.path)
+    -- renamed_hunks_of(p): the same for a file the diffs show as renamed (they
+    -- are made with -M), against its old name's content, or nil when p is no
+    -- rename. The header names p on both sides, so a hunk is taken back in p
+    -- and the rename itself stays.
+    local function renamed_hunks_of(p)
+      if g({ "cat-file", "-e", target .. ":" .. p }) then return nil end
+      local list = g({ "diff", "--name-status", "-z", "--no-ext-diff", "-M", "--diff-filter=R", target, safety }, true)
+      local old
+      for o, n in (list or ""):gmatch("R%d*%z([^%z]+)%z([^%z]+)%z") do if n == p then old = o end end
+      if not old then return nil end
+      local patch = g({ "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M",
+        "--src-prefix=a/", "--dst-prefix=b/", target, safety, "--", old, p }, true)
+      local header, hs = parse_hunks(patch or "")
+      for _, l in ipairs(header) do
+        if l:sub(1, 4) == "+++ " then return { "--- " .. l:sub(5):gsub("b/", "a/", 1), l }, hs end
+      end
+      return nil   -- no text hunks (a pure rename, a binary file)
+    end
+    -- a hunk is named by its number in the diff the person saw: the thread's
+    -- or a turn's (a rename shown as one), or one file's own, where a renamed
+    -- file is all new. The agent may have edited since: the ones that say what
+    -- they expect must still be it.
+    local shown = {}
+    local function wrong_hunk(p, hs)
+      for _, h in ipairs(hunks) do
+        if h.path == p and h.expect then
+          local cur = type(hs) == "table" and hs[h.hunk]
+          if not cur or review.hunk_digest(table.concat(cur, "\n")) ~= h.expect:lower() then return h.hunk end
         end
+      end
+    end
+    for _, h in ipairs(hunks) do
+      local p = h.path
+      if not shown[p] and differs[p] then
+        local header, hs = renamed_hunks_of(p)
+        if not header or wrong_hunk(p, hs) then header, hs = hunks_of(p) end
+        shown[p] = { header, hs }
+      end
+      local bad = wrong_hunk(p, shown[p] and shown[p][2])
+      if bad then
+        g({ "update-ref", "-d", safety_ref })
+        return nil, "hunk_changed", string.format("hunk %d of %s is not the one that was shown any more "
+          .. "(the file was edited since); nothing was discarded, load the diff again", bad, p)
       end
     end
     local touched = {}
@@ -1847,7 +1879,7 @@ function M.reject(id, opts)
       for _, p in ipairs(order) do
         if not differs[p] then return undo(p .. " does not differ from the target; it has no hunks") end
         if not inside(p) then return undo("a parent of " .. p .. " is not a directory in the worktree") end
-        local header, hs = hunks_of(p)
+        local header, hs = shown[p][1], shown[p][2]
         if not header then return undo(hs) end
         local pick = {}
         for kk in pairs(by_path[p]) do

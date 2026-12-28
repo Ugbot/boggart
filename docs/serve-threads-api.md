@@ -1270,7 +1270,9 @@ link itself first. The parents are looked at again after git has run, so a
 directory swapped for a link meanwhile fails the op too. `hunks` is `[{path, hunk}]` with `hunk` counted from 1
 in that file's diff from the target to the worktree, so the numbering follows
 `to`: for `base` it is the order the thread diff shows them in, for `turn:N`
-it is the diff against turn N's content, not the branch diff. A number can
+it is the diff against turn N's content, not the branch diff. A hunk of a file
+those diffs show as renamed is taken back in the file under its new name; the
+rename stays. A number can
 name another hunk once the agent has edited the file, so a hunk may carry
 `expect`: the hex sha256 of the hunk as the diff showed it, its `@@` line and
 its lines joined by newlines (CRLF as LF), with no final newline. When the hunk
