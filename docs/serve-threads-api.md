@@ -1194,7 +1194,8 @@ absolute path is a 400. A file whose parent directory was deleted (the agent
 removed or moved the whole directory) is put back with its directories. A
 file whose existing parent is a symlink or a file (a tracked directory swapped
 for a link) fails the op and nothing is written through the link; reject the
-link itself first. `hunks` is `[{path, hunk}]` with `hunk` counted from 1
+link itself first. The parents are looked at again after git has run, so a
+directory swapped for a link meanwhile fails the op too. `hunks` is `[{path, hunk}]` with `hunk` counted from 1
 in that file's diff from the target to the worktree, so the numbering follows
 `to`: for `base` it is the order the thread diff shows them in, for `turn:N`
 it is the diff against turn N's content, not the branch diff. The chosen

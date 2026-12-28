@@ -1781,6 +1781,14 @@ function M.reject(id, opts)
       end
       return nil, "internal", msg .. " (the files were put back; the previous state is at " .. safety_ref .. ")"
     end
+    -- inside(p) and the git step after it are two steps, and the worktree is
+    -- live (force allows a running turn): a parent swapped for a symlink
+    -- between them is not written through, git replaces the link (restore) or
+    -- refuses the path (apply). Looked at again after the step, so a reject
+    -- never reports a file it put back somewhere p no longer names (BMUX-270).
+    local function swapped(p)
+      return "a parent of " .. p .. " stopped being a directory in the worktree while it was put back"
+    end
     local done_paths, done_hunks = {}, {}
     for _, p in ipairs(paths) do
       if not differs[p] then
@@ -1792,6 +1800,7 @@ function M.reject(id, opts)
         touched[#touched + 1] = p
         local okr, rerr = g({ "restore", "--source=" .. target, "--worktree", "--", p })
         if not okr then return undo("restoring " .. p .. " failed: " .. tostring(rerr)) end
+        if not inside(p) then return undo(swapped(p)) end
         done_paths[#done_paths + 1] = { path = p, action = "restored" }
       else
         touched[#touched + 1] = p
@@ -1837,6 +1846,7 @@ function M.reject(id, opts)
         local oka, aerr = g({ "apply", "-R", "--whitespace=nowarn", gp })
         os.remove(gp)
         if not oka then return undo("reverse-applying " .. p .. " failed: " .. tostring(aerr)) end
+        if not inside(p) then return undo(swapped(p)) end
         local ks = {}
         for kk in pairs(by_path[p]) do ks[#ks + 1] = kk end
         table.sort(ks)

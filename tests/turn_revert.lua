@@ -9,6 +9,9 @@
 --   since the turn -> compacted, files_only restores the files and keeps the
 --   messages; a message changed in place -> rewritten, files_only works too; a
 --   checkpoint or worktree that cannot be read -> tree_changed (BMUX-268);
+--   a reject whose directory is swapped for a symlink around its git step
+--   writes nothing outside the worktree and does not report success over a
+--   path that is no longer there (BMUX-270);
 --   the REPL's /turns lists each turn with its 7-character sha, and /revert
 --   prints 'reverted to turn N-1'.
 --
@@ -195,6 +198,50 @@ local result_ok, err = xpcall(function()
   eq(read(t.cwd .. "/h2.txt"), nil, "h2 is gone")
   eq(read(t.cwd .. "/h1.txt"), "h1\n", "h1 stays")
   eq(#S.messages, 4, "and the conversation is kept")
+
+  -- a directory swapped for a symlink around a reject's git step (BMUX-270)
+  local proc = require("proc")
+  local real_run = proc.run
+  local function swap_case(name, verb, after, opts)
+    local x = assert(T.open({ repo = repo, title = "swap " .. name }))
+    write(x.cwd .. "/sub/f.txt", "changed\n")
+    local outside = real .. "/outside-" .. name
+    assert(sys.mkdir_p(outside)); write(outside .. "/f.txt", "changed\n")
+    local swapped = false
+    local function swap()
+      swapped = true
+      assert(os.rename(x.cwd .. "/sub", x.cwd .. "/sub.was"))
+      assert(uv.fs_symlink(outside, x.cwd .. "/sub"))
+    end
+    proc.run = function(a, ...)
+      local hit = false
+      for _, v in ipairs(type(a) == "table" and a.argv or {}) do hit = hit or v == verb end
+      if not hit or swapped then return real_run(a, ...) end
+      if not after then swap() end
+      local res = real_run(a, ...)
+      if after then swap() end
+      return res
+    end
+    local r1, c1, w1 = T.reject(x.id, opts)
+    proc.run = real_run
+    ok(swapped, name .. ": the directory was swapped at the git step")
+    eq(read(outside .. "/f.txt"), "changed\n", name .. ": nothing outside the worktree is written")
+    local names = {}
+    local d = uv.fs_scandir(outside)
+    while d do local n = uv.fs_scandir_next(d); if not n then break end; names[#names + 1] = n end
+    eq(table.concat(names, " "), "f.txt", name .. ": and nothing is added there")
+    if sys.lstat(x.cwd .. "/sub") == "link" then
+      ok(r1 == nil, name .. ": with the link in place the reject fails (" .. tostring(c1) .. ")")
+      ok(r1 ~= nil or tostring(w1):find("sub/f.txt", 1, true) ~= nil, name .. ": and names the path: " .. tostring(w1))
+    end
+  end
+  assert(sys.mkdir_p(repo .. "/sub")); write(repo .. "/sub/f.txt", "base\n")
+  sh(G .. "add -A"); sh(G .. "commit -q -m sub")
+  local paths, hunks = { paths = { "sub/f.txt" } }, { hunks = { { path = "sub/f.txt", hunk = 1 } } }
+  swap_case("restore-before", "restore", false, paths)
+  swap_case("restore-after", "restore", true, paths)
+  swap_case("apply-before", "apply", false, hunks)
+  swap_case("apply-after", "apply", true, hunks)
 
   -- not a thread
   T.unbind()
