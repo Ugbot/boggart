@@ -161,6 +161,60 @@ ck(c, "the human commits: " .. tostring(err))
 eq(log("%an"), repo_author, "a human principal's commit keeps the repository's author")
 ck(not log("%B"):find("Boggart-Principal", 1, true), "and gets no principal trailer")
 
+-- ---- 5. the other commit paths: a coding job, a worktree child, a thread's commit --------
+-- Each commits on a managed thread, so each is read back from that worktree's git log.
+local TS = require("threadstore")
+local function wlog(t, fmt)
+  return (tostring(git.run(t.cwd, { "log", "-1", "--format=" .. fmt }) or ""):gsub("%s+$", ""))
+end
+local function change(t, name) local f = assert(io.open(t.cwd .. "/" .. name, "w")); f:write("x\n"); f:close() end
+local function by_agent(t, what)
+  eq(wlog(t, "%an"), "Reviewer", what .. ": the agent is the author")
+  local b = wlog(t, "%B")
+  ck(b:find("Co-Authored-By: Ana <ana@example.com>", 1, true), what .. ": its sponsor is Co-Authored-By:\n" .. b)
+  ck(b:find("Boggart-Principal: agent:reviewer", 1, true), what .. ": and the principal is a trailer")
+  ck(b:find("Boggart-Thread: " .. t.id, 1, true), what .. ": the thread is still named")
+end
+
+local runjob = require("runjob")
+local t1 = assert(TS.create_worktree{ repo = repo, title = "job" })
+change(t1, "job.txt")
+local sha, jerr = runjob.commit(t1, { session_id = kid, task_id = "T-1", message = "job work" })
+ck(sha, "the job commits: " .. tostring(jerr))
+by_agent(t1, "runjob")
+ck(wlog(t1, "%(trailers:key=Boggart-Task,valueonly)") == "T-1", "runjob: the task trailer is in the same block")
+change(t1, "job2.txt")
+ck(runjob.commit(t1, { session_id = sid, message = "a person's job" }), "a human principal's job commits")
+eq(wlog(t1, "%an"), repo_author, "runjob: a human principal keeps the repository's author")
+
+local kids = require("threadkids")
+local parent = assert(TS.create_worktree{ repo = repo, title = "parent" })
+TS.set(parent.id, { session_id = sid })
+local kt = { thread_id = nil }
+do
+  local ptf = kids.parent_thread_for
+  kids.parent_thread_for = function() return parent.id end
+  local k, why = kids.prepare{ parent_id = sid, worktree = true, agent = "reviewer", task = "look" }
+  kids.parent_thread_for = ptf
+  ck(k, "the worktree child is prepared: " .. tostring(why))
+  kt = k
+end
+kids.started(kt, { id = kid })
+local krow = TS.get(kt.thread_id)
+change(krow, "kid.txt")
+local info = kids.finished(kid, "ok")
+ck(info and info.commit, "the child's work is committed: " .. tostring(info and info.commit_error))
+by_agent(krow, "worktree child")
+
+local t2 = assert(TS.create_worktree{ repo = repo, title = "agent thread" })
+TS.set(t2.id, { session_id = kid })
+change(t2, "verb.txt")
+local perm = require("perm")
+perm.state().mode = "auto"
+local r, code, why = require("threadops").commit(t2.id, "thread verb", { confirmed = true })
+ck(r, "the thread's commit verb: " .. tostring(code) .. " " .. tostring(why))
+by_agent(t2, "thread commit")
+
 sys.exec("rm -rf " .. shq(base), 30)
 if fails > 0 then io.write("FAIL principals: ", fails, " of ", count, " check(s)\n"); os.exit(1) end
 print("principals: " .. count .. " checks passed")

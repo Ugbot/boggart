@@ -110,6 +110,10 @@ The committer stays the repository's identity, and a human principal's commit
 is left as the repository would make it. A sponsor with no email of its own
 uses the repository's `user.email`.
 
+The other ways an agent's work is committed follow the same rule: a coding
+job (`runjob`, the job's session), a worktree child (its own session) and a
+thread's `commit` verb (the thread's session).
+
 ## Teams
 
 A team is a name (`eng`, `ops`) and the principals in it (`lua/access.lua`,
