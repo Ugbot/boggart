@@ -71,6 +71,11 @@ end
 local n = assert(imp.normalize(petstore(), { prefix = "api__pets__" }))
 eq(n.base_url, "https://eu.pets.example/v1", "server variables take their defaults")
 eq(#n.ops, 4, "get/post/get/delete; trace is not an HTTP method we offer and deprecated ops are skipped")
+-- TRACE answers with the request it got, the attached credential included, so
+-- it is not a read we can offer (BBONE-143)
+ck(imp.EFFECT.trace == nil, "TRACE has no effect class")
+for _, m in ipairs(imp.METHODS) do ck(m ~= "trace", "TRACE is not an imported method") end
+for _, m in ipairs({ "get", "head", "options" }) do eq(imp.EFFECT[m], "read", m .. " is read") end
 local list = find(n.ops, "api__pets__listPets")
 ck(list ~= nil, "operationId names the tool")
 eq(list and list.effect, "read", "GET is read")

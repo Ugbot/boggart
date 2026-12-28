@@ -14,6 +14,8 @@
 --     prose: GET/HEAD/OPTIONS read, POST/PUT/PATCH write, DELETE destructive.
 --     A spec that calls a POST "safe" does not get to skip the permission
 --     check, because the server, not the summary, decides what a POST does.
+--     TRACE is left out: it is safe as HTTP counts it, but it answers with
+--     the request it got, the attached credential included.
 --   * the host is the provider's, fixed at import. Path parameters are
 --     percent-encoded whole (a "/" included), so a value cannot climb out of
 --     its segment or name another endpoint.
