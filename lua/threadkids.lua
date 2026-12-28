@@ -32,11 +32,22 @@ local function emit(name, data)
 end
 local function log(s) if bog and bog.log then pcall(bog.log, s) end end
 
+-- Model text as a one-line label: no control bytes or escape sequences, at
+-- most 60 bytes, cut on a UTF-8 boundary. It goes into a row title, the
+-- approvals' `agent` and every list of children.
+local function label(s)
+  s = require("threadsource").clean(s):gsub("[\t\n]+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+  if #s > 60 then
+    local cut = 57
+    while cut > 0 and (s:byte(cut + 1) or 0) >= 0x80 and s:byte(cut + 1) < 0xC0 do cut = cut - 1 end
+    s = s:sub(1, cut) .. "..."
+  end
+  return s
+end
+
 -- The first line of a task, short enough for a title.
 local function headline(s)
-  s = tostring(s or ""):match("^%s*([^\n]*)") or ""
-  if #s > 60 then s = s:sub(1, 57) .. "..." end
-  return s
+  return label(tostring(s or ""):match("^%s*([^\n]*)") or "")
 end
 
 -- The thread a spawn from `parent_agent` belongs under: that agent's own child
@@ -84,7 +95,8 @@ function M.prepare(p)
     if p.worktree then return nil, "the parent thread " .. tostring(parent) .. " is gone" end
     return nil
   end
-  local name = (type(p.name) == "string" and p.name ~= "" and p.name) or p.agent or "agent"
+  local name = type(p.name) == "string" and label(p.name) or ""
+  if name == "" then name = p.agent or "agent" end
   local title = name .. ": " .. headline(p.task)
   local meta = { child = { name = name, agent = p.agent, task = tostring(p.task or ""):sub(1, 2000),
     parent_agent = p.parent_id ~= nil and tostring(p.parent_id) or nil, started = os.time(),

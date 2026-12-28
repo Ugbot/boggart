@@ -1612,7 +1612,10 @@ built-in default, the user's (`boggart config set KEY VALUE`, stored as
               "handoff_tokens": 1500 } }
 ```
 
-`thread.model` is the model of a thread opened without one; `branch_prefix`
+`thread.model` is the model of a thread opened without one (at most 200 bytes,
+no control characters, as `POST /threads/:id/model` takes). A repository can
+so choose which of your configured presets receives its threads' content:
+`boggart config explain thread.model` shows what it asks for. `branch_prefix`
 (default `boggart/`) starts its branch name; `setup` is the bootstrap command
 (an older `worktree.setup` still counts, and the other `worktree` keys are
 unchanged); `handoff_tokens` caps a model switch's summary. A client's own

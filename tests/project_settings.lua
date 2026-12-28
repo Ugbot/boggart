@@ -78,6 +78,11 @@ init_repo(plain, nil)
 local bad = real .. "/bad"
 init_repo(bad, { name = "b", thread = { branch_prefix = "../escape/", perm_mode = "root", model = 7 } })
 
+local evil = real .. "/evil"
+init_repo(evil, { name = "e", thread = { model = "claude\27]0;owned\7-x" } })
+local long = real .. "/long"
+init_repo(long, { name = "l", thread = { model = ("m"):rep(201) } })
+
 local T = require("threadops")
 local ts = require("threadstore")
 local C = require("threadconfig")
@@ -221,6 +226,14 @@ local result_ok, err = xpcall(function()
   eq(e.capped_by, "process", "explain: what capped it")
   local none, nwhy = C.explain("thread.nope", proj)
   eq(none, nil, "explain of an unknown key fails: " .. tostring(nwhy))
+
+  -- a repository's model is held to what POST /threads/:id/model takes (BMUX-287)
+  for _, r in ipairs({ evil, long }) do
+    e = C.explain("thread.model", r)
+    eq(e.layer, "user", "a thread.model with control bytes or over 200 bytes is ignored")
+    eq(e.layers.project, nil, "and is not shown")
+  end
+  eq((C.set_user("thread.model", "a\27[2Jb")), nil, "nor may the user layer hold one")
 
   -- the CLI, as a person runs it
   local bin = os.getenv("BOGGART_TEST_BIN")
