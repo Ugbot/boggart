@@ -694,7 +694,8 @@ The overall `status`, first match:
 5. any build or suite whose verdict is fail: **fail**;
 6. else any infra: **infra**;
 7. else any inconclusive (a skip, no tests, an unbelievable report, a trust floor, a ratchet drop): **inconclusive**;
-8. else **pass**.
+8. a gate run that would pass with overlay Lua active: **inconclusive**, "harness overlaid" (see "Golden mode");
+9. else **pass**.
 
 | Status | Exit code |
 |---|---|
@@ -704,6 +705,21 @@ The overall `status`, first match:
 | `infra` | 3 |
 
 `reasons` names every build and suite that did not pass, with its status and why (at most 50, then a count).
+
+### Golden mode
+
+A gate verdict has to come from Boggart's own code. Every `--mode gate` run is golden (`lua/testrun/golden.lua`):
+
+- each step starts with a private HOME and no `BOGGART_HOME`, so a Boggart that a test starts has a fresh home with no
+  overlay (this holds in loop mode too);
+- Lua under `<BOGGART_HOME>/lua` can change the runner itself. A `.lua` file there that differs from the baked-in copy
+  (outside dot directories such as `tools/.revisions`, which are never loaded) makes `harness.state` `overlaid` and turns a pass into inconclusive; a fail stays a fail. The check is made when the
+  verdict is, so a file written during the run counts. `BOGGART_SAFE=1 boggart test --mode gate` loads no overlay and is golden;
+- while the run is going, tools that change what Boggart runs next (`define_tool`, `define_skill`, `on_event`,
+  `reload` and the rest of `golden.SELFMOD`) are refused in that process.
+
+`harness_digest` is the sha256 of the version and every baked-in module, in both modes: two runs of one build agree,
+and a build with any other Lua does not.
 
 Not applied yet: test-level flakes (one failed test that passes when rerun alone; retries rerun the whole suite)
 and the ratchet's history come with the flake work, F2P/P2P with the baseline proof, the tamper guard later; until then `f2p`, `p2p` and `tamper` are `null` and
@@ -769,8 +785,8 @@ The table between the markers is read by `tests/testrun_verdict.lua`, which chec
 | `manifest_digest` | `string` | sha256 of the manifest source |
 | `manifest_source` | `enum:file,inline,inferred` | where the manifest came from: `boggart.tests.lua`, source text, or guessed |
 | `plan_digest` | `string` | the plan's digest |
-| `harness_digest` | `string\|null` | digest of the runner's own code; null until golden mode |
-| `harness` | `object` | `name`, `version` (Boggart's), `lua`, `golden` (false until golden mode) |
+| `harness_digest` | `string\|null` | sha256 of Boggart's version and every module baked into it (see "Golden mode") |
+| `harness` | `object` | `name`, `version` (Boggart's), `lua`, `golden` (a gate run with no overlay), `state` (`golden`, `overlaid` or `loop`) |
 | `sandbox` | `enum:none,best,required` | the confinement achieved: always `none` for now |
 | `network_enforced` | `boolean` | whether the network was cut off: always `false` for now |
 | `unenforced` | `array` | `{ decl, name, field, value, reason }` for each declared manifest field the run did not apply (see "What the runner applies"); `value` is null for a list |
@@ -904,7 +920,9 @@ The declared tests run when
 
 `gate` and `quick` are profile names: a manifest that declares them gets that profile, one that does not gets its
 default selection in that mode. Any other name must be a declared profile. A child with no checkout of its own is
-not judged by default: the process directory is the host's, and its manifest would test the host's project.
+not judged by default: the process directory is the host's, and its manifest would test the host's project. Nor is a
+child spawned inside a test run (`BOGGART_RUN_MARKER` is set): that run is already judging, and a suite that spawned
+a child in the checkout would start the same run again, without end.
 
 The completion record carries the run: `rec.testrun = { status, kind, profile, mode, run_id, digest, failing }` on
 the child, in its `agent:exit` telemetry record and in the result message its parent receives. `digest` is the

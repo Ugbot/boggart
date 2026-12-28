@@ -42,9 +42,15 @@ Everything here is enforced by a gate, so run them rather than guessing:
 
 ```sh
 cmake -B build -G Ninja && cmake --build build
-ctest --test-dir build           # every Lua suite
+BOGGART_SAFE=1 ./boggart test --profile gate --mode gate   # the landing check: one verdict, exit 0 only on a pass
+ctest --test-dir build           # every Lua suite, by hand
 ninja -C build core-parity       # the CLI and the studio are one engine
 ```
+
+`boggart test` reads [`boggart.tests.lua`](./boggart.tests.lua): it configures,
+builds and runs the ctest suites labelled `gate`, with no keys in their
+environment. `./boggart test --profile quick` is the faster set, and `--json`
+prints the verdict record ([docs/testrun.md](./docs/testrun.md)).
 
 If you touched the studio, also:
 

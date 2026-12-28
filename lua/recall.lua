@@ -158,7 +158,9 @@ function M.score(row, rel, now)
 end
 
 -- rank(rows, now) -> rows, sorted, each carrying .score. Own-project rows stay
--- ahead of global ones whatever they score (lua/store.lua's rule).
+-- ahead of crew ones, and those ahead of global ones, whatever they score
+-- (lua/store.lua's rule).
+local GROUP = { project = 1, crew = 2, org = 3 }
 function M.rank(rows, now)
   now = now or M.now()
   local rel = relevances(rows)
@@ -168,8 +170,9 @@ function M.rank(rows, now)
     order[i] = { row = r, i = i }
   end
   table.sort(order, function(a, b)
-    local ga, gb = a.row.project == nil, b.row.project == nil
-    if ga ~= gb then return gb end
+    local ga = GROUP[a.row.scope] or (a.row.project == nil and 3 or 1)
+    local gb = GROUP[b.row.scope] or (b.row.project == nil and 3 or 1)
+    if ga ~= gb then return ga < gb end
     if a.row.score ~= b.row.score then return a.row.score > b.row.score end
     return a.i < b.i
   end)

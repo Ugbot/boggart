@@ -23,8 +23,10 @@ whole.
   - §7 **CodeRabbit** — an AI PR-review *platform*; the brain is boggart's
     strength, the platform is a separate build. Compete as a local-first,
     CI-integrated, swarm reviewer, not a SaaS clone.
-  - §8 **t3code** — an agent control surface; complementary. Borrow git-ref
-    checkpointing (done) and *be controllable* rather than build a client suite.
+  - §8 **t3code** — an agent control surface. Boggart runs the same thread loop
+    itself, with the bmux server as its home surface
+    ([adr/t3-loop-home-surface.md](adr/t3-loop-home-surface.md)), and stays
+    controllable from outside ([driving.md](driving.md)).
   - **Appendix** — why Lua, not a Lisp or a Scheme (the runtime vs the surface;
     Fennel dissolves the question).
 - **`rendering.md`** — lite-xl visual/perf borrows for the studio (HiDPI and

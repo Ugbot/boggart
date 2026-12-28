@@ -1,0 +1,118 @@
+# boggart.yml -- Boggart's CI home (docs/review.md, docs/build.md). Copy it to
+# .github/workflows/boggart.yml in your repository.
+#
+#   review  a pull request opened or pushed to: one review, posted on the PR
+#   build   an issue labelled `boggart-build`: worked to a pull request
+#
+# Each run is a throwaway machine: the released static binary, a data directory
+# that starts empty, and nothing left behind. What has to outlive the run (the
+# review records, the build journals) is an artifact, named by PR or issue and
+# restored at the start of the next run on it, so each run adds to the last.
+#
+# Set in the repository: secret ANTHROPIC_API_KEY; variable BOGGART_VERSION, a
+# release tag such as v0.3.0; variable BOGGART_VERIFY, the command a build must
+# pass, such as `make test`. For builds, allow Actions to create pull requests.
+# A PR opened with github.token does not start other workflows, so the build
+# job stops once the PR is open; give it a token of your own as GH_TOKEN and
+# drop --no-watch to have it see CI through.
+name: boggart
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  issues:
+    types: [labeled]
+
+concurrency:
+  group: boggart-${{ github.event.pull_request.number || github.event.issue.number }}
+
+permissions:
+  contents: read
+
+env:
+  BOGGART_VERSION: ${{ vars.BOGGART_VERSION }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  review:
+    # a fork's pull request gets no secrets, so there is no key to review with
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    env:
+      NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: install boggart
+        run: |
+          set -eu
+          name="boggart-$BOGGART_VERSION-linux-x86_64-static"
+          cd "$RUNNER_TEMP"
+          gh release download "$BOGGART_VERSION" --repo Ugbot/boggart --pattern "$name.tar.gz" --pattern "$name.tar.gz.sha256"
+          sha256sum -c "$name.tar.gz.sha256"
+          tar -xzf "$name.tar.gz"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+          echo "BOGGART_HOME=$RUNNER_TEMP/boggart-home" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/boggart-home/reviews" "$RUNNER_TEMP/boggart-home/builds"
+      - name: restore earlier reviews
+        run: gh run download --name "boggart-review-$NUMBER" --dir "$BOGGART_HOME/reviews" || echo "none yet"
+      - name: review
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: boggart review "$NUMBER"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: boggart-review-${{ github.event.pull_request.number }}
+          path: ${{ runner.temp }}/boggart-home/reviews/
+          if-no-files-found: ignore
+
+  build:
+    # labelling needs triage rights, so a stranger's issue starts nothing
+    if: github.event_name == 'issues' && github.event.label.name == 'boggart-build'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      actions: read
+      contents: write
+      issues: read
+      pull-requests: write
+    env:
+      NUMBER: ${{ github.event.issue.number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: install boggart
+        run: |
+          set -eu
+          name="boggart-$BOGGART_VERSION-linux-x86_64-static"
+          cd "$RUNNER_TEMP"
+          gh release download "$BOGGART_VERSION" --repo Ugbot/boggart --pattern "$name.tar.gz" --pattern "$name.tar.gz.sha256"
+          sha256sum -c "$name.tar.gz.sha256"
+          tar -xzf "$name.tar.gz"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+          echo "BOGGART_HOME=$RUNNER_TEMP/boggart-home" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/boggart-home/reviews" "$RUNNER_TEMP/boggart-home/builds"
+      - name: restore earlier builds
+        run: gh run download --name "boggart-build-$NUMBER" --dir "$BOGGART_HOME/builds" || echo "none yet"
+      - name: build
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          BOGGART_VERIFY: ${{ vars.BOGGART_VERIFY }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          boggart build "$NUMBER" --verify "$BOGGART_VERIFY" --no-watch
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: boggart-build-${{ github.event.issue.number }}
+          path: ${{ runner.temp }}/boggart-home/builds/
+          if-no-files-found: ignore

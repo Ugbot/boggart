@@ -255,6 +255,89 @@ eq(shared and table.concat(shared.body.members, ","), "tool:grep,tool:read", "th
 eq(shared and shared.body.model, "m1", "and its model")
 M.root_override = nil
 
+-- ---- 6b. a handoff and a domain-pack by git alone (BTEAM-17) ------------------------
+-- Two machines: ana's and bo's store, each with a clone. No hub, no server:
+-- what ana writes reaches bo's inbox and bo's projects by push and pull.
+do
+  local H, DP, SP, P = require("handoff"), require("domainpack"), require("skillpack"), require("principals")
+  local prj = require("project")
+  -- be(who, clone): sit at that person's machine
+  local function be(who, clone)
+    bog.userdir = base .. "/home_" .. who
+    sys.mkdir_p(bog.userdir)
+    if bog.db then bog.db:close() end
+    bog.db = nil
+    bog.store.open()
+    -- another machine is another process: it has loaded none of the skills
+    require("skills")._dbcache = nil
+    for k in pairs(package.loaded) do if tostring(k):find("^skills%.domain_") then package.loaded[k] = nil end end
+    bog.store.kv_set(P.SETTING, "human:" .. who)
+    M.root_override = clone .. "/.boggart/team"
+    M.invalidate()
+    if not prj.get("shop") then assert(prj.create("shop")) end
+    assert(A.join("human:" .. who, "eng"))
+  end
+  local home0 = bog.userdir
+  be("ana", ra)
+  local h, herr = H.create{ to = "bo", title = "finish the lexer", body = "tokens done; strings left",
+    thread_id = "t_lexer", team = "eng" }
+  ck(h, "ana hands bo work through the team folder: " .. tostring(herr))
+  h = h or {}
+  local packs = SP.available()
+  if packs then
+    assert(DP.install({ name = "orders", description = "the order lifecycle",
+      vocabulary = { { term = "basket", meaning = "chosen, not paid" } },
+      actions = { count = { description = "count orders", body = "return '17 open'" } } }, { project = "shop" }))
+    local text, code = A.main({ "share", "domainpack", "orders", "--team", "eng", "--project", "shop" })
+    eq(code, 0, "ana shares a pack with eng: " .. tostring(text))
+  end
+  push(ra)
+
+  be("bo", rb)
+  eq(#H.inbox(), 0, "before the pull bo's inbox is empty")
+  pull(rb)
+  local inbox = H.inbox()
+  eq(#inbox, 1, "after it the handoff is there")
+  local got = inbox[1] or {}
+  eq(got.id, h.id, "the one ana made")
+  eq(got.from_principal, "human:ana", "from ana")
+  eq(got.to_principal, "human:bo", "to bo")
+  eq(got.body, "tokens done; strings left", "with its body")
+  eq(got.thread_id, "t_lexer", "and its thread")
+  if packs then
+    local art = M.get("domainpack", "orders", { root = M.root_override, principal = "human:bo" })
+    eq(art and art.from, "human:ana", "the pack is there too, as ana's")
+    local r, rerr = DP.install_shared("orders", { project = "shop" })
+    ck(r, "bo installs it: " .. tostring(rerr))
+    eq((bog.store.mem_get("basket (orders)", "shop") or {}).body, "chosen, not paid", "and has its vocabulary")
+  end
+  local ok1, aerr = H.accept(h.id, nil, "on it")
+  ck(ok1, "bo accepts: " .. tostring(aerr))
+
+  -- ana writes at the same time; both sites push, and neither write is lost
+  be("ana", ra)
+  local h2 = assert(H.create{ to = "bo", title = "then the parser", team = "eng" })
+  push(ra)
+  be("bo", rb)
+  pull(rb); push(rb)
+  eq(#H.inbox(), 1, "bo has ana's second handoff")
+  eq((H.inbox()[1] or {}).id, h2.id, "and the first is no longer waiting")
+  be("ana", ra)
+  pull(ra)
+  H.import()
+  local now = H.get(h.id) or {}
+  eq(now.state, "accepted", "ana's machine hears the answer from git")
+  eq(now.decided_by, "human:bo", "as bo's")
+  eq(now.reason, "on it", "with his note")
+  eq((H.get(h2.id) or {}).state, "open", "her own concurrent handoff is untouched")
+
+  bog.userdir = home0
+  bog.db:close(); bog.db = nil
+  bog.store.open()
+  M.root_override = nil
+  M.invalidate()
+end
+
 -- ---- 7. signatures -------------------------------------------------------------------
 if M.can_sign() then
   local util = require("util")

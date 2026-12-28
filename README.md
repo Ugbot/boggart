@@ -7,6 +7,9 @@ interesting (the agent loop, the tools, the memory, the system prompt) is Lua,
 and the model is encouraged to edit that Lua and hot-reload it. It ships as a
 single embedded executable.
 
+New here? [docs/first-run.md](docs/first-run.md) is a first run that needs no
+account, with the platforms, limits and recovery steps.
+
 Remote and team support is coming. Local Boggart will remain usable on its own.
 
 It feels like `pi` (four core tools, tight context, no product opinion) but,

@@ -250,7 +250,7 @@ end
 
 M.USAGE = [[
 usage: boggart team list [--json]
-       boggart team join TEAM [PRINCIPAL]
+       boggart team join TEAM [PRINCIPAL] | URL#join=CODE
        boggart team leave TEAM [PRINCIPAL]
        boggart team mine [PRINCIPAL] [--json]
        boggart team artifacts [--json] [--principal P]
@@ -295,6 +295,8 @@ function M.main(args)
     local team, who = rest[1], rest[2] or P.local_id()
     if not team then return M.USAGE, 2 end
     if verb == "join" then
+      -- an invite link joins its hub, which grants the teams (BTEAM-74)
+      if team:find("#join=", 1, true) then return require("teamhub").cli("hub", { "join", team }, flags) end
       local pid, err = M.join(who, team)
       if not pid then return "team: " .. tostring(err), 1 end
       return pid .. " joined " .. team, 0

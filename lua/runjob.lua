@@ -685,7 +685,9 @@ local function has_identity(cwd)
 end
 
 -- commit(t, o) -> sha | nil, why. Everything in the worktree (untracked
--- included) on the thread's branch, with the Boggart trailers.
+-- included) on the thread's branch, with the Boggart trailers. When the job's
+-- session (o.session_id, else the thread's) is an agent principal's, that
+-- agent is the author and its sponsor a co-author, as ship.commit does it.
 function M.commit(t, o)
   o = o or {}
   local cwd = t.cwd or t.worktree
@@ -702,6 +704,12 @@ function M.commit(t, o)
     local tid = tostring(o.task_id):gsub("%c", "")
     lines[#lines + 1] = "Boggart-Task: " .. tid
   end
+  local who = require("ship").commit_identity(cwd, { session_id = o.session_id or t.session_id })
+  if who then
+    local keys = require("trailers").KEYS
+    if who.coauthor then lines[#lines + 1] = keys.coauthor .. ": " .. who.coauthor end
+    lines[#lines + 1] = keys.principal .. ": " .. who.principal
+  end
   local args = { "-c", "commit.gpgsign=false" }
   if not has_identity(cwd) then
     args[#args + 1] = "-c"; args[#args + 1] = "user.name=" .. (o.author_name or "boggart")
@@ -710,6 +718,7 @@ function M.commit(t, o)
   for _, a in ipairs({ "commit", "--quiet", "--no-verify", "-m", table.concat(lines, "\n") }) do
     args[#args + 1] = a
   end
+  if who then args[#args + 1] = "--author=" .. who.author end
   local out, code = git_run(cwd, args)
   if code ~= 0 then return nil, "git commit failed: " .. tostring(out) end
   local sha, scode = git_run(cwd, { "rev-parse", "--verify", "HEAD" })
@@ -773,7 +782,7 @@ function M.finish(job, o)
   local dirty = col and col.diff_stat.files > 0
     and trim(git_run(row.cwd, { "status", "--porcelain" }) or "") ~= ""
   if want and dirty and not stop_now() then
-    local sha, err = M.commit(row, { task_id = job.spec.task_id, message = o.message or ("boggart: " .. (row.title or "")),
+    local sha, err = M.commit(row, { task_id = job.spec.task_id, session_id = res.transcript.session_id, message = o.message or ("boggart: " .. (row.title or "")),
                                      author_name = o.author_name, author_email = o.author_email })
     if sha then res.commit_sha = sha else res.commit_error = err end
   end

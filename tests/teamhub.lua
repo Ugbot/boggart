@@ -16,6 +16,9 @@
 --      own store, where bo's MCP server gets it; the ops one never leaves the
 --      hub; no file on bo's machine holds the value; a secret the hub stops
 --      delivering is removed from bo's machine on the next sync;
+--   4c. joining with work of one's own (BTEAM-74): dee's local edit of an
+--      artifact the hub also holds survives `team join <invite>` and the first
+--      sync, on both sides, and nothing of another team arrives;
 --   5. revocation: once bo's key is removed, sync fails;
 --   6. session shares: the owner shares a session; the follow link attaches a
 --      follower (scope "follow") that reads that share's events from its
@@ -247,6 +250,45 @@ os.exit(0)
   TS.remove("OPS_TOKEN")
 else
   io.write("teamhub: team secrets on sync skipped (no ECDH in this build)\n")
+end
+
+-- ---- 4c. joining with work of one's own (BTEAM-74) -------------------------------------------
+-- dee already has an eng team on her machine and her own edit of `review`,
+-- the artifact the hub also holds. Joining and the first sync keep both.
+do
+  out, code = member("dee", "human:dee", "join eng")
+  eq(code, 0, "dee has a team eng of her own: " .. out)
+  local df = io.open(base .. "/dee-review.json", "w"); df:write('{"instructions":"dee: read the tests"}'); df:close()
+  out, code = member("dee", "human:dee", "share skill review --team eng --file " .. shq(base .. "/dee-review.json"))
+  eq(code, 0, "and her own version of review: " .. out)
+  local dir = base .. "/dee-team/eng/skill/review"
+  local mine = sys.listdir(dir) or {}
+  eq(#mine, 1, "one version, hers")
+  local before = require("util").read_file(dir .. "/" .. tostring(mine[1]))
+  c, res = http(owner, "POST", "/team/invites", { principal = "dee", teams = { "eng" } })
+  eq(c, 201, "she is invited into eng")
+  -- the invite is all `team join` needs
+  out, code = member("dee", "human:dee", "join " .. shq(type(res) == "table" and res.url or ""))
+  eq(code, 0, "team join takes the invite link: " .. out)
+  ck(out:find("joined http", 1, true), "and joins the hub, not a team of that name: " .. out)
+  out, code = member("dee", "human:dee", "sync --json")
+  eq(code, 0, "her first sync: " .. out)
+  local okd, dr = pcall(json.decode, out)
+  dr = okd and type(dr) == "table" and dr or {}
+  eq(dr.pushed, 1, "her edit goes up")
+  ck((dr.pulled or 0) >= 2, "the team's versions come down")
+  eq(require("util").read_file(dir .. "/" .. tostring(mine[1])), before, "her file is as she left it")
+  ck(not has(base .. "/dee-team/ops") and not has(base .. "/dee-team/_private/skill/mine"),
+    "nothing of a team she was not invited to")
+  -- hers was written last, so it is the body on both sides; the hub's edit,
+  -- which she had not seen, is kept beside it as a conflict
+  moot.invalidate()
+  local hub = moot.get("skill", "review", { principal = "human:ana" })
+  eq(hub and hub.body.instructions, "dee: read the tests", "the newer edit, hers, is what review says")
+  eq(hub and #hub.conflicts, 1, "and the team's is kept as a conflict")
+  local here = moot.get("skill", "review", { root = base .. "/dee-team", principal = "human:ana" })
+  eq(here and here.version, hub and hub.version, "her machine reads the same")
+  eq(here and #here.conflicts, 1, "with the same conflict")
 end
 
 -- ---- 5. revocation -----------------------------------------------------------------------------

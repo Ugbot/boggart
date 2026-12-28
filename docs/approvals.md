@@ -3,6 +3,8 @@
 One list of every gated tool call a person must answer, one shape, one door
 (BMUX-163). `boggart serve` holds it; every surface (bmux Threads and its
 inbox, `boggart thread`, the console, Studio, a script with curl) is a client.
+Why there is one approval core, and how it differs from `/waitpoints`:
+[adr/approvals-and-threads.md](adr/approvals-and-threads.md).
 
 Studio's **Inbox** tab (`inbox:open`, or **Inbox** on the Fleet toolbar,
 BMUX-164) shows the joined serve's list together with Studio's own local

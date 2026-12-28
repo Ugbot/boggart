@@ -86,41 +86,25 @@ Exit status: 0 reviewed, 1 an error (nothing posted), 2 a usage error.
 
 ## In CI
 
-A workflow that reviews each PR when it is opened or pushed to. It assumes a
-`boggart` binary is on the runner and a model key is in the repository's
-secrets:
+[`examples/ci/boggart.yml`](../examples/ci/boggart.yml) is one workflow file
+that runs `boggart review` on each pull request and
+[`boggart build`](build.md) on each issue labelled `boggart-build`. Copy it to
+`.github/workflows/`, then set the secret `ANTHROPIC_API_KEY` and the variables
+`BOGGART_VERSION` (a release tag) and `BOGGART_VERIFY` (the command a build
+must pass).
 
-```yaml
-name: boggart review
-on:
-  pull_request:
-    types: [opened, synchronize, reopened]
-permissions:
-  contents: read
-  pull-requests: write
-jobs:
-  review:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: review
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: boggart review ${{ github.event.pull_request.number }} --out review.json
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: boggart-review
-          path: review.json
-```
+Each job is ephemeral: it installs the released static binary, checks its
+SHA-256, and starts with an empty data directory. The review records
+(`<data dir>/reviews/`) are uploaded as the artifact `boggart-review-<PR>` and
+restored at the start of the next run on that PR, so they add up; a build's
+journals do the same as `boggart-build-<issue>`. A pull request from a fork
+gets no secrets, so it is not reviewed. The ctest `ci_home` checks that the
+file's commands and options are ones this Boggart has.
 
 ## Not built yet
 
 - A review of a later push replies under the comments it no longer makes but
   does not mark their threads resolved (that is GitHub's GraphQL
   `resolveReviewThread`, not called).
-- There is no packaged GitHub Action yet: the workflow above runs the binary
-  directly.
+- There is no packaged GitHub Action (`uses: ...`) yet: the workflow file
+  installs and runs the binary itself.

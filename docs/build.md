@@ -75,6 +75,14 @@ closed as it happens, so a build that dies still leaves every step before
 that point. The journal has every input to every decision, so a failed build
 can be read back and its decisions replayed.
 
+## In CI
+
+[`examples/ci/boggart.yml`](../examples/ci/boggart.yml) runs a build for each
+issue labelled `boggart-build`, as an ephemeral job that keeps the journal as
+an artifact ([review.md](review.md#in-ci) says what to set). It passes
+`--no-watch`: a pull request opened with the workflow's own token starts no
+other workflow, so there would be no CI to wait for.
+
 ## Untrusted text
 
 Anyone can file an issue, so its title and body are untrusted. They reach the
@@ -87,7 +95,5 @@ journal.
 
 - The plan is one model call. A plan from the LLM Station planner is not
   wired in yet.
-- The CI home (BTEAM-15): a workflow file that runs `boggart build` as an
-  ephemeral job and keeps the journal as an artifact.
 - Line comments are answered with one PR comment per round, not one reply in
   each comment's thread.

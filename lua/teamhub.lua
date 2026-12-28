@@ -689,7 +689,8 @@ local function run_sched(fn)
     if ok then res = { a, b } else res = { nil, a } end
   end))
   bog.sched.run({ should_stop = function() return bog.sched.by_id[name] == nil end })
-  return table.unpack(res or { nil, "the client did not finish" })
+  -- the length is given: a failure is { nil, why }, whose # may be 0
+  return table.unpack(res or { nil, "the client did not finish" }, 1, 2)
 end
 
 local function call(c, method, path, body)

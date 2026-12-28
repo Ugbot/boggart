@@ -1183,6 +1183,10 @@ set_tests_properties(browser_ctl PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SO
 # BTEAM-31); members and followers are other boggart processes.
 add_test(NAME teamhub COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/teamhub BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/teamhub.lua)
 set_tests_properties(teamhub PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 180)
+# teamhub_drill: a second machine joins by link and syncs while the hub is
+# killed mid-pull and mid-push; both sides end complete (BTEAM-25)
+add_test(NAME teamhub_drill COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/teamhub_drill BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/teamhub_drill.lua)
+set_tests_properties(teamhub_drill PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 600 SKIP_RETURN_CODE 77)
 # team_handoffs: a handoff travels between two machines through a hub as a
 # team artifact; the answer comes back; forged answers are ignored (BTEAM-78)
 add_test(NAME team_handoffs COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/team_handoffs BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/team_handoffs.lua)
@@ -1192,6 +1196,10 @@ set_tests_properties(team_handoffs PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_
 # refused while another process holds the store (store_restore).
 add_test(NAME store_restore COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/store_restore BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/store_restore.lua)
 set_tests_properties(store_restore PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120 SKIP_RETURN_CODE 77)
+# first_run: the quickstart in docs/first-run.md, run from the page in a new
+# home with no key, daemon or network; its policy recipe and links (BRAIN-40)
+add_test(NAME first_run COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/first_run BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/first_run.lua)
+set_tests_properties(first_run PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 600 SKIP_RETURN_CODE 77)
 
 # claims_xproc: file claims shared between processes through the store
 # (BSWARM-53); it backgrounds a second boggart, so it gets the binary's path.
@@ -1798,6 +1806,9 @@ list(APPEND BOGGART_LUA_SUITES bb)
 # BTEST-36: bb.lua again under a clock that ticks a second per read (a loaded run)
 list(APPEND BOGGART_LUA_SUITES bb_slow_clock)
 list(APPEND BOGGART_LUA_SUITES principals)
+# ci_home: the shipped CI workflow (examples/ci/boggart.yml) runs commands and
+# options this binary has, and carries its state in artifacts (BTEAM-15)
+list(APPEND BOGGART_LUA_SUITES ci_home)
 list(APPEND BOGGART_LUA_SUITES handoff)
 # BTEAM-33: the Slack surface: signed deliveries, bot identity, summons, progress, handoff accept
 list(APPEND BOGGART_LUA_SUITES slack)
@@ -1823,6 +1834,9 @@ list(APPEND BOGGART_LUA_SUITES termtheme)
 list(APPEND BOGGART_LUA_SUITES goal)
 # BSWARM-13/15: a stored goal resumes, replans and navigates to its workers
 list(APPEND BOGGART_LUA_SUITES goal_resume)
+# goal_foreign_worker: a backend=claude child as a goal's worker: prompt,
+# progress, result, honest refusal of steering, interrupt and resume (BSWARM-14)
+list(APPEND BOGGART_LUA_SUITES goal_foreign_worker)
 # BSWARM-15: one selection over a goal across the REPL, the bmux pane and Studio
 list(APPEND BOGGART_LUA_SUITES goal_nav)
 list(APPEND BOGGART_LUA_SUITES loop)
@@ -2455,6 +2469,14 @@ add_test(NAME turn_checkpoint
     $<TARGET_FILE:boggart> --eval tests/turn_checkpoint.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(turn_checkpoint PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+# driving_docs: the routes, commands and links docs/driving.md and
+# docs/threads.md name all exist (BMUX-180, BMUX-150)
+add_test(NAME driving_docs
+  COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/driving_docs
+    BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+    $<TARGET_FILE:boggart> --eval tests/driving_docs.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(driving_docs PROPERTIES TIMEOUT 180)
 # BPROJ-24/25: per-turn checkpoints for a plain session (turn:end hook) and
 # the `history` tool over refs/boggart/, against a real throwaway repo.
 add_test(NAME session_checkpoint

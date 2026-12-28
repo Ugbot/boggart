@@ -711,8 +711,10 @@ would drive. Nearly orthogonal, which makes the borrow question sharp.
 
 ### What to borrow
 1. **Turn-level git checkpoints via a hidden ref** — their best single idea, and
-   boggart now has it: the `git` C capability (`workspace.md`) checkpoints to
-   `refs/boggart/` and generalises to a git-free snapshot backend for non-coders.
+   boggart now has it: every thread turn is checkpointed to `refs/boggart/<id>/`
+   and can be reverted, files and conversation together (`threads.md`, ctest
+   `turn_checkpoint`), and a folder with no repo gets a git-free snapshot
+   backend (`workspace.md`).
 2. **The inverse of building a surface** — make boggart *controllable* by a
    surface like t3code (match a headless/RPC contract, or ship an adapter) to
    inherit its mobile/web/desktop clients for free. Highest leverage.
@@ -722,15 +724,13 @@ would drive. Nearly orthogonal, which makes the borrow question sharp.
 4. **Supervised / Full-access posture** — a coarse permission toggle layered over
    boggart's finer capability boundary (§3) + per-agent allowlists.
 
-### What not to borrow
-Becoming a control surface for other agents (t3code's identity), the four-platform
-client suite (be *controllable* instead), and the full CQRS layering (overkill for
-a single-user kernel).
-
-**Bottom line.** Complementary, not competitive. Borrow git-ref checkpointing
-(done), adopt journal-as-truth, and treat t3code as the **client surface to plug
-into, not to reimplement** — its remote/daemon protocol doubles as the §4 BPM
-substrate, the recurring unlock.
+### What came of it
+This section first advised staying a driven engine. Boggart has since built the
+thread loop itself, with the bmux server as its home surface, and the decision
+is recorded in [adr/t3-loop-home-surface.md](adr/t3-loop-home-surface.md).
+What still holds: no client suite per platform, no full CQRS layering (overkill
+for a single-user kernel), and staying *controllable*: t3code can drive boggart
+over ACP. Every way in is listed in [driving.md](driving.md).
 
 Sources: [pingdotgg/t3code](https://github.com/pingdotgg/t3code), its docs, and
 2025 coverage.

@@ -20,6 +20,8 @@ bog.store.open()
 local caps = sys.caps()
 local uv = require("uv")
 local proc = require("proc")
+-- run by `boggart test` this suite is inside a run itself; its children are not
+uv.os_unsetenv("BOGGART_RUN_MARKER")
 
 local passed, failed = 0, 0
 local function ok(cond, name)
@@ -189,6 +191,14 @@ do
   ok(rec3.testrun.kind == "quick", "verify='testrun:quick' wins over the task key's default")
   -- no checkout of its own: the host's directory is not the child's project
   ok(require("testrun.contract").want({ id = 1 }) == nil, "a child with no workdir is not judged by default")
+  local contract = require("testrun.contract")
+  ok(contract.want({ id = 1, workdir = proj }) ~= nil, "a child in a checkout with a manifest is")
+  uv.os_setenv("BOGGART_RUN_MARKER", "outer")
+  ok(contract.want({ id = 1, workdir = proj }) == nil,
+     "but not inside a test run, which would start itself again")
+  ok(contract.want({ id = 1, workdir = proj, verify = "testrun:quick" }) ~= nil,
+     "unless the spawn asks for the runner")
+  uv.os_unsetenv("BOGGART_RUN_MARKER")
   os.remove(proj .. "/fixed")
 end
 

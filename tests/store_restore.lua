@@ -43,18 +43,36 @@ do
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
     CREATE TABLE sessions (id INTEGER PRIMARY KEY, title TEXT, model TEXT,
       created INTEGER, updated INTEGER, messages TEXT);
+    CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT, updated INTEGER);
   ]])
+  c:run("INSERT INTO kv(key,value) VALUES('skill:kept-row', ?)",
+    { 'return { description = "kept in the store", instructions = "steep it" }' })
   c:run("INSERT INTO meta(key,value) VALUES('schema_version','1')")
   c:run("INSERT INTO sessions(title,messages) VALUES('kept from v1','[]')")
   c:close()
 end
+-- a skill kept as a file beside it: an upgrade and a restore leave it alone
+sys.mkdir_p(home .. "/lua/skills")
+bog.util.write_file(home .. "/lua/skills/kept-file.lua",
+  'return { description = "kept as a file", instructions = "warm the pot" }\n')
 local probe = ROOT .. "/probe.lua"
-bog.util.write_file(probe, 'io.write("snapshot=", tostring(bog.store.state.snapshot), "\\n") return 0\n')
+bog.util.write_file(probe, [[
+io.write("snapshot=", tostring(bog.store.state.snapshot), "\n")
+for _, s in ipairs(bog.skills.list()) do
+  if s.name:find("^kept") then io.write("skill ", s.name, "=", bog.skills.resolve({ s.name }), "\n") end
+end
+return 0
+]])
+local function skills_kept(text, when)
+  ok(text:find("skill kept%-row=.-steep it") ~= nil, "the skill in the store survives " .. when .. ": " .. text)
+  ok(text:find("skill kept%-file=.-warm the pot") ~= nil, "the skill kept as a file survives " .. when .. ": " .. text)
+end
 local code, out = boggart(home, "--eval " .. q(probe))
 eq(code, 0, "a start against the schema-1 store succeeds: " .. out)
 ok(out:find("snapshot=" .. home .. "/snapshots/boggart.db.v1.", 1, true) ~= nil,
    "...and took a snapshot before migrating: " .. out)
 eq(schema_of(dbpath), store.SCHEMA_VERSION, "the live store is now current")
+skills_kept(out, "the upgrade")
 
 -- ---- snapshots lists it -----------------------------------------------------
 code, out = boggart(home, "store snapshots")
@@ -94,6 +112,10 @@ ok(replaced and sys.stat(replaced) == "file", "the replaced store is kept, not d
 if replaced then eq(schema_of(replaced), store.SCHEMA_VERSION, "...as the migrated store it was") end
 local _, _, _, perm = sys.stat(dbpath)
 eq(perm, 0x180, "the restored store is owner-only (0600)")
+
+code, out = boggart(home, "--eval " .. q(probe))
+eq(code, 0, "the restored store opens (and is migrated again): " .. out)
+skills_kept(out, "the restore")
 
 -- ---- bad input ---------------------------------------------------------------
 code, out = boggart(home, "store restore no-such-snapshot")

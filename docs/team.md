@@ -18,15 +18,15 @@ carries all of it between machines over HTTP. Team artifacts and the
 | piece | where | test | ticket |
 |---|---|---|---|
 | principals, surface bindings, sponsorship | `lua/principals.lua` | `tests/principals.lua` | BTEAM-7 done |
-| attribution columns, agent commit authorship | `lua/principals.lua`, `lua/ship.lua`, `lua/trailers.lua` | `tests/principals.lua` | BTEAM-8, BTEAM-10 open (built; see [attribution](#attribution)) |
-| the moot artifact and its file/git binding | `lua/moot.lua`, [moot.md](moot.md) | `tests/moot.lua` | BTEAM-9 done, BTEAM-17 open |
+| attribution columns, agent commit authorship | `lua/principals.lua`, `lua/ship.lua`, `lua/trailers.lua` | `tests/principals.lua` | BTEAM-8 built, BTEAM-10 done (see [attribution](#attribution)) |
+| the moot artifact and its file/git binding | `lua/moot.lua`, [moot.md](moot.md) | `tests/moot.lua` | BTEAM-9, BTEAM-17 done |
 | signed moot versions, checked at read and on push | `lua/moot.lua`, [moot.md](moot.md#signatures) | `tests/moot.lua` | BTEAM-78 |
 | teams and the access rule | `lua/access.lua` | `tests/access.lua`, `tests/mcp_teams.lua` | BTEAM-70 done, BTEAM-72 done |
 | roles as bundles, `--role`, `/role` | `lua/roles.lua`, [roles.md](roles.md) | `tests/roles.lua`, `tests/roles_bundles.lua` | BTEAM-69 done |
 | portable export (SKILL.md, AGENTS.md, .mcp.json) | `lua/portable.lua` | `tests/export_round_trip.lua` | BTEAM-71 done |
 | team secrets, sealed per member on sync | `lua/teamsecrets.lua`, `src/lauth.c` | `tests/team_secrets.lua`, `tests/teamhub.lua` | BTEAM-75 done |
 | handoffs, and handoffs between machines | `lua/handoff.lua` | `tests/handoff.lua`, `tests/team_handoffs.lua` | BTEAM-20 done, BTEAM-78 |
-| the hub: `/team` routes, invitations, watermark sync | `lua/teamhub.lua` | `tests/teamhub.lua` | BTEAM-22 done |
+| the hub: `/team` routes, invitations, watermark sync | `lua/teamhub.lua` | `tests/teamhub.lua`, `tests/teamhub_drill.lua` | BTEAM-22 done |
 | session shares and followers | `lua/teamhub.lua` | `tests/teamhub.lua` | BTEAM-31 done, BTEAM-32 open |
 | signed skill packs | `lua/skillpack.lua`, `lua/packcli.lua` | `tests/skillpack.lua` | BTEAM-18 done |
 | pack trust tiers, blessings | `lua/packtrust.lua`, [extensions.md](extensions.md#trust-what-a-pack-may-do) | `tests/packtrust.lua` | BTEAM-19 |
@@ -35,21 +35,20 @@ carries all of it between machines over HTTP. Team artifacts and the
 | Slack | `lua/slack.lua`, [slack.md](slack.md) | `tests/slack.lua` | BTEAM-33 done, BTEAM-85 open (Telegram, DingTalk) |
 | `boggart review <pr>` | `lua/prreview.lua`, [review.md](review.md) | `tests/review_cmd.lua` | BTEAM-13 in progress |
 | `boggart build <issue>` | `lua/build.lua`, [build.md](build.md) | `tests/build_cmd.lua` | BTEAM-14 in progress |
+| the CI home: review and build as ephemeral jobs | `examples/ci/boggart.yml`, [review.md](review.md#in-ci) | `tests/ci_home.lua` | BTEAM-15 done |
 | webhook signatures on `/hooks` | `lua/control.lua` (`hook_signature_ok`) | `tests/control.lua` | BTEAM-12 done |
 | GitHub credentials | `lua/githubauth.lua` | `tests/github_auth.lua` | BTEAM-55 done |
 | `boggart connect` | `lua/connect.lua` | `tests/connect.lua` | BTEAM-21 done |
 
 Still open, each with its own ticket:
 
-- **GitHub client and CI/daemon homes**: a native `lua/github.lua` (BTEAM-11),
-  the CI home (BTEAM-15) and the daemon home (BTEAM-16).
+- **GitHub client and the daemon home**: a native `lua/github.lua` (BTEAM-11)
+  and the daemon home (BTEAM-16).
 - **Sync and the hub**: the station sync-engine port (BTEAM-23), the hosted
-  hub on Postgres (BTEAM-26), the two-machine hub drill as a quickstart with
-  a hub killed mid-sync (BTEAM-25), team folders beyond one repository
-  (BTEAM-73), and invitations that merge without clobbering local work
-  (BTEAM-74).
-- **Memory**: tiers and scopes in the schema (BTEAM-27), the consolidation
-  job (BTEAM-29), and memory as moot artifacts (BTEAM-30).
+  hub on Postgres (BTEAM-26), and team folders beyond one repository
+  (BTEAM-73).
+- **Memory**: the consolidation job (BTEAM-29), and memory as moot artifacts
+  (BTEAM-30). Crew and org scopes are built ([memory](memory.md#scopes)).
 - **Presence**: a live, token-by-token shared transcript (BTEAM-32) and chat
   surfaces beyond Slack (BTEAM-85).
 - **Studio**: roles and teams in the Library view (BTEAM-76), and the
@@ -109,6 +108,10 @@ Author: reviewer <reviewer@agents.boggart.invalid>
 The committer stays the repository's identity, and a human principal's commit
 is left as the repository would make it. A sponsor with no email of its own
 uses the repository's `user.email`.
+
+The other ways an agent's work is committed follow the same rule: a coding
+job (`runjob`, the job's session), a worktree child (its own session) and a
+thread's `commit` verb (the thread's session).
 
 ## Teams
 
@@ -226,9 +229,32 @@ gets a key of their own through an invitation.
 # on the hub
 boggart team hub invite bo --team eng          # prints http://hub:port/#join=CODE
 # on bo's machine
-boggart team hub join 'http://hub:port/#join=CODE'
+boggart team hub join 'http://hub:port/#join=CODE'   # or: boggart team join '<the link>'
 boggart team sync                              # push what is new here, pull what is new there
 ```
+
+### Quickstart: a second machine
+
+The second machine needs Boggart, the link and nothing else.
+
+1. On the hub, start a serve the other machine can reach
+   (`boggart serve --host ADDR --port N --token SECRET`), then `boggart team join eng` and
+   `boggart team hub invite bo --team eng`. It prints a one-time link.
+2. On the second machine, in a clone of the repository:
+   `boggart team join '<the link>'`, then `boggart team sync`. The team's
+   skills load by name from now on, and `boggart team handoff inbox` lists the
+   work waiting for you.
+3. Answer (`boggart team handoff accept ho_...`) or hand something back
+   (`boggart team handoff to ana review the parser --team eng`), then
+   `boggart team sync` again. It is in ana's inbox.
+
+A sync that is cut off, by the network or by the hub going down, is safe to
+repeat. Each page pulled is kept with its watermark, and a batch whose answer
+was lost is sent again and found to be there already. Versions you wrote
+before you joined are pushed; an edit of an artifact the team also edited is
+kept beside theirs as a conflict ([moot](moot.md)), and nothing you have is
+overwritten. Tests: `tests/teamhub_drill.lua` kills the hub during a pull and
+during a push; `tests/teamhub.lua` (section 4c) joins with local edits.
 
 - **Invitations** are one-time codes in a URL fragment, with a deadline
   (`--ttl`, default a day). The code is only a bearer for `POST /team/join`.

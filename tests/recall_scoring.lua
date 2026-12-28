@@ -139,5 +139,54 @@ eq(R.arm_name(), nil, "the arm is removed")
 ck(not mem.recall("rollback", { now = NOW, peek = true }):find("redeploy", 1, true), "without it, full text alone")
 ck(arm_calls >= 2, "the arm was asked")
 
+-- 9. Scopes: a crew memory is its members' alone, in any project (BTEAM-27).
+bog.db:run("DELETE FROM memory")
+local P, access, project = require("principals"), require("access"), require("project")
+local me = P.acting()
+local real_acting, who = P.acting, me
+P.acting = function() return who end
+local function as(p, fn) who = p; local r = table.pack(pcall(fn)); who = me; assert(r[1], r[2]); return table.unpack(r, 2, r.n) end
+assert(access.join("human:ana", "eng"))
+assert(access.join("human:bo", "ops"))
+local T = mem.tools
+local real_current, proj_now = project.current, "p1"
+project.current = function() return proj_now end
+local said = as("human:ana", function()
+  return T.remember.run({ title = "runbook", body = "rotate the signing key", scope = "crew" }) end)
+eq(said, "Remembered: runbook", "a member saves a crew memory, her only team implied")
+ck(as("human:ana", function() return T.recall.run({ query = "signing" }) end):find("(crew eng)", 1, true),
+  "she recalls it, labelled with its crew")
+proj_now = "p2"
+ck(as("human:ana", function() return T.recall.run({ query = "signing" }) end):find("rotate", 1, true),
+  "and in another project")
+for name, q in pairs({ ["full text"] = "signing", ["no query"] = "", ["LIKE"] = "%" }) do
+  eq(as("human:bo", function() return T.recall.run({ query = q }) end), "(no matching memories)",
+    "a non-member does not recall it: " .. name)
+end
+local crew_id = id_of("runbook")
+eq(as("human:bo", function() return #bog.store.mem_by_ids({ crew_id }, "p2") end), 0, "nor by id, for a vector arm")
+ck(not as("human:bo", mem.index_text):find("runbook", 1, true), "nor in the prompt's index")
+ck(as("human:ana", mem.index_text):find("runbook", 1, true), "which has it for a member")
+ck(as("human:bo", function() return T.remember.run({ title = "runbook", body = "x", scope = "crew", team = "eng" }) end)
+  :find("not a member of team eng", 1, true), "a non-member cannot write it")
+ck(as("human:bo", function() return T.forget.run({ title = "runbook", team = "eng" }) end)
+  :find("not a member", 1, true), "or forget it")
+as("human:ana", function()
+  T.remember.run({ title = "runbook", body = "signing for this project" })
+  T.remember.run({ title = "policy", body = "signing is required", scope = "org" })
+end)
+local all = as("human:ana", function() return R.rank(R.candidates("signing", "p2"), NOW) end)
+eq(#all, 3, "the same title in a project and a crew are two memories")
+eq(all[1].scope .. "," .. all[2].scope .. "," .. all[3].scope, "project,crew,org", "ordered project, crew, org")
+local only = as("human:ana", function() return T.recall.run({ query = "signing", scope = "crew" }) end)
+ck(only:find("rotate", 1, true) and not only:find("required", 1, true), "recall can ask for one scope")
+ck(as("human:bo", function() return T.recall.run({ query = "signing" }) end):find("required", 1, true),
+  "an org memory is everyone's")
+ck(T.remember.run({ title = "t", body = "b", scope = "galaxy" }):find("scope must be", 1, true), "an unknown scope is refused")
+eq(as("human:ana", function() return T.forget.run({ title = "runbook", team = "eng" }) end), "Forgot: runbook",
+  "a member forgets it")
+eq(#as("human:ana", function() return R.candidates("signing", "p2") end), 2, "and only the crew's is gone")
+project.current, P.acting = real_current, real_acting
+
 io.write(string.format("recall_scoring: %d/%d passed\n", count - fails, count))
 os.exit(fails == 0 and 0 or 1)

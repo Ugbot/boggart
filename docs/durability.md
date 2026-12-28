@@ -86,7 +86,7 @@ wp.resolve(token, { ok = true }, "ci-bot")
   `GET /waitpoints` (`?thread=`, `?kind=`) lists the pending non-approval
   waitpoints; `POST /waitpoints/<token>` with `{resolution: {...}}` answers one
   (`409 stale_waitpoint` when it is no longer waiting, `400` for an
-  approval). The token is a correlation id, not a credential; the answering
+  approval; [why](adr/approvals-and-threads.md)). The token is a correlation id, not a credential; the answering
   actor (`token:<id>` for a scoped token, `serve:<scope>` otherwise) is
   recorded as `resolved_by`. Events: `waitpoint:new`, `waitpoint:resolved`,
   `waitpoint:expired`, `waitpoint:reentered`.

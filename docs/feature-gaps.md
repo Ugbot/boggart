@@ -102,8 +102,8 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 | Image input / display | ✅ images on every wire (`read`, `/image`, attachments); Studio pastes, drops and previews them and shows thumbnails in the chat; terminal panes show kitty, sixel and iTerm2 inline images | ✅ in-terminal | ✅ | ◐ | ◐ | ✅ |
 | Voice input | ✅ opt-in (whisper) | ❌ | ❌ | ❌ | ❌ | ◐ |
 | Session export | ✅ md/json (`/export`, `boggart sessions export`) | ✅ md/jsonl/html | ✅ | ✅ + share links | ✅ JSONL | ✅ API |
-| Mid-turn steering | ◐ Ctrl-C / pause / kill | ✅ inject mid-stream | ✅ | ✅ | ✅ | ✅ |
-| Checkpoints / undo | ✅ `refs/boggart/` git refs | ✅ worktrees | ◐ | ✅ undo/redo | ✅ branching sessions | ✅ machine snapshots |
+| Mid-turn steering | ✅ a message sent while a turn runs joins it at the next model call (REPL, Studio, `delivery: "steer"` on a thread) | ✅ inject mid-stream | ✅ | ✅ | ✅ | ✅ |
+| Checkpoints / undo | ✅ per turn, at `refs/boggart/<id>/turn-<n>`, with revert of files and conversation ([threads.md](threads.md), ctest `turn_checkpoint`) | ✅ worktrees | ◐ | ✅ undo/redo | ✅ branching sessions | ✅ machine snapshots |
 | Provider matrix | ✅ anthropic / openai / responses wires + presets | ✅ any OpenAI-compatible | ✅ adapters on `ctx.llm` | ✅ best-in-class | ✅ 30+ | — |
 
 > `comparisons.md` §2 used to list boggart as "Anthropic only". That row was
@@ -136,7 +136,7 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 | Background / resident agents | ◐ in-session fleet | ✅ | ✅ | ◐ | ✅ |
 | **Triggers**: cron, webhook, push, issue, chat | ◐ interval / clock / event / webhook (`lua/triggers.lua`); no cron, no chat | ✅ channels | ✅ scheduling plugin | ❌ | ✅ automations (cron/RRULE, GitHub/GitLab, Jira, Linear, Slack, webhooks) |
 | **Cost / token budget per goal** | ◐ turn budgets, watchdog, telemetry | ✅ goal budgets | ✅ | ◐ | ✅ ACUs, priced per action |
-| Durable waitpoint (suspend days, survive restart) | ◐ `lua/waitpoint.lua`, [durability.md](durability.md) | ❌ | ◐ | ❌ | ◐ |
+| Durable waitpoint (suspend days, survive restart) | ✅ `lua/waitpoint.lua` and the `wait_for` tool, [durability.md](durability.md) | ❌ | ◐ | ❌ | ◐ |
 | Live fleet UI | ✅ FLEET / swarm pane | ✅ workflow flowchart | ✅ web | ◐ | ✅ Agent Command Center |
 
 ### D. Extension and distribution
@@ -179,18 +179,18 @@ honest proxy for cost: Lua is a session, C is a project.
 | ~~3~~ | ~~Loop / external-dir / secret guards~~ — **shipped** (doom-loop, outside-workspace, credential files) | OpenCode | Lua | done |
 | ~~4~~ | ~~Per-sub-agent permission profiles~~ — **shipped** (`spawn{perms=…}`, narrow-only) | Qwen (fork-profiles) | Lua | done |
 | ~~5~~ | ~~Structured returns + budgets~~ — **shipped** (`spawn{schema=…, budget=…}`, enforced by the exit contract) | Devin, Qwen | Lua | done |
-| 6 | **Parity filler pack**: ~~`web_search`/`web_fetch`~~ (shipped, lua/web.lua), ~~`/export`~~ (shipped, lua/sessexport.lua), ~~cheap-model compaction~~ (shipped, the `utility` role), mid-turn steering, worktree-by-default fan-out | everyone | Lua | S each |
+| 6 | **Parity filler pack**: ~~`web_search`/`web_fetch`~~ (shipped, lua/web.lua), ~~`/export`~~ (shipped, lua/sessexport.lua), ~~cheap-model compaction~~ (shipped, the `utility` role), ~~mid-turn steering~~ (shipped, `lua/api.lua`), worktree-by-default fan-out (no ticket yet) | everyone | Lua | S each |
 | ~~7~~ | ~~Control server~~ — **shipped** (`src/lserve.c` + `lua/control.lua`, HTTP + SSE, `boggart serve`) | OpenCode, dsh, Devin | C + Lua | done |
 | ~~8~~ | ~~ACP endpoint~~ — **shipped** (`boggart acp`, lua/acp.lua, docs/acp.md: sessions are threads) | dsh, 25+ agents | Lua over C stdio | done |
 | ~~9~~ | ~~MCP serve~~ — **shipped** (`lua/mcpserve.lua`: `boggart mcp` on stdio, `/mcp` on serve; read-only allow-list by default) | Qwen, dsh, OpenCode | Lua | done |
 | ~~10~~ | ~~Triggers + daemon~~ — **shipped** (`lua/triggers.lua`: interval/clock/event + webhooks through the C listener) | Qwen channels, Devin automations | C + Lua | done |
-| 11 | **Subprocess jail** — Landlock/seccomp/Seatbelt around `sys.exec` and MCP stdio (◐ Seatbelt on macOS and Landlock + seccomp on Linux shipped for bash, generated `sys.exec`, MCP stdio and spawned agents, `src/ljail.c`, [sandbox.md](sandbox.md); Windows open) | Codex, dsh, Devin | C | L |
-| 12 | **Durable waitpoints + idempotency keys** (suspend to journal, resume on token) — ◐ **store, tokens, HTTP and effect keys shipped** ([durability.md](durability.md)); a tool for a turn to suspend itself is open | Trigger.dev; Devin ◐ | Lua on the journal | M |
-| 13 | **Profiles / packs** — a named, shareable composition of skills + tools + policy + model — ◐ **versioned packs shipped** (`lua/extensions/loader.lua`, [extensions.md](extensions.md): skills, tools, workflows, hooks, deps, pinned runs); its profile (model, policy, MCP) applies to `spawn{pack=}` runs, and pack tools are pinned per call; `boggart pack` exports, signs, trusts and installs skill packs (`lua/packcli.lua`); a Studio surface is open | dsh bundles, pi Packages | Lua + a manifest | M |
+| 11 | **Subprocess jail** — Landlock/seccomp/Seatbelt around `sys.exec` and MCP stdio (◐ Seatbelt on macOS and Landlock + seccomp on Linux shipped for bash, generated `sys.exec`, MCP stdio and spawned agents, `src/ljail.c`, [sandbox.md](sandbox.md); Windows open, no ticket yet) | Codex, dsh, Devin | C | L |
+| ~~12~~ | ~~Durable waitpoints + idempotency keys~~ — **shipped** ([durability.md](durability.md): store, tokens, HTTP, effect keys, and `wait_for`, with which a turn suspends itself) | Trigger.dev; Devin ◐ | Lua on the journal | done |
+| 13 | **Profiles / packs** — a named, shareable composition of skills + tools + policy + model — ◐ **versioned packs shipped** (`lua/extensions/loader.lua`, [extensions.md](extensions.md): skills, tools, workflows, hooks, deps, pinned runs); its profile (model, policy, MCP) applies to `spawn{pack=}` runs, and pack tools are pinned per call; `boggart pack` exports, signs, trusts and installs skill packs (`lua/packcli.lua`); a Studio surface is open (BRAIN-37) | dsh bundles, pi Packages | Lua + a manifest | M |
 | ~~14~~ | ~~Multi-hunk atomic patch~~ — **shipped** (`lua/patch.lua`: `multi_edit`, `apply_patch`; every hunk checked before any write, judged per path as an edit) | Codex, Qwen, OpenCode | Lua | done |
 | ~~15~~ | ~~LSP~~ — **not a gap: LLM Station supplies it** (§3.6) | Qwen, OpenCode, Devin | — | — |
 | ~~16~~ | ~~**Images** (send + studio display)~~ — **shipped**: `lua/images.lua` on the wires; Studio paste/drop, attachment previews and transcript thumbnails (`studio/data/core/chatimages.lua`) | Qwen, Devin | Lua (send) + C (studio) | done |
-| 17 | **Chat channels** (Slack/Telegram/DingTalk) — ◐ **Slack shipped** (`lua/slack.lua`, [slack.md](slack.md): signed Events API deliveries on `/hooks/slack`, bot identity from the bindings table, summons in threads, progress and per-tool posts, approvals asked and answered in the thread or with buttons, handoff accept); Telegram and DingTalk are open | Qwen, Devin | Lua | M |
+| 17 | **Chat channels** (Slack/Telegram/DingTalk) — ◐ **Slack shipped** (`lua/slack.lua`, [slack.md](slack.md): signed Events API deliveries on `/hooks/slack`, bot identity from the bindings table, summons in threads, progress and per-tool posts, approvals asked and answered in the thread or with buttons, handoff accept); Telegram and DingTalk are open (BTEAM-85) | Qwen, Devin | Lua | M |
 
 > **Shipped 2026-09-04.** Seven of the seventeen closed in one pass; see
 > [`control-surfaces.md`](./control-surfaces.md) for the design and, more

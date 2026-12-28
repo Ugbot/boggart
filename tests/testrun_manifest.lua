@@ -395,6 +395,20 @@ do
 end
 sys.rmtree(tmp)
 
+-- ---- Boggart's own manifest (BTEST-16) ------------------------------------------------
+do
+  local testrun = require("testrun")
+  local m, err = testrun.load(".")
+  ok(m ~= nil, "Boggart's own boggart.tests.lua loads: " .. tostring(err))
+  local labels = assert(io.open("cmake/TestRegistration.cmake")):read("a")
+  for _, name in ipairs({ "quick", "gate", "live" }) do
+    local p, perr = testrun.plan(m or { suites = {}, profiles = {} }, { profile = name })
+    local s = p and p.suites and p.suites[1]
+    ok(s and #p.suites == 1 and s.name == name, "profile " .. name .. " selects its one suite: " .. tostring(perr))
+    ok(labels:find("%f[%w]" .. name .. "%f[%W]"), "ctest has the label " .. name)
+  end
+end
+
 -- ---- criterion 6b: run_bounded's budget is tools.bounded_call ----------------------------
 do
   ok(type(tools.bounded_call) == "function", "tools.bounded_call is exported")

@@ -181,6 +181,7 @@ local function settle_tree(kid, row, outcome)
   local n = TS().dirty_files(kid.workdir) or 0
   if n > 0 and outcome == "ok" then
     local r, err = require("ship").commit{ cwd = kid.workdir, thread_id = kid.thread_id,
+      agent_id = kid.agent_id,   -- the child's principal is the author (BTEAM-10)
       message = row.title .. "\n\nWork of a child thread of " .. tostring(kid.parent_thread)
         .. " (agent " .. tostring(kid.agent_id) .. ")." }
     if r then info.commit = r.sha else info.commit_error = tostring(err) end
