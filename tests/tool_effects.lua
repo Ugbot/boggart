@@ -42,6 +42,28 @@ local here = debug.getinfo(1, "S").source:match("^@(.*)/tests/[^/]*$") or "."
 local fh = assert(io.open(here .. "/docs/policy.md", "r"), "docs/policy.md")
 local text = fh:read("a"); fh:close()
 local block = text:match("<!%-%- tool%-effects:begin %-%->(.-)<!%-%- tool%-effects:end %-%->")
+-- every variable the doc names is one the binary's own help documents
+do
+  local exe = require("uv").exepath()
+  local help = ""
+  for _, args in ipairs({ { exe, "--help" }, { exe, "serve", "--help" } }) do
+    local r = require("proc").run({ argv = args }, 60)
+    help = help .. tostring(r and r.out)
+  end
+  local seen = 0
+  for var in text:gmatch("BOGGART_[%u_]+") do
+    seen = seen + 1
+    ok(help:find("%f[%w_]" .. var .. "%f[^%w_]") ~= nil, var .. ", named in docs/policy.md, is in the help")
+  end
+  ok(seen > 0, "docs/policy.md names variables")
+  for _, head in ipairs({ "Modes and decision order", "Smart mode gates by declared effect", "Tool-name globs",
+      "MCP annotations", "Non-interactive defaults", "Skill trust", "The OS jail" }) do
+    ok(text:find("\n##+ " .. head:gsub("%p", "%%%0") .. "\n") ~= nil, "docs/policy.md has a section on " .. head)
+  end
+  for _, var in ipairs({ "BOGGART_PERM_MODE", "BOGGART_HEADLESS_POLICY", "BOGGART_SANDBOX", "BOGGART_SKILL_TRUST" }) do
+    ok(text:find(var, 1, true) ~= nil, "docs/policy.md explains " .. var)
+  end
+end
 ok(block ~= nil, "docs/policy.md has the tool-effects table")
 local documented, rows = {}, 0
 for line in (block or ""):gmatch("[^\n]+") do
