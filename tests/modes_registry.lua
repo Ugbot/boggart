@@ -55,6 +55,18 @@ do
   eq(modes.values["trace-id"], "7", "the global flag's value is kept")
   fixed = modes.apply_core({ argv = { "--trace-id", "7" }, prompt = "7", prompt_index = 2 }, "oneshot")
   eq(fixed.mode, "repl", "no prompt left: the REPL, not a one-shot of the flag's value")
+  -- `--trace-id abc -- review the auth code`: C stopped at "abc", so the words
+  -- after `--` are joined here, as C joins them when it reads `--` itself
+  fixed = modes.apply_core({ argv = { "--trace-id", "abc", "--", "review", "the", "auth", "code" },
+    prompt = "abc", prompt_index = 2 }, "oneshot")
+  eq(fixed.mode, "oneshot", "words after -- are a one-shot prompt")
+  eq(fixed.prompt, "review the auth code", "every word after -- is the prompt")
+  fixed = modes.apply_core({ argv = { "swarm", "--trace-id", "abc", "--", "split", "the", "task" },
+    prompt = "abc", prompt_index = 3 }, "swarm")
+  eq(fixed.prompt, "split the task", "a swarm's task after -- is every word too")
+  fixed = modes.apply_core({ argv = { "--trace-id", "abc", "fix", "--", "more", "words" },
+    prompt = "abc", prompt_index = 2 }, "oneshot")
+  eq(fixed.prompt, "fix", "a bare word before -- is the prompt, as without the flag")
   fixed = modes.apply_core({ argv = { "tracker", "list", "--json" }, prompt = nil }, "tracker")
   eq(fixed.mode, "tracker", "a verb's own flags are left to the verb")
 end
