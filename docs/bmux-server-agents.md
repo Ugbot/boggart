@@ -78,6 +78,15 @@ host's rows (`fleet_remote`) are never commanded through this server.
 `tests/fleet_source_commands.lua` covers it (BBONE-205). `GET /agents` lists the swarm rows under the same ids
 (`fleet_id`), with `thread_id` and `parent_id`.
 
+A live agent of the server's own whose `cwd` is in a git repository carries
+`git`: `branch` (the short commit id when `detached`), `dirty`, `files` (changed, untracked
+included), `added`, `removed`, `ahead`, `behind` (BMUX-44). One watch per
+repository keeps it current (`lua/gitwatch.lua`), and a change is a new Fleet
+revision. The first answer may come before the first read, without it. The
+watches close a minute after the last request when no stream is open, so an
+idle server runs no git. Source rows have none: their `cwd` may be on another
+host.
+
 ## Diff, commit and push (BMUX-158)
 
 `POST /fleet/ops {agent_id, generation, action, ...}` runs a git verb in the

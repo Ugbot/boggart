@@ -145,6 +145,10 @@ displayed actions; the wheel changes selection. Available actions follow the
 provider's published capabilities:
 
 | Fleet key | Action |
+A live agent whose directory is in a git repository shows its branch, changed
+files, commits ahead/behind and diff size (`⎇ main ● 3 ↑1 +12 -3`), kept current
+by the server from file events (`lua/gitwatch.lua`, BMUX-44).
+
 | --- | --- |
 | Enter | Focus the agent's existing pane, or reopen its terminal reference |
 | `p` | Compose a structured prompt |

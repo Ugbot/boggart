@@ -1,6 +1,7 @@
 -- Fleet modal for native Bmux. All execution policy stays in fleetclient.
 local Fleet=require 'bmux.fleetclient';local Source=require 'bmux.fleetsource'
 local Input=require 'tui.input';local Views=require 'bmux.agentviews'
+local WorkspaceView=require 'bmux.workspaceview'
 local M={};local UI={};UI.__index=UI
 local ended={exited=true,failed=true,stopped=true}
 local profiles={{text='Boggart TUI',provider='boggart',name='Boggart TUI'},
@@ -623,3 +624,4 @@ function UI:close()
   if self.client then self.client:close()end
 end
 return M
+      ..(rec.git and rec.git.branch and ' | '..WorkspaceView.git_text(rec.git)or '')

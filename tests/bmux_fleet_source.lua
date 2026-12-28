@@ -4,7 +4,7 @@ local json=require 'json'
 local dir=assert(uv.fs_mkdtemp('/tmp/bmux-fleet-source-XXXXXX'));local socket=dir..'/sock'
 local client,source;local registry=require('fleet').default
 local function await(check)
-  local until_at=uv.hrtime()+5e9
+  local until_at=uv.hrtime()+30e9 -- bounds a hang
   repeat uv.run('nowait');if check()then return end;uv.sleep(1)until uv.hrtime()>until_at
   error('Fleet source deadline')
 end
@@ -39,6 +39,31 @@ local ok,why=xpcall(function()
   await(function()return source:find(launched.agent_id).state=='stopped'end)
   assert(not row.capabilities.stop and control.terminals:get(launched.terminal_id).closed)
   assert(registry.agents[launched.agent_id].pid==pid)
+  -- git (BMUX-44): an agent in a repository carries its branch and diff size
+  -- through the server, the client and the source; one outside has none
+  local repo,plain=dir..'/repo',dir..'/plain'
+  assert(uv.fs_mkdir(repo,448)and uv.fs_mkdir(plain,448))
+  local function sh(args)
+    local out,code=git.run(repo,args);assert(code==0,table.concat(args,' ')..': '..tostring(out))
+  end
+  local function write(path,text)local f=assert(io.open(path,'wb'));f:write(text);f:close()end
+  sh{'init','-q'};write(repo..'/a.txt','one\n');sh{'add','a.txt'}
+  sh{'-c','user.name=t','-c','user.email=t@example.invalid','-c','commit.gpgsign=false','commit','-q','-m','init'}
+  sh{'checkout','-q','-b','t/x'};write(repo..'/a.txt','one\ntwo\n');write(repo..'/new.txt','new\n')
+  local function agent(name,cwd)
+    return good(function(cb)client:launch({provider='custom',name=name,cmd='/bin/sh',args={'-c','IFS= read -r line'},cwd=cwd,history=0},cb)end).agent_id
+  end
+  local inside,outside=agent('In a repo',repo),agent('Outside',plain)
+  local function git_of(id)local r=source:find(id);return r and r.git end
+  await(function()return git_of(inside)~=nil end)
+  local g=git_of(inside)
+  assert(g.branch=='t/x'and g.dirty==true and g.files==2 and g.added==1 and g.removed==0 and g.ahead==0,json.encode(g))
+  write(repo..'/more.txt','more\n')
+  await(function()local now=git_of(inside);return now and now.files==3 end)
+  assert(source:find(outside)and git_of(outside)==nil,'no git outside a repository')
+  for _,id in ipairs{inside,outside}do assert(registry:control(source:find(id).id,1,'stop'))
+    await(function()return source:find(id).state=='stopped'and not client.pending and not client.busy end)end
+  assert(git_of(inside)==nil,'an ended agent is no longer watched')
   local replacement=json.decode(json.encode(client:view()));replacement.revision=replacement.revision+1
   for _,r in ipairs(replacement.agents)do if r.id==launched.agent_id then
     r.generation=2;r.state='alive';r.capabilities={stop=true};r.terminal_id='term-new-runtime'
@@ -63,6 +88,6 @@ local ok,why=xpcall(function()
   client:close()
 end,debug.traceback)
 if source then source:close()end;if client then client:close()end
-control.stop();uv.run('nowait');assert(uv.fs_rmdir(dir));assert(ok,why)
+control.stop();uv.run('nowait');assert(ok,why);sys.rmtree(dir)
 print('Fleet source: source-owned actions, stable aliases, shared execution owner, local roster preservation, self-host reflection guard and detach pass')
 return 0

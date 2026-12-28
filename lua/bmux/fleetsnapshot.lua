@@ -40,6 +40,13 @@ local function record(r)
   if r.cost_usd~=nil then
     need(type(r.cost_usd)=='number'and r.cost_usd==r.cost_usd and r.cost_usd>=0 and r.cost_usd<1e9,'invalid Fleet cost');out.cost_usd=r.cost_usd
   end
+  -- the git state of the agent's cwd (BMUX-44); absent outside a repository
+  if r.git~=nil then
+    local g=object(r.git);out.git={}
+    if g.branch~=nil then out.git.branch=text(g.branch,256)end
+    for _,k in ipairs{'detached','dirty'}do if g[k]~=nil then need(type(g[k])=='boolean','invalid Fleet git state');out.git[k]=g[k]end end
+    for _,k in ipairs{'files','added','removed','ahead','behind'}do need(int(g[k],0),'invalid Fleet git count');out.git[k]=g[k]end
+  end
   if r.discovered~=nil then need(r.discovered==true,'invalid discovered flag');out.discovered=true end
   if r.parent~=nil then out.parent=identity(r.parent);need(out.parent~=out.id,'self-parented Fleet record')end
   -- a structured foreign agent (BMUX-182) executes through the server's

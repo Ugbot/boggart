@@ -6,6 +6,9 @@ local function fail(status,message)return nil,{status=status,message=message}end
 -- a thread agent's lease (BMUX-142): held for the agent's pid, renewed well
 -- inside its time to live, dropped the moment the agent ends
 M.LEASE_TTL=30
+-- git state of the agents' directories (BMUX-44) is watched only while
+-- somebody reads the roster: dropped this long after the last ask
+M.GIT_IDLE_MS=60000
 local thread_status={bad_request=400,not_found=404,conflict=409,forbidden=403}
 local function directory(path)local info=path and uv.fs_stat(path);return info and info.type=='directory'end
 -- argv(b, thread) -> the arguments a launch runs with. Literal args win; a
@@ -35,13 +38,13 @@ function M.new(terminals,server,host_id,opts)
   opts=opts or {}
   local self=setmetatable({terminals=terminals,server=server,host_id=host_id,
     registry=opts.registry or require('fleet').default,sessions={},revision=0,dirty=true,
-    executable=opts.executable or uv.exepath(),channel='fleet:'..host_id,
+    executable=opts.executable or uv.exepath(),git_cwds={},channel='fleet:'..host_id,
     receipts=require('bmux.receipts').new(opts.max_clients)},Host)
   self.async=uv.new_async(function()self:_broadcast()end);self.async:unref()
   -- an idle agent sends nothing, so its thread lease is renewed on a clock
   self.lease_timer=uv.new_timer();self.lease_timer:unref()
   local every=math.max(1,math.floor(M.LEASE_TTL*1000/3))
-  self.lease_timer:start(every,every,function()self:_renew_leases()end)
+  self.lease_timer:start(every,every,function()self:_renew_leases();self:_git_idle()end)
   self.registry:watch(self.channel,function()self:_changed()end)
   return self
 end
@@ -49,6 +52,20 @@ function Host:_changed()
   if self.closed then return end
   self.dirty=true
   if self.server:clients(self.channel)>0 then self.async:send()end
+end
+-- The git state of a live agent's cwd, one watch per repository (lua/gitwatch.lua);
+-- nil outside a repository and until the first read, whose end is a change.
+function Host:_git(rec)
+  if type(rec.cwd)~='string'or ended[rec.state]or rec.retired then return nil end
+  self.git=self.git or require('gitwatch').new{on_change=function()self:_changed()end}
+  self.git_cwds[rec.cwd]=true
+  local g=self.git:get(rec.cwd);if not g then return nil end
+  return {branch=safe(g.branch or g.detached and g.head and g.head:sub(1,8),256),detached=g.detached or nil,dirty=g.dirty,files=g.files,
+    added=g.added or 0,removed=g.removed or 0,ahead=g.ahead,behind=g.behind}
+end
+function Host:_git_idle()
+  if not self.git or self.server:clients(self.channel)>0 or uv.now()-self.asked<M.GIT_IDLE_MS then return end
+  self.git:close();self.git=nil;self.dirty=true
 end
 function Host:_session(rec)return self.sessions[rec.id]or self.sessions[rec.parent]end
 function Host:_release_lease(s)
@@ -109,6 +126,8 @@ function Host:_record(rec)
   end
   -- the row's estimated spend so far, sub-agents included (BMUX-338)
   if require('agentcontrol').usd(rec.cost_usd)then out.cost_usd=rec.cost_usd end
+  -- only the server's own agents: a source row's cwd may be another host's
+  if self.registry.agents[rec.id]==rec then out.git=self:_git(rec)end
   -- found in a pane's foreground, not registered (BMUX-337)
   if rec.discovered==true then out.discovered=true end
   -- the one roster (BMUX-161, lua/roster.lua): which source the row is from,
@@ -177,8 +196,9 @@ function Host:encoded()
   -- roster sources (serve, swarm, registered) are read fresh on every ask;
   -- the revision moves only when what they list changes
   if next(self.registry.sources)then self.dirty=true end
+  self.asked=uv.now()
   if self.dirty then
-    local agents={}
+    local agents={};self.git_cwds={}
     -- the server's own agents first, then the roster sources' rows (serve,
     -- swarm, registered: BMUX-161), so a row's place in the list does not
     -- move when a sub-agent starts or ends
@@ -195,6 +215,7 @@ function Host:encoded()
       agents[#agents+1]=self:_record(rec)
       end
     end
+    if self.git then for _,cwd in ipairs(self.git:tracked())do if not self.git_cwds[cwd]then self.git:forget(cwd)end end end
     local fingerprint=json.encode(agents[1]and agents or json.array)
     if #fingerprint>4*1024*1024-512 then
       self.error={status=413,message='Fleet snapshot byte limit exceeded'};self.dirty=false;return nil,self.error
@@ -553,6 +574,7 @@ function Host:close()
   if self.closed then return end;self.closed=true
   self.registry:watch(self.channel,nil);self.async:close();self.server:close_streams(self.channel)
   self.lease_timer:stop();self.lease_timer:close()
+  if self.git then self.git:close();self.git=nil end
   for _,s in pairs(self.sessions)do
     self:_release_observation(s);self:_release_lease(s)
     if s.structured and not s.structured.closed then s.structured:stop()end
