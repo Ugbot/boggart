@@ -98,7 +98,8 @@ local ok, err = xpcall(function()
     'an unknown word is named and the form stays [' .. tostring(ui.message) .. ']')
   ui.editor.input:_set('main branch=fix/demo model=claude-test-local'); special('enter')
   local function demo() for _, t in ipairs(ui.threads) do if t.title == 'demo' then return t end end end
-  if await(demo, 'the new thread is listed') then
+  -- the list may show it before the reply arrives, and the reply selects it
+  if await(function() return demo() and ui.selected_id == demo().id end, 'the new thread is listed and selected') then
     eq(demo().branch, 'fix/demo', 'on the branch asked for'); eq(demo().base, 'main', 'from the base asked for')
     eq(demo().model, 'claude-test-local', 'with the model asked for')
   end
