@@ -8,6 +8,8 @@
 --             delete), and a branch checked out elsewhere is never deleted
 --   BMUX-249  POST /threads/gc keeps the thread the serve is bound to
 --             (reason "bound") even when it has landed
+--   BMUX-265  POST /threads/:id/cleanup on that thread is refused 409 bound
+--             unless forced
 --   BMUX-255  plan/accept whose execute turn cannot be queued answers an
 --             error, the plan stays proposed and the mode unchanged; a later
 --             accept succeeds
@@ -220,7 +222,24 @@ local result_ok, result_err = xpcall(function()
   eq(sys.stat(C.cwd), "dir", "... C's worktree remains")
   ok(F.branch_exists(G, C.branch), "... and its branch")
   eq(ts.get(C.id).state ~= "landed", true, "... and C is not marked landed")
-  assert(T.unbind())
+  -- naming it is refused too, unless forced (BMUX-265)
+  s, b = http("POST", "/threads/" .. C.id .. "/cleanup", {})
+  eq(s, 409, "cleanup of the bound thread is refused")
+  eq(type(b) == "table" and b.code, "bound", "... code bound")
+  eq(sys.stat(C.cwd), "dir", "... its worktree remains")
+  eq(T.current(), C.id, "... and the serve is still bound to it")
+  eq((http("POST", "/threads/" .. C.id .. "/cleanup", { force = "yes" })), 400, "force must be a boolean")
+  s, b = http("POST", "/threads/" .. C.id .. "/cleanup", { force = true })
+  eq(s, 202, "with force it is accepted")
+  local cop
+  drive(120000, function()
+    local s2, b2 = http("GET", "/threads/" .. C.id .. "/ops/" .. tostring(type(b) == "table" and b.op and b.op.id))
+    if s2 == 200 and type(b2) == "table" and b2.op and b2.op.state ~= "running" then cop = b2.op; return true end
+    return false
+  end)
+  eq(cop and cop.state, "done", "... and done (" .. tostring(cop and cop.error) .. ")")
+  eq(sys.stat(C.cwd), nil, "... the worktree is gone")
+  eq(T.current(), nil, "... and the serve is unbound")
 
   -- ---- BMUX-261: a thread's grants end with the thread --------------------------------
   local function held()

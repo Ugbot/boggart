@@ -89,6 +89,7 @@ breaking change gets a new version string, documented here.
 | 409 | `unpushed` | DELETE on a branch with commits no remote, default branch or base has (no `?force=1`) |
 | 409 | `in_use` | DELETE while another live process holds the thread's lease (a job or another serve) |
 | 403 | `forbidden` (`reason: outside`) | DELETE of a worktree outside `$BOGGART_HOME/worktrees` |
+| 409 | `bound` | cleanup of the thread this serve is bound to (no `force: true`) |
 | 409 | `head_moved` | a merge whose reviewed sha is not the PR's head on GitHub |
 | 409 | `not_mergeable` | a merge of a PR that conflicts, is a draft, or GitHub has not called mergeable |
 | 409 | `checks_failed` / `checks_pending` / `changes_requested` | a merge refused by the PR's checks or review (`force` merges anyway) |
@@ -237,7 +238,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads/:id` | | 200 `{api, thread}` |
 | PATCH | `/threads/:id` | `{title?, pinned?, settled?, archived?, mode?}` | 200 `{api, thread}` |
 | DELETE | `/threads/:id` | `?discard=1&force=1&delete_branch=1` | 200 `{api, thread, checkpoint, branch_deleted}` (state `removed`) |
-| POST | `/threads/:id/cleanup` | `{gh?, fetch?, discard?, dry_run?}` | 202 `{accepted, op}`; the op fails `conflict` unless the thread landed, `head_moved` if its branch moved after it was judged |
+| POST | `/threads/:id/cleanup` | `{gh?, fetch?, discard?, dry_run?, force?}` | 202 `{accepted, op}`; 409 `bound` for the thread the serve is bound to, without `force`; the op fails `conflict` unless the thread landed, `head_moved` if its branch moved after it was judged |
 | POST | `/threads/:id/setup` | `{confirm?, trust?, retry?}` | 202 `{accepted, op}`; 428 for an untrusted setup command |
 | POST | `/threads/gc` | `{older_than_days?, dry_run?, gh?, fetch?, discard?, orphans?}` | 202 `{accepted, op}` |
 | GET | `/threads/gc/:op` | | 200 `{api, op}` (the gc report in `op.result`) |
@@ -1384,7 +1385,9 @@ deleted only with `orphans: true` (never one git still has registered).
 
 Two guards hold for gc and cleanup alike. The thread the serve is bound to
 (its current thread, or the worktree its process sits in) is never removed
-by gc: it is kept with `reason: "bound"` (BMUX-249). And the removal is
+by gc: it is kept with `reason: "bound"` (BMUX-249). `POST /threads/:id/cleanup`
+naming it answers `409 bound` and changes nothing; `force: true` unbinds the
+serve and cleans it up (`dry_run` needs no force). And the removal is
 pinned to the branch head `landed()` judged: a commit made after that (while
 gh or a fetch was being asked) refuses with `head_moved` and keeps the
 worktree and the branch (BMUX-248). The branch itself goes by

@@ -1850,7 +1850,8 @@ function C.cleanup(ctx, pos)
   local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
   local o = ctx.o
   local op, code = post_and_wait(ctx, "/threads/" .. esc(id) .. "/cleanup",
-    { dry_run = o["dry-run"] or nil, fetch = o.fetch or nil, discard = o.discard or nil },
+    { dry_run = o["dry-run"] or nil, fetch = o.fetch or nil, discard = o.discard or nil,
+      force = o.force or nil },
     function(x) return "/threads/" .. esc(id) .. "/ops/" .. esc(x.id) end, "cleanup")
   if not op then return code end
   if o.json then emit_json({ op = op })

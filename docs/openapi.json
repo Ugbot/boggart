@@ -3947,7 +3947,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "after landing: archive the thread, remove its worktree, delete its branch, collapse its refs (only once its commits are in the default branch or its PR merged): {gh?, fetch?, discard?, dry_run?} -> 202 {op}",
+        "summary": "after landing: archive the thread, remove its worktree, delete its branch, collapse its refs (only once its commits are in the default branch or its PR merged): {gh?, fetch?, discard?, dry_run?, force?} -> 202 {op}; 409 bound for the thread this serve is bound to (force)",
         "tags": [
           "threads"
         ]

@@ -3136,12 +3136,20 @@ local function routes(C)
     if not row then return e1, e2, e3 end
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
+    if b.force ~= nil and type(b.force) ~= "boolean" then return err(400, "bad_request", "`force` must be a boolean") end
     if active[row.id] then return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread") end
+    -- gc and the auto pass keep the thread this serve is bound to; naming it
+    -- here takes a yes of its own (BMUX-265)
+    if b.force ~= true and b.dry_run ~= true and bound_here(row.id, row) then
+      return err(409, "bound", "thread " .. row.id .. " is the one this serve is bound to (its current thread, or it "
+        .. "runs inside the worktree); send force: true (--force) to clean it up anyway")
+    end
     return start_op(row, "cleanup", function(on_done)
       return require("threadlife").async(function() return cleanup_work(row, b) end, on_done, "cleanup")
     end)
   end, "after landing: archive the thread, remove its worktree, delete its branch, collapse its refs "
-    .. "(only once its commits are in the default branch or its PR merged): {gh?, fetch?, discard?, dry_run?} -> 202 {op}")
+    .. "(only once its commits are in the default branch or its PR merged): {gh?, fetch?, discard?, dry_run?, force?} -> 202 {op}; "
+    .. "409 bound for the thread this serve is bound to (force)")
 
   R("GET", "/threads/([^/]+)/ops/([%w_]+)", function(req, raw, oid)
     local row, e1, e2, e3 = load(raw)
