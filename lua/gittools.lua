@@ -267,9 +267,10 @@ M.tools = {
   },
 
   restore = {
-    description = "Undo: reset the working tree to a checkpoint sha (or ref, or checkpoint "
-      .. "label) without rewriting history or moving your branch. Use checkpoint first, and "
-      .. "git_diff to see what would change.",
+    description = "Undo: return the working tree to a checkpoint sha (or ref, or checkpoint "
+      .. "label) without rewriting history, moving your branch or touching the index. Files "
+      .. "added since are removed (ignored files are kept). The tree before is checkpointed "
+      .. "first and named in the reply, so this can be undone; git_diff shows what would change.",
     input_schema = { type = "object",
       properties = { sha = { type = "string", description = "a checkpoint sha or ref" } },
       required = { "sha" } },
@@ -277,16 +278,16 @@ M.tools = {
       local b, why = backend()
       if not b then return "Tool error: [host_capability_error] " .. tostring(why) end
       if type(a.sha) ~= "string" then return "Tool error: [validation_error] restore requires 'sha'" end
-      if b == "files" then
-        local r, err = require("snapshot").restore(repo(), a.sha)
-        if not r then return "Tool error: [host_capability_error] " .. tostring(err) end
-        return string.format("restored working tree to %s (%d file%s written, %d removed; "
-          .. "the tree before is %s)", r.id:sub(1, 12), r.written, r.written == 1 and "" or "s",
-          r.removed, r.safety)
-      end
-      local ok, err = git.restore(repo(), a.sha)
-      if not ok then return "Tool error: [host_capability_error] " .. tostring(err) end
-      return "restored working tree to " .. a.sha:sub(1, 12)
+      local r, err
+      if b == "files" then r, err = require("snapshot").restore(repo(), a.sha)
+      else r, err = git.restore(repo(), a.sha) end
+      if not r then return "Tool error: [host_capability_error] " .. tostring(err) end
+      -- a sha is shortened for reading; a ref is named in full
+      local to = r.id or a.sha
+      if to:match("^%x+$") then to = to:sub(1, 12) end
+      return string.format("restored working tree to %s (%d file%s written, %d removed; "
+        .. "the tree before is %s)", to, r.written, r.written == 1 and "" or "s",
+        r.removed, r.safety)
     end,
   },
 
