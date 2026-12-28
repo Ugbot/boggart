@@ -27,10 +27,12 @@ boggart service uninstall [--name NAME] [--purge-token] [--dry-run]
   start (it does not fall back to a random token), and its banner names the
   file instead of printing the token.
 - The unit keeps the `PATH` of the shell that installed it (serve runs git and
-  gh), restarts serve when it fails, logs to `<home>/logs/serve.log` (launchd;
+  gh), less any relative, empty or repeated entry; install again after changing
+  it. It restarts serve when it fails, logs to `<home>/logs/serve.log` (launchd;
   systemd uses the journal) and gives a stop 40 s, the serve's SIGTERM drain.
   Model keys are not put in the unit: serve reads them as it always does.
-- `--dry-run` prints the unit and what would be done, and changes nothing.
+- `--dry-run` prints the unit and what would be done, and changes nothing
+  (it does not create a store in `BOGGART_HOME` either).
   `--no-load` writes the files without starting the service. `--name NAME`
   installs a second service (`boggart.serve.NAME`, its own token file), for
   example for a second home.

@@ -2060,6 +2060,22 @@ if bog.mode == "store" then
   return code or 0
 end
 
+-- `boggart service install|status|uninstall` (lua/service.lua, BMUX-218):
+-- serve as a launchd agent or a systemd user unit. Exit 1 on an error, 2 on
+-- a usage error. A --dry-run changes nothing, so it runs here, before a store
+-- is made; the rest runs with the other commands below.
+local function run_service()
+  local okc, out, code = pcall(function() return require("service").cli(boggart.args or {}) end)
+  if not okc then out, code = "service: " .. tostring(out), 1 end
+  local w = (code or 0) == 0 and io.stdout or io.stderr
+  w:write(out or "", "\n")
+  w:flush()
+  os.exit(code or 0)
+end
+if bog.mode == "service" then
+  for _, a in ipairs(boggart.args or {}) do if a == "--dry-run" then run_service() end end
+end
+
 -- Open the local SQLite store (memory, sessions, kv, metadata), creating the
 -- directory, the database and the schema if this is a new machine. A damaged
 -- store is moved aside and recreated here, loudly; anything
@@ -2546,15 +2562,7 @@ elseif bog.mode == "ssh" then
   io.stdout:flush(); io.stderr:flush()
   os.exit(code or 0)
 elseif bog.mode == "service" then
-  -- `boggart service install|status|uninstall` (lua/service.lua, BMUX-218):
-  -- serve as a launchd agent or a systemd user unit. Exit 1 on an error, 2 on
-  -- a usage error.
-  local okc, out, code = pcall(function() return require("service").cli(boggart.args or {}) end)
-  if not okc then out, code = "service: " .. tostring(out), 1 end
-  local w = (code or 0) == 0 and io.stdout or io.stderr
-  w:write(out or "", "\n")
-  w:flush()
-  os.exit(code or 0)
+  run_service()
 elseif bog.mode == "mcpconfig" then
   -- `boggart mcp servers|approve|deny|secret ...` (lua/mcpcli.lua,
   -- BPROJ-11/12, BMUX-224): the configured MCP servers, a repository's

@@ -100,6 +100,17 @@ end
 local function launchctl() return os.getenv("BOGGART_LAUNCHCTL") or "launchctl" end
 local function systemctl() return os.getenv("BOGGART_SYSTEMCTL") or "systemctl" end
 
+-- The PATH a unit gets: the installing shell's, since that is where git, gh and
+-- the agents' tools were found, but only its absolute directories, each once. A
+-- relative or empty entry would mean the service's own working directory.
+local function unit_path(path)
+  local out, seen = {}, {}
+  for d in tostring(path or ""):gmatch("[^:]+") do
+    if d:sub(1, 1) == "/" and not seen[d] then seen[d] = true; out[#out + 1] = d end
+  end
+  return #out > 0 and table.concat(out, ":") or "/usr/bin:/bin:/usr/sbin:/sbin"
+end
+
 -- ---- the service's description ---------------------------------------------------
 -- spec(o) -> {platform, name, label, unit_path, bin, host, port, home, token_file, log, path_env} | nil, why
 function M.spec(o)
@@ -127,7 +138,7 @@ function M.spec(o)
   local s = { platform = plat, name = name, host = host, port = port, home = bhome, bin = bin,
     token_file = bhome .. "/serve/service" .. (name and ("-" .. name) or "") .. ".token",
     log = bhome .. "/logs/serve" .. (name and ("-" .. name) or "") .. ".log",
-    path_env = os.getenv("PATH") or "/usr/bin:/bin:/usr/sbin:/sbin" }
+    path_env = unit_path(os.getenv("PATH")) }
   if plat == "macos" then
     s.label = "boggart.serve" .. (name and ("." .. name) or "")
     s.unit_path = home .. "/Library/LaunchAgents/" .. s.label .. ".plist"
@@ -140,9 +151,12 @@ function M.spec(o)
   return s
 end
 
--- the facts status needs, kept in the unit as a comment
+-- the facts status needs, kept in the unit as a comment. An XML comment may
+-- not hold "--", so the second dash of a pair is its JSON escape: the decoder
+-- gives the same path back.
 local function marker(s)
-  return json.encode({ host = s.host, port = s.port, home = s.home, token_file = s.token_file, log = s.log })
+  return (json.encode({ host = s.host, port = s.port, home = s.home, token_file = s.token_file, log = s.log })
+    :gsub("%-%-", "-\\u002d"))
 end
 
 local function xml(v)
@@ -162,7 +176,7 @@ local function plist(s)
   return table.concat({
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
-    "<!-- boggart-service " .. xml(marker(s)):gsub("%-%-", "- -") .. " -->",
+    "<!-- boggart-service " .. xml(marker(s)) .. " -->",
     '<plist version="1.0">',
     "<dict>",
     "  <key>Label</key>",
@@ -203,6 +217,9 @@ end
 -- systemd quoting: one double-quoted word, \ and " escaped, % doubled
 local function sdq(v) return '"' .. tostring(v):gsub("\\", "\\\\"):gsub('"', '\\"'):gsub("%%", "%%%%") .. '"' end
 
+-- the same in a command line, where systemd also expands $VAR
+local function xdq(v) return (sdq(v):gsub("%$", "$$")) end
+
 local function unitfile(s)
   return table.concat({
     "# boggart-service " .. marker(s),
@@ -212,7 +229,7 @@ local function unitfile(s)
     "",
     "[Service]",
     "Type=simple",
-    "ExecStart=" .. table.concat({ sdq(s.bin), "serve", "--host", sdq(s.host), "--port", tostring(s.port) }, " "),
+    "ExecStart=" .. table.concat({ xdq(s.bin), "serve", "--host", xdq(s.host), "--port", tostring(s.port) }, " "),
     "Environment=" .. sdq("BOGGART_HOME=" .. s.home),
     "Environment=" .. sdq("BOGGART_SERVE_TOKEN_FILE=" .. s.token_file),
     -- a restart continues the threads its drain cut off (BSWARM-55)
