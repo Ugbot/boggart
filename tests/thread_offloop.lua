@@ -167,6 +167,21 @@ local result_ok, result_err = xpcall(function()
     t1 = refreshed()
     eq(t1.dirty, false, "a committed thread is clean"); eq(t1.dirty_files, 0, "... with no dirty files")
     eq(t1.diff.files, 3, "... and its diff has what it committed")
+    -- uncommitted work inside a submodule: DELETE refuses it as dirty (git
+    -- status shows it), so the thread says so too
+    local sub = snap.cwd .. "/sub"
+    local GS = "git -C " .. q(sub) .. " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "
+    sh("git init -q " .. q(sub)); write(sub .. "/s.txt", "one\n")
+    sh(GS .. "add -A"); sh(GS .. "commit -q -m sub")
+    F.commit_in(snap, "r4.txt", "x\n", "with a submodule")
+    eq(refreshed().dirty, false, "a clean submodule is not a change")
+    write(sub .. "/s.txt", "two\n")
+    t1 = refreshed()
+    eq(t1.dirty, true, "an edit inside a submodule is uncommitted work"); eq(t1.dirty_files, 1, "... of one path")
+    os.remove(sub .. "/s.txt"); sh(GS .. "checkout -q -- s.txt"); write(sub .. "/new.txt", "new\n")
+    eq(refreshed().dirty, true, "so is a new file inside it")
+    sh(GS .. "add -A"); sh(GS .. "commit -q -m more"); write(sub .. "/s.txt", "three\n")
+    eq(refreshed().dirty_files, 1, "a submodule that moved and is edited counts once")
     uv.os_setenv("PATH", path1)
   end
 

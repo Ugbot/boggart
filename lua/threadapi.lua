@@ -261,6 +261,9 @@ local function diff_script(base)
     "GIT_INDEX_FILE=\"$idx\" git add -A",
     "printf '%s\\n' \"$mb\"",
     "GIT_INDEX_FILE=\"$idx\" git diff --cached --numstat -z --no-renames HEAD",
+    -- what add cannot stage: uncommitted work inside a submodule, which git
+    -- status (and so DELETE's guard) counts. submodule.<name>.ignore still holds.
+    "GIT_INDEX_FILE=\"$idx\" git -c diff.ignoreSubmodules=none diff --numstat -z --no-renames",
     "printf '\\0'",             -- an empty record ends the first list
     "[ \"$mb\" = - ] || GIT_INDEX_FILE=\"$idx\" git diff --cached --numstat -z --no-renames \"$mb\"",
   }, "\n")
@@ -271,8 +274,12 @@ local function parse_diff_summary(out)
   local mb, rest = (out or ""):match("^([%x%-]+)\n(.*)$")
   if not mb then return nil end
   local cut = rest:sub(1, 1) == "\0" and 1 or (rest:find("\0\0", 1, true) or #rest) + 1
-  local uncommitted = 0
-  for _ in rest:sub(1, cut - 1):gmatch("[^%z]+") do uncommitted = uncommitted + 1 end
+  local uncommitted, seen = 0, {}
+  for rec in rest:sub(1, cut - 1):gmatch("[^%z]+") do
+    -- a submodule with a new commit and uncommitted work is in both lists
+    local path = rec:match("^[%d%-]+\t[%d%-]+\t(.+)$") or rec
+    if not seen[path] then seen[path], uncommitted = true, uncommitted + 1 end
+  end
   if mb == "-" then return uncommitted end
   rest = rest:sub(cut + 1)
   local files, added, removed = 0, 0, 0

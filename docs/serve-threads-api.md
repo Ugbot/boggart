@@ -159,7 +159,8 @@ dot segment gets `400`, never a file or another route.
   in a background `proc` child, never on the request, and is refreshed after
   each open, turn, commit, push and GET of the thread. `dirty_at` says when it
   was measured. It counts uncommitted changes only, so it drops to `false`
-  after a commit.
+  after a commit. Uncommitted work inside a submodule counts, one path for
+  each submodule, as it does for the removal guards.
 - `diff` summarises the branch's change against `base_sha`, counted the way
   `GET /threads/:id/diff` counts it: the working tree, untracked files
   included, against the merge-base of `base_sha` and HEAD. Committed work
