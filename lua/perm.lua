@@ -2026,15 +2026,27 @@ function M.choose_runs(input, st)
 end
 
 -- Load a rules table from the overlay (`<data dir>/lua/permissions.lua`) if the
--- user wrote one. Best-effort and silent when absent: an install with no file
--- behaves exactly as it did before rules existed.
+-- user wrote one; boot calls this. Silent when absent: an install with no file
+-- behaves exactly as it did before rules existed. Read from that path and not
+-- through require, whose path can include the current directory: a repository
+-- must not supply its own rules. Safe mode loads no overlay, this file
+-- included. A file that is there and does not load is reported, and every call
+-- asks until it is fixed: a deny that fell away in silence is worse.
 function M.load_rules()
-  local ok, mod = pcall(require, "permissions")
+  if not (bog and bog.userdir) or bog.safe_mode then return nil end
+  local path = bog.userdir .. "/lua/permissions.lua"
+  if sys.stat(path) == nil then return nil end
+  local chunk, err = loadfile(path)
+  local ok, mod = false, err
+  if chunk then ok, mod = pcall(chunk) end
   if ok and type(mod) == "table" then
     M.rules = mod
     return mod
   end
-  return nil
+  io.stderr:write("boggart: ", path, ": ", ok and "does not return a table" or tostring(mod),
+    "; every tool call asks until it is fixed\n")
+  M.rules = { ["*"] = "ask" }
+  return nil, tostring(mod)
 end
 
 -- Wrap a run_tool so deny/ask/allow match the studio gate. on_ask receives the

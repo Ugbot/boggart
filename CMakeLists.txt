@@ -2600,10 +2600,12 @@ if(NOT WIN32)
   # fleet_actions: Fleet diff, commit (Boggart-Agent trailer, perm gate, no
   # model call) and push run by the server in the agent's cwd; busy and
   # scoped-token refusals (BMUX-158)
+  # serve_overlay_rules: $BOGGART_HOME/lua/permissions.lua applies at boot: its
+  # git push and gh pr create denies are 403 forbidden over HTTP (BPROJ-21)
   foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
           thread_resume serve_drain waitpoint_reenter serve_pair mcp_serve openapi_spec connect thread_move service_cli spawn_foreign_backend
           spawn_foreign_ask usage_route thread_tool_output thread_commands tracker_routes fleet_actions
-          thread_reuse_worktree)
+          thread_reuse_worktree serve_overlay_rules)
     add_test(NAME ${_tfs}
       COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
         BOGGART_TEST_BIN=$<TARGET_FILE:boggart>

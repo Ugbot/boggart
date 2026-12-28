@@ -251,6 +251,26 @@ specific globs with different verdicts give the stricter. In a rule table the
 matching glob tables are applied broadest first, then the tool's own table, so
 the most specific one has the last word. The bare `"*"` is still the catch-all.
 
+### Rules of your own
+
+`$BOGGART_HOME/lua/permissions.lua` returns a rules table, loaded when Boggart
+starts, in every mode (the TUI, `-p`, `--headless`, `serve` and its worker
+states):
+
+```lua
+return {
+  bash = { ["git push *"] = "deny", ["git *"] = "allow" },
+  edit = { ["src/**"] = "allow", ["~/.ssh/**"] = "deny" },
+}
+```
+
+A thread's commit, push and pull request are judged as the `bash` commands they
+stand for (`git push ...`, `gh pr create ...`), so a rule that denies one makes
+`POST /threads/:id/push` answer 403 `forbidden`. The file is read only from the
+data directory, never from the project. If it is there and does not load,
+Boggart says so on stderr and every call asks until it is fixed. `--safe` does
+not load it, like the rest of the overlay. Restart to apply a change.
+
 ### Per-agent base permission state
 
 A host that creates an agent can give it a permission state of its own instead
