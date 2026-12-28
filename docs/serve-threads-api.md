@@ -1411,7 +1411,9 @@ the setting and the last pass's report; a cleaned thread sends
 the in-process serve of a `boggart thread` command.
 
 **Nothing starts in a thread while it is removed.** gc and the auto pass take
-the thread for the length of each removal: it shows `op: {kind: "cleanup"}`,
+the thread for the length of each removal: it shows `op: {id, kind: "cleanup"}`
+(found at `GET /threads/:id/ops/:op` like any op, `failed` with the refusal's
+code when the thread was kept after all; the newest 50 such ops are kept),
 and a prompt, a resumed turn or an op on it answers `409 busy` until the
 removal ends (`POST /threads/:id/cleanup` holds it the same way, as an op).
 The removal also holds the thread's lease, so a run job in another process

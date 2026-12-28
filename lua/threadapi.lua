@@ -29,6 +29,7 @@ M.TURNS_KEPT = 20             -- finished turns remembered per thread
 M.TURNS_STORED = 10           -- of those, kept on the thread row (meta.recent_turns)
 M.DIFF_MAX = 1024 * 1024      -- largest patch a client may ask for
 M.DIFF_OPS_KEPT = 20          -- finished POST /threads/:id/diff results kept
+M.CLAIM_OPS_KEPT = 50         -- removals by gc, the auto cleanup or DELETE that ops/:op still finds
 M.TEXT_MAX = 256 * 1024       -- largest prompt accepted
 M.COMMENT_MAX = 8192          -- bytes in one review comment (BMUX-211)
 M.COMMENTS_MAX = 100          -- pending review comments per thread
@@ -112,6 +113,7 @@ local ops = {}                -- op id -> op
 local op_of = {}              -- thread id -> op in flight
 local op_seq = 0
 local diff_ops = {}          -- ids of diff ops, oldest first (capped at DIFF_OPS_KEPT)
+local claim_ops = {}         -- ids of claims, oldest first (capped at CLAIM_OPS_KEPT)
 local gc_ops, gc_running = {}, nil   -- gc operations (not per thread)
 local open_ops, open_order = {}, {}  -- POST /threads from a PR or issue: op id -> op (BMUX-200/202)
 local opening = {}            -- "<repo>\0pr:<n>" -> op while that open runs
@@ -863,7 +865,9 @@ M.bound_here = bound_here
 -- worktree removed under it (BMUX-237, BMUX-258). The claim itself is the
 -- second result: start_op takes over a thread held by it (sopts.held).
 -- A guard hold (guard = true) takes no op id: the op it becomes takes one,
--- and a refusal uses none, as before.
+-- and a refusal uses none, as before. Any other claim is an op like the rest:
+-- GET /threads/:id names it, so GET /threads/:id/ops/:op finds it, running and
+-- then done, or failed with the code and why release(code, why) was given.
 local function claim(id, kind, guard)
   if active[id] or op_of[id] then return nil end
   local oid
@@ -871,8 +875,16 @@ local function claim(id, kind, guard)
   local o = { id = oid, kind = kind or "cleanup", thread_id = id, state = "running",
     started_at = os.time() }
   op_of[id] = o
-  return function()
+  if not guard then
+    ops[oid] = o
+    claim_ops[#claim_ops + 1] = oid
+    while #claim_ops > M.CLAIM_OPS_KEPT do ops[table.remove(claim_ops, 1)] = nil end
+  end
+  return function(code, why)
     if op_of[id] == o then op_of[id] = nil end
+    if o.state ~= "running" then return end
+    o.state, o.ended_at = code and "failed" or "done", os.time()
+    if code then o.code, o.error = tostring(code), tostring(why or code) end
   end, o
 end
 M.claim = claim
@@ -1926,7 +1938,13 @@ local function routes(C)
         return ok({ api = M.API, thread = view(new), checkpoint = report.checkpoint or json.null,
           branch_deleted = report.branch_deleted == true, repos = report.repos, attachments_removed = purged })
       end)
-      release()
+      if not okr then release("internal", a1)
+      elseif a1 == 200 then release()
+      else
+        local okd, d = pcall(json.decode, a2)
+        d = okd and type(d) == "table" and d or {}
+        release(d.code or "internal", d.error)
+      end
       if not okr then error(a1, 0) end
       return a1, a2, a3
     end)
@@ -3131,7 +3149,7 @@ local function routes(C)
     local o = ops[oid]
     if not o or o.thread_id ~= row.id then return err(404, "not_found", "no operation " .. oid) end
     return ok({ api = M.API, op = op_view(o) })
-  end, "a commit or push operation's state and result")
+  end, "an operation's state and result (commit, push, revert..., or the cleanup or removal holding the thread)")
 end
 
 -- ---- lifecycle -------------------------------------------------------------------
@@ -3277,7 +3295,7 @@ function M.start(opts)
   -- the serve's own model, before any thread's turn sets one (BMUX-204)
   pcall(function() require("threadmodel").install() end)
   active, turns_by_job, finished, ops, op_of, dirty, dirty_job = {}, {}, {}, {}, {}, {}, {}
-  diff_ops = {}
+  diff_ops, claim_ops = {}, {}
   gc_ops, gc_running = {}, nil
   open_ops, open_order, opening, integrating = {}, {}, {}, nil
   diffsum = {}

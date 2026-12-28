@@ -28,6 +28,8 @@
 --             process cannot take its lease, the cleanup finishes
 --   BMUX-261  a removed or cleaned thread's "always" grants go with it: the
 --             table does not grow over open/remove cycles
+--   BMUX-263  the op a gc, auto cleanup or DELETE removal shows on the thread
+--             is found at GET ops/:op, running and then done or failed
 -- Skips (77) when git is not on PATH; needs curl and a POSIX system.
 local uv = require("uv")
 if package.config:sub(1, 1) ~= "/" then io.write("thread_lifehard: POSIX only, skipping\n"); os.exit(77) end
@@ -425,6 +427,10 @@ local result_ok, result_err = xpcall(function()
         seen.fired = true
         local sv, bv = http("GET", "/threads/" .. t.id)
         seen.view_op = type(bv) == "table" and type(bv.thread or bv) == "table" and (bv.thread or bv).op or nil
+        if type(seen.view_op) == "table" then
+          local so, bo = http("GET", "/threads/" .. t.id .. "/ops/" .. tostring(seen.view_op.id))
+          seen.op_status, seen.op_body = so, type(bo) == "table" and bo.op or {}
+        end
         seen.prompt, seen.prompt_body = http("POST", "/threads/" .. t.id .. "/prompt", { text = "keep working" })
         seen.active_after_prompt = api.active(t.id)
         seen.resume = { api.resume_thread(t.id) }
@@ -456,6 +462,10 @@ local result_ok, result_err = xpcall(function()
     eq(seen.prompt2, 409, "... a second prompt too")
     eq(type(seen.view_op) == "table" and seen.view_op.kind, "cleanup",
       "... GET /threads/:id shows the cleanup op")
+    eq(seen.op_status, 200, "... and its id is found at GET ops/:op")
+    eq(seen.op_body and seen.op_body.state, "running", "... running")
+    local so, bo = http("GET", "/threads/" .. t.id .. "/ops/" .. tostring(seen.view_op and seen.view_op.id))
+    eq(so == 200 and bo.op and bo.op.state, "done", "... and done once the removal ended")
     eq(seen.lease_probe, "refused", what .. ": another process cannot take the thread's lease mid-removal")
     eq(ts.get(t.id).state, "landed", what .. ": the cleanup finished")
     eq(sys.stat(t.cwd), nil, "... the worktree is gone")
@@ -540,7 +550,8 @@ local result_ok, result_err = xpcall(function()
   assert(ts.lease(L5.id, l5_holder, 600))
   local L6 = assert(ts.create_worktree{ repo = repo, title = "lands, busy here", base = "main" })
   land(L6, "l6.txt")
-  local free6 = assert(api.claim(L6.id, "test"))
+  local free6, op6 = api.claim(L6.id, "test")
+  assert(free6)
   eq(api.auto_cleanup_on(), false, "auto cleanup is off by default")
   pause(1000)   -- five timer periods
   eq(sys.stat(L1.cwd), "dir", "with auto cleanup off, a landed thread is not cleaned")
@@ -582,7 +593,10 @@ local result_ok, result_err = xpcall(function()
   eq(sys.stat(L6.cwd), "dir", "a landed thread busy in this serve is kept")
   ok(F.branch_exists(G, L6.branch), "... with its branch")
   ok(la2 and la2.result and kept_entry(la2.result, L6.id) ~= nil, "... reported as kept")
-  free6()
+  free6("dirty", "it has an uncommitted change")
+  s, b = http("GET", "/threads/" .. L6.id .. "/ops/" .. op6.id)
+  ok(s == 200 and b.op.state == "failed" and b.op.code == "dirty" and b.op.error == "it has an uncommitted change",
+    "a removal that was refused ends as a failed op (" .. tostring(s) .. ")")
   ts.release(L5.id, l5_holder)
   s, b = http("POST", "/threads/auto_cleanup", { on = false })
   eq(type(b) == "table" and b.on, false, "auto cleanup switched off again")

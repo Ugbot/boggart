@@ -4836,7 +4836,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "a commit or push operation's state and result",
+        "summary": "an operation's state and result (commit, push, revert..., or the cleanup or removal holding the thread)",
         "tags": [
           "threads"
         ]
