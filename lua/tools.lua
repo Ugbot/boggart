@@ -455,6 +455,12 @@ local function tool_bash(a)
   -- project's first root, which is the serve's own checkout.
   local cmd = a.command
   local root = M.bash_dir()
+  if type(a.cwd) == "string" and a.cwd ~= "" then
+    local dir = a.cwd
+    if dir:sub(1, 1) ~= "/" and not dir:match("^%a:[/\\]") then dir = (root or sys.cwd()) .. "/" .. dir end
+    if sys.stat(dir) ~= "dir" then return M.err(M.ERR.validation, "bash: no such directory: %s", a.cwd) end
+    root = dir
+  end
   if root and root ~= "" and sys.stat(root) == "dir" and root ~= sys.cwd() then
     cmd = "cd " .. string.format("%q", root) .. " && " .. cmd
   end
@@ -2938,6 +2944,7 @@ M.register("bash", {
     type = "object",
     properties = {
       command = { type = "string" },
+      cwd = { type = "string", description = "directory to run in (default: the project's)" },
       timeout_sec = { type = "integer", description = "wall-clock timeout (default 120)" },
     },
     required = { "command" },
@@ -2947,7 +2954,7 @@ M.register("bash", {
   -- See lua/searchroute.lua for exactly which forms route and why.
   run = function(a)
     local cmd = type(a) == "table" and a.command or nil
-    if type(cmd) == "string" then
+    if type(cmd) == "string" and a.cwd == nil then -- it searches the project's directory only
       local okr, sr = pcall(require, "searchroute")
       if okr then
         local ok, out = pcall(sr.run, cmd)

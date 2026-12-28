@@ -749,6 +749,35 @@ local function schema_miss(schema, value)
 end
 M.extract_json, M.schema_miss = extract_json, schema_miss
 
+-- A verify that is a command: { cmd = "ctest ...", cwd =, timeout_sec = }. It is
+-- the spawning agent's command, so it is admitted as a bash call that agent
+-- makes -- under the permissions it had when it spawned, with its approver --
+-- and runs where the child worked unless cwd says otherwise. "auto" is the
+-- test command the project's files imply. -> verified, why
+local function check_command(rec, v)
+  local vcmd = require("verify_cmd")
+  local cmd = v.cmd
+  if cmd == "auto" then
+    local base = bog.tools.bash_dir() or sys.cwd()
+    local dir = base
+    if type(v.cwd) == "string" and v.cwd ~= "" then
+      dir = v.cwd:sub(1, 1) == "/" and v.cwd or (base .. "/" .. v.cwd)
+    end
+    cmd = vcmd.detect_test(dir)
+    if not cmd then return false, "unverified: no test command detected in " .. dir end
+  end
+  local out, err = require("invoke").call(rec.invocation_context, "bash",
+    { command = cmd, cwd = v.cwd, timeout_sec = tonumber(v.timeout_sec) or vcmd.TIMEOUT },
+    { registry = bog.tools })
+  if err then
+    local what = err.code == "permission_error" and "verify denied: " or "verify failed: "
+    return false, what .. tostring(err.message)
+  end
+  local passed, why = vcmd.judge(tostring(out or ""))
+  if not passed then return false, "verify failed: " .. (why or tostring(out):sub(1, 200)) end
+  return true, nil
+end
+
 local function check_exit_contract(rec, stop)
   if stop == "max_rounds" or stop == "token_budget" then
     return false, false, "stopped by budget: " .. stop
@@ -784,8 +813,12 @@ local function check_exit_contract(rec, stop)
                     run_id = r.run_id, digest = r.digest, failing = r.failing }
     if not r.ok then return true, false, r.reason end
     -- a verify that only asked for the runner has had its answer
-    if tc.asked(rec.verify) and not (type(rec.verify) == "table" and rec.verify.tool) then tool_verify = nil end
+    if tc.asked(rec.verify) and not (type(rec.verify) == "table" and (rec.verify.tool or rec.verify.cmd)) then tool_verify = nil end
     if not tool_verify then return true, true, nil end
+  end
+  if type(tool_verify) == "table" and tool_verify.cmd ~= nil then
+    local passed, why = check_command(rec, tool_verify)
+    return true, passed, why
   end
   if tool_verify then
     local vtool = (type(rec.verify) == "table" and rec.verify.tool) or rec.verify

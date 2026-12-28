@@ -888,7 +888,13 @@ decides: `pass` completes; `fail`, `inconclusive` and `infra` block it. The bloc
 `testrun <kind>: <status>; failing: <suite>::<test id>, ...; <the verdict's first reasons>`, and the child's bounded
 retry is fed that reason, so the next attempt knows which test to fix. A runner that raises is `infra` and blocks.
 
-It runs when
+A spawn can also name its own check: `verify = "<tool>"` or `{tool, args}` runs a registered checker tool, and
+`verify = {cmd = "ctest --test-dir build", cwd = ..., timeout_sec = ...}` runs a command that must exit 0. The
+command is admitted as a `bash` call of the agent that spawned the child, under the permissions it had then: a
+refusal is `verify denied: ...` and nothing runs. It runs where the child worked unless `cwd` says otherwise.
+`cmd = "auto"` is the test command the project's files imply, or `unverified: ...` when there is none.
+
+The declared tests run when
 
 - the spawn asks for it: `verify = "testrun:gate"` (or `"testrun:quick"`, `"testrun"` for gate) on the `spawn`
   tool, `verify = { testrun = "gate" | "quick" | <profile> }` on a spawn spec, optionally with `tool` for a checker
