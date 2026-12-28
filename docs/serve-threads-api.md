@@ -1229,8 +1229,9 @@ diff panel, use them.
 `POST /threads/:id/diff {mode?, format?, max_bytes?, repo?}` gives the answer
 of `GET /threads/:id/diff` as an op (kind `diff`): every git step runs as a
 child process with a deadline on a background actor, so other requests are
-served while it runs. It is allowed during a turn. The newest 20 diff results
-are kept.
+served while it runs. It is allowed during a turn. The newest 20 diff ops are
+kept, and one still running is never dropped. At most 8 run at once across all
+threads; past that the answer is `429 busy_diffs`.
 
 **Route handlers off the loop (BMUX-237).** The routes whose answer needs git
 no longer run it on the serve loop: `GET /threads/:id/diff`, `commits`,

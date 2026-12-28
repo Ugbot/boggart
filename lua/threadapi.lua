@@ -28,7 +28,8 @@ M.LOG_GLOBAL = 4000           -- events kept on the all-threads feed
 M.TURNS_KEPT = 20             -- finished turns remembered per thread
 M.TURNS_STORED = 10           -- of those, kept on the thread row (meta.recent_turns)
 M.DIFF_MAX = 1024 * 1024      -- largest patch a client may ask for
-M.DIFF_OPS_KEPT = 20          -- finished POST /threads/:id/diff results kept
+M.DIFF_OPS_KEPT = 20          -- POST /threads/:id/diff ops kept; a running one is never dropped
+M.DIFF_OPS_RUNNING = 8        -- of those, how many may run at once (all threads); past it 429
 M.TEXT_MAX = 256 * 1024       -- largest prompt accepted
 M.COMMENT_MAX = 8192          -- bytes in one review comment (BMUX-211)
 M.COMMENTS_MAX = 100          -- pending review comments per thread
@@ -2239,11 +2240,20 @@ local function routes(C)
     if not entry.cwd or sys.stat(entry.cwd) ~= "dir" then return err(409, "conflict", "the thread has no worktree") end
     local mb = math.tointeger(tonumber(b.max_bytes))
     if mb then mb = math.max(1024, math.min(mb, M.DIFF_MAX)) end
+    local busy = 0
+    for _, oid in ipairs(diff_ops) do if ops[oid].state == "running" then busy = busy + 1 end end
+    if busy >= M.DIFF_OPS_RUNNING then
+      return err(429, "busy_diffs", busy .. " diffs are already running; try again when one ends")
+    end
     op_seq = op_seq + 1
     local o = { id = "op_" .. op_seq, kind = "diff", thread_id = row.id, state = "running", started_at = os.time() }
     ops[o.id] = o
     diff_ops[#diff_ops + 1] = o.id
-    while #diff_ops > M.DIFF_OPS_KEPT do ops[table.remove(diff_ops, 1)] = nil end
+    for i = 1, #diff_ops do
+      if #diff_ops <= M.DIFF_OPS_KEPT then break end
+      -- the oldest finished one goes: a client is still polling a running one
+      if ops[diff_ops[i]].state ~= "running" then ops[table.remove(diff_ops, i)] = nil; break end
+    end
     local t = { cwd = entry.cwd, base = entry.base_sha or entry.base or "HEAD", id = row.id }
     local o2 = { stat_only = b.format == "stat", max_bytes = mb }
     local multi = TS().multi_repo(row)

@@ -251,6 +251,41 @@ local result_ok, result_err = xpcall(function()
   local s404 = request("GET", "/threads/t_nope/diff")
   eq(s404, 404, "an unknown thread answers 404")
 
+  -- ---- many slow diffs: a running op is never dropped, and there is a cap (BMUX-267)
+  do
+    uv.os_setenv("SLOWGIT_S", "1")
+    local running, refused, waits = {}, 0, {}
+    for i = 1, 25 do waits[i] = start_request("POST", "/threads/" .. id .. "/diff", { format = "stat" }) end
+    for _, w in ipairs(waits) do
+      local st, bb = w()
+      if st == 202 then running[#running + 1] = bb.op.id
+      else
+        refused = refused + 1
+        eq(st, 429, "past the cap a diff is refused"); eq(type(bb) == "table" and bb.code, "busy_diffs", "... by code")
+      end
+    end
+    ok(refused > 0, "25 slow diffs reach the cap (" .. #running .. " started)")
+    for _, oid in ipairs(running) do
+      local fin
+      drive(120000, function()
+        local st, bb = request("GET", "/threads/" .. id .. "/ops/" .. oid)
+        eq(st, 200, "a started diff op is found while it runs and after")
+        fin = st ~= 200 or bb.op.state ~= "running"
+        return fin
+      end)
+    end
+    uv.os_setenv("SLOWGIT_S", "0")
+    -- kept results are bounded: the oldest finished ones go first
+    local last
+    for _ = 1, api.DIFF_OPS_KEPT + 1 do
+      local st, bb = request("POST", "/threads/" .. id .. "/diff", { format = "stat" })
+      eq(st, 202, "a diff once the others ended"); last = bb.op.id
+      wait_op(id, last)
+    end
+    eq((request("GET", "/threads/" .. id .. "/ops/" .. running[1])), 404, "the oldest finished result is dropped")
+    eq((request("GET", "/threads/" .. id .. "/ops/" .. last)), 200, "the newest is kept")
+  end
+
   -- ---- POST commit: the guards read git off the loop; 202 {op} as before ---------
   uv.os_setenv("SLOWGIT_S", "0.05")
   s, b = request("POST", "/threads/" .. id .. "/commit", { message = "from the route", confirm = true })
