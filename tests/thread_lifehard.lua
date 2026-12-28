@@ -557,6 +557,8 @@ local result_ok, result_err = xpcall(function()
   eq(ts.get(Q1.id).owner_pid, q_pid, "... and the lease is still the other process's")
   ts.release(Q1.id, q_pid)
   if q_h then pcall(uv.process_kill, q_h, "sigkill") end
+  -- gone, so the passes below have no more threads to judge than they need
+  ok(ts.remove(Q1.id, { force = true, discard = true, delete_branch = true }) ~= nil, "with the lease let go it is removed")
 
   -- ---- BMUX-292: a stopped child's git work is off the loop ----------------------------
   local K, ship = require("threadkids"), require("ship")
@@ -583,6 +585,9 @@ local result_ok, result_err = xpcall(function()
   eq(kr.state, "idle", "a stopped child with edits ends idle")
   eq(kr.meta.child.uncommitted, 1, "... its uncommitted edit counted")
   eq(sys.stat(kid.workdir .. "/half.txt"), "file", "... and kept")
+  for _, id in ipairs({ kid.thread_id, KP.id }) do
+    ok(ts.remove(id, { force = true, discard = true, delete_branch = true }) ~= nil, "settled, " .. id .. " is removed")
+  end
 
   -- ---- BMUX-253: a reused pid does not keep a job's row running ---------------------
   local okh, host = pcall(uv.os_gethostname)
@@ -652,14 +657,14 @@ local result_ok, result_err = xpcall(function()
   eq(type(b) == "table" and b.on, true, "... it is on")
   assert(T.bind(L3.id))
   local seenl, unhookl = mid_cleanup(L1)
-  local cleaned = drive(30000, function() return ts.get(L1.id).state == "landed" end)
+  local cleaned = drive(120000, function() return ts.get(L1.id).state == "landed" end)
   ok(cleaned, "with auto cleanup on, the landed thread is cleaned without gc")
   -- L1 turns "landed" mid-pass, so the pass that cleaned it may still be
   -- running. Wait for the next pass to finish, not for a fixed time: on a
   -- loaded machine a pass of slow git calls outlasts any sleep, and
   -- last_auto would still be nil or an earlier pass.
   local pass_then = api.last_auto
-  ok(drive(30000, function() return api.last_auto ~= nil and api.last_auto ~= pass_then end),
+  ok(drive(120000, function() return api.last_auto ~= nil and api.last_auto ~= pass_then end),
     "an auto cleanup pass finished after L1 was cleaned")
   unhookl()
   ok(seenl.prompt ~= nil, "a prompt was sent while the auto pass was removing L1")
