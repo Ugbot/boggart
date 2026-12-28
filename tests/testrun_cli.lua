@@ -130,7 +130,7 @@ do
   ok(r.status == "pass" and r.harness.state == "golden",
      "a tool's revision history is not an overlay: " .. tostring(r.reasons and r.reasons[1]))
   local mod = home .. "/lua/zz_overlay_fixture.lua"
-  local f = assert(io.open(mod, "w")); f:write("return {}\n"); f:close()
+  local f = assert(io.open(mod, "w")); f:write("return { f = function() end }\n"); f:close()
   local v
   v, code, out = gate("test", "--profile", "pass", "--mode", "gate", "--json")
   ok(v.harness.state == "overlaid" and v.harness.golden == false, "an overlay module: harness overlaid: " .. out:sub(1, 300))

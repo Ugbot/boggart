@@ -167,6 +167,21 @@ F.finish(xpcall(function()
   q2:tick()
   for _ = 1, 400 do now = now + q2.w.t_x.interval; q2:tick() end
   eq(q2.w.t_x.state, "expired", "an idle PR expires at the deadline")
+  -- a thread with no PR yet has no such deadline: one opened days later is found
+  local opened
+  local real_lookup = P.lookup
+  P.lookup = function() if opened then return st end; return nil, "not_found", "none" end
+  local qrow = { id = "t_l", pr_lookup = true }
+  local q7 = P.Poller.new({ list = function() return { qrow } end, now = function() return now end,
+    spawn = function(work, done) done(work()) end, on_status = function() qrow.pr_lookup = nil end })
+  local until_at = now + 3 * P.WATCH_DEADLINE_S
+  while now < until_at do q7:tick(); now = now + P.POLL_MAX_S end
+  eq(q7.w.t_l.state, "polling", "a lookup that finds nothing goes on past the deadline")
+  eq(q7.w.t_l.interval, P.POLL_MAX_S, "at the longest interval")
+  opened = true
+  q7:tick()
+  eq(q7.w.t_l.last, st, "a PR opened outside three days on is found")
+  P.lookup = real_lookup
   -- the budget: 100 rows, one minute, at most CALLS_PER_MIN calls
   local many = {}
   for i = 1, 100 do many[i] = { id = "t_m" .. i } end
@@ -463,6 +478,22 @@ F.finish(xpcall(function()
   perm.rules = { bash = { ["gh pr create*"] = "deny" } }
   ok(tostring(slash(repo2, "").text):find("permission denied", 1, true), "a deny rule holds for /pr too")
   perm.rules = {}
+  -- a remote whose default branch is neither main nor known here: only the
+  -- remote can say so, and nothing reaches it
+  local repo3, G3 = F.new_repo("rdev")
+  sh(G3 .. "checkout -q -b develop"); sh(G3 .. "push -q origin develop")
+  sh("git --git-dir=" .. q(repo3 .. ".git") .. " symbolic-ref HEAD refs/heads/develop")
+  sh(G3 .. "remote set-head origin -d")
+  local function remote3() return (sh("git --git-dir=" .. q(repo3 .. ".git") .. " rev-parse develop")) end
+  local dev0 = remote3()
+  write(repo3 .. "/d.txt", "d\n"); sh(G3 .. "add d.txt"); sh(G3 .. "commit -q -m 'on develop'")
+  local r4 = slash(repo3, "")
+  ok(tostring(r4.text):find("it is a default branch of origin", 1, true),
+    "/pr on the remote's default branch is refused: " .. tostring(r4.text or r4.run))
+  eq(remote3(), dev0, "and nothing was pushed to it")
+  sh(G3 .. "checkout -q -b feat/dev")
+  r4 = slash(repo3, "")
+  ok(tostring(r4.text):find("(feat/dev -> main)", 1, true), "a work branch there still opens one: " .. tostring(r4.text or r4.run))
 
   -- ---- the serve's poll is woken by a new PR and by a push (BMUX-275, BMUX-276) -------------
   -- tick 0: the poller without its timer, so this test is its clock

@@ -742,7 +742,10 @@ function M.resolve_refspec(cwd, spec)
 end
 
 -- ship.push{cwd, remote='origin', branch=<current>, set_upstream=true,
---           allow_default?, agent_id?, thread_id?, plan?, timeout_s?, tag?}
+--           allow_default?, agent_id?, thread_id?, guard_default?, plan?,
+--           timeout_s?, tag?}
+-- An agent's or a thread's push is refused on the remote's default branch;
+-- guard_default asks for the same with neither (a person's /pr).
 -- The network children (ls-remote, push) run with M.net_env and carry `tag`
 -- (proc.kill_tagged), so an owner can stop a push it started.
 --   -> {remote, branch, dest, refspec, pushed_sha} | plan | nil, reason
@@ -767,7 +770,7 @@ function M.push(o)
   local ref, rerr = M.resolve_refspec(cwd, spec)
   if not ref then return nil, rerr end
 
-  if (o.agent_id or o.thread_id) and not o.allow_default then
+  if (o.agent_id or o.thread_id or o.guard_default) and not o.allow_default then
     local is_default, which = M.is_default_branch(cwd, remote, ref.dst, net_timeout(o), { tag = o.tag })
     if is_default == nil then
       return nil, "refusing to push: " .. tostring(which) .. "; its default branch is unknown"

@@ -712,8 +712,11 @@ A gate verdict has to come from Boggart's own code. Every `--mode gate` run is g
 
 - each step starts with a private HOME and no `BOGGART_HOME`, so a Boggart that a test starts has a fresh home with no
   overlay (this holds in loop mode too);
-- Lua under `<BOGGART_HOME>/lua` can change the runner itself. A `.lua` file there that differs from the baked-in copy
-  (outside dot directories such as `tools/.revisions`, which are never loaded) makes `harness.state` `overlaid` and turns a pass into inconclusive; a fail stays a fail. The check is made when the
+- Lua under `<BOGGART_HOME>/lua` can change the runner itself. A module, extension or event handler there that is not
+  the baked-in copy makes `harness.state` `overlaid` and turns a pass into inconclusive; a fail stays a fail. A file
+  that is only data does not count: one that reads no global and returns a value holding no function, as a tool
+  `define_tool` saved, a prose skill, `permissions.lua` and `mcp_servers.lua` do, unless it replaces a baked-in module
+  that is code. Nor do dot directories such as `tools/.revisions`, which are never loaded. The check is made when the
   verdict is, so a file written during the run counts. `BOGGART_SAFE=1 boggart test --mode gate` loads no overlay and is golden;
 - while the run is going, tools that change what Boggart runs next (`define_tool`, `define_skill`, `on_event`,
   `reload` and the rest of `golden.SELFMOD`) are refused in that process.
@@ -903,6 +906,9 @@ child's exit contract is checked (`thread.check_exit_contract`, after its delive
 decides: `pass` completes; `fail`, `inconclusive` and `infra` block it. The block reason is
 `testrun <kind>: <status>; failing: <suite>::<test id>, ...; <the verdict's first reasons>`, and the child's bounded
 retry is fed that reason, so the next attempt knows which test to fix. A runner that raises is `infra` and blocks.
+The run is made in the host's own process, so in `gate` mode code in the host's data directory (see "Golden mode")
+makes it inconclusive and holds the child, whatever the tests say; the reason names the first such file. Start the
+host with `--safe`, or take the file out, for its children to close tracked work.
 
 A spawn can also name its own check: `verify = "<tool>"` or `{tool, args}` runs a registered checker tool, and
 `verify = {cmd = "ctest --test-dir build", cwd = ..., timeout_sec = ...}` runs a command that must exit 0. The

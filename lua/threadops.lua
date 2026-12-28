@@ -2463,7 +2463,7 @@ local function pr_create(row, branch, remote, opts)
   local tag = "threadops:push:" .. (row.id or branch)
   return function()
     local p, perr = require("ship").push{ cwd = row.cwd, remote = remote, branch = branch,
-      thread_id = row.id, agent_id = opts.agent_id, timeout_s = M.PUSH_TIMEOUT, tag = tag }
+      thread_id = row.id, agent_id = opts.agent_id, guard_default = true, timeout_s = M.PUSH_TIMEOUT, tag = tag }
     if not p then return nil, push_code(tostring(perr)), "git push: " .. tostring(perr) end
     local title, body, generated = texts()
     local okp, r = pcall(require("proc").run, { argv = { gh, "pr", "create", "--head", branch,

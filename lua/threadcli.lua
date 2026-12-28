@@ -252,16 +252,20 @@ function M.parse(args)
 end
 
 -- ---- output --------------------------------------------------------------------
-local function out(s) io.stdout:write(s); io.stdout:flush() end
+-- Text a model, a repository or a forge wrote can hold escape sequences a
+-- terminal would obey, and it is in nearly everything printed here, errors
+-- included, so out and errw drop them (tabs and newlines stay). verbatim is
+-- for what must not change: JSON, which escapes them, and a patch being piped.
+local function clean(s) return require("threadsource").clean(s) end
+local function verbatim(s) io.stdout:write(s); io.stdout:flush() end
+local function out(s) verbatim(clean(s)) end
 -- The text each decoded body came from: --json writes what serve sent, byte
 -- for byte, so an empty array stays [] (json.lua decodes it as a plain table).
 local RAW = setmetatable({}, { __mode = "k" })
-local function errw(s) io.stderr:write(s); io.stderr:flush() end
+local function errw(s) io.stderr:write(clean(s)); io.stderr:flush() end
 local function isnull(v) return v == nil or v == json.null end
--- Text a model, a repository or a forge wrote (a title, a name, a reason), as
--- a terminal may have it: one line, no control bytes or escape sequences.
--- --json is not touched: JSON escapes them.
-local function plain(s) return (require("threadsource").clean(tostring(s)):gsub("[\t\n]+", " ")) end
+-- A title, a name, a reason: on one line, so it cannot pass for the next one.
+local function plain(s) return (clean(tostring(s)):gsub("[\t\n]+", " ")) end
 
 -- raw_items(raw, key) -> the source text of each element of the array at the
 -- top-level `key` of the JSON object `raw`; {} when there is none. The events
@@ -552,7 +556,7 @@ local function refusal(ctx, status, body)
       code = body.code }
   end
   if ctx.o.json then
-    out(json.encode({ error = body.error or "request failed", code = body.code, status = status }) .. "\n")
+    verbatim(json.encode({ error = body.error or "request failed", code = body.code, status = status }) .. "\n")
   else
     errw("boggart thread: " .. tostring(body.error or ("HTTP " .. tostring(status)))
       .. (body.code and (" (" .. body.code .. ")") or "") .. "\n")
@@ -562,7 +566,7 @@ end
 
 local function unreachable(ctx, why)
   local msg = "cannot reach serve at " .. tostring(ctx.conn.where) .. ": " .. tostring(why and why.message or why)
-  if ctx.o.json then out(json.encode({ error = msg, code = "unreachable" }) .. "\n")
+  if ctx.o.json then verbatim(json.encode({ error = msg, code = "unreachable" }) .. "\n")
   else errw("boggart thread: " .. msg .. "\n") end
   return M.EXIT.unreachable
 end
@@ -579,8 +583,8 @@ local function api(ctx, method, path, body, want)
 end
 
 local function emit_json(body)
-  local raw = RAW[body]
-  if raw then out(raw:gsub("%s+$", "") .. "\n") else out(json.encode(body) .. "\n") end
+  local sent = RAW[body]
+  verbatim((sent and sent:gsub("%s+$", "") or json.encode(body)) .. "\n")
 end
 
 local function need_id(ctx, pos)
@@ -857,7 +861,12 @@ local function follow_turn(ctx, id, start_turn)
   local STILL = "it is still queued; `boggart thread queue " .. id .. "` lists it"
   local sigint = uv.new_signal()
   pcall(function() sigint:start("sigint", function() interrupted = true end) end)
-  local text_open = false
+  -- the answer as it streams: an escape cut by the end of a delta waits for
+  -- the next one, and end_text prints what is left and ends the line
+  local text_open, text = false, require("threadsource").cleaner()
+  local function end_text()
+    if text_open then out(text() .. "\n"); text_open = false end
+  end
   -- is a prompt on the terminal out of date: its ask or question settled
   -- elsewhere or expired, the turn over, or ctrl-c?
   local function settled(key, value, names)
@@ -908,33 +917,33 @@ local function follow_turn(ctx, id, start_turn)
       return
     end
     if name == "turn:text" and type(d.text) == "string" then
-      if waiting then errw(d.text) else out(d.text); text_open = true end
+      if waiting then errw(plain(d.text)) else verbatim(text(d.text)); text_open = true end
     elseif name == "tool:before" then
-      if text_open then out("\n"); text_open = false end
+      end_text()
       errw("[tool] " .. tostring(d.name or "?") .. "\n")
     elseif name == "tool:refused" then
-      errw("[refused] " .. tostring(d.name or "?") .. ": " .. tostring(d.reason or ""):sub(1, 200) .. "\n")
+      errw("[refused] " .. tostring(d.name or "?") .. ": " .. plain(d.reason or ""):sub(1, 200) .. "\n")
     elseif name == "turn:error" then
-      errw("[error] " .. tostring(d.message or "") .. "\n")
+      errw("[error] " .. plain(d.message or "") .. "\n")
     elseif name == "permission:ask" then
-      if text_open then out("\n"); text_open = false end
+      end_text()
       if o.ask_interactive then ask_person(d)
       else
         errw(string.format("[approval needed] %s %s\n  answer with: boggart thread approve %s %s  (or deny)\n",
           plain(d.tool or "?"), plain(d.summary or ""), id, tostring(d.request_id)))
       end
     elseif name == "question:asked" then
-      if text_open then out("\n"); text_open = false end
+      end_text()
       if o.ask_interactive then question_person(d)
       else
         errw("[question] " .. question_text(d) .. "  answer with: boggart thread answer " .. id .. " <key|text>\n")
       end
     elseif name == "question:expired" then
-      errw("[question expired] " .. tostring(d.id) .. ": " .. tostring(d.reason or "") .. "\n")
+      errw("[question expired] " .. tostring(d.id) .. ": " .. plain(d.reason or "") .. "\n")
     elseif name == "thread:mode" then
       errw("[mode] " .. tostring(isnull(d.mode) and ("serve " .. tostring(d.effective)) or d.mode) .. "\n")
     elseif name == "permission:resolved" and d.decision == "expired" then
-      errw("[approval expired] " .. tostring(d.request_id) .. ": " .. tostring(d.reason or "") .. "\n")
+      errw("[approval expired] " .. tostring(d.request_id) .. ": " .. plain(d.reason or "") .. "\n")
     elseif name == "thread:turn_cancel_requested" then
       errw("[cancel requested]\n")
     end
@@ -976,7 +985,7 @@ local function follow_turn(ctx, id, start_turn)
   end
   if stream then stream:cancel() end
   pcall(function() sigint:stop(); sigint:close() end)
-  if text_open then out("\n") end
+  end_text()
   return result, nil, interrupted
 end
 
@@ -1360,7 +1369,9 @@ function C.diff(ctx, pos)
   end
   if type(body.patch) == "string" and body.patch ~= "" then
     if not o.file then out("\n") end
-    out(body.patch)
+    -- cleaned for a terminal only: a patch sent to a file or a pipe is to be applied
+    local okg, kind = pcall(uv.guess_handle, 1)
+    if okg and kind == "tty" then out(body.patch) else verbatim(body.patch) end
     if body.patch:sub(-1) ~= "\n" then out("\n") end
   end
   if body.truncated == true then errw("(patch truncated; raise --max-bytes)\n") end

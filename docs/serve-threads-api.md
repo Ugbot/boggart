@@ -1106,7 +1106,8 @@ all, a 30 s first interval that doubles while nothing changes (capped at
 closed PR is no longer polled; one that has not changed for 24 h expires
 (every wait has a deadline). An active thread with no PR is looked up by its
 branch on the same schedule, once a remote has the branch, so a PR opened
-outside Boggart is linked too; threads with a PR go first. A change sends `thread:pr_status` (`{thread_id,
+outside Boggart is linked too. That lookup does not expire: it goes on every
+10 min while the thread is active and has no PR. Threads with a PR go first. A change sends `thread:pr_status` (`{thread_id,
 pr, failing, was}`) and `thread:updated`; a merge sends `thread:pr_merged`
 once, settles the thread (see Metadata) and hands it to the landed lifecycle
 (the auto cleanup, when it is on). `?refresh=1`, a new PR, a push and a watch

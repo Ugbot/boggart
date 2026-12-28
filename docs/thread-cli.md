@@ -142,7 +142,9 @@ An ask or a question of the turn being streamed is answered at the prompt.
 When it is settled first (another client answers, it expires, the turn ends or
 is cancelled) the prompt goes away and the stream goes on. `approvals <id>`
 lists each pending ask with `why:` it was raised. Text a model, a repository or
-a forge wrote is printed without control bytes; `--json` carries it escaped.
+a forge wrote is printed without control bytes or escape sequences; `--json`
+carries it escaped, and `diff` cleans its patch only for a terminal, so one
+sent to a file or a pipe still applies.
 
 `thread` and `threads` are reserved as the first word of `boggart`: they are
 this command, never the start of a prompt. Put a prompt that begins with one of
