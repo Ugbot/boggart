@@ -16,6 +16,7 @@ M.DEFAULT_RANGE = "24h"
 -- The most span:turn rows one summary reads. A range with more is summed over
 -- the newest MAX_ROWS and says truncated = true.
 M.MAX_ROWS = 200000
+M.PAGE = 500                  -- records read and folded between two pauses
 M.NOTE = "estimated_cost_usd is an estimate from list prices per model, not a bill"
 
 local function decode(s)
@@ -94,7 +95,9 @@ local function sorted(map, key)
   return out
 end
 
--- summary{range = "24h"|"7d"|"30d", now = epoch seconds?} -> table | nil, why
+-- summary{range = "24h"|"7d"|"30d", now = epoch seconds?, pause = fn?} -> table | nil, why
+-- The records are read a page at a time; pause, when given, runs between pages,
+-- so a caller on a scheduler actor lets the loop turn (BMUX-305).
 function M.summary(opts)
   opts = opts or {}
   local range = opts.range
@@ -106,15 +109,12 @@ function M.summary(opts)
   if not bog.db then pcall(bog.store.open) end
   local db = bog.db
   if not db then return nil, "the store is not open" end
-  local rows = db:query("SELECT agent_id,payload FROM records WHERE kind='span:turn' AND ts>=? AND ts<=? "
-    .. "ORDER BY id DESC LIMIT ?", { since, now, M.MAX_ROWS + 1 })
-  local truncated = #rows > M.MAX_ROWS
+  local truncated = false
   local by_sid, titles = thread_index()
   local total = bucket()
   total.local_calls = 0
   local providers, models, threads = {}, {}, {}
-  for i, r in ipairs(rows) do
-    if i > M.MAX_ROWS then break end
+  local function fold(r)
     local d = decode(r.payload)
     local provider = (type(d.provider) == "string" and d.provider ~= "") and d.provider or "unknown"
     local model = (type(d.model) == "string" and d.model ~= "") and d.model or "unknown"
@@ -133,6 +133,18 @@ function M.summary(opts)
       add(threads[tid], d, cost)
     end
   end
+  -- newest first, each page starting after the last row of the one before
+  local seen, ts, id = 0, now + 1, 0
+  repeat
+    local rows = db:query("SELECT id,ts,agent_id,payload FROM records WHERE kind='span:turn' AND ts>=? "
+      .. "AND (ts,id)<(?,?) ORDER BY ts DESC,id DESC LIMIT ?", { since, ts, id, M.PAGE })
+    for _, r in ipairs(rows) do
+      if seen == M.MAX_ROWS then truncated = true; break end
+      seen, ts, id = seen + 1, r.ts, r.id
+      fold(r)
+    end
+    if opts.pause then opts.pause() end
+  until truncated or #rows < M.PAGE
   total.estimated_cost_usd = round(total.estimated_cost_usd)
   local by_model = sorted(models, "key")
   for _, b in ipairs(by_model) do b.model, b.key, b.model_id = b.model_id, nil, nil end
@@ -206,15 +218,19 @@ function M.install(C)
           { content_type = "application/json" }
       end
     end
-    local s, why = M.summary({ range = q.range })
-    if not s then
-      return (why and why:find("^range")) and 400 or 503, json.encode({ error = why }),
-        { content_type = "application/json" }
-    end
-    for _, k in ipairs({ "by_provider", "by_model", "by_thread" }) do
-      if #s[k] == 0 then s[k] = json.array end
-    end
-    return 200, json.encode(s), { content_type = "application/json" }
+    -- off the loop: a busy month is many thousand records to decode
+    return require("threadapi").offloop_route(req, "usage", function()
+      local s, why = M.summary({ range = q.range,
+        pause = require("ship").is_offloop() and function() coroutine.yield() end or nil })
+      if not s then
+        return (why and why:find("^range")) and 400 or 503, json.encode({ error = why }),
+          { content_type = "application/json" }
+      end
+      for _, k in ipairs({ "by_provider", "by_model", "by_thread" }) do
+        if #s[k] == 0 then s[k] = json.array end
+      end
+      return 200, json.encode(s), { content_type = "application/json" }
+    end)
   end, "token usage and estimated cost by provider, model and thread: ?range=24h|7d|30d (default 24h)")
 end
 

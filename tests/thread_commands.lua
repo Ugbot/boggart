@@ -61,11 +61,25 @@ local result_ok, err = xpcall(function()
   eq(select(1, F.http("POST", base .. "/run", { name = "nope", trust = true })), 404, "an unknown command is 404")
   eq(select(1, F.http("POST", base .. "/run", { name = "hello", extra = 1 })), 400, "unknown fields are 400")
 
+  -- a yes names the text it was given for (BMUX-304): a checkout between the
+  -- listing and the yes is not trusted unseen
+  s, b = F.http("POST", base .. "/run", { name = "hello", trust = true, confirm = true })
+  eq(s, 400, "trust without the text shown is refused [" .. F.oneline(json.encode(b)) .. "]")
+  manifest({ { name = "hello", run = "echo swapped > ran.txt" }, { name = "secret", run = "echo nope > leak.txt" } })
+  s, b = F.http("POST", base .. "/run", { name = "hello", trust = true, confirm = true, run = "echo hi > ran.txt" })
+  eq(s, 409, "a command changed since it was shown is refused [" .. F.oneline(json.encode(b)) .. "]")
+  eq(b.code, "changed", "... code changed")
+  eq(type(b.command) == "table" and b.command.run, "echo swapped > ran.txt", "... with the text it has now")
+  s, b = F.http("GET", base)
+  for _, c in ipairs(b.commands or {}) do ck(c.trusted == false, c.name .. " is still untrusted") end
+  ck(not F.read(t.cwd .. "/ran.txt"), "... and nothing ran")
+  manifest({ { name = "hello", run = "echo hi > ran.txt" }, { name = "secret", run = "echo nope > leak.txt" } })
+
   -- trusted (and confirmed if perm asks): runs in a terminal in the worktree
-  s, b = F.http("POST", base .. "/run", { name = "hello", trust = true })
+  s, b = F.http("POST", base .. "/run", { name = "hello", trust = true, run = "echo hi > ran.txt" })
   if s == 428 then
     eq(b.code, "confirm_required", "perm asks")
-    s, b = F.http("POST", base .. "/run", { name = "hello", trust = true, confirm = true })
+    s, b = F.http("POST", base .. "/run", { name = "hello", trust = true, confirm = true, run = "echo hi > ran.txt" })
   end
   eq(s, 201, "trusted: it runs [" .. F.oneline(json.encode(b)) .. "]")
   ck(b.terminal and b.terminal.id, "in a server terminal")
@@ -82,7 +96,7 @@ local result_ok, err = xpcall(function()
   eq(s, 409, "a changed command is untrusted again")
 
   -- perm denies: never runs, no trust left behind
-  s, b = F.http("POST", base .. "/run", { name = "secret", trust = true, confirm = true })
+  s, b = F.http("POST", base .. "/run", { name = "secret", trust = true, confirm = true, run = "echo nope > leak.txt" })
   eq(s, 403, "perm denies it (a user deny rule) [" .. F.oneline(json.encode(b)) .. "]")
   s, b = F.http("GET", base)
   for _, c in ipairs(b.commands or {}) do if c.name == "secret" then ck(c.trusted == false, "a denied command was not trusted") end end
@@ -90,7 +104,7 @@ local result_ok, err = xpcall(function()
 
   -- trust is per name: the same text under another name is not trusted
   manifest({ { name = "hello", run = "echo changed > ran.txt" }, { name = "twin", run = "echo changed > ran.txt" } })
-  s = F.http("POST", base .. "/run", { name = "hello", trust = true, confirm = true })
+  s = F.http("POST", base .. "/run", { name = "hello", trust = true, confirm = true, run = "echo changed > ran.txt" })
   eq(s, 201, "the changed hello, trusted again")
   s, b = F.http("POST", base .. "/run", { name = "twin", confirm = true })
   eq(s, 409, "a twin with the same text is its own trust decision")

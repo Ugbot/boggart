@@ -18,7 +18,7 @@
 -- table (one active turn per thread), commit/push operations in flight, a
 -- per-thread event log with sequence numbers (so a client can reconnect with
 -- ?since= and miss nothing), and a cached dirty flag refreshed off the loop by
--- a proc child (`git status`), never on a request's stack.
+-- a proc child, never on a request's stack.
 local json = require("json")
 local M = {}
 
@@ -28,7 +28,8 @@ M.LOG_GLOBAL = 4000           -- events kept on the all-threads feed
 M.TURNS_KEPT = 20             -- finished turns remembered per thread
 M.TURNS_STORED = 10           -- of those, kept on the thread row (meta.recent_turns)
 M.DIFF_MAX = 1024 * 1024      -- largest patch a client may ask for
-M.DIFF_OPS_KEPT = 20          -- finished POST /threads/:id/diff results kept
+M.DIFF_OPS_KEPT = 20          -- POST /threads/:id/diff ops kept; a running one is never dropped
+M.DIFF_OPS_RUNNING = 8        -- of those, how many may run at once (all threads); past it 429
 M.CLAIM_OPS_KEPT = 50         -- removals by gc, the auto cleanup or DELETE that ops/:op still finds
 M.TEXT_MAX = 256 * 1024       -- largest prompt accepted
 M.COMMENT_MAX = 8192          -- bytes in one review comment (BMUX-211)
@@ -126,7 +127,8 @@ local last_activity = {}      -- thread id -> unix seconds of its newest event
 local sid_cache = {}          -- tostring(sid) -> thread id | false
 local running_job             -- id of the serve job whose turn is running
 local followups = {}          -- thread id -> queued follow-ups, oldest first (BMUX-196)
-local fu_drain                -- defined with the queue below; resume_thread sends from it
+-- defined with the queue below; resume_thread and prompt_thread use them
+local fu_drain, fu_push, fu_view, fu_list
 local fu_seq = 0
 
 local seq = 0
@@ -146,7 +148,7 @@ local function op_view(o)
   if not o then return nil end
   return { id = o.id, kind = o.kind, thread_id = o.thread_id, state = o.state,
     started_at = o.started_at, ended_at = o.ended_at, result = o.result,
-    error = o.error, code = o.code }
+    error = o.error, code = o.code, guard = o.guard }
 end
 
 -- ---- the event log -------------------------------------------------------------
@@ -239,8 +241,9 @@ end
 
 -- ---- dirty and diff: git in proc children, off the request -------------------
 -- Two cached facts per thread, refreshed after each turn and op, on open, on
--- a read, and for every thread when serve starts:
---   dirty  uncommitted changes against HEAD (`git status`)
+-- a read, and for every thread when serve starts. Both are read from one
+-- staging of the worktree, so they never disagree about its files (BMUX-230):
+--   dirty  uncommitted changes against HEAD
 --   diff   the branch's change against base_sha, the way GET /threads/:id/diff
 --          counts it: the working tree, untracked files included, against
 --          merge-base(base_sha, HEAD), so it survives a commit (BMUX-144).
@@ -249,19 +252,28 @@ local function shq(v) return "'" .. tostring(v):gsub("'", "'\\''") .. "'" end
 local function diff_script(base)
   return table.concat({
     "set -e",
-    "mb=$(git merge-base " .. shq(base) .. " HEAD)",
+    "mb=$(git merge-base " .. shq(base) .. " HEAD 2>/dev/null) || mb=-",   -- no common base: dirty only
     "idx=$(mktemp \"${TMPDIR:-/tmp}/boggart-idx.XXXXXX\")",
     "trap 'rm -f \"$idx\"' EXIT",
     "real=$(git rev-parse --git-path index)",
     "if [ -f \"$real\" ]; then cp \"$real\" \"$idx\"; else rm -f \"$idx\"; GIT_INDEX_FILE=\"$idx\" git read-tree HEAD; fi",
     "GIT_INDEX_FILE=\"$idx\" git add -A",
     "printf '%s\\n' \"$mb\"",
-    "GIT_INDEX_FILE=\"$idx\" git -c core.quotepath=off diff --cached --numstat -z --no-renames \"$mb\"",
+    "GIT_INDEX_FILE=\"$idx\" git diff --cached --numstat -z --no-renames HEAD",
+    "printf '\\0'",             -- an empty record ends the first list
+    "[ \"$mb\" = - ] || GIT_INDEX_FILE=\"$idx\" git diff --cached --numstat -z --no-renames \"$mb\"",
   }, "\n")
 end
+-- parse_diff_summary(out) -> uncommitted files, {files, added, removed,
+-- merge_base} (nil without a common base) | nil
 local function parse_diff_summary(out)
-  local mb, rest = (out or ""):match("^(%x+)\n(.*)$")
+  local mb, rest = (out or ""):match("^([%x%-]+)\n(.*)$")
   if not mb then return nil end
+  local cut = rest:sub(1, 1) == "\0" and 1 or (rest:find("\0\0", 1, true) or #rest) + 1
+  local uncommitted = 0
+  for _ in rest:sub(1, cut - 1):gmatch("[^%z]+") do uncommitted = uncommitted + 1 end
+  if mb == "-" then return uncommitted end
+  rest = rest:sub(cut + 1)
   local files, added, removed = 0, 0, 0
   for rec in rest:gmatch("[^%z]+") do
     local a, r = rec:match("^([%d%-]+)\t([%d%-]+)\t")
@@ -271,7 +283,7 @@ local function parse_diff_summary(out)
       removed = removed + (tonumber(r) or 0)
     end
   end
-  return { files = files, added = added, removed = removed, merge_base = mb }
+  return uncommitted, { files = files, added = added, removed = removed, merge_base = mb }
 end
 M.parse_diff_summary = parse_diff_summary
 
@@ -290,20 +302,23 @@ local function refresh_dirty(id)
   local before_key = (od and tostring(od.dirty) .. ":" .. od.files or "-") .. "|"
     .. (os_ and (os_.files .. ":" .. os_.added .. ":" .. os_.removed) or "-")
   sched.add("threadapi:dirty:" .. id .. ":" .. dirty_seq, coroutine.create(function()
-    local okr, r = pcall(proc.run, { argv = { "git", "--no-optional-locks", "-C", row.cwd, "status",
-      "--porcelain", "-z", "--untracked-files=all" }, timeout_s = 30, env = require("ship").git_env() })
-    if okr and type(r) == "table" and r.code == 0 then
-      local n = 0
-      for _ in (r.out or ""):gmatch("[^%z]+") do n = n + 1 end
-      dirty[id] = { dirty = n > 0, files = n, at = os.time() }
-    end
     local base = row.base_sha or row.base or "HEAD"
     local okd, d = pcall(proc.run, { cmd = diff_script(base), cwd = row.cwd, timeout_s = 60, env = require("ship").git_env() })
-    if okd and type(d) == "table" and d.code == 0 then
-      local sum = parse_diff_summary(d.out)
-      if sum then
-        sum.base_sha, sum.at = base, os.time()
-        diffsum[id] = sum
+    local n, sum
+    if okd and type(d) == "table" and d.code == 0 then n, sum = parse_diff_summary(d.out) end
+    if n then
+      dirty[id] = { dirty = n > 0, files = n, at = os.time() }
+      if sum then sum.base_sha, sum.at = base, os.time() end
+      diffsum[id] = sum
+    else
+      -- the tree cannot be staged (an unreadable file): git status still says
+      -- whether it is dirty; no diff is better than one from another moment
+      local okr, r = pcall(proc.run, { argv = { "git", "--no-optional-locks", "-C", row.cwd, "status",
+        "--porcelain", "-z", "--untracked-files=all" }, timeout_s = 30, env = require("ship").git_env() })
+      if okr and type(r) == "table" and r.code == 0 then
+        n = 0
+        for _ in (r.out or ""):gmatch("[^%z]+") do n = n + 1 end
+        dirty[id], diffsum[id] = { dirty = n > 0, files = n, at = os.time() }, nil
       end
     end
     -- a changed answer is news: clients holding the row refetch it
@@ -472,6 +487,25 @@ function M.prompt_thread(row, text, opts)
   if approvals ~= "park" and approvals ~= "headless" then
     return err(400, "bad_request", "`approvals` must be park or headless")
   end
+  -- A drain cut a prompt off before its turn began and nothing resumed it:
+  -- it is older than this one, so it runs first and this one waits behind it
+  -- (BSWARM-64). A send from the queue itself, or by the op holding the
+  -- thread, is the prompt it names.
+  local intr = type(row.meta) == "table" and row.meta.interrupted or nil
+  if type(intr) == "table" and intr.unstarted and followups[row.id] and followups[row.id][1]
+      and not opts.from_queue and not opts.from_op then
+    if not fu_drain(row.id) then
+      return err(409, "conflict", "thread " .. row.id .. " could not start the prompt it holds from before the restart")
+    end
+    local turn = turn_view(active[row.id])
+    -- a bound trigger's prompt is never held (it would lose its authority)
+    if opts.decorate then
+      return err(409, "turn_active", "thread " .. row.id .. " is running the prompt it held", { turn = turn })
+    end
+    local it = fu_push(row.id, text, approvals, nil, nil, true)
+    return ok({ accepted = true, delivery = "queue", thread_id = row.id, id = turn.id, turn = turn,
+      item = fu_view(it), queue = arr(fu_list(row.id)) }, 202)
+  end
   local jid = control.enqueue_prompt(text, opts.source or "threads",
     { thread_id = row.id, approvals = approvals, decorate = opts.decorate })
   local t = { id = jid, thread_id = row.id, state = "queued", queued_at = os.time() }
@@ -570,11 +604,11 @@ end
 -- the front of the queue, so it is never lost and never rides into a turn
 -- silently. The queue is written through to the thread row (fu_save), so a
 -- drain or a restart keeps it (BSWARM-63).
-local function fu_view(it)
+function fu_view(it)
   return { id = it.id, text = it.text, queued_at = it.queued_at, approvals = it.approvals,
     from_steer = it.from_steer or nil }
 end
-local function fu_list(tid)
+function fu_list(tid)
   local out = {}
   for _, it in ipairs(followups[tid] or {}) do out[#out + 1] = fu_view(it) end
   return out
@@ -582,7 +616,8 @@ end
 -- The queue is kept on the thread row too (meta.queued), so a restart or a
 -- drain does not lose a prompt nobody has run yet (BSWARM-63). Every change
 -- to followups[tid] is written through fu_save; M.start reads them back.
--- The read-modify-write does not yield.
+-- The read-modify-write does not yield, and this is the only writer: every
+-- other meta write leaves the stored list as it is (threadstore.set).
 local function fu_save(tid)
   local okg, row = pcall(TS().get, tid)
   if not okg or not row then return end
@@ -598,7 +633,7 @@ local function fu_save(tid)
   else
     meta.queued = list
   end
-  pcall(TS().set, tid, { meta = meta })
+  pcall(TS().set, tid, { meta = meta }, { queued = true })
 end
 M.fu_save = fu_save
 
@@ -631,7 +666,7 @@ local function fu_restore()
 end
 
 -- force: past QUEUE_MAX (a drained turn's prompt is never dropped for room)
-local function fu_push(tid, text, approvals, front, from_steer, force)
+function fu_push(tid, text, approvals, front, from_steer, force)
   local list = followups[tid] or {}
   if #list >= M.QUEUE_MAX and not force then return nil end
   fu_seq = fu_seq + 1
@@ -741,7 +776,8 @@ fu_drain = function(tid)
   if not row then followups[tid] = nil; return end
   local it = table.remove(list, 1)
   if #list == 0 then followups[tid] = nil end
-  local status, body = M.prompt_thread(row, it.text, { approvals = it.approvals, source = "followup" })
+  local status, body = M.prompt_thread(row, it.text, { approvals = it.approvals, source = "followup",
+    from_queue = true })
   if status ~= 202 then
     -- could not start (archived, worktree gone): the item stays first
     followups[tid] = followups[tid] or {}
@@ -892,7 +928,7 @@ local function claim(id, kind, guard)
   local oid
   if guard then oid = "guard_" .. tostring(kind) else op_seq = op_seq + 1; oid = "op_" .. op_seq end
   local o = { id = oid, kind = kind or "cleanup", thread_id = id, state = "running",
-    started_at = os.time() }
+    started_at = os.time(), guard = guard or nil }
   op_of[id] = o
   if not guard then
     ops[oid] = o
@@ -1824,7 +1860,7 @@ local function routes(C)
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
     for k in pairs(b) do
-      if k ~= "name" and k ~= "trust" and k ~= "confirm" and k ~= "cols" and k ~= "rows" then
+      if k ~= "name" and k ~= "trust" and k ~= "run" and k ~= "confirm" and k ~= "cols" and k ~= "rows" then
         return err(400, "bad_request", "unsupported field `" .. tostring(k):sub(1, 40) .. "`")
       end
     end
@@ -1832,11 +1868,13 @@ local function routes(C)
     if (b.trust ~= nil and type(b.trust) ~= "boolean") or (b.confirm ~= nil and type(b.confirm) ~= "boolean") then
       return err(400, "bad_request", "`trust` and `confirm` are booleans")
     end
+    if b.run ~= nil and type(b.run) ~= "string" then return err(400, "bad_request", "`run` is the command text shown") end
     local res, code, why, extra = require("threadcmds").run(row, b.name, b)
     if not res then return err(STATUS[code] or 500, code or "internal", tostring(why or code), extra) end
     return ok({ api = M.API, thread_id = row.id, terminal = res.terminal, command = res.command }, 201)
-  end, "run a project command in a terminal in the worktree: {name, trust?, confirm?, cols?, rows?}; "
-    .. "409 untrusted until a person trusts its exact text (trust: true), 428 when perm asks (confirm: true), "
+  end, "run a project command in a terminal in the worktree: {name, trust?, run?, confirm?, cols?, rows?}; "
+    .. "409 untrusted until a person trusts its exact text (trust: true with run, the text they were shown; "
+    .. "409 changed when it reads differently now), 428 when perm asks (confirm: true), "
     .. "403 when perm denies or the thread is in chat or plan mode")
 
   R("GET", "/threads/([^/]+)/terminals", function(_, raw)
@@ -2109,7 +2147,8 @@ local function routes(C)
     if not active[row.id] then
       -- nothing running: it starts the next turn now
       fu_take(row.id, qid)
-      local status, body, headers = M.prompt_thread(row, found.text, { approvals = found.approvals, source = "followup" })
+      local status, body, headers = M.prompt_thread(row, found.text, { approvals = found.approvals, source = "followup",
+        from_queue = true })
       if status ~= 202 then
         followups[row.id] = followups[row.id] or {}
         table.insert(followups[row.id], 1, found)
@@ -2276,11 +2315,20 @@ local function routes(C)
     if not entry.cwd or sys.stat(entry.cwd) ~= "dir" then return err(409, "conflict", "the thread has no worktree") end
     local mb = math.tointeger(tonumber(b.max_bytes))
     if mb then mb = math.max(1024, math.min(mb, M.DIFF_MAX)) end
+    local busy = 0
+    for _, oid in ipairs(diff_ops) do if ops[oid].state == "running" then busy = busy + 1 end end
+    if busy >= M.DIFF_OPS_RUNNING then
+      return err(429, "busy_diffs", busy .. " diffs are already running; try again when one ends")
+    end
     op_seq = op_seq + 1
     local o = { id = "op_" .. op_seq, kind = "diff", thread_id = row.id, state = "running", started_at = os.time() }
     ops[o.id] = o
     diff_ops[#diff_ops + 1] = o.id
-    while #diff_ops > M.DIFF_OPS_KEPT do ops[table.remove(diff_ops, 1)] = nil end
+    for i = 1, #diff_ops do
+      if #diff_ops <= M.DIFF_OPS_KEPT then break end
+      -- the oldest finished one goes: a client is still polling a running one
+      if ops[diff_ops[i]].state ~= "running" then ops[table.remove(diff_ops, i)] = nil; break end
+    end
     local t = { cwd = entry.cwd, base = entry.base_sha or entry.base or "HEAD", id = row.id }
     local o2 = { stat_only = b.format == "stat", max_bytes = mb }
     local multi = TS().multi_repo(row)
@@ -2607,13 +2655,15 @@ local function routes(C)
       if p.id == rid then found = p end
     end
     if not found then return err(404, "not_found", "no pending ask " .. rid .. " in thread " .. row.id) end
-    local res, code, why = require("approvals").decide(rid, decision == "approve" and "allow"
-      or decision == "reject" and "deny" or "always")
+    local A = require("approvals")
+    local res, code, why = A.decide(rid, decision == "approve" and "allow"
+      or decision == "reject" and "deny" or "always", A.decider(req))
     if not res then
       return err(code == "stale_request" and 409 or code == "unsupported" and 501 or 400,
         code == "stale_request" and "conflict" or code, tostring(why))
     end
-    return ok({ api = M.API, request_id = rid, decision = decision, outcome = res.outcome, job = res.job })
+    return ok({ api = M.API, request_id = rid, decision = decision, outcome = res.outcome, job = res.job,
+      decided_by = res.decided_by })
   end, "answer a pending ask: {decision: approve|deny}")
 
   -- ---- permission mode, plan, questions (BMUX-194, BMUX-195, BMUX-197) ----
@@ -3188,6 +3238,8 @@ local function routes(C)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
     local o = ops[oid]
+    -- a hold (an op's guards, a DELETE or cleanup) is an op only while it lasts
+    if not o and op_of[row.id] and op_of[row.id].id == oid then o = op_of[row.id] end
     if not o or o.thread_id ~= row.id then return err(404, "not_found", "no operation " .. oid) end
     return ok({ api = M.API, op = op_view(o) })
   end, "an operation's state and result (commit, push, revert..., or the cleanup or removal holding the thread)")

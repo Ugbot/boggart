@@ -134,6 +134,63 @@ local result_ok, result_err = xpcall(function()
   control_up = true
   local api = require("threadapi")
 
+  -- ---- dirty and diff are one snapshot (BMUX-230) ----------------------------------
+  -- the thread changes right after a refresh's first git step: that refresh may
+  -- see the change or not, but not in one of the two answers only
+  do
+    local snap = assert(ts.create_worktree{ repo = repo, title = "snapshot", base = "main" })
+    local bin1, armed = F.real .. "/racebin", F.real .. "/race-armed"
+    sys.mkdir_p(bin1)
+    local real1, path1 = (sh("command -v git")), os.getenv("PATH")
+    write(bin1 .. "/git", "#!/bin/sh\n" .. q(real1) .. " \"$@\"\nrc=$?\nif [ -f " .. q(armed) .. " ]; then rm -f "
+      .. q(armed) .. "; echo x > " .. q(snap.cwd .. "/r1.txt") .. "; echo x > " .. q(snap.cwd .. "/r2.txt") .. "; fi\nexit $rc\n")
+    sh("chmod +x " .. q(bin1 .. "/git"))
+    uv.os_setenv("PATH", bin1 .. ":" .. path1)
+    -- one refresh, then one read: a read answers from the last refresh (and
+    -- starts another, which would hide a split answer from a second read)
+    local function refreshed()
+      api.refresh_dirty(snap.id)
+      ok(drive(60000, function() return sched.count() == 0 end), "the refresh ended")
+      local _, tb = request("GET", "/threads/" .. snap.id)
+      local t = type(tb) == "table" and tb.thread or {}
+      drive(60000, function() return sched.count() == 0 end)
+      return t
+    end
+    drive(60000, function() return sched.count() == 0 end)
+    write(armed, "")
+    local t1 = refreshed()
+    eq(sys.stat(armed), nil, "the files changed during the refresh")
+    eq(t1.dirty_files, t1.diff.files, "dirty and diff count one snapshot")
+    eq(t1.dirty, t1.diff.files > 0, "... and agree on whether there is a change")
+    -- a commit is in the diff and leaves the tree clean
+    F.commit_in(snap, "r3.txt", "x\n", "all of it")
+    t1 = refreshed()
+    eq(t1.dirty, false, "a committed thread is clean"); eq(t1.dirty_files, 0, "... with no dirty files")
+    eq(t1.diff.files, 3, "... and its diff has what it committed")
+    uv.os_setenv("PATH", path1)
+  end
+
+  -- ---- who answers a prompt's asks, by route (BMUX-230) ------------------------------
+  do
+    local seen
+    local h_ = bog.events.on("serve:prompt", function(_, ev) seen = ev end, { desc = "test" })
+    local function approvals_of(body, path)
+      local t = assert(ts.create_worktree{ repo = repo, title = "asks", base = "main" })
+      local sid = bog.store.sess_create("asks", "m")
+      ts.set(t.id, { session_id = sid })
+      if body.sid then body.sid = sid end
+      if body.thread then body.thread = t.id end
+      seen = nil
+      eq((request("POST", path or "/prompt", body)), 202, "a prompt is accepted")
+      eq(seen and seen.thread_id, t.id, "... as the thread's turn")
+      return seen and seen.approvals
+    end
+    eq(approvals_of({ text = "x", thread = true }), "park", "POST /prompt {thread} parks its asks")
+    eq(approvals_of({ text = "x", sid = true }), "headless", "POST /prompt {sid} answers them by policy")
+    eq(approvals_of({ text = "x", sid = true, approvals = "park" }), "park", "... unless it says park")
+    bog.events.off(h_)
+  end
+
   -- slow git: every git call (proc children and the C capability alike)
   -- sleeps first, so a handler that waited on git would stall the loop
   local realgit = (sh("command -v git"))
@@ -194,6 +251,60 @@ local result_ok, result_err = xpcall(function()
   local s404 = request("GET", "/threads/t_nope/diff")
   eq(s404, 404, "an unknown thread answers 404")
 
+  -- ---- many slow diffs: a running op is never dropped, and there is a cap (BMUX-267)
+  do
+    uv.os_setenv("SLOWGIT_S", "1")
+    local running, refused, waits = {}, 0, {}
+    for i = 1, 25 do waits[i] = start_request("POST", "/threads/" .. id .. "/diff", { format = "stat" }) end
+    for _, w in ipairs(waits) do
+      local st, bb = w()
+      if st == 202 then running[#running + 1] = bb.op.id
+      else
+        refused = refused + 1
+        eq(st, 429, "past the cap a diff is refused"); eq(type(bb) == "table" and bb.code, "busy_diffs", "... by code")
+      end
+    end
+    ok(refused > 0, "25 slow diffs reach the cap (" .. #running .. " started)")
+    for _, oid in ipairs(running) do
+      local fin
+      drive(120000, function()
+        local st, bb = request("GET", "/threads/" .. id .. "/ops/" .. oid)
+        eq(st, 200, "a started diff op is found while it runs and after")
+        fin = st ~= 200 or bb.op.state ~= "running"
+        return fin
+      end)
+    end
+    uv.os_setenv("SLOWGIT_S", "0")
+    -- kept results are bounded: the oldest finished ones go first
+    local last
+    for _ = 1, api.DIFF_OPS_KEPT + 1 do
+      local st, bb = request("POST", "/threads/" .. id .. "/diff", { format = "stat" })
+      eq(st, 202, "a diff once the others ended"); last = bb.op.id
+      wait_op(id, last)
+    end
+    eq((request("GET", "/threads/" .. id .. "/ops/" .. running[1])), 404, "the oldest finished result is dropped")
+    eq((request("GET", "/threads/" .. id .. "/ops/" .. last)), 200, "the newest is kept")
+  end
+
+  -- ---- GET /usage over a large store keeps the loop turning (BMUX-305) ------------
+  do
+    local N = 60000
+    assert(bog.db:exec("BEGIN IMMEDIATE"))
+    local now = os.time()
+    for i = 1, N do
+      bog.db:run("INSERT INTO records(ts,run_id,agent_id,parent_id,kind,payload) VALUES(?,?,?,?,?,?)",
+        { now - i // 10, 1, i % 50, 0, "span:turn", '{"model":"m' .. (i % 7) .. '","provider":"local","in_tokens":10,"out_tokens":1}' })
+    end
+    assert(bog.db:exec("COMMIT"))
+    local rr, ms, ticks, gap = timed(function() return request("GET", "/usage?range=7d", nil, 120000) end)
+    eq(rr[1], 200, "GET /usage over " .. N .. " records")
+    local tot = type(rr[2]) == "table" and rr[2].totals or {}
+    eq(tot.calls, N, "... counts every one"); eq(tot.input_tokens, 10 * N, "... and sums them")
+    io.write(string.format("thread_offloop: GET /usage took %d ms; %d ticks, longest gap %d ms\n", ms, ticks, gap))
+    ok(ticks >= 5 and gap * 3 < ms, string.format("... the loop kept turning: %d ticks, longest gap %d of %d ms", ticks, gap, ms))
+    bog.db:run("DELETE FROM records WHERE kind='span:turn'", {})
+  end
+
   -- ---- POST commit: the guards read git off the loop; 202 {op} as before ---------
   uv.os_setenv("SLOWGIT_S", "0.05")
   s, b = request("POST", "/threads/" .. id .. "/commit", { message = "from the route", confirm = true })
@@ -243,6 +354,19 @@ local result_ok, result_err = xpcall(function()
     -- git stays slow: the refusals below read no git, so they answer at once
     local ps, pb = request("POST", "/threads/" .. id .. "/prompt", { text = "sneak in" })
     ok(busy(ps, pb), "... a prompt meanwhile is 409 busy (" .. tostring(ps) .. " " .. body_text(pb) .. ")")
+    -- the hold is an op a client can look up while it lasts (BMUX-310)
+    local _, tb = request("GET", "/threads/" .. id)
+    local held_op = type(tb) == "table" and tb.thread and tb.thread.op or {}
+    if held_op ~= json.null and held_op.guard then
+      local gs, gb = request("GET", "/threads/" .. id .. "/ops/" .. held_op.id)
+      if not op_done() then
+        eq(gs, 200, "... the guard op resolves")
+        eq(type(gb) == "table" and gb.op and gb.op.guard, true, "... and says it is a guard hold")
+      end
+    end
+    if not op_done() then
+      eq(held_op ~= json.null and held_op.guard, true, "... the thread's op is marked guard while the guards run")
+    end
     ok(not op_done(), "... answered while the " .. rc[1] .. "'s guards still ran")
     local ds, db = request("DELETE", "/threads/" .. id .. "?force=1&discard=1")
     ok(busy(ds, db), "... a DELETE meanwhile is 409 busy (" .. tostring(ds) .. " " .. body_text(db) .. ")")
@@ -271,6 +395,15 @@ local result_ok, result_err = xpcall(function()
   s, b = request("POST", "/threads/" .. id .. "/commit", { message = "after refusal", confirm = true })
   ok(s == 202, "... and the hold is gone: a commit is admitted (" .. tostring(s) .. " " .. body_text(b) .. ")")
   if s == 202 then wait_op(id, b.op.id) end
+
+  -- a cleanup's claim resolves too, for as long as it holds the thread
+  do
+    local release = assert(api.claim(id, "cleanup"))
+    local _, tb = request("GET", "/threads/" .. id)
+    eq(tb.thread.op.kind, "cleanup", "a claimed thread shows the op")
+    eq((request("GET", "/threads/" .. id .. "/ops/" .. tb.thread.op.id)), 200, "... and its id resolves")
+    release()
+  end
 
   local D = assert(ts.create_worktree{ repo = repo, title = "to delete", base = "main" })
   write(D.cwd .. "/scratch.txt", "x\n")

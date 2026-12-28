@@ -204,12 +204,45 @@ io.write("MV", require("json").encode(r.meta.moved or {}), "\n")]], A))
   F.eq(cop and cop.state, "failed", "the confirm fails")
   F.eq(cop and cop.code, "changed", "because the source changed")
   F.eq(thread(F, D).state ~= "moved", true, "D is not moved")
+  -- bundles nobody confirmed, last written two days ago
+  local stale = F.root .. "/bh/moves/t_gone-1"
+  local stale_in = F.root .. "/bh/moves/in-" .. string.rep("a", 64)
+  for _, d in ipairs({ stale, stale_in }) do
+    sys.mkdir_p(d); F.write(d .. "/transcript.json", "[]")
+    local old = os.date("%Y%m%d%H%M", os.time() - 2 * 86400)
+    F.sh("touch -t " .. old .. " " .. q(d .. "/transcript.json") .. " && touch -t " .. old .. " " .. q(d))
+  end
   -- a tampered bundle is refused
   local tpath = ex.dir .. "/transcript.json"
   F.write(tpath, (F.read(tpath) or "") .. " ")
   s, b = G.http("POST", "/threads/import", { bundle = ex.dir, sha256 = ex.sha256, repo = G.clone, branch = "d-two" })
   local top = type(b) == "table" and b.op and G.wait_op("/threads/open/" .. b.op.id)
   F.eq(top and top.code, "hash_mismatch", "an edited bundle is refused")
+
+  -- ---- the mode a thread brings is capped at the target's own (BMUX-296) ----
+  s, b = F.http("POST", "/threads", { repo = F.repo, title = "auto there", mode = "auto" })
+  local M1 = type(b) == "table" and b.thread and b.thread.id
+  F.eq((prompt(F, M1, "hi")), 202, "prompt the auto thread")
+  wait_idle(F, M1)
+  s, b = F.http("POST", "/threads/" .. tostring(M1) .. "/move", {})
+  local mop = type(b) == "table" and b.op and F.wait_op("/threads/" .. M1 .. "/ops/" .. b.op.id)
+  local mex = mop and mop.result or {}
+  -- the export also dropped what nobody confirmed for a day, and only that
+  F.eq(sys.stat(stale), nil, "an unconfirmed bundle past the deadline is removed by the next export")
+  F.eq(sys.stat(stale_in), nil, "and so is an old staged copy")
+  F.eq(sys.stat(ex.dir), "dir", "a recent unconfirmed bundle is kept")
+  F.eq((G.http("POST", "/permissions", { mode = "smart" })), 200, "the target serve goes to smart")
+  s, b = G.http("POST", "/threads/import", { bundle = mex.dir, sha256 = mex.sha256, repo = G.clone, branch = "auto-copy" })
+  F.eq(s, 202, "import the auto thread on the target [" .. F.oneline(json.encode(b)) .. "]")
+  local miop = type(b) == "table" and b.op and G.wait_op("/threads/open/" .. b.op.id)
+  F.eq(miop and miop.state, "done", "it imported [" .. F.oneline(miop and miop.error) .. "]")
+  local got = miop and miop.result and miop.result.thread and miop.result.thread.id
+  s, b = G.http("GET", "/permissions")
+  local cap = type(b) == "table" and b.mode
+  s, b = G.http("GET", "/threads/" .. tostring(got) .. "/mode")
+  F.ck(cap and cap ~= "auto", "the target serve is narrower than auto (" .. tostring(cap) .. ")")
+  F.eq(type(b) == "table" and b.effective, cap, "the thread runs at the target's mode [" .. F.oneline(json.encode(b)) .. "]")
+  F.eq((G.http("POST", "/permissions", { mode = "auto" })), 200, "and back to auto for the rest")
 
   -- ---- D: carried over HTTP, no shared path ----
   s, b = F.http("POST", "/threads", { repo = F.repo, title = "over http" })

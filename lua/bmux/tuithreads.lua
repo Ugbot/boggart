@@ -576,7 +576,11 @@ function UI:edit(title, submit, initial, opts)
     max = opts.max or M.INPUT_MAX, delivery = opts.delivery }
   self.confirm = nil; self:dirty()
 end
-function UI:ask_confirm(text, run) self.confirm = { text = text .. ' (y confirms, Escape cancels)', run = run }; self:dirty() end
+-- detail: text the yes is about, shown whole above the question; y counts only
+-- once its last line has been on screen (BMUX-304)
+function UI:ask_confirm(text, run, detail)
+  self.confirm = { text = text .. ' (y confirms, Escape cancels)', run = run, detail = detail, top = 1 }; self:dirty()
+end
 
 -- ---- actions ---------------------------------------------------------------------------
 local function accepted(self, what)
@@ -1247,20 +1251,24 @@ function UI:actions(row)
 end
 
 -- a project command (BMUX-53): the server runs it in a terminal in the
--- worktree, but only once a person trusted its exact text (shown here first)
--- and perm allowed it; a 428 asks for this person's confirm
+-- worktree, but only once a person trusted its exact text (shown here first,
+-- whole, and sent back with the yes) and perm allowed it; a 428 asks for this
+-- person's confirm
 function UI:run_command(row, c, flags)
   flags = flags or {}
   if not self.client then return end
-  local name, run = View.clean_text(c.name), View.clean_text(c.run)
+  local name = View.clean_text(c.name)
   self:note('Running ' .. name .. '...')
   self.client:request('POST', '/threads/' .. row.id .. '/commands/run',
-    { name = c.name, trust = flags.trust or nil, confirm = flags.confirm or nil }, function(why, value)
+    { name = c.name, trust = flags.trust or nil, run = flags.trust and c.run or nil, confirm = flags.confirm or nil }, function(why, value)
     if self.closed then return end
-    if why and why.code == 'untrusted' then
-      self:ask_confirm('Trust the repository\'s command ' .. name .. ': ' .. run, function()
-        self:run_command(row, c, { trust = true, confirm = flags.confirm })
-      end); return
+    if why and (why.code == 'untrusted' or why.code == 'changed') then
+      -- the text the server would run now, which the listing may predate
+      local now = type(why.response) == 'table' and type(why.response.command) == 'table' and why.response.command.run
+      local shown = { name = c.name, run = type(now) == 'string' and now or c.run }
+      self:ask_confirm((why.code == 'changed' and 'It changed. ' or '') .. 'Trust the repository\'s command ' .. name .. '?', function()
+        self:run_command(row, shown, { trust = true, confirm = flags.confirm })
+      end, shown.run); return
     end
     if why and why.code == 'confirm_required' then
       self:ask_confirm(View.clean_text(why.message), function()
@@ -1369,7 +1377,14 @@ function UI:input(e)
   if self.picker then return self:picker_input(e) end
   if self.queue then return self:queue_input(e) end
   if self.confirm then
-    if e.type == 'key' and e.char == 'y' then self.confirm.run()
+    local c = self.confirm
+    if c.detail and e.type == 'key' and (e.key == 'down' or e.char == 'j' or e.char == ' ' or e.key == 'pagedown') then
+      if not c.seen then c.top = c.top + ((e.key == 'down' or e.char == 'j') and 1 or c.page or 1); self:dirty() end
+    elseif c.detail and e.type == 'key' and (e.key == 'up' or e.char == 'k' or e.key == 'pageup') then
+      c.top = math.max(1, c.top - (e.key == 'pageup' and c.page or 1)); self:dirty()
+    elseif e.type == 'key' and e.char == 'y' and c.detail and not c.seen then
+      self:note('Read the whole command first (Space for more)')
+    elseif e.type == 'key' and e.char == 'y' then self.confirm.run()
     elseif e.type == 'key' and (e.key == 'esc' or e.char == 'n' or e.char == 'q') then self.confirm = nil; self:note('Cancelled') end
     return
   end
@@ -1558,6 +1573,29 @@ function UI:pane_lines(row)
   return lines
 end
 
+-- the text a confirm is about, wrapped and never cut: a multi-line command
+-- keeps its lines, so no part of it can hide past the edge
+function UI:draw_detail(tc, w, h)
+  local c = self.confirm
+  local lines = {}
+  for line in (c.detail .. '\n'):gmatch('([^\n]*)\n') do
+    local rest, lead = View.clean_text(line), '| '
+    repeat
+      local part = sys.cell_take(rest, math.max(2, w - 2))
+      if part == '' then part = rest end
+      lines[#lines + 1] = lead .. part; rest = rest:sub(#part + 1); lead = '  '
+    until rest == ''
+  end
+  local page = math.max(1, h - 3)
+  c.page = page
+  c.top = math.max(1, math.min(c.top, #lines - page + 1))
+  local last = math.min(#lines, c.top + page - 1)
+  label(tc, 0, 1, 'The command (' .. #lines .. ' line' .. (#lines == 1 and '' or 's') .. ')'
+    .. (last < #lines and ', Space for more' or ''), w, COLORS.meta)
+  for i = c.top, last do label(tc, 0, 2 + i - c.top, lines[i], w) end
+  if last == #lines then c.seen = true end
+end
+
 function UI:draw(tc, w, h)
   self.hits = {}; tc.clear()
   if w < 1 or h < 1 then return end
@@ -1571,6 +1609,7 @@ function UI:draw(tc, w, h)
     or self.pane == 'diff' and 'm mode (' .. self.dmode .. ') | < > step turn/commit | [ ] file | / find | Tab turns | j/k thread | q close'
     or ('j/k select | / filter | Enter turn | v tools: ' .. View.TOOL_FILTER_TEXT[self.tool_filter or 'all'] .. ' | [ ] tool | e expand | Tab diff | t turns | p prompt | L plan | m mode | a/r approve/deny | ? answer | I inbox | c commit | P push | o PR | X clean up | n new | q close')), w, COLORS.ask)
   if self.editor then self:draw_editor(tc, w, h); return end
+  if self.confirm and self.confirm.detail then self:draw_detail(tc, w, h); return end
   if self.inbox_open then tc.clear(); self:draw_inbox(tc, w, h); return end
   if self.picker then tc.clear(); self:draw_picker(tc, w, h); return end
   if self.queue then tc.clear(); self:draw_queue(tc, w, h); return end

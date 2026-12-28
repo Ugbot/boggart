@@ -42,10 +42,18 @@ local result_ok, err = xpcall(function()
   op, st = start({ agent_id = "nope", generation = 1, action = "diff" })
   eq(st, 404, "an unknown agent is 404")
 
+  -- op ids carry this process's tag, so an id from before a restart is never
+  -- another op's (BMUX-308)
+  op, st = start({ agent_id = rec.id, generation = 1, action = "diff" })
+  local tag = require("perm").process_tag()
+  ck(op and op.id:match("^fop_" .. tag .. "_%d+$"), "the op id names the process [" .. tostring(op and op.id) .. "]")
+
   -- ---- over HTTP --------------------------------------------------------------
   if not F.start_serve() then return end
   local s, b = F.http("GET", "/fleet")
   eq(s, 200, "GET /fleet")
+  local raw = F.sh(string.format("curl -s --max-time 10 -H %s %s", F.q("Authorization: Bearer " .. F.token), F.q(F.base .. "/agents")))
+  ck(raw:find('"agents":[]', 1, true), "GET /agents with no agents is an empty list [" .. F.oneline(raw) .. "]")
   local host_id = type(b) == "table" and b.host_id
   local seq = 0
   local function launch(fields)

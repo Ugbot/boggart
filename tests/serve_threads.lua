@@ -10,7 +10,7 @@
 --   * a prompt for A follows: its request carries A's conversation and not B's,
 --     the model's relative write lands in A's worktree (not B's, not the repo),
 --     and the turn is stored in A's session, not B's;
---   * a prompt for a session that does not exist fails the turn (not_found).
+--   * a prompt for a session that does not exist is refused up front.
 --
 -- Needs BOGGART_TEST_BIN (set by CMake), git, python3, curl and a POSIX shell,
 -- and skips (77) without them.
@@ -142,10 +142,7 @@ local result_ok, err = xpcall(function()
   eq(wait_done(1), 1, "B's turn done")
   ck(prompt("turn for alpha", A.sid):find('"accepted":true', 1, true), "prompt for A accepted")
   eq(wait_done(2), 2, "A's turn done")
-  ck(prompt("turn for nobody", "987654"):find('"accepted":true', 1, true), "prompt for an unknown session accepted")
-  eq(wait_done(3), 3, "the unknown session's turn ends")
-  local ev = read_file(events) or ""
-  ck(ev:find("not_found", 1, true) ~= nil, "an unknown session fails the turn with not_found [" .. oneline(ev:sub(-300)) .. "]")
+  ck(prompt("turn for nobody", "987654"):find("no session 987654", 1, true), "a prompt for an unknown session is refused")
 
   -- what the model was sent
   local reqs = {}

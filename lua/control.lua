@@ -203,9 +203,9 @@ local client_context, scoped_client, client_binding
 local deferred=require("trigger_authority")
 -- A sensitive route's real response, kept out of the invocation record (see
 -- M.route). invoke copies its arguments, so the runner cannot key it by the
--- request; dispatch opens a slot for the one synchronous call it makes and
--- reads it back (saved and restored, should a route ever dispatch inside one).
-local withheld
+-- request; dispatch names a slot per call and reads it back, so two sensitive
+-- calls in flight at once (a handler that yields) never see each other's.
+local withheld, withheld_seq = {}, 0
 invocation.bind(route_registry, function(id)
   local r=route_by_id[id]
   return r and {id=id,version="1",effect=r.method=="GET" and "read" or "write"}
@@ -213,7 +213,7 @@ end, function(id,a)
   local r=assert(route_by_id[id])
   local res=table.pack(r.fn(a.req,table.unpack(a.captures)))
   if not r.sensitive then return res end
-  if withheld then withheld.res=res end
+  if withheld[a.slot] then withheld[a.slot].res=res end
   return table.pack(res[1],'{"withheld":"sensitive response"}',{content_type="application/json"})
 end,nil,nil,true)
 
@@ -319,14 +319,18 @@ local function dispatch(req)
         end
         local id="control:"..r.method..":"..r.pattern:sub(2,-2)
         route_by_id[id]=r
-        local outer, slot = withheld, {}
-        withheld = slot
+        local slot, slot_id = {}, nil
+        if r.sensitive then
+          withheld_seq = withheld_seq + 1
+          slot_id = withheld_seq
+          withheld[slot_id] = slot
+        end
         local route_was = M.in_route
         M.in_route = r.method .. " " .. r.pattern:sub(2, -2)
-        local okc,result,why=pcall(invocation.call,client_context,id,{req=req,captures=caps},{registry=route_registry,
+        local okc,result,why=pcall(invocation.call,client_context,id,{req=req,captures=caps,slot=slot_id},{registry=route_registry,
           observed_input={method=req.method,path=req.path,bytes=req.body and #req.body or 0}})
         M.in_route = route_was
-        withheld = outer
+        if slot_id then withheld[slot_id] = nil end
         if not okc then error(result, 0) end
         local held=slot.res
         if why then return err(why.code=="permission_error" and 403 or 500,why.message) end
@@ -337,6 +341,8 @@ local function dispatch(req)
   end
   return err(404, "no route for " .. req.method .. " " .. req.path)
 end
+
+M.dispatch = dispatch         -- tests: a request without the listener
 
 -- The synchronous-git probe (BMUX-237): the C `git` capability runs git on
 -- its own private loop, so a call to it from a route handler holds the whole
@@ -622,7 +628,7 @@ M.route("GET", "/agents", function()
       skills = a.skills, turns = a.turns,
     }
   end
-  return ok({ agents = out })
+  return ok({ agents = #out > 0 and out or json.array })
 end, "the live fleet roster: the scheduler's agents, as GET /fleet's swarm rows")
 
 -- Cancelling a queued job. The serve loop (lua/serveloop.lua) asks cancel_requested
@@ -705,23 +711,36 @@ M.route("POST", "/prompt", function(req)
     if not row then return err(404, "no thread " .. id) end
     return require("threadapi").prompt_thread(row, text, { source = "http", approvals = body.approvals })
   end
+  if body.session ~= nil and body.sid ~= nil then return err(400, "`session` and `sid` are the same field: send one") end
   local sid = body.sid
-  if sid ~= nil and type(sid) ~= "string" and math.type(sid) ~= "integer" then
-    return err(400, "`sid` must be a session id")
+  if sid == nil then sid = body.session end
+  if sid == "new" then
+    -- its row is made now, so the reply can name it; titled as its first turn
+    -- would title it, which also keeps a start's empty-session prune off it
+    local S = { title = "" }
+    local okn, id = pcall(bog.store.sess_create, bog.title_session(S, text), bog.active_session().model)
+    if not okn or not id then return err(500, "could not create a session: " .. tostring(id)) end
+    bog.events.emit("session:created", { id = id })
+    return ok({ accepted = true, id = M.enqueue_prompt(text, "http", { sid = id }), session_id = id })
   end
   if sid ~= nil then
+    local n = (type(sid) == "string" and sid:match("^%d+$") or math.type(sid) == "integer") and math.tointeger(tonumber(sid))
+    if not n or n < 1 then return err(400, "`sid` must be a session id or \"new\"") end
+    -- refused here, not later in the job (BTEAM-63)
+    if not bog.store.sess_exists(n) then return err(404, "no session " .. n) end
+    sid = n
     -- a session that belongs to a thread is that thread: its turn goes through
     -- the same door (one active turn, no turn while a commit or push runs).
     -- A sid job always resolved asks headlessly; it still does unless the
     -- caller asks to park them.
-    local okb, row = pcall(require("threadstore").by_session, tonumber(sid) or sid)
+    local okb, row = pcall(require("threadstore").by_session, sid)
     if okb and row then
       return require("threadapi").prompt_thread(row, text,
         { source = "http", approvals = body.approvals or "headless" })
     end
   end
-  return ok({ accepted = true, id = M.enqueue_prompt(text, "http", { sid = sid }) })
-end, "queue a prompt as a turn (async; watch /events for the result); `sid` picks the session, `thread` a thread")
+  return ok({ accepted = true, id = M.enqueue_prompt(text, "http", { sid = sid }), session_id = sid })
+end, "queue a prompt as a turn (async; watch /events for the result); `sid` picks the session (or \"new\"), `thread` a thread")
 
 -- ---- pairing: redeem a one-time code for a scoped token (BMUX-217) --------
 --
@@ -1125,6 +1144,7 @@ end, "MCP code mode (Streamable HTTP): exec, wait, cancel, end_task, show_requir
 M.route("POST", "/mcp", function(req)
   local ctx = mcp_context()
   if ctx.code_mode then return mcp_code_post(req, ctx) end
+  ctx.decided_by = require("approvals").decider(req)   -- for boggart_approve, which answers inside this call
   local r = require("mcpserve").handle_line(req.body or "", ctx, nil)
   if r == nil then return 202, "", { content_type = "application/json" } end
   local sc = type(r.result) == "table" and not r.result.isError and r.result.structuredContent

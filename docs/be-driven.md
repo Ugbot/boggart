@@ -35,7 +35,8 @@ after Ns" and exit code 1. A value that is not a number of seconds exits 2.
 | `thread_id` | the `/threads` thread, or null |
 | `role` | the role bundle the run used (`--role`), or null |
 | `cwd` | where the turn ran |
-| `diff.files` | paths the turn wrote or edited, plus paths whose `git status` changed during the turn (a file already dirty before the turn and left in the same state is not listed) |
+| `diff.files` | paths the turn wrote or edited, plus paths whose `git status` changed during the turn (a file already dirty before the turn and left in the same state is not listed; one the turn made clean is) |
+| `diff.truncated` | true when more than 500 paths were dirty: `git status` is then not compared, and `diff.files` holds only what the write and edit tools touched |
 | `refused` | `[{tool, reason}]`, every gated call refused for want of an approver |
 | `tool_calls` | how many tool calls the turn made |
 | `error` | the error, or null |

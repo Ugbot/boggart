@@ -25,7 +25,8 @@
 -- control.route{sensitive}). The serve checks the file on every scoped request
 -- and re-reads it whenever it changed, so a revocation made by another process
 -- takes effect at once. Hashes are compared in constant time
--- (serve.verify_token, C).
+-- (serve.verify_token, C). Every change is a read, an edit and a whole-file
+-- write, so it runs under a lock shared by all processes of the home (locked).
 local M = {}
 
 local json = require "json"
@@ -120,6 +121,32 @@ function M.save(list)
   return true
 end
 
+-- locked(fn, ...) -> fn's results | nil, why. One change to the store at a
+-- time, across processes: a CLI pairing while the serve redeems must not write
+-- back a list without the other's record. The lock is SQLite's own on an empty
+-- database beside the store, so a process that dies holding it lets go; a
+-- waiter gives up after the connection's busy timeout (5 s). fn never yields.
+local function locked(fn, ...)
+  local d = M.path() and dir()
+  if not d then return nil, "no user directory" end
+  pcall(sys.mkdir_p, d)
+  pcall(sys.chmod, d, 448)              -- 0700
+  local conn, why = db.open(d .. "/tokens.lock")
+  if not conn then return nil, "cannot lock the token store: " .. tostring(why) end
+  local okl, lerr = conn:exec("BEGIN IMMEDIATE")
+  if not okl then conn:close(); return nil, "the token store is busy: " .. tostring(lerr) end
+  local res = table.pack(pcall(fn, ...))
+  conn:exec("ROLLBACK")
+  conn:close()
+  if not res[1] then error(res[2], 0) end
+  return table.unpack(res, 2, res.n)
+end
+-- a changer whose whole body holds the lock
+local function changes(name)
+  local fn = M[name]
+  M[name] = function(...) return locked(fn, ...) end
+end
+
 local function new_id(list)
   for _ = 1, 16 do
     local id = "tok_" .. secret(4)
@@ -150,6 +177,7 @@ function M.mint(scope, label, extra)
   if not ok then return nil, why end
   return s, public(r)
 end
+changes("mint")
 
 -- pair(scope, ttl) -> code, record: a one-time pairing code.
 function M.pair(scope, ttl, label)
@@ -167,6 +195,7 @@ function M.pair(scope, ttl, label)
   if not ok then return nil, why end
   return code, public(r)
 end
+changes("pair")
 
 -- invite(what, ttl, label) -> code, record: a one-time invitation. `what`
 -- says what accepting it gives (lua/teamhub.lua reads it): {principal,
@@ -188,6 +217,7 @@ function M.invite(what, ttl, label)
   if not ok then return nil, why end
   return code, public(r)
 end
+changes("invite")
 
 -- take(id, kind) -> record | nil, why: remove a one-time record and hand it
 -- back, in one save, so of two acceptances only one finds it.
@@ -204,6 +234,7 @@ function M.take(id, kind)
   if (r.expires_at or 0) <= os.time() then return nil, "the invitation has expired" end
   return public(r)
 end
+changes("take")
 
 -- get(id) -> the public record of a token or code, never its hash.
 function M.get(id)
@@ -226,6 +257,7 @@ function M.remove_where(pred)
   end
   return n
 end
+changes("remove_where")
 
 -- The verifier's view of the store, kept while the file is unchanged: a flood
 -- of wrong bearers then costs a stat and a hash each, not a read and a JSON
@@ -294,6 +326,7 @@ function M.redeem(pair_id, label)
   if not ok then return nil, why end
   return s, public(r)
 end
+changes("redeem")
 
 function M.list()
   local out, now = {}, os.time()
@@ -316,6 +349,7 @@ function M.rm(id)
   end
   return nil, "no token " .. tostring(id)
 end
+changes("rm")
 
 -- Where the serve listens, for the printed pairing URL: --url, else the one
 -- listener with a <port>.host file under $BOGGART_HOME/serve (BMUX-228).

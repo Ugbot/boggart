@@ -52,6 +52,7 @@ local M = {}
 M.FORMAT = "boggart-move/1"
 M.MAX_FILE_BYTES = 512 * 1024 * 1024   -- one bundle file read for hashing
 M.GIT_TIMEOUT_S = 300
+M.BUNDLE_TTL_S = 24 * 3600             -- a bundle or staged copy nobody confirmed or imported
 
 local function TS() return require("threadstore") end
 local function T() return require("threadops") end
@@ -181,6 +182,32 @@ local function now_ms()
   return os.time() * 1000
 end
 
+-- drop_stale(): every bundle (or staged copy) not written to for BUNDLE_TTL_S.
+-- One whose move was never confirmed holds the whole transcript and patch, and
+-- nothing else removes it (BMUX-296). A move that is still going on is young.
+local function drop_stale()
+  local uv = require("uv")
+  local root = moves_root()
+  local limit = os.time() - M.BUNDLE_TTL_S
+  local okl, names = pcall(sys.listdir, root)
+  if not okl or type(names) ~= "table" then return end
+  for _, name in ipairs(names) do
+    local dir = root .. "/" .. name
+    if name:sub(1, 1) ~= "." and sys.stat(dir) == "dir" then
+      local newest = 0
+      local function look(path)
+        local st = uv.fs_stat(path)
+        newest = math.max(newest, st and st.mtime and st.mtime.sec or os.time())
+      end
+      look(dir)
+      local okf, files = pcall(sys.listdir, dir)
+      for _, f in ipairs(okf and type(files) == "table" and files or {}) do look(dir .. "/" .. f) end
+      if newest < limit then rmtree_flat(dir) end
+    end
+  end
+end
+M._drop_stale = drop_stale
+
 -- ---- 1. export -----------------------------------------------------------------------
 -- export(id) -> {dir, sha256, manifest} | nil, code, why
 function M.export(id)
@@ -217,6 +244,7 @@ function M.export(id)
       and meta.move_export.dir:find("/moves/", 1, true) then
     rmtree_flat(meta.move_export.dir)
   end
+  drop_stale()
   local dir = moves_root() .. "/" .. id .. "-" .. tostring(now_ms())
   if not sys.mkdir_p(dir) then return nil, "internal", "cannot create " .. dir end
   pcall(sys.chmod, dir, 448)
@@ -364,6 +392,7 @@ function M.stage_chunk(sha, file, offset, data)
   if not offset or offset < 0 then return nil, "bad_request", "`offset` must be an integer >= 0" end
   if type(data) ~= "string" then return nil, "bad_request", "no data" end
   if offset + #data > M.MAX_FILE_BYTES then return nil, "too_large", file .. " is over " .. M.MAX_FILE_BYTES .. " bytes" end
+  if offset == 0 then drop_stale() end
   local dir = staged_dir(sha)
   if not sys.mkdir_p(dir) then return nil, "internal", "cannot create " .. dir end
   pcall(sys.chmod, dir, 448)             -- 0700
@@ -501,6 +530,12 @@ function M.import(o)
   local m = type(cur.meta) == "table" and cur.meta or {}
   for _, k in ipairs(M.META_KEYS) do
     if type(thread.meta) == "table" and thread.meta[k] ~= nil then m[k] = thread.meta[k] end
+  end
+  -- the mode was chosen on another serve: here it is at most this one's, like
+  -- a repository's (BMUX-296)
+  if m.perm_mode ~= nil then
+    local perm = require("perm")
+    m.perm_mode = perm.valid_mode(m.perm_mode, true) and perm.cap_mode(m.perm_mode, perm.state().mode or "smart") or nil
   end
   m.moved_from = { thread = man.thread_id, sha256 = o.sha256, head = man.head, at = os.time() }
   m.turns = 0

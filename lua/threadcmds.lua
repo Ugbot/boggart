@@ -66,7 +66,9 @@ function M.list(row)
   return { commands = cmds, problems = problems }
 end
 
--- run(row, name, {trust, confirm, cols, rows}) -> {terminal, command} | nil, code, why, extra
+-- run(row, name, {trust, run, confirm, cols, rows}) -> {terminal, command} | nil, code, why, extra
+-- opts.run is the text the person was shown: trust needs it, and a command that
+-- reads differently now is not the one they said yes to (BMUX-304).
 function M.run(row, name, opts)
   opts = opts or {}
   local cmd
@@ -76,7 +78,14 @@ function M.run(row, name, opts)
   if mode == "chat" or mode == "plan" then
     return nil, "forbidden", "thread " .. row.id .. " is in " .. mode .. " mode: no commands run"
   end
+  if opts.run ~= nil and opts.run ~= cmd.run then
+    return nil, "changed", "the repository's command " .. cmd.name .. " changed since it was shown",
+      { command = { name = cmd.name, run = cmd.run } }
+  end
   if not M.trusted(row.repo, cmd.name, cmd.run) then
+    if opts.trust == true and opts.run == nil then
+      return nil, "bad_request", "`trust` needs `run`, the command text that was shown"
+    end
     if opts.trust ~= true then
       return nil, "untrusted", "the repository's command " .. cmd.name .. " is not trusted: confirm its text to run it",
         { command = { name = cmd.name, run = cmd.run } }

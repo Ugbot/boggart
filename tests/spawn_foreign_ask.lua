@@ -30,6 +30,14 @@ F.start_model({ routes = {
       backend = "claude", perms = wide } } },
     { await_spawned = { id = "toolu_a2", timeout_s = 120 } },
     { text = "allow done" } } },
+  { match = "ASK-CANCEL", replies = {
+    { tool_use = { id = "toolu_c1", name = "spawn", input = { task = "CW WRITE cancelled.txt", name = "cw",
+      backend = "claude", perms = wide } } },
+    { text = "cancel done" } } },
+  { match = "ASK-TOKEN", replies = {
+    { tool_use = { id = "toolu_t1", name = "spawn", input = { task = "TW WRITE token.txt", name = "tw",
+      backend = "claude", perms = wide } } },
+    { text = "token done" } } },
   { match = "ASK-RO", replies = {
     { tool_use = { id = "toolu_r1", name = "spawn", input = { task = "XR only look", name = "xr",
       backend = "codex", perms = ro } } },
@@ -107,6 +115,58 @@ F.finish(xpcall(function()
     end
   end
   ck(F.read(A.cwd .. "/allowed.txt") ~= nil, "the approved agent wrote its file")
+
+  -- cancelled while the ask waits: the agent never starts, and a late yes
+  -- finds nothing to answer (BSWARM-16)
+  local X = smart_thread("ask cancel", "ASK-CANCEL go")
+  local ask3 = parked(X)
+  ck(ask3 ~= nil, "the third spawn asks too")
+  if not ask3 then return end
+  local cs = F.http("POST", "/threads/" .. X.id .. "/cancel", {})
+  ck(cs == 200 or cs == 202, "cancel the turn (" .. tostring(cs) .. ")")
+  ck(F.wait_for(function() return ended(X) end, 600), "the cancelled turn ends")
+  eq(#approvals(X.id), 0, "its ask is gone")
+  eq((F.http("POST", "/approvals/" .. tostring(ask3.id), { decision = "allow" })), 409, "allowing it now is stale")
+  F.sleep(0.5)
+  eq(#stub_calls("CW WRITE"), 0, "a cancelled spawn never starts the agent")
+  eq(sys.stat(X.cwd .. "/cancelled.txt"), nil, "and writes nothing")
+
+  -- the decisions above name who made them: this serve's own token is the
+  -- local person, a paired token is itself (BSWARM-16)
+  local function decided(id, rid)
+    local _, ev = F.http("GET", "/threads/" .. id .. "/events/log?since=0")
+    for _, e in ipairs(type(ev) == "table" and ev.events or {}) do
+      if e.event == "thread:approval_decided" and e.data.request_id == rid then return e.data end
+    end
+    return {}
+  end
+  local d1 = decided(D.id, ask.id)
+  eq(d1.decision, "reject", "the denial is on the thread's log")
+  ck(type(d1.decided_by) == "table" and tostring(d1.decided_by.principal):match("^human:"),
+    "... with the local person who made it [" .. json.encode(d1) .. "]")
+  local a1 = decided(A.id, ask2.id)
+  ck(type(a1.decided_by) == "table" and a1.decided_by.principal == d1.decided_by.principal, "and the approval too")
+  local minted = F.eval([[ local tok, r = require("servetokens").mint("write", "phone")
+    require("principals").put({ id = "human:ana", name = "ana" })
+    require("principals").bind("token", r.id, "human:ana")
+    print("TOKEN=" .. tok .. " ID=" .. r.id) ]])
+  local tok, tid = minted:match("TOKEN=(%S+) ID=(%S+)")
+  if ck(tok, "a paired token bound to ana [" .. F.oneline(minted) .. "]") then
+    local Y = smart_thread("ask token", "ASK-TOKEN go")
+    local ask4 = parked(Y)
+    if ck(ask4 ~= nil, "a fourth spawn asks") then
+      local owner = F.token
+      F.token = tok
+      local ds, db = F.http("POST", "/threads/" .. Y.id .. "/approvals/" .. ask4.id, { decision = "deny" })
+      F.token = owner
+      eq(ds, 200, "ana denies it with her token [" .. F.oneline(json.encode(db)) .. "]")
+      ck(F.wait_for(function() return ended(Y) end, 600), "the turn ends")
+      local d4 = decided(Y.id, ask4.id)
+      eq(type(d4.decided_by) == "table" and d4.decided_by.principal, "human:ana", "the log names ana")
+      eq(type(d4.decided_by) == "table" and d4.decided_by.token, tid, "... and the token id, never the token")
+      ck(not json.encode(d4):find(tok, 1, true), "the token itself is not in it")
+    end
+  end
 
   -- read-only: no ask
   local R = smart_thread("ask ro", "ASK-RO go")

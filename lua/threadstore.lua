@@ -166,12 +166,21 @@ function M.create(fields) return insert(fields) end
 
 -- set(id, fields) -> row | nil, err. Only the fields given change; a nil value
 -- leaves its column alone, so clear a text column with an empty string.
-function M.set(id, fields)
+-- meta.queued (the follow-ups waiting on the thread) has one writer,
+-- threadapi's fu_save, which passes opts.queued. Any other meta write keeps
+-- the list stored now, in the same statement: a snapshot read before a yield
+-- must not bring back a follow-up already sent (BSWARM-64).
+local KEEP_QUEUED = "meta=CASE WHEN json_valid(meta) AND json_type(meta,'$.queued') IS NOT NULL "
+  .. "THEN json_set(?,'$.queued',json_extract(meta,'$.queued')) ELSE json_remove(?,'$.queued') END"
+function M.set(id, fields, opts)
   local sets, vals = {}, {}
   for name, v in pairs(fields or {}) do
     local c, err = coerce(name, v)
     if err then return nil, err end
-    if c ~= nil then sets[#sets + 1], vals[#vals + 1] = name .. "=?", c end
+    if c ~= nil and name == "meta" and not (opts and opts.queued) then
+      sets[#sets + 1] = KEEP_QUEUED
+      vals[#vals + 1] = c; vals[#vals + 1] = c
+    elseif c ~= nil then sets[#sets + 1], vals[#vals + 1] = name .. "=?", c end
   end
   sets[#sets + 1], vals[#vals + 1] = "updated=?", os.time()
   vals[#vals + 1] = id
@@ -748,11 +757,12 @@ local function default_branch(cwd)
   return nil
 end
 
--- Commits on HEAD that exist nowhere else that matters: on no remote-tracking
--- ref, not on the local default branch, not in the base. -> count, list
-function M.unpushed(row)
+-- Commits on HEAD (or `ref`) that exist nowhere else that matters: on no
+-- remote-tracking ref, not on the local default branch, not in the base.
+-- -> count, list
+function M.unpushed(row, ref)
   local cwd = row.cwd
-  local args = { "rev-list", "HEAD", "--not", "--remotes" }
+  local args = { "rev-list", ref or "HEAD", "--not", "--remotes" }
   if row.base_sha and row.base_sha:match("^%x+$") then args[#args + 1] = row.base_sha end
   local def = default_branch(cwd)
   if def then
@@ -951,7 +961,9 @@ function M.remove(id, opts)
         return nil, "unpushed", string.format("%s in %s has %d commit%s on no remote; push it or force",
           tostring(e.branch), e.name, u, u == 1 and "" or "s")
       end
-      e.unpushed = u
+      -- what deletes the branch counts the branch: the agent may have checked
+      -- out another one here (BMUX-310)
+      e.branch_pushed = e.branch and M.unpushed(e, "refs/heads/" .. e.branch) == 0
       extras[#extras + 1] = e
     end
   end
@@ -975,7 +987,7 @@ function M.remove(id, opts)
     if not opts.landed then
       local u, uerr = M.unpushed(row)
       if u == nil then return nil, "internal", "git rev-list failed: " .. tostring(uerr) end
-      pushed = u == 0
+      pushed = u == 0 and row.branch and M.unpushed(row, "refs/heads/" .. row.branch) == 0
       if u > 0 and not opts.force then
         return nil, "unpushed", string.format("%s has %d commit%s on no remote; push it or force",
           tostring(row.branch), u, u == 1 and "" or "s")
@@ -1029,7 +1041,7 @@ function M.remove(id, opts)
       local _, c = gitrun(e.repo, { "update-ref", "-d", ref, e.base_sha })
       er.branch_deleted = c == 0
     elseif opts.delete_branch then
-      local flag = (opts.force or e.unpushed == 0) and "-D" or "-d"
+      local flag = (opts.force or e.branch_pushed) and "-D" or "-d"
       local _, c = gitrun(e.repo, { "branch", flag, "--", e.branch })
       er.branch_deleted = c == 0
     end

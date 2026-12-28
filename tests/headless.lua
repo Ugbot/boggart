@@ -516,6 +516,37 @@ do -- the working directory's name is data, not shell: a $( in it runs nothing,
   sc.stop()
 end
 
+-- ---- diff.files: a file bash cleaned, and a tree past the path cap (BTEAM-64) -------
+do
+  local function shq(v) return "'" .. tostring(v):gsub("'", "'\\''") .. "'" end
+  local function turn(prepare, command)
+    local sc = scenario({ { tool_use = { id = "toolu_b", name = "bash", input = { command = command } } }, { text = "ok" } })
+    local g = "git -C " .. shq(sc.work) .. " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "
+    write_file(sc.work .. "/kept.txt", "one\n")
+    local gi = io.popen(g .. "init -q 2>&1 && " .. g .. "add -A 2>&1 && " .. g .. "commit -q -m init 2>&1; echo \"EXIT=$?\""):read("a")
+    ck(gi:find("EXIT=0", 1, true), "a repository with a commit [" .. oneline(gi) .. "]")
+    prepare(sc.work)
+    local out, code, err = structured(sc, "BOGGART_HEADLESS_POLICY=allow", "-p go --output-format json")
+    eq(code, 0, "the turn exits 0 [" .. oneline(err) .. "]")
+    local okj, r = pcall(json.decode, lines_of(out)[1] or "")
+    sc.stop()
+    r = okj and type(r) == "table" and type(r.diff) == "table" and r.diff or {}
+    local names = {}
+    for _, p in ipairs(type(r.files) == "table" and r.files or {}) do names[#names + 1] = p end
+    return names, r.truncated, sc
+  end
+  local files, cut = turn(function(d) write_file(d .. "/kept.txt", "dirty before the turn\n") end, "git checkout -- kept.txt")
+  eq(table.concat(files, ","), "kept.txt", "diff.files names a dirty file the turn made clean again")
+  eq(cut, false, "diff.truncated is false for a list that is whole")
+  -- 501 untracked files, and the turn adds one that sorts first: each snapshot
+  -- stops at 500, so comparing them would blame the turn for another file
+  files, cut = turn(function(d)
+    for i = 1, 501 do write_file(string.format("%s/n%04d.txt", d, i), "x\n") end
+  end, "mv n0001.txt zz.txt")
+  eq(cut, true, "diff.truncated says the tree was past what git status is read for")
+  for _, p in ipairs(files) do ck(p == "n0001.txt" or p == "zz.txt", "diff.files names no path the turn never touched: " .. p) end
+end
+
 -- ---- a structured run has a wall-clock deadline (BTEAM-65) -------------------------
 -- A model that never answers must not park the program waiting on the result:
 -- --deadline (or BOGGART_DEADLINE) bounds the turn, and with neither the run

@@ -383,11 +383,21 @@ local function announce_new(item)
   emit("approval:new", { id = item.id, thread_id = item.thread_id ~= json.null and item.thread_id or nil,
     item = item })
 end
-local function announce_resolved(id, decision, reason, outcome, thread_id)
+local function announce_resolved(id, decision, reason, outcome, thread_id, by)
   if not announced[id] then return end
   announced[id] = nil
   emit("approval:resolved", { id = id, decision = decision, reason = reason, outcome = outcome,
-    thread_id = thread_id })
+    thread_id = thread_id, decided_by = by })
+end
+
+-- Who a decision is by (BSWARM-16): {principal, token?}. A paired token is the
+-- principal it is bound to (none when unbound: the token id still names it);
+-- the serve's own token, and a decision made in this process, is the local
+-- person. Never the token itself.
+function M.decider(req)
+  local P = require("principals")
+  if req and req.token_id then return { principal = P.resolve("token", req.token_id), token = req.token_id } end
+  return { principal = P.local_id() }
 end
 
 -- The replay of an orphaned waitpoint: queued as a serve job so it runs in
@@ -396,15 +406,15 @@ local enqueue_replay
 
 -- End an orphan: delete its row if it is still exactly as read, then say so.
 -- Returns false (and says nothing) when another process changed it first.
-local function finish_orphan(row, decision, reason, outcome)
+local function finish_orphan(row, decision, reason, outcome, by)
   orphans[row.request_id] = nil
   if not wp.cas(row.request_id, row._raw, nil) then return false end
   if row.thread_id then
     emit(decision == "expired" and "thread:approval_expired" or "thread:approval_decided",
       { thread_id = row.thread_id, request_id = row.request_id, decision = decision,
-        reason = reason, orphaned = true })
+        reason = reason, orphaned = true, decided_by = by })
   end
-  announce_resolved(row.request_id, decision, reason, outcome, row.thread_id)
+  announce_resolved(row.request_id, decision, reason, outcome, row.thread_id, by)
   return true
 end
 
@@ -418,13 +428,13 @@ end
 -- Record a decision in a process that cannot apply it (no serve loop: a TUI,
 -- Studio, a script): the row becomes "decided" and the next serve to start,
 -- or the next sweep of a running one, applies it (M.recover).
-local function decide_later(row, decision)
+local function decide_later(row, decision, by)
   local id = row.request_id
   local nrow = revise(row, { state = "decided", decision = decision,
-    decided_by = M.owner(), decided_at = os.time() })
+    decided_by = by, decided_at = os.time() })
   if not wp.cas(id, row._raw, nrow) then orphans[id] = nil; return nil end
   orphans[id] = nil
-  announce_resolved(id, decision, "decided while no serve could apply it", "decided", row.thread_id)
+  announce_resolved(id, decision, "decided while no serve could apply it", "decided", row.thread_id, by)
   return true
 end
 
@@ -433,22 +443,22 @@ end
 -- crash in between nor a second serve can run it twice: a claimed row whose
 -- owner is gone is failed on the next recover, never retried.
 -- -> job | nil, "failed"|"stale"|"unavailable"
-local function apply_orphan(row)
+local function apply_orphan(row, by)
   local id = row.request_id
   local bad = unrunnable(row)
   if bad then
-    if not finish_orphan(row, "approve", bad, "failed") then return nil, "stale" end
+    if not finish_orphan(row, "approve", bad, "failed", by) then return nil, "stale" end
     return nil, "failed"
   end
   if not enqueue_replay then return nil, "unavailable" end
-  local claim = revise(row, { state = "applying", decision = "approve", owner = M.owner(),
+  local claim = revise(row, { state = "applying", decision = "approve", decided_by = by, owner = M.owner(),
     parked_by = row.parked_by or row.owner or false, claimed_at = os.time() })
   local won, raw = wp.cas(id, row._raw, claim)
   orphans[id] = nil
   if not won then return nil, "stale" end
   claim._raw = raw
   local job = enqueue_replay(claim)
-  announce_resolved(id, "approve", "approved after a restart", "queued", row.thread_id)
+  announce_resolved(id, "approve", "approved after a restart", "queued", row.thread_id, by)
   return job
 end
 
@@ -461,7 +471,7 @@ end
 function M.replayed(row, okr, result, not_started, extra)
   local id = row.request_id
   if not_started then
-    local back = revise(row, { state = "pending", decision = false, owner = row.parked_by or false,
+    local back = revise(row, { state = "pending", decision = false, decided_by = false, owner = row.parked_by or false,
       parked_by = false, claimed_at = false })
     wp.cas(id, row._raw, back)
     if row.thread_id then
@@ -478,22 +488,26 @@ function M.replayed(row, okr, result, not_started, extra)
     local resumed = type(extra) == "table" and extra.resumed == true
     emit("thread:approval_applied", { thread_id = row.thread_id, request_id = id,
       tool = row.tool, ok = okr == true, result = tostring(result or ""):sub(1, 4000),
-      resumed = resumed,
+      resumed = resumed, decided_by = row.decided_by or nil,
       note = (okr == true and not resumed)
         and "the turn that asked ended at the restart; send a new prompt to continue" or nil })
   end
 end
 
--- decide(id, decision) -> result | nil, code, message.
+-- decide(id, decision, by?) -> result | nil, code, message.
 -- decision: allow | deny | always (approve/reject accepted as synonyms).
+-- by: M.decider(req); without it the local person decided.
 local DECISION = { allow = "allow", approve = "allow", deny = "deny", reject = "deny", always = "always" }
-function M.decide(id, decision)
+local fleet_by = {}           -- fleet ask id -> who answered it, until it is announced
+function M.decide(id, decision, by)
   local d = DECISION[decision or ""]
   if not d then return nil, "bad_request", "`decision` must be allow, deny or always" end
+  by = by or M.decider()
   local P = perm()
   local rec = P.pending[id]
   if rec then
     if rec.decision ~= nil then return nil, "stale_request", "approval " .. id .. " was already decided" end
+    rec.decided_by = by
     local okr, why = P.resolve(id, d == "deny" and "reject" or "approve")
     if not okr then return nil, "stale_request", tostring(why) end
     -- The grant follows a successful resolve, never precedes it (BMUX-235):
@@ -518,9 +532,9 @@ function M.decide(id, decision)
     end
     if tid then
       emit("thread:approval_decided", { thread_id = tid, request_id = id,
-        decision = d == "deny" and "reject" or "approve" })
+        decision = d == "deny" and "reject" or "approve", decided_by = by })
     end
-    return { id = id, source = "serve", decision = d, outcome = "resolved" }
+    return { id = id, source = "serve", decision = d, outcome = "resolved", decided_by = by }
   end
   -- A waitpoint: always the row as it is in the store now, never a copy read
   -- earlier, since another serve on this home may have settled or claimed it.
@@ -551,23 +565,24 @@ function M.decide(id, decision)
       if d == "always" then
         return nil, "unsupported_decision", "always is answered on the serve that runs the thread; this process takes allow or deny"
       end
-      if not decide_later(row, d == "deny" and "reject" or "approve") then
+      if not decide_later(row, d == "deny" and "reject" or "approve", by) then
         return nil, "stale_request", "approval " .. id .. " changed while it was being decided"
       end
-      return { id = id, source = "waitpoint", decision = d, outcome = "decided" }
+      return { id = id, source = "waitpoint", decision = d, outcome = "decided", decided_by = by }
     end
     if d == "deny" then
-      if not finish_orphan(row, "reject", "denied after a restart", "denied") then
+      if not finish_orphan(row, "reject", "denied after a restart", "denied", by) then
         return nil, "stale_request", "approval " .. id .. " changed while it was being decided"
       end
-      return { id = id, source = "waitpoint", decision = d, outcome = "denied" }
+      return { id = id, source = "waitpoint", decision = d, outcome = "denied", decided_by = by }
     end
-    local job, why = apply_orphan(row)
+    local job, why = apply_orphan(row, by)
     if why == "stale" then
       return nil, "stale_request", "approval " .. id .. " changed while it was being decided"
     end
     if job and d == "always" then require("threadmode").grant(row.thread_id, row.tool) end
-    return { id = id, source = "waitpoint", decision = d, outcome = job and "queued" or "failed", job = job }
+    return { id = id, source = "waitpoint", decision = d, outcome = job and "queued" or "failed", job = job,
+      decided_by = by }
   end
   orphans[id] = nil
   local f = fleet_items()[id]
@@ -577,8 +592,9 @@ function M.decide(id, decision)
     local res, why = reg:control(f.rec.id, f.rec.generation or 1, "approve",
       { request_id = f.rec.request.id, decision = d == "deny" and "reject" or "approve" })
     if not res then return nil, "stale_request", tostring(why or "the agent did not take the decision") end
+    fleet_by[id] = by
     M.poll()
-    return { id = id, source = "fleet", decision = d, outcome = "sent", agent_id = f.rec.id }
+    return { id = id, source = "fleet", decision = d, outcome = "sent", agent_id = f.rec.id, decided_by = by }
   end
   return nil, "stale_request", "no pending approval " .. tostring(id)
 end
@@ -598,8 +614,9 @@ function M.poll()
       -- a turn was cancelled, another serve settled it): still resolved
       -- exactly once
       announce_resolved(id, json.null, "no longer pending", "gone",
-        it.thread_id ~= json.null and it.thread_id or nil)
+        it.thread_id ~= json.null and it.thread_id or nil, fleet_by[id])
     end
+    if not now[id] then fleet_by[id] = nil end
   end
   last_ids = now
 end
@@ -635,18 +652,19 @@ function M.recover(opts)
       if state == "applying" then
         if not M.owner_alive(row.owner) and wp.cas(id, row._raw, nil) and row.thread_id then
           emit("thread:approval_applied", { thread_id = row.thread_id, request_id = id,
-            tool = row.tool, ok = false, result = "outcome unknown: the process stopped while applying it" })
+            tool = row.tool, ok = false, result = "outcome unknown: the process stopped while applying it",
+            decided_by = row.decided_by })
         end
       elseif state == "decided" and enqueue_replay and not defer then
         announced[id] = true
         if row.decision == "approve" then
           if unrunnable(row) then
-            finish_orphan(row, "approve", unrunnable(row), "failed")
+            finish_orphan(row, "approve", unrunnable(row), "failed", row.decided_by)
           else
-            apply_orphan(row)
+            apply_orphan(row, row.decided_by)
           end
         else
-          finish_orphan(row, "reject", "denied while no serve was up", "denied")
+          finish_orphan(row, "reject", "denied while no serve was up", "denied", row.decided_by)
         end
       end
     end
@@ -695,7 +713,7 @@ function M.start(opts)
       local it = last_ids[d.request_id]
       last_ids[d.request_id] = nil
       announce_resolved(d.request_id, d.decision, d.reason, "resolved",
-        it and it.thread_id ~= json.null and it.thread_id or nil)
+        it and it.thread_id ~= json.null and it.thread_id or nil, d.decided_by)
     end
   end, { desc = "approvals: a parked ask settled", source = "approvals.lua" })
   local reg = fleet_registry()
@@ -741,7 +759,7 @@ function M.install(C)
       if not okj or type(t) ~= "table" then return respond(400, { error = "body must be a JSON object", code = "bad_request" }) end
       b = t
     end
-    local res, code, why = M.decide(id, b.decision)
+    local res, code, why = M.decide(id, b.decision, M.decider(req))
     if not res then return respond(STATUS[code] or 500, { error = why, code = code }) end
     return respond(200, res)
   end, "answer a pending approval: {decision: allow|deny|always}; 409 stale_request when it is no longer pending")

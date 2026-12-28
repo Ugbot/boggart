@@ -2130,8 +2130,19 @@
                     "description": "alias of text",
                     "type": "string"
                   },
+                  "session": {
+                    "description": "alias of sid",
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "integer"
+                      }
+                    ]
+                  },
                   "sid": {
-                    "description": "run in this session",
+                    "description": "run in this session; \"new\" starts one",
                     "oneOf": [
                       {
                         "type": "string"
@@ -2166,6 +2177,9 @@
                     },
                     "id": {
                       "type": "string"
+                    },
+                    "session_id": {
+                      "type": "integer"
                     }
                   },
                   "type": "object"
@@ -2210,9 +2224,19 @@
           },
           "401": {
             "description": "no or a wrong bearer token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "no such session or thread"
           }
         },
-        "summary": "queue a prompt as a turn (async; watch /events for the result); `sid` picks the session, `thread` a thread",
+        "summary": "queue a prompt as a turn (async; watch /events for the result); `sid` picks the session (or \"new\"), `thread` a thread",
         "tags": [
           "prompt"
         ]
@@ -4015,7 +4039,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "run a project command in a terminal in the worktree: {name, trust?, confirm?, cols?, rows?}; 409 untrusted until a person trusts its exact text (trust: true), 428 when perm asks (confirm: true), 403 when perm denies or the thread is in chat or plan mode",
+        "summary": "run a project command in a terminal in the worktree: {name, trust?, run?, confirm?, cols?, rows?}; 409 untrusted until a person trusts its exact text (trust: true with run, the text they were shown; 409 changed when it reads differently now), 428 when perm asks (confirm: true), 403 when perm denies or the thread is in chat or plan mode",
         "tags": [
           "threads"
         ]

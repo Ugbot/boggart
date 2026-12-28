@@ -368,6 +368,18 @@ local result_ok, result_err = xpcall(function()
   eq(s, 200, "DELETE ?force=1&delete_branch=1 removes it")
   ok(not F.branch_exists(GB, pt3.branch), "... and deletes lib's branch with its commits too")
   ok(type(b) == "table" and b.repos and b.repos[1] and b.repos[1].branch_deleted == true, "... reported")
+  -- commits left on the thread's branch count even when the agent checked out
+  -- another branch in that worktree (BMUX-310): -d, so git keeps the branch
+  s, b = request("POST", "/threads", { project = "mr", repos = "project", title = "switched", base = "main" })
+  local pt4 = type(b) == "table" and b.thread or {}
+  local lib4 = pt4.repos[2].cwd
+  F.commit_in({ cwd = lib4 }, "p4.txt", "p4\n", "only on the thread branch")
+  sh("git -C " .. F.q(lib4) .. " checkout -q -b elsewhere main")
+  s, b = request("DELETE", "/threads/" .. tostring(pt4.id) .. "?discard=1&delete_branch=1")
+  eq(s, 200, "DELETE ?delete_branch=1 with lib's worktree on another branch")
+  ok(F.branch_exists(GB, pt4.branch), "... keeps lib's thread branch: its commit is on no remote")
+  local r4 = type(b) == "table" and b.repos and b.repos[1] or {}
+  eq(r4.branch_kept, true, "... and says so")
   assert(ts.remove(one.id, { force = true, discard = true }))
 
   -- ---- the CLI: thread new --repos, per-repository commit report ------------------

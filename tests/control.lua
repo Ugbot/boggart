@@ -387,6 +387,35 @@ eq(status("/triggers/narrow","-X DELETE "..bearer),200,"scoped token deletes its
 S.stop()
 local trusted=S.start{profile="trusted_local"}
 base="http://127.0.0.1:"..trusted:port()
+-- a handler that raises leaves no route marked as running (BMUX-310)
+S.route("GET","/raises",function()error("handler boom",0)end,"test")
+ok(status("/raises","")>=500,"a raising handler is a server error")
+eq(S.in_route,nil,"and in_route is restored")
+-- a sensitive route that yields: two requests in flight each get their own
+-- response, and neither body reaches the invocation record (BMUX-295)
+do
+  S.route("POST","/slow%-secret/(%w+)",function(_,who)
+    coroutine.yield()
+    return 200,json.encode{secret="only-for-"..who},{content_type="application/json"}
+  end,"test",{sensitive=true})
+  local recorded={}
+  local rec=bog.events.on("tool:result",function(_,ev)recorded[#recorded+1]=json.encode(ev)end)
+  local function call(who)
+    return coroutine.create(function()
+      return S.dispatch{method="POST",path="/slow-secret/"..who,authenticated=true,body="{}"}
+    end)
+  end
+  local a,b=call("ana"),call("bo")
+  local sa,sb=coroutine.resume(a),coroutine.resume(b)
+  ok(sa and sb and coroutine.status(a)=="suspended" and coroutine.status(b)=="suspended","both calls are in flight")
+  local _,st1,body1=coroutine.resume(a)
+  local _,st2,body2=coroutine.resume(b)
+  eq(st1,200,"the first yielding call answers");eq(st2,200,"and the second")
+  ok(tostring(body1):find("only-for-ana",1,true)~=nil,"the first got its own secret: "..tostring(body1))
+  ok(tostring(body2):find("only-for-bo",1,true)~=nil,"the second got its own: "..tostring(body2))
+  ok(not table.concat(recorded):find("only-for",1,true),"no secret in the recorded results")
+  bog.events.off(rec)
+end
 eq(status("/health",""),200,"explicit trusted local profile")
 eq(status("/health","-H 'Origin: null'"),403,"trusted local still validates browser origin")
 S.stop()

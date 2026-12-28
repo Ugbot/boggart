@@ -173,6 +173,7 @@ tool {
       local sid = a.session_id
       if sid ~= nil and math.type(sid) ~= "integer" then return tool_error("validation_error", "session_id must be an integer") end
       if sid ~= nil then
+        if not bog.store.sess_exists(sid) then return tool_error("not_found", "no session " .. sid) end
         local okb, row = pcall(require("threadstore").by_session, sid)
         if okb and row then
           local status, body = require("threadapi").prompt_thread(row, a.prompt,
@@ -225,7 +226,7 @@ tool {
     if ctx.transport ~= "http" then
       return tool_error("host_capability_error", "only `boggart serve` has an approval inbox; use its /mcp endpoint")
     end
-    local res, code, why = require("approvals").decide(tostring(a.id or ""), a.decision)
+    local res, code, why = require("approvals").decide(tostring(a.id or ""), a.decision, ctx.decided_by)
     if not res then return tool_error(require("toolresult").kind_for(code), tostring(code) .. ": " .. tostring(why)) end
     return result(res, "decided " .. tostring(a.id))
   end,

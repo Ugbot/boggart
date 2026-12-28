@@ -2602,10 +2602,12 @@ if(NOT WIN32)
   # scoped-token refusals (BMUX-158)
   # serve_overlay_rules: $BOGGART_HOME/lua/permissions.lua applies at boot: its
   # git push and gh pr create denies are 403 forbidden over HTTP (BPROJ-21)
+  # serve_sessions: POST /prompt {session: "new"|id}, session_id on the reply and
+  # the events, 404 and 400 up front (BMUX-177, BTEAM-63)
   foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
           thread_resume serve_drain waitpoint_reenter serve_pair mcp_serve openapi_spec connect thread_move service_cli spawn_foreign_backend
           spawn_foreign_ask usage_route thread_tool_output thread_commands tracker_routes fleet_actions
-          thread_reuse_worktree serve_overlay_rules)
+          thread_reuse_worktree serve_overlay_rules serve_sessions)
     add_test(NAME ${_tfs}
       COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
         BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
@@ -2903,6 +2905,9 @@ list(APPEND BOGGART_BMUX_SUITES terminal_flood)
 list(APPEND BOGGART_BMUX_SUITES terminal_burst)
 # bmux_fleet_sections: extensions add cTUI Fleet sections through a registry (BMUX-340)
 list(APPEND BOGGART_BMUX_SUITES bmux_fleet_sections)
+# bmux_fleet_git: the cTUI Fleet diff paints clean text; commit and push warn on
+# a row that reports no turns (BMUX-308, BMUX-309)
+list(APPEND BOGGART_BMUX_SUITES bmux_fleet_git)
 foreach(suite IN LISTS BOGGART_BMUX_SUITES)
   add_test(NAME ${suite}
     COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite}

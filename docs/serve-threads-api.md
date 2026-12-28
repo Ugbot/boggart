@@ -59,7 +59,8 @@ breaking change gets a new version string, documented here.
   never a secret, and `boggart serve tokens rm <id>` revokes one: its next
   request is `401`, other tokens keep working. Tokens are kept in
   `$BOGGART_HOME/serve/tokens.json` (0600) as SHA-256 hashes, compared in
-  constant time, re-read whenever the file changes, and never logged or
+  constant time, re-read whenever the file changes, changed by one process at a
+  time (`tokens.lock` beside it), and never logged or
   recorded (the `/pair` answer is kept out of the invocation record). They
   work on any listener of that home that has a token of its own.
   Three more kinds live in the same file for a team hub
@@ -152,7 +153,8 @@ dot segment gets `400`, never a file or another route.
   or `removed` (threadstore).
 - `sid` is the session that holds the transcript. It is absent until the first
   turn.
-- `dirty` is `null` until it is first known. It comes from a `git status` run
+- `dirty` is `null` until it is first known. It is counted, together
+  with `diff`, from one throwaway staging of the worktree, so the two agree. That runs
   in a background `proc` child, never on the request, and is refreshed after
   each open, turn, commit, push and GET of the thread. `dirty_at` says when it
   was measured. It counts uncommitted changes only, so it drops to `false`
@@ -228,7 +230,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads/open/:op` | | 200 `{api, op}`; on success `op.result` is the 201 body above and `op.thread_id` the thread |
 | POST | `/threads/attach` | `{cwd, title?, model?, source?}` | 201 `{api, thread}` (unmanaged: no worktree or branch of its own) |
 | GET | `/threads/:id/commands` | | 200 `{api, thread_id, commands:[{name, run, trusted}], problems}` (BMUX-53) |
-| POST | `/threads/:id/commands/run` | `{name, trust?, confirm?, cols?, rows?}` | 201 `{api, thread_id, terminal, command}`; 409 `untrusted`, 428 `confirm_required`, 403 (BMUX-53) |
+| POST | `/threads/:id/commands/run` | `{name, trust?, run?, confirm?, cols?, rows?}` | 201 `{api, thread_id, terminal, command}`; 409 `untrusted` or `changed`, 428 `confirm_required`, 403 (BMUX-53) |
 | GET | `/usage` | `?range=24h\|7d\|30d` | 200 `{range, since, until, estimate, note, truncated, totals, by_provider, by_model, by_thread}` (BMUX-212) |
 | GET | `/tracker/tasks` | `?project=&status=&kind=&tag=&q=&open=1&limit=&offset=` | 200 `{api, backend, tasks:[{key, project, kind, status, priority, title, parent}]}` |
 | GET | `/tracker/projects` | | 200 `{api, backend, projects:[{key, name, description, close_policy, next_key, counts:{status: n}, open}]}` |
@@ -371,7 +373,8 @@ repository, keep the thread unless discarded or forced; each worktree gets a
 `final` checkpoint and goes. Another repository's branch goes when the
 thread never committed there (its tip is still `base_sha`; compare-and-delete)
 or when `?delete_branch=1` asks (by the first repository's rule: `-D` when
-forced or fully pushed, else `-d`); otherwise it is kept, since the landing
+forced or when the branch itself, not whatever is checked out, is fully
+pushed, else `-d`); otherwise it is kept, since the landing
 judged is the first repository's. Each is reported in `repos[]` with
 `branch_deleted` (and `branch_kept` when it stays). `POST /threads/:id/push
 {repo?}` and `POST /threads/:id/pr {repo?}` act per repository the same way:
@@ -545,7 +548,18 @@ transcript is repaired and saved, and the turn ends `cancelled`. `POST
 `POST /prompt {sid}` whose session belongs to a thread is that thread's prompt:
 it goes through the same checks (`409 turn_active`, `409 busy`, `409 conflict`)
 and shows up as the thread's `active_turn`. Its asks resolve headlessly, as a
-`sid` job's always did, unless the body says `"approvals": "park"`.
+`sid` job's always did, unless the body says `"approvals": "park"`. That is
+the one difference from `POST /prompt {thread}` and `POST
+/threads/:id/prompt`, which park by default: a client that knows the thread
+uses the thread route.
+
+`sid` (or its alias `session`) is a session id or `"new"`, which starts a
+session. The reply carries the `session_id` when the body picked one (a thread's
+session answers as `POST /threads/:id/prompt` does), and
+`serve:running` and `serve:done` carry it for every prompt job (`serve:running`
+omits it when the session has no row yet). An id that is not a number is `400`,
+an unknown one `404`. The turn is stored in that session only; it is then the
+active session, the one a prompt that names none runs in.
 
 ### Attachments (BMUX-219)
 
@@ -624,7 +638,8 @@ turn. `GET /threads/:id/queue` lists the queue, `PATCH .../queue/:qid` edits a
 queued text, `DELETE .../queue/:qid` drops one and `POST
 .../queue/:qid/send-now` steers it into the running turn (or starts it as the
 next turn when nothing is active). Without `delivery` the old contract holds.
-The queue is kept on the thread row (`meta.queued`), so it survives a drain
+The queue is kept on the thread row (`meta.queued`), written by the queue alone
+(any other change to `meta` leaves it as stored), so it survives a drain
 and a restart (BSWARM-63); nothing is sent from it while the serve drains.
 Archiving, deleting or cleaning up the thread empties it. The
 thread's log keeps `thread:followup_queued`, `thread:followup_sent`,
@@ -965,6 +980,10 @@ the route answers `202 {op}` and the result arrives as:
   running|done|failed, started_at, ended_at?, result?, error?, code?}`. A
   commit's `result` is `{sha, branch, files, message}`, a push's is `{remote,
   branch, sha}`.
+- While a route's guards still read git, the thread's `op` is a hold: `guard:
+  true` and an id `guard_<kind>`. A DELETE or a cleanup holds the thread the
+  same way, under an `op_N`. A hold's id resolves only while it lasts; then
+  the op the route answered with has the state, or the refusal was the answer.
 - Op ids are taken only once an op has started, so a refusal (`428`, `403`)
   uses none.
 - the event `thread:committed`, `thread:pushed` or `thread:pr_opened`
@@ -1242,8 +1261,9 @@ diff panel, use them.
 `POST /threads/:id/diff {mode?, format?, max_bytes?, repo?}` gives the answer
 of `GET /threads/:id/diff` as an op (kind `diff`): every git step runs as a
 child process with a deadline on a background actor, so other requests are
-served while it runs. It is allowed during a turn. The newest 20 diff results
-are kept.
+served while it runs. It is allowed during a turn. The newest 20 diff ops are
+kept, and one still running is never dropped. At most 8 run at once across all
+threads; past that the answer is `429 busy_diffs`.
 
 **Route handlers off the loop (BMUX-237).** The routes whose answer needs git
 no longer run it on the serve loop: `GET /threads/:id/diff`, `commits`,
@@ -1525,7 +1545,8 @@ summary}`): from then on each request sends the summary, as the first block
 of the first message after the switch, in place of the `at` messages before
 it, followed by every message since. The summary is built from the transcript
 without a model call: the opening request, then the newest messages that fit,
-each clipped, never more than `thread.handoff_tokens` (default 2000;
+each clipped, under a header that marks them as quoted history; a tool result is
+noted without its text, which may be a web page's or a PR's. It is never more than `thread.handoff_tokens` (default 2000;
 characters / 4). It keeps the first request on the new model small whatever
 the old one's window was, and leaves out what another provider could not
 replay (signed reasoning, its tool ids). `GET /threads/:id/history` still
@@ -1575,14 +1596,17 @@ confirmed an equal copy (lua/threadmove.lua):
   manifest's own sha256 is the bundle's identity. No token, key or
   environment goes in. The thread is not changed and stays usable. Refused
   (409) while a turn, an op, an approval, a question or a queued follow-up is
-  on it, for a child thread, and for an unmanaged one.
+  on it, for a child thread, and for an unmanaged one. An export (and a staged
+  upload) first removes bundles and staged copies nothing was written to for 24
+  hours, so a move that was never confirmed does not keep its transcript.
 - `POST /threads/import {bundle, sha256, repo, title?, branch?}` on the
   target -> `202 {op}`, then `GET /threads/open/:op`. Every file is checked
   against the manifest (`hash_mismatch` otherwise); `repo` must be a clone that
   already has the merge base and the base (`conflict`: fetch its origin
   first). The commits are fetched, a managed thread is made on the same branch
   (or `branch`) at the same HEAD, the uncommitted edits are applied to its
-  worktree (unstaged) and the transcript becomes its session. Its thread diff
+  worktree (unstaged) and the transcript becomes its session. A permission mode
+  the thread brings is capped at the target serve's own. Its thread diff
   (the worktree against merge-base(base_sha, HEAD), as `GET /diff` shows it)
   must hash the same as the source's, or the import is undone
   (`diff_mismatch`). Turn 0 is the moved state; earlier turn checkpoints are
@@ -1669,12 +1693,14 @@ A repository may declare commands in `.boggart/project.json`:
 its worktree, which the agent edits) as `[{name, run, trusted}]`, with
 `problems` naming malformed entries (a name is letters, digits, space and
 `. _ : / -`; at most 50 commands). `POST /threads/:id/commands/run {name,
-trust?, confirm?, cols?, rows?}` runs one as `sh -c` in a new server terminal
+trust?, run?, confirm?, cols?, rows?}` runs one as `sh -c` in a new server terminal
 in the thread's worktree (201 `{terminal, command}`). Commands are repository
 content, so:
 
 - an untrusted command answers 409 `untrusted` with the exact `command` text;
-  a client shows that text to a person and sends `trust: true`. Trust is kept
+  a client shows that text to a person and sends `trust: true` with `run`, the
+  text it showed. If the manifest holds another text by then the answer is 409
+  `changed` with the new `command`, and nothing is trusted. Trust is kept
   per repository, name and exact text: a changed command is untrusted again.
   A scoped token may not send `trust: true`.
 - the command then goes through perm as a bash command: a deny is 403
@@ -1683,7 +1709,9 @@ content, so:
 - a thread in chat or plan mode runs none (403).
 
 In bmux, `:` in Threads lists them ("Run <name>: <command>") with the other
-Threads actions; an untrusted one asks to trust its text first.
+Threads actions; an untrusted one asks to trust its text first, shown whole
+(wrapped, with its line breaks), and takes the yes only once the end of it has
+been on screen.
 
 ### Usage and estimated cost (BMUX-212)
 
@@ -1711,7 +1739,9 @@ are estimates, not a bill. A call to a local endpoint costs 0 and counts under
 `unknown`. A call belongs to a thread when it was made under the thread's
 session (its current one or one a recorded turn used). Each list is sorted by
 cost, then tokens. The `/usage [24h|7d|30d]` command in the REPL and the cTUI
-prints the same totals from the same fold. Any other query field is 400.
+prints the same totals from the same fold. Any other query field is 400. The
+route reads the records a page at a time off the loop, so other requests are
+served meanwhile.
 
 ## Events
 
@@ -1746,7 +1776,8 @@ is running.
   (batched a few times a second, at most 64 KB a call) and a bash
   `tool:result` carries `exit_code` (BMUX-223)
 - approvals: `permission:ask`, `permission:resolved`,
-  `thread:approval_decided`, `thread:approval_expired`
+  `thread:approval_decided` (with `decided_by`, docs/approvals.md),
+  `thread:approval_expired`
 - modes, plans, questions: `thread:mode`, `thread:plan`, `question:asked`,
   `question:answered`, `question:expired`, `question:resolved`
 - git: `thread:op_started`, `thread:committed`, `thread:pushed`,
@@ -1814,7 +1845,9 @@ saved and the thread is marked interrupted with reason `shutdown`. A thread's
 turn that was queued and never started ends `interrupted` too: its prompt goes
 back to the front of the thread's stored queue and the mark says `unstarted`,
 so a resume (or resume on start) sends that prompt as the next turn rather
-than a continuation (BSWARM-63). Other queued jobs end `cancelled`. The process exits when that is done;
+than a continuation (BSWARM-63). If a new prompt is sent instead, the stored one
+still runs first: the answer is 202 with `delivery: "queue"`, the new prompt's
+`item`, and the stored prompt's `turn` (BSWARM-64). Other queued jobs end `cancelled`. The process exits when that is done;
 past `BOGGART_SERVE_DRAIN_TIMEOUT` seconds (default 20) it kills any child
 process still running and exits anyway. A second signal exits at once.
 With `BOGGART_SERVE_RESUME_ON_START=1` the next serve continues each thread a drain cut off, under the same thread
@@ -1835,7 +1868,6 @@ id, except one waiting on an approval.
   transcript come back, and its parked ask is listed again; approving it
   applies that one call, but the model does not continue the turn until the
   thread is prompted again (or `POST /threads/:id/resume` binds it again).
-- `POST /prompt` does not take `session: "new"` (BMUX-177).
 - The transcript anchor is a message count. Resuming a session drops empty
   turns from the transcript (lua/transcript.lua), so an anchor recorded before
   such a drop can keep a message or two more than the turn ended with.

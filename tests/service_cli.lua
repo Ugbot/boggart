@@ -78,7 +78,9 @@ local function body()
   ck(lin:find('Environment="BOGGART_HOME=' .. bh .. '"', 1, true), "Environment has the home")
   ck(lin:find('Environment="BOGGART_SERVE_TOKEN_FILE=' .. bh .. '/serve/service-two.token"', 1, true),
     "and the named token file")
-  -- (the store under BOGGART_HOME is the binary's own start-up, not the service's)
+  local undry, cu0 = svc("uninstall --dry-run --platform macos")
+  eq(cu0, 0, "uninstall --dry-run exits 0 [" .. oneline(undry) .. "]")
+  eq(sys.stat(bh .. "/boggart.db"), nil, "a dry run makes no store in BOGGART_HOME")
   eq(sh("find " .. q(home) .. " -mindepth 1 | wc -l"):gsub("%s+", ""), "0", "a dry run writes no unit")
   ck(not read(bh .. "/serve/service.token") and not read(bh .. "/serve/service-two.token"), "nor a token file")
   eq(read(log), nil, "a dry run calls no service manager")
@@ -159,6 +161,32 @@ local function body()
   local r, rc = shc(string.format("cd %q && %s BOGGART_SERVE_TOKEN_FILE=%q %q serve --port 0 </dev/null",
     bh, env, root .. "/missing.token", bin))
   ck(rc ~= 0 and r:find("BOGGART_SERVE_TOKEN_FILE", 1, true), "a missing token file stops the serve [" .. oneline(r) .. "]")
+
+  -- a home with '--' (an XML comment may not hold one) and a binary path with
+  -- '$' (systemd expands it in ExecStart) (BMUX-297)
+  local odd = root .. "/my--odd---home"
+  sys.mkdir_p(odd)
+  out, c3 = svc("install --platform macos --no-load --port " .. port .. " --name odd --home " .. q(odd))
+  eq(c3, 0, "install with a home holding '--' [" .. oneline(out) .. "]")
+  local oddplist = read(home .. "/Library/LaunchAgents/boggart.serve.odd.plist") or ""
+  local comment = oddplist:match("<!%-%-(.-)%-%->") or ""
+  ck(comment:find("boggart-service", 1, true) and not comment:find("--", 1, true), "the comment holds no '--' [" .. comment .. "]")
+  st = svc("status --json --platform macos --name odd")
+  okj, s = pcall(json.decode, st)
+  s = okj and type(s) == "table" and s or {}
+  eq(s.home, odd, "status reads the home back exactly")
+  eq(s.token_file, odd .. "/serve/service-odd.token", "and the token file")
+  out = svc("uninstall --platform macos --name odd --purge-token")
+  ck(not read(odd .. "/serve/service-odd.token"), "so --purge-token finds the token file [" .. oneline(out) .. "]")
+  local dollar = svc("install --dry-run --platform linux --port " .. port .. " --bin " .. q("/opt/a$HOME/boggart")
+    .. " --home " .. q(root .. "/h$x"))
+  ck(dollar:find('ExecStart="/opt/a$$HOME/boggart" serve', 1, true), "ExecStart escapes $ [" .. oneline(dollar) .. "]")
+  ck(dollar:find('Environment="BOGGART_HOME=' .. root .. '/h$x"', 1, true), "Environment, which is not expanded, does not")
+  -- the captured PATH: absolute directories, each once
+  local pathed = shout(string.format("cd %q && PATH=%s:.::/usr/bin:rel/bin:/bin:/usr/bin %s %q service install --dry-run --platform linux </dev/null",
+    root, "/usr/bin", env, bin))
+  ck(pathed:find('Environment="PATH=/usr/bin:/bin"', 1, true), "the unit's PATH drops relative, empty and repeated entries ["
+    .. oneline(pathed:match("PATH=[^\n]*")) .. "]")
 
   -- usage
   local _, cu = shc(string.format("%s %q service bogus </dev/null", env, bin))

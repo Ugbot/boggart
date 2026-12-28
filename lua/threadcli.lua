@@ -919,6 +919,9 @@ local function run_prompt(ctx, id, text, seed)
     local body, c = api(ctx, "POST", "/threads/" .. esc(id) .. "/prompt", { text = text, approvals = mode,
       seed = seed, attachments = atts }, 202)
     if not body then return nil, c end
+    if body.delivery == "queue" then
+      errw("note: a prompt from before the restart had not run; it runs first and yours is queued after it\n")
+    end
     return body.turn
   end)
   if not turn then return code end

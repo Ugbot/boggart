@@ -45,7 +45,11 @@ local result_ok, err = xpcall(function()
       out_tokens = 9e6 })
     rec(10, 101, "decision", { tool = "bash", decision = "allow" })
     print("seeded " .. a.id .. " " .. b.id)
+    for _, r in ipairs(bog.db:query("EXPLAIN QUERY PLAN SELECT id FROM records WHERE kind='span:turn' AND ts>=1 "
+      .. "ORDER BY ts DESC,id DESC LIMIT 5")) do print("PLAN " .. tostring(r.detail)) end
   ]])
+  ck(out:find("PLAN SEARCH records USING", 1, true) and not out:find("TEMP B-TREE", 1, true),
+    "a window is read through an index, newest first, not by a table scan [" .. F.oneline(out) .. "]")
   local ta, tb = out:match("seeded (%S+) (%S+)")
   ck(code == 0 and ta, "store seeded [" .. F.oneline(out) .. "]")
   F.start_model({ { text = "on it" } })

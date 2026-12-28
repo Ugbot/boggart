@@ -2144,7 +2144,7 @@ function M.settle(rec)
   local ev = events_mod()
   if ev then
     ev.emit("permission:resolved", { session = rec.session, request_id = rec.request_id,
-      decision = rec.decision, reason = rec.reason })
+      decision = rec.decision, reason = rec.reason, decided_by = rec.decided_by })
   end
 end
 -- Seconds on a monotonic clock; asked_at and every park deadline use it.

@@ -100,10 +100,12 @@ end
 local function shq(v) return "'" .. tostring(v):gsub("'", "'\\''") .. "'" end
 M.shq = shq
 
--- git's status lines under `cwd` as { [path] = "XY" }, or nil when it is not a
--- work tree. Bounded: a 10 s deadline, porcelain only, at most 500 paths.
+-- git's status lines under `cwd` as { [path] = "XY" }, capped, or nil when it is
+-- not a work tree. Bounded: a 10 s deadline, porcelain only, at most
+-- STATUS_PATHS paths; capped is true when there were more.
 -- fsmonitor is off: it is a command that git's config names, and reporting what
 -- a turn changed must not run one.
+M.STATUS_PATHS = 500
 local function git_status(cwd)
   if not (sys and sys.exec) or cwd == nil then return nil end
   local ok, r = pcall(sys.exec,
@@ -111,13 +113,13 @@ local function git_status(cwd)
   if not ok or type(r) ~= "table" or r.code ~= 0 or type(r.out) ~= "string" then return nil end
   local st, n = {}, 0
   for line in r.out:gmatch("[^\n]+") do
+    if n >= M.STATUS_PATHS then return st, true end
     local p = line:sub(4)
     local to = p:match(" %-> (.+)$")
     st[to or p] = line:sub(1, 2)
     n = n + 1
-    if n >= 500 then break end
   end
-  return st
+  return st, false
 end
 M.git_status = git_status
 
@@ -165,12 +167,21 @@ function M.collector(o)
     f = f or {}
     local json = require("json")
     -- git's view counts only when a turn ran and its status changed during
-    -- it: a file dirty before the turn is not the turn's change.
+    -- it: a file dirty before the turn is not the turn's change, unless the
+    -- turn made it clean. Two lists cut at the cap may differ by paths the turn
+    -- never touched, so they are not compared and the result says so.
+    local truncated = c.git_capped == true
     if c.git_before and f.cwd then
-      local after = git_status(f.cwd) or {}
+      local after, capped = git_status(f.cwd)
+      truncated = truncated or capped == true
       local changed = {}
-      for p, xy in pairs(after) do
-        if c.git_before[p] ~= xy then changed[#changed + 1] = p end
+      if after and not truncated then
+        for p, xy in pairs(after) do
+          if c.git_before[p] ~= xy then changed[#changed + 1] = p end
+        end
+        for p in pairs(c.git_before) do
+          if after[p] == nil then changed[#changed + 1] = p end
+        end
       end
       table.sort(changed)
       for _, p in ipairs(changed) do c.file(p) end
@@ -201,7 +212,7 @@ function M.collector(o)
       thread_id = f.thread_id or json.null,
       role = f.role or json.null,
       cwd = f.cwd or json.null,
-      diff = { files = arr(files) },
+      diff = { files = arr(files), truncated = truncated },
       refused = arr(refused),
       tool_calls = c.calls,
       error = f.error ~= nil and tostring(f.error) or json.null,
@@ -269,7 +280,7 @@ function M.run(S, text, c, o)
   handles[#handles + 1] = ev.on("file:write", function(_, d) if d then c.file(d.path) end end)
   handles[#handles + 1] = ev.on("file:edit", function(_, d) if d then c.file(d.path) end end)
   local refused_before = #perm.refused
-  c.git_before = git_status(cwd)
+  c.git_before, c.git_capped = git_status(cwd)
 
   local st = perm.state()
   local opts = perm.turn_opts({}, nil)
