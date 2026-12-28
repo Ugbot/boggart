@@ -274,6 +274,11 @@ local result_ok, err = xpcall(function()
       ok(r1 == nil, name .. ": with the link in place the reject fails (" .. tostring(c1) .. ")")
       ok(r1 ~= nil or tostring(w1):find("sub/f.txt", 1, true) ~= nil, name .. ": and names the path: " .. tostring(w1))
     end
+    if after and r1 == nil and read(x.cwd .. "/sub.was/f.txt") == "base\n" then
+      -- the edit was discarded in the directory that was moved away
+      ok(not tostring(w1):find("were put back", 1, true) and tostring(w1):find("not put back: sub/f.txt", 1, true) ~= nil,
+        name .. ": and does not claim the file was put back: " .. tostring(w1))
+    end
   end
   assert(sys.mkdir_p(repo .. "/sub")); write(repo .. "/sub/f.txt", "base\n")
   sh(G .. "add -A"); sh(G .. "commit -q -m sub")

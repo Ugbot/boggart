@@ -1832,13 +1832,21 @@ function M.reject(id, opts)
     end
     local touched = {}
     local function undo(msg)
-      -- every file the reject touched back as it was
+      -- every file the reject touched back as it was; one that cannot be (its
+      -- directory is a symlink now) is named, never reported as put back
+      local left = {}
       for _, p in ipairs(touched) do
+        local back
         if g({ "cat-file", "-e", safety .. ":" .. p }) then
-          if inside(p) then g({ "restore", "--source=" .. safety, "--worktree", "--", p }) end
+          back = inside(p) and g({ "restore", "--source=" .. safety, "--worktree", "--", p }) and inside(p)
         else
-          remove(p)
+          back = remove(p)
         end
+        if not back then left[#left + 1] = p end
+      end
+      if #left > 0 then
+        return nil, "internal", msg .. " (not put back: " .. table.concat(left, ", ")
+          .. "; the previous content is at " .. safety_ref .. ")"
       end
       return nil, "internal", msg .. " (the files were put back; the previous state is at " .. safety_ref .. ")"
     end

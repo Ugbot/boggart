@@ -1289,7 +1289,8 @@ hunks:[{path, hunks}], safety_ref, safety_sha}` and `thread:rejected` carries
 it. While a turn is queued or running it answers `409 turn_active` unless
 `force: true`; a thread another live process holds is refused (`409 leased`)
 either way. A hunk that does not exist, or a binary file's hunk, fails the op
-and puts the touched files back from the safety checkpoint. The CLI's
+and puts the touched files back from the safety checkpoint; one that cannot be
+put back is named in the error (`not put back: ...`). The CLI's
 `boggart thread discard <id> PATH... [--hunk PATH:N] [--to turn:N]` and bmux's
 `D` in the diff panel use it.
 
