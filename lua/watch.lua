@@ -20,7 +20,10 @@
 -- 110). A watch on a file therefore also stats it every POLL_MS and calls fn
 -- for a change no event announced. A directory watch has no such backstop: its
 -- mtime does not show an edit in place, so a caller that must not miss one
--- polls for itself (lua/gitwatch.lua does).
+-- polls for itself (lua/gitwatch.lua does). When macOS does say it dropped
+-- events, fn runs with { change = true }, for a directory and a file alike
+-- (a patch to the vendored libuv, tests/c/fsevents_drop.c): fn is told that
+-- something changed, never what, so it reads again.
 --
 -- The handles are unref'd: a watcher never keeps the loop, or the process,
 -- alive on its own. fn runs from a loop callback, so it must not yield; an

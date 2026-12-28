@@ -230,6 +230,7 @@ static void uv__fsevents_event_cb(const FSEventStreamRef streamRef,
   uv__fsevents_event_t* event;
   FSEventStreamEventFlags flags;
   struct uv__queue head;
+  int dropped;
 
   loop = info;
   state = loop->cf_state;
@@ -241,10 +242,17 @@ static void uv__fsevents_event_cb(const FSEventStreamRef streamRef,
   uv__queue_foreach(q, &state->fsevent_handles) {
     handle = uv__queue_data(q, uv_fs_event_t, cf_member);
     uv__queue_init(&head);
+    dropped = 0;
 
     /* Process and filter out events */
     for (i = 0; i < numEvents; i++) {
       flags = eventFlags[i];
+
+      /* boggart patch: events were lost, for whichever paths; reported below.
+       * Upstream ignores these flags, so a watcher never learns of it. */
+      if (flags & (kFSEventStreamEventFlagUserDropped |
+                   kFSEventStreamEventFlagKernelDropped))
+        dropped = 1;
 
       /* Ignore system events */
       if (flags & kFSEventsSystem)
@@ -315,6 +323,15 @@ static void uv__fsevents_event_cb(const FSEventStreamRef streamRef,
       }
 
       uv__queue_insert_tail(&head, &event->member);
+    }
+
+    /* boggart patch: one change with no file name, "look again", for a drop. */
+    if (dropped) {
+      event = uv__calloc(1, sizeof(*event));
+      if (event != NULL) {
+        event->events = UV_CHANGE;
+        uv__queue_insert_tail(&head, &event->member);
+      }
     }
 
     if (!uv__queue_empty(&head))
