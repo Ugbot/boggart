@@ -1826,6 +1826,9 @@ list(APPEND BOGGART_LUA_SUITES termtheme)
 list(APPEND BOGGART_LUA_SUITES goal)
 # BSWARM-13/15: a stored goal resumes, replans and navigates to its workers
 list(APPEND BOGGART_LUA_SUITES goal_resume)
+# goal_foreign_worker: a backend=claude child as a goal's worker: prompt,
+# progress, result, honest refusal of steering, interrupt and resume (BSWARM-14)
+list(APPEND BOGGART_LUA_SUITES goal_foreign_worker)
 # BSWARM-15: one selection over a goal across the REPL, the bmux pane and Studio
 list(APPEND BOGGART_LUA_SUITES goal_nav)
 list(APPEND BOGGART_LUA_SUITES loop)
