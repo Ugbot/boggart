@@ -202,6 +202,65 @@ do
   os.remove(proj .. "/fixed")
 end
 
+-- 4c. what a user keeps in the data directory: tools, skills and settings are
+-- data and change no verdict; code there still makes a gate inconclusive
+do
+  write(proj .. "/fixed", "yes\n")
+  local real, home = bog.userdir, base .. "/home"
+  for _, d in ipairs({ "tools", "skills", "events", "testrun", "proc" }) do assert(sys.mkdir_p(home .. "/lua/" .. d)) end
+  bog.userdir = home
+  write(home .. "/lua/tools/mytool.lua", 'return { description = "x", body = "return os.time()" }\n')
+  write(home .. "/lua/skills/mine.lua", 'return { description = "d", instructions = [[do it]], tools = { "read" } }\n')
+  write(home .. "/lua/permissions.lua", 'local R = {}\nR.bash = { ["git push*"] = "deny" }\nreturn R\n')
+  write(home .. "/lua/mcp_servers.lua", 'return { { name = "s", command = "true" } }\n')
+  local rec, okr, why = child{ task_key = "DEMO-4" }
+  ok(okr == true and rec.testrun.status == "pass", "a user's tool, skill, rules and servers do not hold a child: " .. tostring(why))
+  local golden = require("testrun.golden")
+  for _, c in ipairs({
+    { "events/hook.lua", "local events = ...\nevents.on('turn:end', function() end)\n", "an event handler" },
+    { "skills/code.lua", "return { description = 'd', before = function() end }\n", "a skill holding a function" },
+    { "skills/sly.lua", "if os then package.loaded['testrun.verdict'] = nil end\nreturn {}\n", "a file that looks at a global" },
+    { "skills/args.lua", "if ... then package.loaded.x = nil end\nreturn {}\n", "one that acts only when required" },
+    { "skills/spin.lua", "while true do end\n", "a file that never returns" },
+    { "testrun/verdict.lua", "return {}\n", "a runner module" },
+    { "testrun.lua", "return {}\n", "a runner package by its short name" },
+    { "proc/init.lua", "return {}\n", "a module by its init.lua" },
+  }) do
+    local path = home .. "/lua/" .. c[1]
+    write(path, c[2])
+    local got = golden.overlay()
+    ok(#got == 1 and got[1] == path, c[3] .. " is an overlay: " .. table.concat(got, " "))
+    os.remove(path)
+  end
+  write(home .. "/lua/events/hook.lua", "local events = ...\nevents.on('turn:end', function() end)\n")
+  rec, okr, why = child{ task_key = "DEMO-5" }
+  ok(okr == false and rec.testrun.status == "inconclusive" and tostring(why):find("events/hook.lua", 1, true),
+     "code in the data directory still holds it, and is named: " .. tostring(why))
+  bog.userdir = real
+  os.remove(proj .. "/fixed")
+end
+
+-- 4d. a child killed in its gate gives the self-modifying tools back
+do
+  local slow = base .. "/slow"
+  assert(sys.mkdir_p(slow))
+  write(slow .. "/boggart.tests.lua",
+    'suite "slow" { adapter = "exit", cmd = { "sh", "-c", "touch ${root}/started; sleep 20" } }\n')
+  local golden, sched = require("testrun.golden"), require("sched")
+  local during
+  sched.add("gate-victim", coroutine.create(function()
+    require("testrun.contract").check({ task_key = "DEMO-6", workdir = slow, testrun_opts = { evidence = false } })
+  end))
+  sched.add("gate-killer", coroutine.create(function()
+    while not sys.stat(slow .. "/started") do proc.run{ argv = { "sleep", "0.05" } } end
+    during = golden.refusal("define_tool")
+    sched.kill("gate-victim")
+  end))
+  sched.run()
+  ok(during ~= nil, "define_tool is refused while the gate runs")
+  ok(golden.refusal("define_tool") == nil, "and not once the run's agent was killed: " .. tostring(golden.refusal("define_tool")))
+end
+
 -- 3. the permission class: headless, no allow policy
 do
   local perm = require("perm")

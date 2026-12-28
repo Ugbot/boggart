@@ -42,9 +42,53 @@ local function walk(dir, rel, out, depth)
   return out
 end
 
--- The Lua under <home>/lua this process may have loaded, sorted by path. A
--- copy equal to the baked-in module changes nothing and is left out, as is
--- everything in safe mode, which loads none of it.
+-- Is `src` data and nothing else: a chunk that reads no global and returns a
+-- value with no function in it? Such a file does nothing when it is loaded and
+-- leaves nothing to call: a tool define_tool saved (its body is a string, run
+-- in the tool sandbox), a prose skill, permissions.lua, mcp_servers.lua. Run
+-- twice, since require passes a chunk its name and another loader may not.
+local DATA_STEPS = 1000000
+local function data_only(src, module)
+  local function no() error("not data", 0) end
+  local f = load(src, "=overlay", "t", setmetatable({}, { __index = no, __newindex = no }))
+  if not f then return false end
+  local seen = {}
+  local function plain(v)
+    if type(v) ~= "table" then return type(v) ~= "function" end
+    if seen[v] then return true end
+    seen[v] = true
+    for k, x in pairs(v) do if not plain(k) or not plain(x) then return false end end
+    return true
+  end
+  for _, args in ipairs({ {}, { (module:gsub("/", ".")), "" } }) do
+    local co = coroutine.create(f)
+    debug.sethook(co, no, "", DATA_STEPS)
+    local ok, v = coroutine.resume(co, table.unpack(args))
+    if not ok or coroutine.status(co) ~= "dead" or not plain(v) then return false end
+  end
+  return true
+end
+
+-- The baked-in source a file at `module` is loaded instead of, or nil: the
+-- load path has ?.lua and ?/init.lua, and a package is baked in as x/init.
+local function baked(module)
+  return boggart.embedded(module) or boggart.embedded(module .. "/init")
+    or (module:match("^(.+)/init$") and boggart.embedded(module:match("^(.+)/init$")))
+end
+
+-- Can this file change what the runner does? Data cannot, unless it takes the
+-- place of a module that is code; a skill is only ever read by lua/skills.lua.
+local function changes(src, module)
+  if src == boggart.embedded(module) then return false end
+  if not data_only(src, module) then return true end
+  local b = baked(module)
+  return b ~= nil and not module:find("^skills/") and not data_only(b, module)
+end
+
+-- The Lua under <home>/lua that can change this Boggart, sorted by path:
+-- modules, extensions, event handlers. Data files and a copy equal to the
+-- baked-in module change nothing and are left out, as is everything in safe
+-- mode, which loads none of it.
 function M.overlay()
   if bog.safe_mode or not bog.userdir then return {} end
   local out = {}
@@ -52,25 +96,35 @@ function M.overlay()
     local h = io.open(f.path, "rb")
     local src = h and h:read("a")
     if h then h:close() end
-    if src == nil or src ~= boggart.embedded(f.module) then out[#out + 1] = f.path end
+    if src == nil or changes(src, f.module) then out[#out + 1] = f.path end
   end
   table.sort(out)
   return out
 end
 
-local running = 0
+-- Each run going on, with the scheduler actor it is in (none: false). A killed
+-- actor's coroutine is never unwound (sched.kill), so its run never gets to
+-- the line that ends it: a run counts only while its actor is alive.
+local running = {}
 function M.run(fn)
-  running = running + 1
+  local run = { actor = require("sched").current() or false }
+  running[run] = true
   local r = table.pack(pcall(fn))
-  running = running - 1
+  running[run] = nil
   if not r[1] then error(r[2], 0) end
   return table.unpack(r, 2, r.n)
 end
 
 function M.refusal(name)
-  if running > 0 and M.SELFMOD[name] then
-    return tostring(name) .. " is not available while a gate test run is going: its verdict must come from unchanged code"
+  if not M.SELFMOD[name] then return nil end
+  local alive = require("sched").alive
+  for run in pairs(running) do
+    if not run.actor or alive(run.actor) then
+      return tostring(name) .. " is not available while a gate test run is going: its verdict must come from unchanged code"
+    end
+    running[run] = nil
   end
+  return nil
 end
 
 return M
