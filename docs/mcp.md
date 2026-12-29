@@ -1,0 +1,108 @@
+# MCP servers
+
+boggart can connect to MCP servers; the **client lives in C** (`src/lmcp.c`) and
+speaks three transports: **stdio** (launches the server as a subprocess),
+**Streamable HTTP** (via libcurl) and the legacy **HTTP+SSE** transport
+(`transport="sse"`: a GET event stream that names the endpoint requests are
+POSTed to, and only on the stream's own origin). The philosophy is "MCP servers are just
+tools": on connect, each server tool is registered as an ordinary tool named
+`mcp__<server>__<tool>`, so it flows through the normal tool loop with no
+special-casing. A thin Lua module (`mcphost.lua`) does the registration.
+
+The differentiator is **per-agent tool management**: because MCP tools are
+normal registry entries gated by skill allowlists, you can have many servers
+connected while each agent sees only the slice its skills grant: a whole server
+via a wildcard (`mcp__github__*`) or individual tools (`mcp__github__create_issue`).
+This keeps each agent's tool surface (and context) small.
+
+Connect servers at startup by declaring them in `~/.boggart/lua/mcp_servers.lua`
+(a Lua module returning `{ {name=, command=, args=}, {name=, transport="http",
+url=, headers=}, ... }`), or at runtime with the `mcp_add` tool; `mcp` lists
+connected servers. The servers and skills you already set up for Claude Code
+(`~/.claude.json`, installed plugins, `~/.claude/skills`, and a repository's
+`.mcp.json` once you approve it) are picked up too: see
+[use-what-you-have.md](use-what-you-have.md).
+
+A server that dies (its process exits, its stream closes, an HTTP server
+restarts) keeps its tools registered and reconnects on its next call; a call
+that was in flight when it died is reported, not retried, and a reconnect that
+fails waits 1, 5, then 30 s before the next attempt. A server that sends
+`notifications/tools/list_changed` is re-listed before the next model request.
+These raise the events `mcp:down`, `mcp:up` and `mcp:tools_changed`. What a
+server's `initialize` (or `server/discover`) says in `instructions` goes into
+the system prompt, after the cached head, in server-name order and capped per
+server and in total.
+
+Beyond tools, a server's **resources** reach the model through one generic
+tool, `mcp_resource` (`op="list"` or `op="read"` with a `uri`), and its
+**prompts** are the user's: `/mcp prompts NAME` lists them with their
+arguments, and `/mcp:<server>:<prompt> key=value ...` has the server expand one
+into the next user message. A server that does not offer the capability says
+so (`server mock does not offer resources`) and is asked nothing.
+
+On the handshake generation the client declares **roots**, **sampling** and
+**elicitation**, and answers each request a server sends mid-call (stdio and
+SSE): `roots/list` with the project directory; `sampling/createMessage` with a
+model call on the session's route, behind the same approval a gated tool gets
+(allowed in auto mode or by a person, refused where nobody can approve, with
+the spec's user-rejected code); `elicitation/create` by asking the person (the
+REPL asks field by field), or declined in a headless run rather than left to
+hang. `ping` is always answered, and with no handler installed anything else is
+refused at once. The studio has no sampling or elicitation prompts of its own
+yet.
+
+An HTTP server that answers 401 can be signed in to with OAuth 2.1:
+`/mcp auth NAME` opens the browser, or uses the device grant where no browser
+can reach this machine. The token is sealed in the credential store and
+refreshed as it expires (`lua/mcpoauth.lua`).
+
+Boggart is also an MCP server: `boggart mcp`, or `POST /mcp` on a serve. See
+[be-driven.md](be-driven.md).
+
+## Two protocol generations, negotiated per server
+
+MCP `2026-07-28` deleted the handshake. There is no `initialize`, no
+`notifications/initialized` and no session: the protocol is stateless, so every
+request restates the protocol version, the client's capabilities and its
+identity in `params._meta`, and on HTTP mirrors its method and name into
+required `Mcp-Method` / `Mcp-Name` headers. boggart speaks **both** that and the
+older handshake generation (`2025-11-25` and earlier), and works out which per
+connection rather than being told:
+
+    connect -> server/discover ---- result ------> modern: pick a version from
+                    |                              supportedVersions, go stateless
+                    +--- spec error (-3202x) ----> modern too: retry its version,
+                    |                              do NOT fall back
+                    +--- any other error, or ----> legacy: initialize handshake
+                         no answer at all
+
+`server/discover` is the probe because modern servers MUST implement it and its
+answer doubles as the version list. The fallback is deliberately not keyed to
+one error code: legacy servers answer an unknown pre-`initialize` method with
+whatever they like (`-32601` and `-32602` are both common) or with nothing.
+`conn:info()` reports what was negotiated (`{era="modern"|"legacy", protocol=…}`),
+and `bog.mcphost.list()` carries it per server, so `boggart doctor` and the
+studio can show which generation each one is speaking.
+
+Results in the new generation are polymorphic: `resultType` is `"complete"` or
+`"input_required"`. An older server sends none, which clients must read as
+`"complete"`. **boggart does not implement MRTR** (multi round-trip requests:
+the server asking for an elicitation, a sampling turn or the roots list before
+it can answer). On this generation it declares no client capabilities, so a
+conforming server has no legal input request to make of it; if one arrives
+anyway the call fails with a tool error naming what was asked for. It is never passed off as the answer:
+an `input_required` result carries content blocks that read like a real reply,
+and handing those to the model would be a fabrication. The `x-mcp-header`
+extension (mirroring nominated tool *parameters* into `Mcp-Param-*` headers) is
+also not implemented: the annotation lives in the tool's input schema, which the
+Lua registration layer holds and never passes to the C client.
+
+Verified against real third-party software, not only the mock server in
+`tests/mcp.lua` (which plays either generation, over stdio or HTTP, and traces
+every message it receives so the tests can assert on the wire rather than on the
+client's own account of itself): connected to Chrome DevTools MCP
+(`npx chrome-devtools-mcp`, which negotiates down to legacy `2025-11-25`),
+which registered 29 tools as `mcp__devtools__*`; loaded a page, read the element
+uid out of the accessibility snapshot, clicked a button and confirmed the page
+changed as a result; then asked the model to use `mcp__devtools__list_pages`,
+which it chose on its own and answered from correctly.

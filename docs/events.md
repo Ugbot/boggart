@@ -78,3 +78,65 @@ serve adds:
 
 Thread events (`thread:*`) have their own streams and contract:
 [serve-threads-api.md](serve-threads-api.md).
+
+## Handlers in Lua
+
+Every other extension point in boggart runs one way round: the agent calls a
+tool, the agent draws a panel. `lua/events.lua` turns that round, an idea taken
+from Neovim's autocommands. Lua **registers interest** and the harness calls it:
+
+```lua
+local events = require("events")            -- or bog.events
+
+local h = events.on("tool:*", function(name, data)
+  events.notify(name .. " " .. data.name)   -- vim.notify, both worlds
+end, { desc = "trace tool calls", once = false })
+
+events.off(h)                               -- or events.off(h.id)
+events.list()                               -- every registration, in firing order
+events.emit("my:event", { ... })            -- your own events are fine too
+```
+
+Patterns are **globs, not Lua patterns**: `*` is the only metacharacter
+(`"tool:*"`, `"file:write"`, `"*"`). Handlers fire in registration order.
+
+Every event and its payload is listed in `events.EVENTS` (`lua/events.lua`).
+They cover the store, sessions, turns, tool calls, model requests, approvals,
+compaction, files, the swarm, MCP servers and `serve`. Two of them can stop what
+they announce: a `tool:authorize` handler can deny a call, and a
+`model:request` handler can refuse a request.
+
+Payloads carry identifiers and sizes, never transcripts or file contents: an
+event nobody can afford to subscribe to is an event nobody subscribes to.
+
+**Registering from your own Lua**: drop a file in `~/.boggart/lua/events/`
+(*not* `~/.boggart/lua/events.lua`, which is the overlay copy of the module
+itself). Each file is called with the module as its only argument and is re-read
+on every `reload`:
+
+```lua
+-- ~/.boggart/lua/events/audit.lua
+local events = ...
+events.on("file:*", function(ev, d)
+  bog.store.kv_set("last_" .. ev, d.path)
+end, { desc = "remember the last file touched" })
+```
+
+**Registering from the agent**: the `on_event` tool is `define_tool`'s mirror
+image (`op = on | off | list`). Those handlers are **session-only** on
+purpose: a persisted tool waits to be called in a conversation someone
+is watching, while a persisted handler would run on every future start, on every
+matching event, with no approval gate to put in front of it. Durable reactions
+go through a file the user can see, which the agent may write with `write`.
+
+**Isolation**: each handler runs in its own coroutine. Throwing affects neither
+the emitter nor the other handlers (it is reported through `notify`, and five
+failures unsubscribe it). Yielding (`sys.exec` under the swarm scheduler)
+gets the handler dropped rather than allowed to suspend the agent's turn. Each
+`emit` and `ask` callback has a five-million-Lua-instruction ceiling composed
+with the caller's enclosing hook. A local limit trip is reported as a handler
+failure and later `emit` handlers continue; an exhausted enclosing budget
+propagates to the caller. This is an instruction limit, not a wall-clock or
+native-call timeout, so handlers still must not block.
+Emitting with nothing subscribed costs one comparison, so the hot events
+(`turn:text`) are free when nobody is listening.
