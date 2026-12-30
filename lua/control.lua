@@ -1367,13 +1367,16 @@ end, "POST /mcp/servers/:name/reconnect|approve|deny|auth|logout (approve: a rep
 -- only events matching one of the comma-separated globs (BTEAM-24).
 --
 -- A client with neither stays on the shared global channel. A client with
--- either gets a channel of its own: the bridge sends to it separately, and
+-- either, or with a read-scoped token, gets a channel of its own: the bridge sends to it separately, and
 -- its replay runs one loop turn after the stream opens (it cannot be written
 -- before C has upgraded the connection). Until then it is "pending": live
 -- events only go to the ring, and the replay sends them in order.
 M.RING, M.RING_BYTES = 1024, 8 * 1024 * 1024   -- frames, and bytes held at most
 local ring, ring_seq, ring_bytes, epoch = {}, 0, 0, nil
-local filtered = {}            -- channel -> { rx = {patterns}|nil, pending = bool }
+local filtered = {}            -- channel -> { rx = {patterns}|nil, pending = bool, read = bool }
+-- Events a read-scoped token never gets, live or replayed: a command's whole
+-- output as it runs. It still gets tool:result with its preview (BMUX-306).
+M.WITHHELD_READ = { ["tool:output"] = true }
 local next_channel = 0
 
 local function topics_rx(spec)
@@ -1386,7 +1389,9 @@ local function topics_rx(spec)
   return #rx > 0 and rx or nil
 end
 
-local function wanted(rx, name)
+local function wanted(c, name)
+  local rx = c.rx
+  if c.read and M.WITHHELD_READ[name] then return false end
   if not rx then return true end
   for _, p in ipairs(rx) do if name:match(p) then return true end end
   return false
@@ -1421,7 +1426,7 @@ local function replay(channel, last)
     end
   end
   for _, rec in ipairs(ring) do
-    if rec.seq > from and wanted(c.rx, rec.name) then send(channel, rec) end
+    if rec.seq > from and wanted(c, rec.name) then send(channel, rec) end
   end
   c.pending = false
 end
@@ -1431,11 +1436,12 @@ M.route("GET", "/events", function(req)
   local rx = topics_rx(q.topics)
   local last = (req.headers and req.headers["last-event-id"]) or q.last_event_id
   if last == "" then last = nil end
-  if not rx and not last then return "stream" end
+  local read = req.scope == "read"
+  if not rx and not last and not read then return "stream" end
   if type(last) == "string" and #last > 64 then return err(400, "Last-Event-ID too long") end
   next_channel = next_channel + 1
   local channel = "events:" .. next_channel
-  filtered[channel] = { rx = rx, pending = true, from_seq = ring_seq }
+  filtered[channel] = { rx = rx, pending = true, from_seq = ring_seq, read = read }
   local t = require("uv").new_timer()
   t:start(0, 0, function() t:close(); replay(channel, last) end)
   return "stream", channel
@@ -1480,7 +1486,7 @@ local function install_bridge()
     for channel, c in pairs(filtered) do
       if not c.pending then
         if M.server:clients(channel) == 0 then filtered[channel] = nil
-        elseif wanted(c.rx, name) then send(channel, rec) end
+        elseif wanted(c, name) then send(channel, rec) end
       end
     end
   end, { desc = "serve: mirror events to SSE clients", source = "serve.lua" })

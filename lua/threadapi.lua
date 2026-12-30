@@ -166,6 +166,13 @@ local function broadcast(channel, name, payload)
   if srv then pcall(function() srv:broadcast(name, payload, channel) end) end
 end
 
+-- A read-scoped token (BMUX-217) sees a call and its result's 2 KB preview,
+-- not the whole output of a command as it runs: these events are left out of
+-- its logs and replays, and its live streams are channels of their own
+-- (BMUX-306).
+local function read_only(req) return req.scope == "read" end
+local function channel_for(req, channel) return read_only(req) and channel .. ":read" or channel end
+
 -- record(thread id, event name, data): number it, keep it, push it to the
 -- thread's stream and the all-threads stream.
 local function record(tid, name, data)
@@ -177,19 +184,24 @@ local function record(tid, name, data)
     enc = json.encode({ seq = seq, epoch = epoch, at = now, event = name, thread_id = tid,
       data = { unencodable = true } })
   end
-  local item = { seq = seq, enc = enc }
+  local item = { seq = seq, enc = enc, withheld = control and control.WITHHELD_READ[name] }
   logs[tid] = logs[tid] or {}
   ring_push(logs[tid], item, M.LOG_PER_THREAD)
   ring_push(global_log, item, M.LOG_GLOBAL)
   last_activity[tid] = now
   broadcast("thread:" .. tid, name, enc)
   broadcast("threads", name, enc)
+  if not item.withheld then
+    broadcast("thread:" .. tid .. ":read", name, enc)
+    broadcast("threads:read", name, enc)
+  end
 end
 
 -- Events since `since` from a log, as one JSON text. gap is true when an
 -- event newer than since was trimmed from this log (the client missed some
--- for good), or the reply was cut at max_bytes.
-local function replay(list, since, max_bytes)
+-- for good), or the reply was cut at max_bytes. `req` is who asks: events
+-- withheld from its scope are left out.
+local function replay(list, since, max_bytes, req)
   list = list or {}
   since = math.max(0, math.tointeger(tonumber(since) or 0) or 0)
   local parts, bytes = {}, 0
@@ -197,11 +209,15 @@ local function replay(list, since, max_bytes)
   local start = #list + 1
   for i = #list, 1, -1 do
     if list[i].seq <= since then break end
-    bytes = bytes + #list[i].enc + 1
-    if max_bytes and bytes > max_bytes then gap = true; break end
+    if not (list[i].withheld and read_only(req)) then
+      bytes = bytes + #list[i].enc + 1
+      if max_bytes and bytes > max_bytes then gap = true; break end
+    end
     start = i
   end
-  for i = start, #list do parts[#parts + 1] = list[i].enc end
+  for i = start, #list do
+    if not (list[i].withheld and read_only(req)) then parts[#parts + 1] = list[i].enc end
+  end
   return "[" .. table.concat(parts, ",") .. "]", gap
 end
 
@@ -1325,14 +1341,14 @@ local function routes(C)
 
   R("GET", "/threads/events", function(req)
     local q = query(req)
-    local body, gap = replay(global_log, q.since, M.REPLAY_MAX)
-    return "stream", "threads", '{"type":"replay","api":"' .. M.API .. '","epoch":"' .. epoch
+    local body, gap = replay(global_log, q.since, M.REPLAY_MAX, req)
+    return "stream", channel_for(req, "threads"), '{"type":"replay","api":"' .. M.API .. '","epoch":"' .. epoch
       .. '","last_seq":' .. seq .. ',"gap":' .. tostring(gap) .. ',"events":' .. body .. '}'
   end, "SSE: every thread's events; ?since=<seq> replays what was missed first")
 
   R("GET", "/threads/events/log", function(req)
     local q = query(req)
-    local body, gap = replay(global_log, q.since, M.REPLAY_MAX)
+    local body, gap = replay(global_log, q.since, M.REPLAY_MAX, req)
     return 200, '{"api":"' .. M.API .. '","epoch":"' .. epoch .. '","last_seq":' .. seq
       .. ',"gap":' .. tostring(gap) .. ',"events":' .. body .. '}', { content_type = "application/json" }
   end, "every thread's events since ?since=<seq>, as JSON")
@@ -2287,8 +2303,8 @@ local function routes(C)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
     local q = query(req)
-    local body, gap = replay(logs[row.id], q.since, M.REPLAY_MAX)
-    return "stream", "thread:" .. row.id, '{"type":"replay","api":"' .. M.API .. '","thread_id":"' .. row.id
+    local body, gap = replay(logs[row.id], q.since, M.REPLAY_MAX, req)
+    return "stream", channel_for(req, "thread:" .. row.id), '{"type":"replay","api":"' .. M.API .. '","thread_id":"' .. row.id
       .. '","epoch":"' .. epoch .. '","last_seq":' .. seq .. ',"gap":' .. tostring(gap) .. ',"events":' .. body .. '}'
   end, "SSE: this thread's events (turn text, tool calls, approvals, git ops); ?since=<seq> replays first")
 
@@ -2296,7 +2312,7 @@ local function routes(C)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
     local q = query(req)
-    local body, gap = replay(logs[row.id], q.since, M.REPLAY_MAX)
+    local body, gap = replay(logs[row.id], q.since, M.REPLAY_MAX, req)
     return 200, '{"api":"' .. M.API .. '","thread_id":"' .. row.id .. '","epoch":"' .. epoch .. '","last_seq":'
       .. seq .. ',"gap":' .. tostring(gap) .. ',"events":' .. body .. '}', { content_type = "application/json" }
   end, "this thread's events since ?since=<seq>, as JSON")

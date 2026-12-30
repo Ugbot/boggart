@@ -401,7 +401,9 @@ end
 -- The live output of a bash call, as tool:output events (BMUX-223): for a
 -- watcher (a thread's turn pane) to show while the command runs. Batched to a
 -- few events a second and capped per call; the tool result still carries the
--- output the model sees. Control bytes are the reader's to strip.
+-- output the model sees. Each event names its call (invocation_id, as
+-- tool:before does), so calls that overlap stay apart. Control bytes are the
+-- reader's to strip.
 M.OUTPUT_STREAM_MAX = 64 * 1024
 M.OUTPUT_STREAM_MS = 150
 -- past this many events a call, output goes out only in 4 KB batches, so a
@@ -411,12 +413,16 @@ function M.bash_spec(cmd, timeout)
   if not events.any("tool:output") then return cmd, function() end end
   local uv = require("uv")
   local sid = events.session_id()
+  local okc, corr = pcall(function() return require("invoke").correlation() end)
+  local iid = okc and corr.parent_id or nil
   local pending, sent, last, capped, count, held = {}, 0, 0, false, 0, 0
+  local timer
   local function flush()
+    if timer then pcall(function() timer:stop(); timer:close() end); timer = nil end
     if #pending == 0 then return end
     local text = table.concat(pending); pending = {}; held = 0
     count = count + 1
-    pcall(events.emit, "tool:output", { session = sid, name = "bash", text = text })
+    pcall(events.emit, "tool:output", { session = sid, name = "bash", text = text, invocation_id = iid })
     last = uv.now()
   end
   local spec = { cmd = cmd, timeout_s = timeout }
@@ -431,7 +437,14 @@ function M.bash_spec(cmd, timeout)
     if capped then pending[#pending + 1] = "\n[live output capped; the result has the rest]\n" end
     local due = uv.now() - last >= M.OUTPUT_STREAM_MS
     if count >= M.OUTPUT_STREAM_EVENTS then due = held >= 4096 end
-    if capped or due then flush() end
+    if capped or due then return flush() end
+    -- A command that prints and then goes quiet: what is pending goes out when
+    -- its interval is up, not with the next chunk or the command's end. One
+    -- shot, so a call that is killed leaves nothing running.
+    if not timer and count < M.OUTPUT_STREAM_EVENTS then
+      timer = uv.new_timer()
+      timer:start(math.max(1, M.OUTPUT_STREAM_MS - (uv.now() - last)), 0, flush)
+    end
   end
   -- the caller flushes what is still pending when the command ends, so it
   -- goes out before tool:result

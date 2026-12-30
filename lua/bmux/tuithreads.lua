@@ -1621,12 +1621,18 @@ function UI:pane_lines(row)
       if #lines == 0 then return { { text = 'Loading transcript...', kind = 'note' } } end
     else
       -- cut what the live log shows too (BMUX-238 (4)); computed again when
-      -- the log grows, since a turn_start may arrive after the history did
-      if hs.lines_for ~= #(log or {}) or not hs.lines then
+      -- the log changes, since a turn_start may arrive after the history did.
+      -- A full log drops its oldest event for each new one: its length stays
+      -- and its last event tells, and a cut already made stays when the start
+      -- it was made for has been dropped.
+      local newest = log and log[#log]
+      if hs.lines_for ~= newest or not hs.lines then
         local h, trimmed = View.history_trim(hs.history, log)
-        hs.view_h, hs.view_turns = h, not trimmed and hs.turns or nil
-        hs.lines = View.history_lines(hs.view_h, hs.view_turns)
-        hs.lines_for = #(log or {})
+        if not (hs.trimmed and not trimmed and #log >= M.LOG_MAX) then
+          hs.view_h, hs.view_turns, hs.trimmed = h, not trimmed and hs.turns or nil, trimmed
+          hs.lines = View.history_lines(hs.view_h, hs.view_turns)
+        end
+        hs.lines_for = newest
       end
     end
     if hs and not hs.loading and hs.lines and #hs.lines > 0 then

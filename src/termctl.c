@@ -1386,7 +1386,8 @@ void tc_focus(int on) {
 
 /* Set the window/tab title (OSC 2). The first call saves the terminal's own
  * title (XTWINOPS 22) and restore_tty gives it back (23). Control bytes, C1
- * as UTF-8 and anything past 256 bytes never reach the terminal. */
+ * as UTF-8 and anything past 256 bytes never reach the terminal; the cut
+ * falls between characters. */
 void tc_title(const char *s, size_t n) {
     char buf[8 + 256];
     size_t o = 0;
@@ -1398,6 +1399,14 @@ void tc_title(const char *s, size_t n) {
         if (c < 0x20 || c == 0x7f) continue;
         if (c == 0xc2 && i + 1 < n && (unsigned char)s[i + 1] >= 0x80 && (unsigned char)s[i + 1] <= 0x9f) { i++; continue; }
         buf[o++] = (char)c;
+    }
+    if (o == 4 + 256) {
+        /* full: drop a last UTF-8 sequence the cut left short */
+        size_t lead = o - 1;
+        while (lead > 4 && o - lead < 4 && ((unsigned char)buf[lead] & 0xc0) == 0x80) lead--;
+        unsigned char c = (unsigned char)buf[lead];
+        size_t want = c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 1;
+        if (o - lead < want) o = lead;
     }
     buf[o++] = '\x07';
     raw_write(buf, o);

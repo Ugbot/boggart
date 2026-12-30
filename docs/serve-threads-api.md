@@ -1834,9 +1834,14 @@ is running.
   `turn:error`
 - tools: `tool:before`, `tool:authorize`, `tool:after`, `tool:result`,
   `tool:refused`, plus `file:write` and `file:edit` while the thread's turn is
-  running; `tool:output` `{name, text}` carries a running bash call's output
-  (batched a few times a second, at most 64 KB a call) and a bash
-  `tool:result` carries `exit_code` (BMUX-223)
+  running; `tool:output` `{name, text, invocation_id}` carries a running bash
+  call's output (batched a few times a second, at most 64 KB a call), with the
+  `invocation_id` its `tool:before` had; output that arrives just after a
+  batch follows within 150 ms even when the command prints nothing more (past
+  64 batches it goes out in 4 KB pieces and at the command's end). A bash
+  `tool:result` carries `exit_code` (BMUX-223). A read-scoped token gets no
+  `tool:output`, on these feeds or on `GET /events`, live or replayed: it sees
+  the call and its result's 2 KB preview
 - approvals: `permission:ask`, `permission:resolved`,
   `thread:approval_decided` (with `decided_by`, docs/approvals.md),
   `thread:approval_expired`

@@ -825,6 +825,28 @@ do
   ok(tostring(out):find("^%[exit=4%]"), "the bash result keeps its [exit=N] head")
   ok(table.concat(texts):find("streamed-out", 1, true), "tool:output carried the command's output")
   ok(seen["tool:output"], "tool:output was emitted")
+
+  -- What a command prints just after a flush goes out on a timer, not with the
+  -- command's next chunk or its end (BMUX-306): the command itself waits for a
+  -- file this watcher writes when it has seen the tail.
+  reset()
+  local T = bog.tools
+  local ms, mark, got, ids, before = T.OUTPUT_STREAM_MS, os.tmpname(), "", {}, nil
+  os.remove(mark)
+  T.OUTPUT_STREAM_MS = 500
+  events.on("tool:before", function(_, d) if d.name == "bash" then before = d.invocation_id end end)
+  events.on("tool:output", function(_, d)
+    got = got .. d.text; ids[#ids + 1] = tostring(d.invocation_id)
+    if got:find("tail", 1, true) then local f = io.open(mark, "w"); if f then f:close() end end
+  end)
+  out = T.run("bash", { command = "printf head; sleep 0.1; printf tail; i=0; while [ ! -e '" .. mark
+    .. "' ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done; [ -e '" .. mark .. "' ] && printf ' saw-it'" })
+  T.OUTPUT_STREAM_MS = ms
+  os.remove(mark)
+  ok(tostring(out):find("saw-it", 1, true), "output after a flush is sent while the command is quiet: " .. tostring(out))
+  ok(got:find("headtail", 1, true), "all of it, in order: " .. got)
+  ok(before ~= nil and #ids > 0, "the call and its output were seen")
+  for _, id in ipairs(ids) do ok(id == tostring(before), "tool:output carries its call's invocation_id") end
 end
 
 -- ==========================================================================

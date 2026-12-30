@@ -558,7 +558,9 @@ function M.turn_lines(log, opts)
       tools[key] = t; open = t
       para = nil; out[#out + 1] = { tool_block = t }
     elseif name == "tool:output" and type(d.text) == "string" then
+      -- the call it names; a server that names none means the open one
       local t = open
+      if d.invocation_id ~= nil then t = tools[tostring(d.invocation_id)] end
       if t and not t.done and t.bytes < 256 * 1024 then t.output[#t.output + 1] = d.text; t.bytes = t.bytes + #d.text end
     elseif name == "tool:result" then
       local t = tool_of(d)
@@ -650,13 +652,15 @@ end
 -- seq <= h.seq is such a turn. The history is cut at the first of them -- its
 -- prompt, matched by text when this client sent it, else counted back over
 -- the user messages -- and the live log shows the rest. A history built
--- before the turn started (no such event) is returned whole.
+-- before the turn started (no such event) is returned whole. seq restarts
+-- with each serve, so a turn_start of another epoch does not count.
 function M.history_trim(h, log)
   if type(h) ~= "table" or not num(h.seq) or type(h.items) ~= "table" then return h, false end
   local started, prompt = 0, nil
   for _, e in ipairs(type(log) == "table" and log or {}) do
     if type(e) == "table" then
-      if e.event == "thread:turn_start" and num(e.seq) and e.seq <= h.seq then started = started + 1 end
+      if e.event == "thread:turn_start" and num(e.seq) and e.seq <= h.seq
+        and (e.epoch == nil or h.epoch == nil or e.epoch == h.epoch) then started = started + 1 end
       if e.event == "local:prompt" and not prompt and type(e.data) == "table" then prompt = str(e.data.text) end
     end
   end

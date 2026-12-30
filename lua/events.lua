@@ -144,7 +144,7 @@ M.EVENTS = {
   ["tool:after"]       = "{ session, name, error, bytes }  error = the tool returned a 'Tool error:' result",
   ["tool:result"]      = "{ session, invocation_id, name, ok, preview, bytes, truncated, exit_code? }  preview <= 2KB of the result (or error); exit_code for bash",
   ["tool:redacted"]    = "{ session, invocation_id, name, count }  credentials were found in a tool result and redacted (lua/secretscan.lua)",
-  ["tool:output"]      = "{ session, name, text }  live output of a running bash call, batched, <= 64KB a call (only while observed)",
+  ["tool:output"]      = "{ session, name, text, invocation_id }  live output of a running bash call, batched, <= 64KB a call (only while observed)",
   ["model:request"]    = "{ session, model, provider, route, url, wire, est_input_tokens }  ask (fail-closed): return false[, reason] or {deny=true, reason} to stop the request unsent",
   ["model:usage"]      = "{ session, model, provider, route, attempt, stop, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens }  one per model response; nil = not reported",
   ["tool:refused"]     = "{ session, name, reason }  a permission gate refused the call; it never ran",

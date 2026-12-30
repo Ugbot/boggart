@@ -7,6 +7,9 @@
 --   * tool:result carries exit_code
 --   * the bmux turn pane model (bmux.threadview) built from that event log
 --     shows the call as failed and, expanded, its input, exit code and output
+--   * tool:output names its call (invocation_id), as tool:before does
+--   * a read-scoped token gets the calls and their results, with the result's
+--     2 KB preview, and no tool:output: not in a log, a replay or a live stream
 local json = require("json")
 local View = require("bmux.threadview")
 local F = dofile("tests/serve_fixture.lua")("thread_tool_output")
@@ -19,6 +22,32 @@ local result_ok, err = xpcall(function()
     { text = "ran it" },
   })
   if not F.start_serve() then return end
+  -- a read-scoped token (BMUX-217), and live streams under it and under the
+  -- serve's own token, all open before the turn starts
+  local function http_as(tok, method, path)
+    local raw = F.sh(string.format("curl -s --max-time 60 -X %s -H %s %s", method,
+      F.q("Authorization: Bearer " .. tostring(tok)), F.q(F.base .. path)))
+    local okj, v = pcall(json.decode, raw)
+    return okj and v or raw
+  end
+  local code = F.shc(string.format("cd %q && %s %q serve pair --scope read </dev/null", F.root, F.env, F.bin)):match("#pair=(%x+)")
+  local red = http_as(code, "POST", "/pair")
+  local rtok = type(red) == "table" and red.token
+  ck(rtok, "a read token [" .. F.oneline(json.encode(red)) .. "]")
+  local streams = {}
+  local function stream(name, tok, path)
+    local st = { out = F.root .. "/" .. name .. ".sse", name = name }
+    local p = io.popen(string.format("curl -sN --max-time 240 -H %s %s >%s 2>/dev/null & echo $!",
+      F.q("Authorization: Bearer " .. tostring(tok)), F.q(F.base .. path), F.q(st.out)))
+    st.pid = tonumber(p:read("l")); p:close()
+    streams[#streams + 1] = st
+    ck(F.wait_for(function() return (F.read(st.out) or "") ~= "" end), name .. " stream opened")
+    return st
+  end
+  local own = stream("own-threads", F.token, "/threads/events")
+  local own_bus = stream("own-bus", F.token, "/events")
+  local rd = { stream("read-threads", rtok, "/threads/events"), stream("read-bus", rtok, "/events"),
+    stream("read-bus-topics", rtok, "/events?topics=tool:*") }
   local s, b = F.http("POST", "/threads", { repo = F.repo, title = "Out", prompt = "run it", mode = "auto" })
   eq(s, 201, "POST /threads with a prompt [" .. F.oneline(json.encode(b)) .. "]")
   local id = type(b) == "table" and b.thread and b.thread.id
@@ -41,6 +70,35 @@ local result_ok, err = xpcall(function()
   ck(outputs[1] and outputs[1]:find("first-line", 1, true) and not outputs[1]:find("second-line", 1, true),
     "the first line was sent before the command wrote its second")
   ck(table.concat(outputs):find("first%-line\r?\nsecond%-line"), "all of the output was streamed [" .. F.oneline(json.encode(outputs)) .. "]")
+  local before_id
+  for _, e in ipairs(events) do
+    if e.event == "tool:before" and e.data.name == "bash" then before_id = e.data.invocation_id end
+  end
+  for _, e in ipairs(events) do
+    if e.event == "tool:output" then ck(before_id and e.data.invocation_id == before_id, "tool:output names its call") end
+  end
+  -- what the read token sees
+  for _, st in ipairs({ own, own_bus }) do
+    ck(F.wait_for(function() return (F.read(st.out) or ""):find("event: tool:output", 1, true) end), st.name .. " carries tool:output live")
+  end
+  for _, st in ipairs(rd) do
+    ck(F.wait_for(function() return (F.read(st.out) or ""):find("event: tool:result", 1, true) end), st.name .. " carries tool:result live")
+    ck(not (F.read(st.out) or ""):find("tool:output", 1, true), st.name .. " carries no tool:output")
+  end
+  rd[#rd + 1] = stream("read-replay", rtok, "/threads/" .. tostring(id) .. "/events?since=0")
+  ck(F.wait_for(function() return (F.read(rd[#rd].out) or ""):find("tool:result", 1, true) end), "a read replay has the result")
+  ck(not (F.read(rd[#rd].out) or ""):find("tool:output", 1, true), "a read replay has no tool:output")
+  for _, path in ipairs({ "/threads/" .. tostring(id) .. "/events/log", "/threads/events/log" }) do
+    local rlog = http_as(rtok, "GET", path)
+    local seen = {}
+    for _, e in ipairs(type(rlog) == "table" and type(rlog.events) == "table" and rlog.events or {}) do
+      seen[e.event] = e.data
+    end
+    ck(seen["tool:before"] and seen["tool:result"], "read " .. path .. ": the call and its result")
+    ck(seen["tool:result"] and tostring(seen["tool:result"].preview):find("first-line", 1, true), "read " .. path .. ": the result's preview")
+    ck(seen["tool:output"] == nil, "read " .. path .. ": no tool:output")
+  end
+  for _, st in ipairs(streams) do if st.pid then os.execute("kill " .. st.pid .. " 2>/dev/null") end end
   eq(result and result.exit_code, 3, "tool:result carries the exit code")
   ck(first_out_at and result_at and first_out_at < result_at, "the output events come before the result")
   -- the bmux turn pane over the same log

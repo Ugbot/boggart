@@ -406,6 +406,42 @@ do
   -- no seq (an older serve): unchanged
   local _, t6 = View.history_trim({ items = h.items }, log)
   eq(t6, false, 'a history without seq is shown whole')
+  -- seq restarts with each serve: a turn_start of another epoch says nothing
+  -- about this history (BMUX-306)
+  local h7 = { seq = 14, epoch = 'new', items = h.items }
+  local _, t7 = View.history_trim(h7, { { event = 'thread:turn_start', seq = 12, epoch = 'old' } })
+  eq(t7, false, 'a turn from an earlier serve trims nothing')
+  local _, t8 = View.history_trim(h7, { { event = 'thread:turn_start', seq = 12, epoch = 'new' } })
+  eq(t8, true, '... one from this serve does')
+end
+
+-- a full client log stays LOG_MAX long, so its length does not say it changed
+-- (BMUX-306): the history is still trimmed when the turn's start arrives, and
+-- the cut stays once that start has been dropped from the log
+do
+  local Threads = require('bmux.tuithreads')
+  local max = Threads.LOG_MAX
+  Threads.LOG_MAX = 4
+  local ui = Threads.new({ opts = {} })
+  ui.refresh = function() end
+  local row = { id = 't_full' }
+  local n = 0
+  local function ev(name, data) n = n + 1; ui:event({ event = name, thread_id = row.id, seq = n, epoch = 'e', data = data or {} }) end
+  for _ = 1, 4 do ev('file:write') end
+  ui.histories[row.id] = { history = { seq = 50, epoch = 'e', items = {
+    { index = 1, kind = 'user', text = 'first' }, { index = 2, kind = 'user', text = 'second' } } } }
+  local function count(text)
+    local c = 0
+    for _, l in ipairs(ui:pane_lines(row)) do if l.text == text then c = c + 1 end end
+    return c
+  end
+  eq(count('> second'), 1, 'the history is shown whole before the turn')
+  ev('thread:turn_start')
+  eq(count('> second'), 0, 'a full log still trims the history when a turn starts')
+  eq(count('> first'), 1, '... from that turn on')
+  for _ = 1, 6 do ev('turn:text', { text = 'x' }) end
+  eq(count('> second'), 0, 'the cut stays when the start has left the log')
+  Threads.LOG_MAX = max
 end
 
 -- BMUX-223: show all / hide successful / hide tool calls; expanding a call
@@ -449,6 +485,20 @@ do
   for _, l in ipairs(ex) do ck(not l.text:find('[%z\1-\31]'), 'no control bytes reach the canvas') end
   local ex3 = text_of(View.turn_lines(tlog, { expanded = { i3 = true } }))
   ck(ex3:find('-- output\n      still going', 1, true), 'a running call shows its output so far')
+  -- two calls at once: output goes to the call it names (BMUX-306), and
+  -- output naming a call this log does not hold goes to none
+  local two = {
+    { event = 'tool:before', data = { name = 'bash', input = { command = 'a' }, invocation_id = 'p1' } },
+    { event = 'tool:before', data = { name = 'bash', input = { command = 'b' }, invocation_id = 'p2' } },
+    { event = 'tool:output', data = { name = 'bash', text = 'from-a', invocation_id = 'p1' } },
+    { event = 'tool:output', data = { name = 'bash', text = 'from-b', invocation_id = 'p2' } },
+    { event = 'tool:output', data = { name = 'bash', text = 'from-nobody', invocation_id = 'p9' } },
+  }
+  local first = text_of(View.turn_lines(two, { expanded = { p1 = true } }))
+  ck(first:find('from-a', 1, true) and not first:find('from-b', 1, true), 'output lands on the call it names: ' .. first)
+  local second = text_of(View.turn_lines(two, { expanded = { p2 = true } }))
+  ck(second:find('from-b', 1, true) and not second:find('from-a', 1, true) and not second:find('from-nobody', 1, true),
+    'and only there: ' .. second)
   -- a long output keeps its tail
   local long = { { event = 'tool:before', data = { name = 'bash', input = { command = 'seq' }, invocation_id = 'x' } } }
   local buf = {}
