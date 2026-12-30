@@ -107,9 +107,49 @@ relevance becomes the larger of its bm25 relevance and its similarity. An arm
 that errors or answers nothing leaves recall as full text alone. Test:
 `tests/recall_scoring.lua` (section 8).
 
-Not built yet: an arm that ships with boggart. LLM Station's
-`semantic_search` indexes a workspace's code, not memory rows, so it cannot
-score memories until it can embed arbitrary text or index the memory table.
+### Finding by meaning
+
+Boggart registers an arm of its own, and gives tool search the same help, when
+`<BOGGART_HOME>/config.json` names where vectors come from
+(`lua/embedsource.lua`):
+
+```json
+{ "embeddings": {
+    "url": "http://127.0.0.1:8080/v1",
+    "model": "bge-small-en-v1.5",
+    "gguf": "/models/bge-small-en-v1.5-f16.gguf"
+} }
+```
+
+- `url` is an embedding server you run on this machine that answers
+  `POST <url>/embeddings` in the OpenAI shape (llama.cpp's server, LM Studio,
+  vLLM). An address that is not this machine's is not used, since what is
+  embedded is your memories. No key is sent.
+- `gguf` is an embedding model file, used while the server does not answer, or
+  by itself. llama.cpp's `llama-embedding` program must be installed; it runs
+  once for each batch and ends. `command` names another path to it.
+- With neither, or while neither works, both searches are by words, as before.
+
+Boggart downloads nothing and starts no server. `BOGGART_EMBED_URL`, `_MODEL`,
+`_GGUF` and `_COMMAND` win over the file.
+
+`boggart serve` fills the index in the background: every 15 seconds, at most 8
+batches of 16 texts, until each memory and tool has a vector. The vectors are
+in the store, so after a restart it goes on from where it was. Until a text has
+one, it is found by its words. Each text is known by its hash, so a memory you
+change or forget stops answering with the old one at once, and each source has
+its own vectors. If you put another model behind the same `url`, change `model`
+too, or the old vectors stay in use. A text is embedded up to 1,200 bytes, and
+a recall compares the 2,000 newest memories.
+
+A server that stops answering is asked again after a minute. A search waits at
+most two seconds for an answer from the server, or 15 for the program, which
+loads the model each time. The
+`embeddings:indexed` event says what a step did. Test: `tests/embedsource.lua`,
+with a stand-in server and a stand-in for the program.
+
+LLM Station's `semantic_search` indexes a workspace's code, not memory rows, so
+it is not a source here.
 
 ## Host integration
 
@@ -222,7 +262,7 @@ report `coverage.mode`, `coverage.matched` and `coverage.reason='local_only_mode
   `scoped_memory_vectors`; a revision bump, deletion, or scope tombstone drops
   them by trigger. They are derived local data and are never exported. The
   embedder sees document text, so a host that points it at a remote model is
-  choosing to send that text there. No embedder is shipped.
+  choosing to send that text there. The port has no embedder of its own.
 - `graph` (alias `multi_hop`): breadth-first over relationship fields. A
   document's `target` or `dependency` naming another document's `source_id`
   is an edge (`opts.via` limits which fields). Seeds are literal matches for

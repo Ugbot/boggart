@@ -22,8 +22,9 @@
 --      "blender" (two tools) decides more than "execute" (hundreds).
 --
 -- The embedder is a hook, not a dependency: set_embedder(fn), where
--- fn(texts) -> { vector, ... } or nil. With none set (the default) ranking is
--- lexical + rerank, which tests/toolsearch_eval.lua holds to a hit@10 floor.
+-- fn(texts) -> { vector, ... } or nil. lua/embedsource.lua sets one when the
+-- user configured a source. With none set (the default) ranking is lexical +
+-- rerank, which tests/toolsearch_eval.lua holds to a hit@10 floor.
 local M = {}
 
 M.LIST = 50        -- candidates taken from each list before fusion
@@ -325,11 +326,19 @@ end
 local cache = { key = nil }
 local embedder
 
--- set_embedder(fn|nil): fn(texts) -> array of numeric vectors (one per text)
--- or nil when the backend is unavailable. Clears cached document vectors.
+-- set_embedder(fn|nil): fn(texts, what) -> array of numeric vectors (one per
+-- text) or nil when the backend is unavailable; what is "documents" or "query".
+-- For documents it may answer the ones it has, with partial = true: a tool
+-- without a vector is found by its words, and the rest are asked for again
+-- after PARTIAL_S. Clears cached document vectors.
+M.PARTIAL_S = 10
 function M.set_embedder(fn)
   embedder = fn
-  cache.vec, cache.vec_failed = nil, nil
+  cache.vec, cache.vec_failed, cache.vec_again = nil, nil, nil
+end
+-- what is embedded of a tool
+function M.document(c)
+  return table.concat(name_words(c.name), " ") .. ": " .. tostring(c.description or "")
 end
 function M.embedder() return embedder end
 
@@ -377,21 +386,24 @@ end
 
 local function vector(ix, text)
   if not embedder or ix.vec_failed then return {} end
-  if not ix.vec then
-    local texts = {}
-    for i, c in ipairs(ix.cat) do
-      texts[i] = table.concat(name_words(c.name), " ") .. ": " .. tostring(c.description or "")
-    end
-    local ok, vs = pcall(embedder, texts)
-    if not ok or type(vs) ~= "table" or #vs ~= #texts then ix.vec_failed = true; return {} end
-    ix.vec = vs
+  if not ix.vec or ix.vec_again and os.time() >= ix.vec_again then
+    local texts, n = {}, 0
+    for i, c in ipairs(ix.cat) do texts[i] = M.document(c) end
+    local ok, vs = pcall(embedder, texts, "documents")
+    local partial = ok and type(vs) == "table" and vs.partial == true
+    if not ok or type(vs) ~= "table" or (#vs ~= #texts and not partial) then ix.vec_failed = true; return {} end
+    for i = 1, #texts do if vs[i] then n = n + 1 end end
+    ix.vec, ix.vec_again = vs, partial and n < #texts and os.time() + M.PARTIAL_S or nil
+    if n == 0 then return {} end
   end
-  local ok, qv = pcall(embedder, { text })
+  -- held here: the embedder may wait, and set_embedder clears the cache
+  local vecs = ix.vec
+  local ok, qv = pcall(embedder, { text }, "query")
   qv = ok and type(qv) == "table" and qv[1] or nil
   if type(qv) ~= "table" then return {} end
   local scored = {}
-  for i, v in ipairs(ix.vec) do
-    local s = cosine(qv, v)
+  for i = 1, #ix.cat do
+    local s = vecs[i] and cosine(qv, vecs[i]) or 0
     if s > 0 then scored[#scored + 1] = { id = i, s = s } end
   end
   table.sort(scored, function(x, y) if x.s ~= y.s then return x.s > y.s end return x.id < y.id end)

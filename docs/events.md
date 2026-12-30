@@ -80,6 +80,7 @@ serve adds:
 | `serve:paired` | `{ id, scope, paired_from, remote }`: a pairing code was redeemed |
 | `serve:draining` | `{ reason, deadline }` |
 | `memory:consolidated` | `{ summarised, folded, forgotten, failed }`: a run of [memory consolidation](memory.md#consolidation) ended |
+| `embeddings:indexed` | `{ source, embedded, refused, left }`: a step of the [vector index](memory.md#finding-by-meaning) made some; `source` is `server` or `gguf`, `left` when there is more |
 | `hook:<name>` | `{ name, body, raw, remote, verified }`: `POST /hooks/<name>`; `verified` when the hook has a secret and the signature matched |
 | `hook:github.<event>` | `{ name, event, action, ref, repository, sender, delivery, verified, body, remote }`: a delivery carrying `X-GitHub-Event` |
 | `inbox:waiting` | `{ title, body, count, open: "inbox", link, id?, thread_id? }`: asks nobody has answered after a while; `id` when it is one ask, `link` the `bmux://inbox` address that opens it |

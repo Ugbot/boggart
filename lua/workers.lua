@@ -715,6 +715,7 @@ local cfg = json.decode(worker.arg)
 -- one store connection per thread: the main state's bog.db cannot cross
 if bog.store and bog.store.open and not bog.db then pcall(bog.store.open) end
 require("principals").act_as(cfg.principal)
+pcall(function() require("embedsource").attach() end)
 local sess = { messages = cfg.messages or {}, inbox = cfg.inbox or {} }
 -- a spawned child's session limits (token_budget, deadline_at, effort, ...):
 -- run_on enforces them off the session, so they ride along as plain data

@@ -2212,6 +2212,10 @@ end
 -- turn listeners; the per-delta one exists only while a reply is being read.
 pcall(function() require("speak").attach() end)
 
+-- Vectors for tool search and recall, when the user configured a source
+-- (lua/embedsource.lua). Nothing is asked of it before the first search.
+pcall(function() require("embedsource").attach() end)
+
 bog.llmstation = require("llmstation")
 bog.station = require("stationlink") -- ZMQ transport policy; dormant unless built
 bog.gestalt = require("gestalt") -- data plane for graph/SQL; off unless GESTALT_URL
@@ -2506,6 +2510,8 @@ elseif bog.mode == "serve" then
   if restored > 0 then io.write("triggers: " .. restored .. " restored\n") end
   -- expired working memories are summarised and forgotten on a timer
   pcall(function() require("consolidate").start() end)
+  -- and what a search by meaning needs is made on another, a little at a time
+  pcall(function() require("embedsource").start() end)
   -- Automatic tracker syncs (lua/tracker_sync.lua) ride the trigger clock;
   -- their runs are functions, which the trigger table does not persist, so
   -- they are re-armed from their own saved schedule.
@@ -2569,7 +2575,7 @@ elseif bog.mode == "serve" then
         if drain then return hard_exit() end
         io.stderr:write("boggart serve: draining (" .. name .. ")\n")
         drain = serveloop.drain(loop, control, { reason = "shutdown",
-          on_drain = function() triggers.stop(); require("consolidate").stop() end, on_timeout = hard_exit })
+          on_drain = function() triggers.stop(); require("consolidate").stop(); require("embedsource").stop() end, on_timeout = hard_exit })
         if not drain then loop:stop("shutdown") end
       end)
       shutdown_signals[#shutdown_signals+1]=signal
