@@ -1920,6 +1920,8 @@ list(APPEND BOGGART_LUA_SUITES tui_agents)
 # tui_retry_notice: a retried request says so in the chat's activity strip
 if(NOT WIN32)
   list(APPEND BOGGART_LUA_SUITES tui_retry_notice)
+  # tui_typed_ahead: commands and messages typed while a turn runs
+  list(APPEND BOGGART_LUA_SUITES tui_typed_ahead)
 endif()
 list(APPEND BOGGART_LUA_SUITES agentbridge)
 list(APPEND BOGGART_LUA_SUITES agentcontrol)

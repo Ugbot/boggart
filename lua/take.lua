@@ -5,13 +5,23 @@ local mention = require("mention")
 
 local M = {}
 
-function M.parse(line)
+-- kind(line) -> "empty" | "bash" | "slash" | "prompt", and the line trimmed
+function M.kind(line)
   line = tostring(line or ""):gsub("^%s+", ""):gsub("%s+$", "")
-  if line == "" then return { kind = "empty" } end
-  if line:sub(1, 1) == "!" then
+  if line == "" then return "empty", line end
+  if line:sub(1, 1) == "!" then return "bash", line end
+  if line:match("^/%a") then return "slash", line end
+  return "prompt", line
+end
+
+function M.parse(line)
+  local kind
+  kind, line = M.kind(line)
+  if kind == "empty" then return { kind = "empty" } end
+  if kind == "bash" then
     return { kind = "bash", command = line:sub(2):gsub("^%s+", "") }
   end
-  if line:match("^/%a") then
+  if kind == "slash" then
     return { kind = "slash", line = line }
   end
   local expanded, notes = mention.expand(line)

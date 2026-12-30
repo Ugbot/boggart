@@ -832,10 +832,10 @@ end
 -- text == nil resumes an interrupted turn (finish its tool round, then run on)
 -- instead of starting a new one.
 -- run_turn(st, text, shown?): shown is what the transcript keeps when the
--- prompt carries pasted attachments (BMUX-219)
+-- prompt carries pasted attachments (BMUX-219); false when it is there already
 local function run_turn(st, text, shown)
   if text ~= nil then
-    st.entries[#st.entries + 1] = { role = "user", text = shown or text }
+    if shown ~= false then st.entries[#st.entries + 1] = { role = "user", text = shown or text } end
     -- Name the conversation from its first real message. The coordinator session
     -- is created titled by its ROLE ("coordinator") for the fleet roster; that
     -- made every saved TUI chat show as "coordinator" in the session list, which
@@ -973,7 +973,14 @@ local function run_turn(st, text, shown)
         st.dirty = true
       elseif ev.key == "enter" then
         local action, value = st.box:key(ev)
-        if action == "submit" and ((value and value:match("%S")) or #(st.attachments or {}) > 0) then
+        local kind = action == "submit" and #(st.attachments or {}) == 0 and take.kind(value)
+        if kind == "slash" or kind == "bash" then
+          -- a command is for this program, not for the model: it waits (turns)
+          st.held = st.held or {}
+          st.held[#st.held + 1] = value
+          st.entries[#st.entries + 1] = { role = "system", text = value:gsub("^%s+", ""):gsub("%s+$", "") .. "  runs when this turn ends" }
+          st.dirty = true
+        elseif action == "submit" and ((value and value:match("%S")) or #(st.attachments or {}) > 0) then
           local full, shown = pasteattach.take(st, value)
           if not full then
             st.entries[#st.entries + 1] = { role = "error", text = "could not store the attachments: " .. tostring(shown) }
@@ -1028,6 +1035,55 @@ local function run_turn(st, text, shown)
   draw(st)
   if st.abort or turn_err then return nil end
   return maybe_capture_choice(st)
+end
+
+-- turns(st, text, shown): a turn, the turns that answering its question makes,
+-- and then what was typed while they ran and could not be part of them: a message
+-- that came after the last request, and the commands. -> "quit" | nil
+local submit
+local function turns(st, text, shown)
+  local reply = run_turn(st, text, shown)
+  while reply do reply = run_turn(st, reply) end
+  while not (st.abort or st.coord.failure) do
+    local left = st.coord.session.inbox
+    if not (left and #left > 0) then break end
+    st.coord.session.inbox = {}
+    reply = run_turn(st, table.concat(left, "\n\n"), false)
+    while reply do reply = run_turn(st, reply) end
+  end
+  local held = st.held
+  st.held = nil
+  for i, value in ipairs(held or {}) do
+    if st.abort or st.coord.failure then
+      -- they were typed for after a turn that did not end as expected
+      st.entries[#st.entries + 1] = { role = "system", text = "not run: " .. table.concat(held, "  ", i) }
+      return nil
+    end
+    if submit(st, value) == "quit" then return "quit" end
+  end
+end
+
+-- submit(st, value): what Enter does with a line between turns. -> "quit" | nil
+function submit(st, value)
+  local p = take.parse(value)
+  -- pasted attachments with no typed text still send (BMUX-219)
+  if p.kind == "empty" and #(st.attachments or {}) > 0 then p = { kind = "prompt", text = "" } end
+  if p.kind == "slash" then
+    local s = slash(st, p.line)
+    if s == "quit" then return "quit" end
+    if type(s) == "table" and s.run then return turns(st, s.run) end
+  elseif p.kind == "bash" then
+    st.entries[#st.entries + 1] = { role = "user", text = "!" .. p.command }
+    local okb, out = take.run_bash(p.command)
+    st.entries[#st.entries + 1] = { role = okb and "system" or "error", text = out }
+  elseif p.kind == "prompt" then
+    note_mentions(st, p.notes)
+    local full, shown = pasteattach.take(st, p.text)
+    if full then return turns(st, full, shown) end
+    st.entries[#st.entries + 1] = { role = "error", text = "could not store the attachments: " .. tostring(shown) }
+  elseif bog.api.incomplete_turn and bog.api.incomplete_turn(st.coord.session) then
+    return turns(st, nil)
+  end
 end
 
 -- run() -> true if the cTUI ran, false if there is no terminal for it. Restores
@@ -1240,13 +1296,12 @@ function M.run(opts)
     -- pane joins that server's Fleet as an attached agent (BMUX-162)
     st.bridge = require('tui.agentbridge').attach(st) or require('tui.fleetattach').attach(st)
     draw(st)
+    local quit = false
     if (type(opts.prompt) == "string" and opts.prompt:match("%S")) or opts.go_on then
-      local reply = run_turn(st, opts.prompt)
-      while reply do reply = run_turn(st, reply) end
+      quit = turns(st, opts.prompt) == "quit"
       gate.sync(st)
       draw(st)
     end
-    local quit = false
     while not quit do
       local ev = tc.poll(0)
       while ev.type ~= "none" do
@@ -1314,34 +1369,7 @@ function M.run(opts)
               if bog.choice and handle_choice_input(st, { type = "key", key = "enter" }) then
                 -- pending after-turn menu: Enter submits a typed answer
               else
-              local p = take.parse(value)
-              -- pasted attachments with no typed text still send (BMUX-219)
-              if p.kind == "empty" and #(st.attachments or {}) > 0 then p = { kind = "prompt", text = "" } end
-              if p.kind == "slash" then
-                local s = slash(st, p.line)
-                if s == "quit" then quit = true; break
-                elseif type(s) == "table" and s.run then
-                  local reply = run_turn(st, s.run)
-                  while reply do reply = run_turn(st, reply) end
-                end
-              elseif p.kind == "bash" then
-                st.entries[#st.entries + 1] = { role = "user", text = "!" .. p.command }
-                local okb, out = take.run_bash(p.command)
-                st.entries[#st.entries + 1] = {
-                  role = okb and "system" or "error", text = out }
-              elseif p.kind == "prompt" then
-                note_mentions(st, p.notes)
-                local full, shown = pasteattach.take(st, p.text)
-                if not full then
-                  st.entries[#st.entries + 1] = { role = "error", text = "could not store the attachments: " .. tostring(shown) }
-                else
-                  local reply = run_turn(st, full, shown)
-                  while reply do reply = run_turn(st, reply) end
-                end
-              elseif bog.api.incomplete_turn and bog.api.incomplete_turn(st.coord.session) then
-                local reply = run_turn(st, nil)
-                while reply do reply = run_turn(st, reply) end
-              end
+              if submit(st, value) == "quit" then quit = true; break end
               end
               gate.sync(st)
               draw(st)
@@ -1363,16 +1391,12 @@ function M.run(opts)
         local line=st.bridge:take_slash()
         if line then
           local s=slash(st,line)
-          if type(s)=='table' and s.run then
-            local reply=run_turn(st,s.run)
-            while reply do reply=run_turn(st,reply)end
-          end
+          if type(s)=='table' and s.run and turns(st,s.run)=='quit' then break end
           gate.sync(st);draw(st)
         end
         local prompt=st.bridge:take_prompt()
         if prompt then
-          local reply=run_turn(st,prompt)
-          while reply do reply=run_turn(st,reply)end
+          if turns(st,prompt)=='quit' then break end
           gate.sync(st);draw(st)
         end
       end
