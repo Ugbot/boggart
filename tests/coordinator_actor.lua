@@ -133,6 +133,44 @@ local steered = false
 for _, ev in ipairs(c2.events) do if ev.kind == "steered" then steered = true end end
 ok(steered, "the actor reports the steer reached its inbox")
 
+-- ---- what no request took comes back --------------------------------------------
+local LATE = [=[
+local json, uv = require("json"), require("uv")
+return {
+  system = function() return "" end, tools = function() return {} end,
+  stream = function(body, sink)
+    local word = json.encode(body.messages):find("LATE-word", 1, true)
+    local text = word and "then word" or "first"
+    sink(text)
+    -- the reply is out, and the turn goes on until the other side has steered
+    while not word and not uv.fs_stat(%q) do require("proc").sleep(0.005) end
+    return { role = "assistant", content = { { type = "text", text = text } } }, "end_turn"
+  end,
+}
+]=]
+local flag = (os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "") .. "/bog_late_" .. tostring(uv.hrtime())
+local function late(opts)
+  os.remove(flag)
+  local left, c
+  c = workers.coordinator("answer", { setup = LATE:format(flag), inbox = opts.inbox,
+    on_unread = function(l) assert(not left, "handed back once"); left = l end,
+    on_event = function(ev)
+      if ev.kind ~= "text" then return end
+      c:steer("LATE-one"); c:steer("LATE-two")
+      if opts.kill then return end
+      io.open(flag, "w"):close()
+    end })
+  if opts.kill then
+    while c.steers < 2 do uv.run("once") end
+    c:kill()
+  else c:wait(60) end
+  os.remove(flag)
+  return table.concat(left or {}, ","), c.text
+end
+local left, first = late{ inbox = { "LATE-early" } }
+ok(first == "first" and left == "LATE-one,LATE-two", "steers after the last request are handed back, the one it had is not: " .. left)
+ok(late{ kill = true } == "LATE-one,LATE-two", "and so are those of a turn that was killed")
+
 -- ---- a tool that never returns is killed, the main loop untouched -------------
 local saw_tool, err3
 local lag3 = best_lag(function()

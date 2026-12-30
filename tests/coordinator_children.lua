@@ -174,6 +174,41 @@ if bog.thread._run then
   ok(last:find("steered", 1, true), "a steer queued on the child's session reached its actor")
 end
 
+-- ---- a steer that comes after the child's last request -------------------------
+local LATE = [=[
+local json, uv = require("json"), require("uv")
+return {
+  system = function() return "" end, tools = function() return {} end,
+  stream = function(body, sink)
+    local word = json.encode(body.messages):find("LATE-word", 1, true)
+    local text = word and "then word" or "first"
+    sink(text)
+    -- the reply is out, and the turn goes on until the other side has steered
+    while not word and not uv.fs_stat(%q) do require("proc").sleep(0.005) end
+    return { role = "assistant", content = { { type = "text", text = text } } }, "end_turn"
+  end,
+}
+]=]
+do
+  local uv = require("uv")
+  local flag = (os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "") .. "/bog_late_" .. tostring(uv.hrtime())
+  local setup, steered = bog.thread.child_actor_setup, nil
+  bog.thread.child_actor_setup = LATE:format(flag)
+  local rec, result = run_child({ task = "answer" }, function(r)
+    r.on_text = function()
+      if steered == nil then
+        steered = require("supervisor").steer(r.id, "LATE-word") or false
+        io.open(flag, "w"):close()
+      end
+    end
+  end)
+  os.remove(flag)
+  bog.thread.child_actor_setup = setup
+  ok(steered == true, "the child took the steer")
+  ok(rec.answer_text == "first\n\nthen word", "it goes on with it before it is done: " .. tostring(rec.answer_text))
+  ok(#(rec.session.inbox or {}) == 0 and result ~= nil, "nothing is left unread")
+end
+
 -- ---- a child kept on main: the guard is what it hits --------------------------
 bog.thread.child_actors = false
 bog.thread.child_actor_setup = nil

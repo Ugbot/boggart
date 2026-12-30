@@ -1047,7 +1047,7 @@ local function actor_turn(rec, task, sink)
     -- it, from this scheduler actor (serve_pending), so it can park on the
     -- approval bar exactly as it would on main
     approve = (not gate_main) and invoke.approver(o.invocation_context) or nil,
-    inbox = inbox,
+    inbox = inbox, on_unread = workers.unread_to(s),
     session = plain({ token_budget = s.token_budget, deadline_at = s.deadline_at,
       effort = s.effort, max_tokens = s.max_tokens, context_limit = s.context_limit,
       max_rounds = s.max_rounds, task_shape = s.task_shape,
@@ -1114,6 +1114,7 @@ M.actor_turn = actor_turn
 
 -- The child's turn with its exit contract: up to max_attempts runs, each
 -- failure fed back for the next. -> ok, text, why, stop, delivered, verified
+local LIMITS = { max_rounds = true, token_budget = true, deadline = true, budget_usd = true, timeout = true }
 local function attempts(rec, task)
   local max_attempts = rec.max_attempts or 2
   local text, ok, delivered, verified, why, stop = "", false, true, nil, nil, nil
@@ -1122,6 +1123,7 @@ local function attempts(rec, task)
   for attempt = 1, max_attempts do
     local buf = {}
     local ran, _msg, _stop
+    ::go_on::
     if rec.answered then
       -- cut off after its last reply and before anyone judged it: judged now
       ran, buf[1], rec.answered = true, rec.answered, nil
@@ -1144,6 +1146,13 @@ local function attempts(rec, task)
         end, setmetatable({ on_main = true }, { __index = rec.opts }))
     end
     stop = _stop
+    -- guidance that came after the turn's last request: the agent goes on with
+    -- it, in the same attempt, rather than finish having never seen it
+    if ran and not rec.foreign and not LIMITS[stop] and rec.session.inbox and #rec.session.inbox > 0 then
+      if buf[1] then buf[#buf + 1] = "\n\n" end
+      task = nil
+      goto go_on
+    end
     text = table.concat(buf)
     if not ran then
       text = "agent error: " .. tostring(_msg); ok = false; why = text

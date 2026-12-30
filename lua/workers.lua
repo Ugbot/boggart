@@ -617,7 +617,9 @@ end
 --   event carries run_on's stop reason as ev.stop.
 --
 -- handle:steer(text)   queue guidance; the actor folds it into its next model
---                      request (the same sess.inbox supervisor.steer uses)
+--                      request (the same sess.inbox supervisor.steer uses).
+--                      What no request took goes to opts.on_unread(list) when
+--                      the handle closes (unread_to(sess): back into its inbox)
 -- handle:wait([timeout_s]) -> text, messages | nil, err
 --                      yields on a scheduler actor, pumps this loop otherwise
 -- handle:kill()        preempt at the next safepoint and join
@@ -755,8 +757,12 @@ local function emit(ev) worker.post(json.encode(ev)) end
 bog.log = function(msg) pcall(emit, { kind = "log", text = tostring(msg) }) end
 -- this turn's OTLP spans leave through the main thread's exporter
 require("otlp").join(cfg.otlp, function(s) emit({ kind = "span", span = s }) end)
+-- What it was given to fold into a request, in all: less what still waits in
+-- sess.inbox, that is what the model has been told (sess_state's `told`).
+local given = #sess.inbox
 local function take(msg)
   if type(msg) == "table" and type(msg.steer) == "string" then
+    given = given + 1
     sess.inbox[#sess.inbox + 1] = msg.steer
     emit({ kind = "steered" })
   end
@@ -1055,7 +1061,7 @@ end
 local function sess_state()
   return { usage = sess.usage, _turns = sess._turns, _tools = sess._tools,
     context_limit = sess.context_limit, _compacted_n = sess._compacted_n,
-    _tool_select = sess._tool_select }
+    _tool_select = sess._tool_select, told = given - #(sess.inbox or {}) }
 end
 -- cfg.live_transcript: the owner keeps the transcript as the turn goes
 -- (session_turn), so every checkpoint run_on makes posts what changed: the
@@ -1134,7 +1140,8 @@ function M.coordinator(prompt, opts)
   -- step mirrors what supervisor.inspect reads off a swarm agent's session;
   -- the actor's session lives on another thread, so it is kept from events.
   local self = setmetatable({ id = id, events = {}, finished = false, steers = 0, steered = 0,
-    step = { turn = 1, tool_rounds = 0 } }, Coord)
+    said = {}, told = 0, on_unread = opts.on_unread, step = { turn = 1, tool_rounds = 0 } }, Coord)
+  for i, t in ipairs(opts.inbox or {}) do self.said[i] = t end
   local specs
   specs, self.main_allowed = main_tool_specs(opts.main_tools or default_main_tools())
   self.thread_row = opts.thread_row ~= false
@@ -1203,7 +1210,10 @@ function M.coordinator(prompt, opts)
       elseif ev.kind == "text" then
         self.step.tool = nil
       end
-      if type(ev.state) == "table" then self.state = ev.state end
+      if type(ev.state) == "table" then
+        self.state = ev.state
+        if math.type(ev.state.told) == "integer" then self.told = ev.state.told end
+      end
       if ev.kind == "done" then
         self.finished, self.text, self.messages, self.stop = true, ev.text, ev.messages, ev.stop
       elseif ev.kind == "error" then
@@ -1400,9 +1410,23 @@ end
 function Coord:steer(text)
   assert(type(text) == "string" and text ~= "", "coordinator:steer needs text")
   local ok = raw.post(self.h, require("json").encode({ steer = text }))
-  if ok then self.steers = self.steers + 1 end
+  if ok then self.steers = self.steers + 1; self.said[#self.said + 1] = text end
   return ok
 end
+
+-- What was queued for the turn (opts.inbox, then every steer) and no request of
+-- its took: it came after the last one, or the turn was stopped first. Handed to
+-- opts.on_unread(list) once, when the handle closes.
+local function hand_back(self)
+  local left = table.move(self.said, self.told + 1, #self.said, 1, {})
+  self.said, self.told = {}, 0
+  if self.on_unread and left[1] then self.on_unread(left) end
+end
+-- unread_to(sess) -> an on_unread that puts them first in sess.inbox
+local function unread_to(sess)
+  return function(left) sess.inbox = table.move(sess.inbox or {}, 1, #(sess.inbox or {}), #left + 1, left) end
+end
+M.unread_to = unread_to
 
 -- inspect() -> the record supervisor.inspect returns for a swarm agent:
 -- { id, name, status, paused, queue = { mailbox, steer, total }, step,
@@ -1463,6 +1487,7 @@ function Coord:close()
   raw.join(self.h)
   -- closed mid-tool (a cancel): its processes go with it
   kill_procs(self)
+  hand_back(self)
 end
 
 function Coord:kill()
@@ -1477,6 +1502,7 @@ function Coord:kill()
   -- in their own process groups and would outlive it
   kill_procs(self)
   if not self.finished then self.finished, self.err = true, "killed" end
+  hand_back(self)
 end
 
 -- kill_actor_procs(sig) -> n: every process a live coordinator's turn has
@@ -1702,7 +1728,7 @@ function M.session_turn(S, text, on_text, opts, wopts)
     system = system, offer = offer, main_tools = names, offer_fn = build, main_any = true,
     -- the whole permission story stays here: no gate on the actor
     main_gate = true, main_run = run_tool, inline = true, thread_row = false,
-    inbox = inbox, relay = M.RELAY_EVENTS, live_transcript = true,
+    inbox = inbox, on_unread = M.unread_to(S), relay = M.RELAY_EVENTS, live_transcript = true,
     -- each checkpoint the actor's run_on makes runs the caller's here and
     -- waits for it, so one that raises stops the turn as it does on main
     checkpoint_fn = opts.checkpoint and function() return opts.checkpoint() end or nil,
