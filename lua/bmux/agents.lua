@@ -465,7 +465,10 @@ function Host:_launch(b)
     if prof then
       local argv={command}
       if b.provider=='boggart'then
-        argv={'/usr/bin/env','BOGGART_SANDBOX='..info.mode,'BOGGART_SANDBOX_NETWORK='..info.network,command}
+        argv={'/usr/bin/env','BOGGART_SANDBOX='..info.mode,'BOGGART_SANDBOX_NETWORK='..info.network}
+        -- on Linux a loopback with no ports is refused, and its bash with it
+        if prof.ports then argv[#argv+1]='BOGGART_SANDBOX_PORTS='..table.concat(prof.ports,',')end
+        argv[#argv+1]=command
       end
       for _,a in ipairs(args)do argv[#argv+1]=a end
       if b.provider=='boggart'and b.args==nil then

@@ -104,7 +104,8 @@ local ok,why=xpcall(function()
   command(find(B.agent_id),'stop')
   await(function()local r=find(B.agent_id);return r and r.state~='alive'and r.state~='idle'and r.state~='running'end,'boggart stopped')
   -- two in the jail: one live at the restart, one stopped before it
-  local jail={mode='workspace-write',network='loopback'}
+  -- (ports: Landlock takes a loopback only with them)
+  local jail={mode='workspace-write',network='loopback',ports={8099}}
   local JL,JS,jail_session
   if sys.caps().jail then
     JL=launch{provider='boggart',name='Jailed live',cwd=work,cols=80,rows=24,history=64,sandbox=jail}

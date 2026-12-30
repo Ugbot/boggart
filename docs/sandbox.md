@@ -118,7 +118,8 @@ program is started through `boggart jail`: with `workspace-write` and no
 `write_roots` it writes to its `cwd` (the thread's worktree), that worktree's
 git metadata, the temp dirs, and, for a Boggart agent, its data dir; never
 into another thread's worktree. A Boggart agent is also given
-`BOGGART_SANDBOX` and `BOGGART_SANDBOX_NETWORK` in its environment, and
+`BOGGART_SANDBOX`, `BOGGART_SANDBOX_NETWORK` and, with `ports`,
+`BOGGART_SANDBOX_PORTS` in its environment, and
 `--sandbox` and `--sandbox-network` when it has its default arguments, so its
 own bash tool holds the model's commands to the same mode. The Fleet row
 carries `sandbox = { mode, network }`, which the terminal and Studio Fleet
