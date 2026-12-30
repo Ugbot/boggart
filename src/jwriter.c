@@ -55,12 +55,43 @@ static uint64_t g_written = 0; /* consumer */
 static uint64_t g_stalls = 0;  /* producer: times the ring was full */
 
 static int64_t g_next_id = 0;  /* producer-only: no atomic needed */
+static int64_t g_id_end = 0;   /* the first id past the reserved range */
+/* A range is one write; ids are 64-bit, so a large one costs nothing. */
+#define JW_ID_BLOCK ((int64_t)1 << 20)
 
 /* ---- producer side (the Lua thread) ---------------------------------------- */
 
 int jwriter_running(void) { return g_running; }
 
-int64_t jwriter_next_id(void) { return ++g_next_id; }
+/* journal_ids holds the first id nobody has. One statement both moves it and
+ * says where it was, so two processes cannot be given the same range. MAX(id)
+ * covers rows written by a version that did not reserve. */
+int64_t jwriter_reserve(sqlite3 *db, int64_t n) {
+  static const char *sql =
+    "INSERT INTO journal_ids(one,next) VALUES(1,(SELECT IFNULL(MAX(id),0)+1 FROM journal)+?1) "
+    "ON CONFLICT(one) DO UPDATE SET next=MAX(next,(SELECT IFNULL(MAX(id),0)+1 FROM journal))+?1 "
+    "RETURNING next";
+  sqlite3_stmt *st = NULL;
+  if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK) return -1;
+  sqlite3_bind_int64(st, 1, n);
+  int64_t first = -1;
+  if (sqlite3_step(st) == SQLITE_ROW) first = sqlite3_column_int64(st, 0) - n;
+  /* the change is made, or not, when the statement ends */
+  if (sqlite3_step(st) != SQLITE_DONE) first = -1;
+  if (sqlite3_finalize(st) != SQLITE_OK) first = -1;
+  return first;
+}
+
+int64_t jwriter_next_id(sqlite3 *db) {
+  if (g_next_id >= g_id_end) {
+    if (!sqlite3_get_autocommit(db)) return -1;
+    int64_t first = jwriter_reserve(db, JW_ID_BLOCK);
+    if (first < 0) return -1;
+    g_next_id = first;
+    g_id_end = first + JW_ID_BLOCK;
+  }
+  return g_next_id++;
+}
 
 int jwriter_push(const jw_rec *rec) {
   if (!g_running || !g_slots) return -1;
@@ -106,7 +137,7 @@ static void drain_batch(int *saw_stop, int *saw_flush) {
   sqlite3_stmt *ins = NULL, *upd = NULL;
   if (g_wdb) {
     sqlite3_prepare_v2(g_wdb,
-      "INSERT OR REPLACE INTO journal(id,ts,from_id,to_id,topic,kind,payload,processed_at) "
+      "INSERT INTO journal(id,ts,from_id,to_id,topic,kind,payload,processed_at) "
       "VALUES(?,?,?,?,?,?,?,?)", -1, &ins, NULL);
     sqlite3_prepare_v2(g_wdb,
       "UPDATE journal SET processed_at=? WHERE id=?", -1, &upd, NULL);
@@ -252,17 +283,7 @@ int jwriter_start(const char *db_path) {
   g_slots = (jw_rec *)calloc(JW_CAP, sizeof(jw_rec));
   if (!g_slots) return -1;
 
-  /* Seed the id allocator past whatever is on disk so ids stay unique across
-   * restarts. Done here, before the writer thread exists. */
-  sqlite3 *tmp = NULL;
-  if (sqlite3_open(g_path, &tmp) == SQLITE_OK) {
-    sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(tmp, "SELECT IFNULL(MAX(id),0) FROM journal", -1, &st, NULL) == SQLITE_OK) {
-      if (sqlite3_step(st) == SQLITE_ROW) g_next_id = sqlite3_column_int64(st, 0);
-      sqlite3_finalize(st);
-    }
-  }
-  sqlite3_close(tmp);
+  g_next_id = g_id_end = 0; /* reserved in this database at the first send */
 
   g_head = g_tail = 0;
   if (uv_sem_init(&g_space, JW_CAP) != 0) { free(g_slots); g_slots = NULL; return -1; }

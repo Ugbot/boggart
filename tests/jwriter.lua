@@ -122,6 +122,66 @@ eq(swarm.publish(1, "t", "fan"), 2, "published to both subscribers")
 swarm.flush()
 eq(jcount("WHERE topic='t' AND kind='publish'"), 2, "one journal row per subscriber")
 
+-- ---- redeliver(id): one swarm's mail, not every swarm's in the store ----
+do
+  local function agent(parent) return bog.store.thread_create{ title = "t", status = "running", parent_id = parent } end
+  local a = agent(); local a1 = agent(a); local a2 = agent(a1)
+  local b = agent(); local b1 = agent(b)
+  swarm.flush() -- the ids above were used as mailboxes further up
+  bog.db:run("UPDATE journal SET processed_at=1 WHERE processed_at IS NULL")
+  for _, id in ipairs({ a, a1, a2, b, b1 }) do swarm.send(1, id, "to " .. id) end
+  swarm.clear()
+  eq(swarm.redeliver(a), 3, "redeliver(a) puts back the mail of a, its child and its grandchild")
+  eq(swarm.pending(b) + swarm.pending(b1), 0, "and none of another swarm's")
+  eq(swarm.recv(a2), "to " .. a2, "each to its own mailbox")
+  swarm.clear()
+end
+
+-- ---- two processes on one store (BSWARM-117) ----
+-- Both number their messages from the same store and write at the same time;
+-- each delivers half of its own. Nothing of one may touch the other's.
+if sys.caps().shell_kind ~= "cmd" then
+  local uv = require("uv")
+  local N = 1500
+  local base = bog.userdir .. "/two"
+  local script = base .. ".lua"
+  bog.util.write_file(script, string.format([[
+local me, base, N = tonumber(os.getenv("JW_ME")), %q, %d
+bog.store.open(); swarm.attach(bog.db)
+bog.util.write_file(base .. ".ready" .. me, "x")
+while sys.stat(base .. ".go") ~= "file" do require("uv").sleep(5) end
+for i = 1, N do
+  swarm.send(me, me, me .. ":" .. i)
+  if i %% 2 == 0 then
+    local first, id = swarm.recv(me)
+    swarm.mark_processed(id)
+  end
+  if i %% 100 == 0 then swarm.flush() end
+end
+swarm.flush()
+]], base, N))
+  local cmd = {}
+  for _, me in ipairs({ 7001, 7002, 7003 }) do
+    cmd[#cmd + 1] = string.format("JW_ME=%d BOGGART_HOME=%q %q --eval %q > %q 2>&1 &", me, bog.userdir, uv.exepath(), script,
+      base .. ".out" .. me)
+  end
+  -- release them together once all three have the store open
+  cmd[#cmd + 1] = string.format("n=0; while [ $n -lt 1200 ] && ! { [ -f %q ] && [ -f %q ] && [ -f %q ]; }; do sleep 0.05; "
+    .. "n=$((n+1)); done; touch %q; wait", base .. ".ready7001", base .. ".ready7002", base .. ".ready7003", base .. ".go")
+  os.execute(table.concat(cmd, " "))
+  for _, me in ipairs({ 7001, 7002, 7003 }) do
+    local f = io.open(base .. ".out" .. me, "r")
+    local said = f and f:read("a") or ""
+    if f then f:close() end
+    eq(jcount("WHERE from_id=? AND to_id=? AND payload LIKE ?", { me, me, me .. ":%" }), N,
+      "all of process " .. me .. "'s messages are in the journal [" .. said:sub(1, 200) .. "]")
+    eq(jcount("WHERE to_id=? AND processed_at IS NOT NULL", { me }), N // 2,
+      "and exactly the ones it delivered are marked so")
+    eq(jcount("WHERE to_id=? AND processed_at IS NOT NULL AND CAST(substr(payload,6) AS INTEGER)>?", { me, N // 2 }), 0,
+      "the first half of them")
+  end
+end
+
 -- ---- WAL is still the mode the writer is using ----
 eq(bog.store.journal_mode, "wal", "database is in WAL mode")
 

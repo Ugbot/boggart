@@ -225,8 +225,8 @@ ck(q("SELECT sql FROM sqlite_master WHERE name='retention_records_INSERT'")[1].s
 local NONE = {}
 for name in ([[
   aibywire_operations api_generations api_mcp api_providers bb_work_deps bb_work_gone calls code_files code_index
-  durable_cache durable_runs durable_steps evidence_capture_state evidence_store_identity files import_aliases
-  import_checkpoints import_events import_quarantine import_refs import_sources import_tombstones learning_audit
+  durable_cache durable_runs durable_steps embeddings evidence_capture_state evidence_store_identity files import_aliases
+  import_checkpoints import_events import_quarantine import_refs import_sources import_tombstones journal_ids learning_audit
   learning_controls learning_heads learning_health learning_health_pending learning_health_seen learning_observed
   learning_pins learning_proposals learning_versions memory memory_fts memory_rebuilt messages meta mining_candidates
   mining_jobs mining_pairs mining_slot models obs principals projects providers quota_bounds quota_buckets

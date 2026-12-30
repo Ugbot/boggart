@@ -83,11 +83,12 @@ static sqlite3_int64 journal_insert(int from, int to, int has_to, const char *to
                                     int processed) {
   if (!g_db) return -1;
 
-  if (jwriter_running()) {
+  int64_t id = jwriter_running() ? jwriter_next_id(g_db) : -1;
+  if (id >= 0) {
     jw_rec r;
     memset(&r, 0, sizeof(r));
     r.kind = JW_INSERT;
-    r.id = jwriter_next_id();
+    r.id = id;
     r.ts = (int64_t)time(NULL);
     r.from_id = from;
     r.to_id = to;
@@ -112,9 +113,13 @@ static sqlite3_int64 journal_write(int from, int to, int has_to, const char *top
   if (!g_db) return -1;
   sqlite3_stmt *st;
   const char *sql =
-    "INSERT INTO journal(ts,from_id,to_id,topic,kind,payload,processed_at) "
-    "VALUES(?,?,?,?,?,?,?)";
+    "INSERT INTO journal(ts,from_id,to_id,topic,kind,payload,processed_at,id) "
+    "VALUES(?,?,?,?,?,?,?,?)";
+  /* Never SQLite's own next id: it can lie in a range another process holds.
+   * A database without the ranges (not a Boggart store) has no such process. */
+  int64_t id = jwriter_reserve(g_db, 1);
   if (sqlite3_prepare_v2(g_db, sql, -1, &st, NULL) != SQLITE_OK) return -1;
+  if (id >= 0) sqlite3_bind_int64(st, 8, id);
   sqlite3_int64 t = (sqlite3_int64)time(NULL);
   sqlite3_bind_int64(st, 1, t);
   sqlite3_bind_int(st, 2, from);
@@ -271,20 +276,28 @@ static int l_mark_processed(lua_State *L) {
 }
 
 /* Re-enqueue every undelivered journalled message into its mailbox (resume).
- * Does NOT create new journal rows -- it carries the existing row ids. */
+ * Does NOT create new journal rows -- it carries the existing row ids.
+ * redeliver(id): only the mail of that session and the agents under it, so the
+ * mail of another swarm in the same store stays that swarm's. */
 static int l_redeliver(lua_State *L) {
+  int rooted = !lua_isnoneornil(L, 1);
+  lua_Integer root = rooted ? luaL_checkinteger(L, 1) : 0;
   if (!g_db) { lua_pushinteger(L, 0); return 1; }
   /* Reading the journal back means every pending write must have landed. */
   jwriter_flush();
   sqlite3_stmt *st;
-  const char *sql =
-    "SELECT id,to_id,payload FROM journal "
-    "WHERE processed_at IS NULL AND to_id IS NOT NULL ORDER BY id";
+  const char *sql = rooted
+    ? "WITH RECURSIVE mine(id) AS (SELECT ?1 UNION SELECT s.id FROM sessions s JOIN mine ON s.parent_id=mine.id) "
+      "SELECT id,to_id,payload FROM journal "
+      "WHERE processed_at IS NULL AND to_id IN (SELECT id FROM mine) ORDER BY id"
+    : "SELECT id,to_id,payload FROM journal "
+      "WHERE processed_at IS NULL AND to_id IS NOT NULL ORDER BY id";
   if (sqlite3_prepare_v2(g_db, sql, -1, &st, NULL) != SQLITE_OK) {
     const char *err = sqlite3_errmsg(g_db);
    
     return luaL_error(L, "swarm.redeliver: %s", err);
   }
+  if (rooted) sqlite3_bind_int64(st, 1, (sqlite3_int64)root);
   int n = 0;
   while (sqlite3_step(st) == SQLITE_ROW) {
     sqlite3_int64 jid = sqlite3_column_int64(st, 0);

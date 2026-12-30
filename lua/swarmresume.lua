@@ -244,7 +244,7 @@ function M.open(id, opts)
   end
   local how, answer = take_up(coord, row)
   local told = { coord = coord.id, going = {}, finished = {}, lost = {}, running = 0 }
-  local n = swarm.redeliver()
+  local n = swarm.redeliver(coord.id)
   if n > 0 then bog.log(string.format("resume: redelivered %d undelivered message(s) from the journal", n)) end
   M.children(coord, told)
   local cut = how == "open"

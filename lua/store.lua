@@ -167,6 +167,10 @@ CREATE TABLE IF NOT EXISTS journal (
   processed_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS journal_undelivered ON journal(processed_at, to_id);
+CREATE INDEX IF NOT EXISTS journal_ts ON journal(ts);
+-- The first journal id nobody has. Each process takes a range of them before
+-- its first message (src/jwriter.c), so ids say who wrote, not when: order by ts.
+CREATE TABLE IF NOT EXISTS journal_ids (one INTEGER PRIMARY KEY CHECK (one=1), next INTEGER NOT NULL);
 
 -- The record envelope: an append-only log of what agents DID and what was
 -- DECIDED -- one row per event (a telemetry span, a permission decision, an
@@ -1961,7 +1965,7 @@ function M.journal_list(limit)
   flush_journal()
   return bog.db:query(
     "SELECT j.id,j.ts,j.from_id,j.to_id,j.topic,j.kind,j.payload,j.processed_at,s.principal "
-    .. "FROM journal j LEFT JOIN sessions s ON s.id=j.from_id ORDER BY j.id DESC LIMIT ?",
+    .. "FROM journal j LEFT JOIN sessions s ON s.id=j.from_id ORDER BY j.ts DESC, j.id DESC LIMIT ?",
     { limit or 50 })
 end
 
@@ -1970,7 +1974,7 @@ function M.journal_for(id, limit)
   return bog.db:query(
     "SELECT j.id,j.ts,j.from_id,j.to_id,j.topic,j.kind,j.payload,j.processed_at,s.principal "
     .. "FROM journal j LEFT JOIN sessions s ON s.id=j.from_id "
-    .. "WHERE j.from_id=? OR j.to_id=? ORDER BY j.id DESC LIMIT ?", { id, id, limit or 50 })
+    .. "WHERE j.from_id=? OR j.to_id=? ORDER BY j.ts DESC, j.id DESC LIMIT ?", { id, id, limit or 50 })
 end
 
 -- ---- records (the append-only envelope: telemetry spans + decisions) --------

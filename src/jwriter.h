@@ -35,6 +35,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+typedef struct sqlite3 sqlite3;
+
 /* What the writer should do with a record. Both ride the same ring so that a
  * "processed" stamp can never overtake the insert it refers to -- FIFO order
  * from a single producer is what guarantees that. */
@@ -66,8 +68,16 @@ int jwriter_running(void);
 
 /* Allocate the next journal row id. Ids are handed out by the producer rather
  * than by SQLite's rowid, so swarm.send() can return one immediately without
- * waiting for the write. Seeded from MAX(id) at startup. */
-int64_t jwriter_next_id(void);
+ * waiting for the write. They come from ranges reserved in the database, so
+ * processes that share a store never hand out the same one. `db` is the
+ * caller's connection. -1 when no range could be reserved just now (another
+ * process holds the write lock, or the caller is inside a transaction that
+ * could still roll the reservation back): write inline instead. */
+int64_t jwriter_next_id(sqlite3 *db);
+
+/* Reserve `n` ids for the caller alone, across processes. Returns the first,
+ * or -1. */
+int64_t jwriter_reserve(sqlite3 *db, int64_t n);
 
 /* Publish a record; takes ownership of rec->topic and rec->payload. Returns 0
  * on success, -1 if the writer is not running (caller should write inline). */
