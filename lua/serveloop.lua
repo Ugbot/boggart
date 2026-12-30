@@ -105,6 +105,7 @@ function M.start(opts)
           -- an approved waitpoint that never ran is pending again, not lost
           pcall(require("approvals").replayed, job.replay, false, "cancelled", "cancelled before it started")
         end
+        if job.goal_id then pcall(require("goaltasks").cut, job.goal_id, "cancelled before it started") end
         bog.events.emit("serve:done", { id = job.id, ok = false, cancelled = true,
                                         text = "", result = "cancelled before it started" })
       elseif job then
@@ -115,7 +116,7 @@ function M.start(opts)
         end
         bog.events.emit("serve:running", { id = job.id, text = job.text,
                                            source = job.source, thread_id = job.thread_id,
-                                           session_id = M.job_session(job) })
+                                           goal_id = job.goal_id, session_id = M.job_session(job) })
         control.running_job = job.id
         -- api.run_on, not run_one_turn: the REPL's driver stands up and drains
         -- the scheduler itself, and doing that from inside an actor re-enters
@@ -161,7 +162,7 @@ function M.start(opts)
             if not job.resume then bog.title_session(S, job.text) end
             -- @thread:<id> and #N in the prompt (BMUX-220): expanded here, in
             -- the turn's actor, so gh yields instead of holding the loop
-            if not job.resume and type(job.text) == "string" and job.text:find("[@#]") then
+            if not job.resume and not job.goal_id and type(job.text) == "string" and job.text:find("[@#]") then
               job.text = require("threadrefs").expand(job.text, job.thread_id)
             end
             -- continuing a turn a shutdown or crash cut off (BSWARM-41):
@@ -191,6 +192,13 @@ function M.start(opts)
                 end
               end
               hooks.on_ask = function() end
+            end
+            -- a goal run as tasks (BSWARM-11): the turn is the goal, and its
+            -- agents ask through the same hooks
+            if job.goal_id then
+              return require("trigger_authority").execute(job, function()
+                return require("goaltasks").turn(job, S, hooks, function(chunk) out[#out + 1] = chunk end)
+              end)
             end
             local opts = perm.turn_opts({}, hooks)
             if opts.checkpoint == nil then
@@ -267,6 +275,10 @@ function M.start(opts)
         -- writing while the next job binds another thread's checkout.
         settle_in_place()
         if not cancelled then M.stop_children(turn_actor, "the parent's turn ended") end
+        -- a stopping serve leaves the goal as it stands, to be taken up again
+        if job.goal_id then
+          pcall(require("goaltasks").cut, job.goal_id, cancelled and not h.stopping and "cancelled" or nil)
+        end
         control.forget_job(job.id)
         control.running_job = nil
         Q.unbind()
@@ -319,7 +331,7 @@ function M.start(opts)
         end
         bog.events.emit("serve:done", { id = job.id, ok = okr == true, cancelled = cancelled or nil,
                                         interrupted = (cancelled and h.stopping and h.stop_reason) or nil,
-                                        thread_id = job.thread_id, steer_left = steer_left,
+                                        thread_id = job.thread_id, goal_id = job.goal_id, steer_left = steer_left,
                                         session_id = S and S.id or nil,
                                         text = table.concat(out),
                                         result = okr and res or tostring(res) })
@@ -347,11 +359,13 @@ function M.start(opts)
     local drained = h.stop_reason or "shutdown"
     for _, job in ipairs(queue) do
       local thread_job = not control.cancel_requested(job.id) and job.thread_id and not job.workflow_job and not job.replay
-      bog.events.emit("serve:done", { id = job.id, ok = false, cancelled = true,
+      -- a goal's turn is taken up again as the goal, never as its text
+      if job.goal_id then pcall(require("goaltasks").cut, job.goal_id) end
+      bog.events.emit("serve:done", { id = job.id, ok = false, cancelled = true, goal_id = job.goal_id,
         thread_id = job.thread_id, text = "", result = "the serve stopped before this turn started",
         interrupted = thread_job and drained or nil, unstarted = thread_job and true or nil,
         prompt = thread_job and job.text or nil, approvals = thread_job and job.approvals or nil,
-        resume = thread_job and job.resume or nil })
+        resume = thread_job and (job.resume or job.goal_id and true) or nil })
       pcall(control.forget_job, job.id)
     end
     for i = #queue, 1, -1 do queue[i] = nil end

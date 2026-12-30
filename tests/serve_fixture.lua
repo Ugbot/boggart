@@ -103,8 +103,8 @@ return function(name)
   F.reqlog = root .. "/requests.jsonl"
   function F.start_model(script)
     F.write(root .. "/script.json", json.encode(script or { { text = "ok" } }))
-    F.srv = io.popen(string.format("python3 %q %q 150 %q",
-      F.cwd .. "/tests/fixtures/http/messages_server.py", F.reqlog, root .. "/script.json"), "r")
+    F.srv = io.popen(string.format("python3 %q %q %d %q",
+      F.cwd .. "/tests/fixtures/http/messages_server.py", F.reqlog, F.model_life or 150, root .. "/script.json"), "r")
     F.mport = tonumber(F.srv:read("l"))
     F.ck(F.mport ~= nil, "stand-in server started")
     F.env = F.env .. string.format(" ANTHROPIC_BASE_URL=http://127.0.0.1:%d", F.mport or 0)

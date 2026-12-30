@@ -5,7 +5,8 @@
 -- child starts in that child's tree (the agent-root slice of BMUX-147).
 -- BOGGART_SPAWN_WORKTREE=1 gives an edit-capable child a tree without asking
 -- for one, and a read-only child none. A child that changed nothing gives its
--- tree and branch back. Real HTTP against `boggart serve` and the stand-in
+-- tree and branch back; one whose commit a hook refuses keeps them, with its
+-- edits. Real HTTP against `boggart serve` and the stand-in
 -- Messages API with one script per conversation.
 local json = require("json")
 local F = dofile("tests/serve_fixture.lua")("spawn_worktree")
@@ -35,6 +36,13 @@ F.start_model({ routes = {
     { tool_use = { id = "toolu_w4", name = "spawn", input = { task = "KID-IDLE do nothing", name = "idle", worktree = true } } },
     { await_spawned = { id = "toolu_w5", timeout_s = 120 } },
     { text = "parent wt done" } } },
+  { match = "PARENT-HOOK", replies = {
+    { tool_use = { id = "toolu_h1", name = "spawn", input = { task = "KID-HOOK write", name = "hooked", worktree = true } } },
+    { await_spawned = { id = "toolu_h2", timeout_s = 120 } },
+    { text = "parent hook done" } } },
+  { match = "KID-HOOK", replies = {
+    { tool_use = { id = "toolu_h3", name = "write", input = { path = "blocked.txt", content = "kept\n" } } },
+    { text = "hooked done" } } },
   { match = "KID-WA", replies = {
     { tool_use = { id = "toolu_a1", name = "write", input = { path = "src/a.txt", content = "from A\n" } } },
     { tool_use = { id = "toolu_a2", name = "bash", input = { command = "pwd; ls src" } } },
@@ -94,4 +102,18 @@ F.finish(xpcall(function()
   eq(sys.stat(Id.cwd or "/nonexistent-idle"), nil, "idle's worktree is gone")
   ck(not wl:find("boggart/idle", 1, true), "and its branch is not checked out anywhere")
   eq(F.git(F.repo, "branch --list " .. F.q("boggart/idle*")), "", "its branch is deleted")
+
+  -- a hook refuses the commit of what a child did: nothing of it is lost
+  F.write(F.repo .. "/.git/hooks/pre-commit", "#!/bin/sh\necho not on my watch; exit 1\n")
+  F.sh("chmod +x " .. F.q(F.repo .. "/.git/hooks/pre-commit"))
+  s, b = F.http("POST", "/threads", { repo = F.repo, title = "hooked", mode = "auto" })
+  eq(s, 201, "open another thread")
+  local Q = b.thread
+  eq((F.http("POST", "/threads/" .. Q.id .. "/prompt", { text = "PARENT-HOOK go" })), 202, "prompt it")
+  ck(idle(Q.id) ~= nil, "its turn ends")
+  local Hk = by_name(children(Q.id), "hooked") or {}
+  eq(Hk.outcome, "ok", "the child ended well")
+  eq(Hk.commit, nil, "the hook refused the commit")
+  eq(Hk.uncommitted, 1, "the child's row says it has an uncommitted file")
+  eq(F.read(tostring(Hk.cwd) .. "/blocked.txt"), "kept\n", "which is still in its worktree")
 end, debug.traceback))

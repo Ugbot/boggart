@@ -89,9 +89,12 @@ end
 -- prepare(p) -> kid | nil (no thread: not a child thread) | nil, why
 -- Called by thread.spawn before the agent exists. p.worktree asks for a tree
 -- of its own; that needs a parent thread with a repository.
+-- parent_thread (the row it goes under) and base (the commit its tree is cut
+-- from, instead of the parent's HEAD) are for a host that starts children
+-- itself (lua/goaltasks.lua); no tool passes them on.
 function M.prepare(p)
   p = p or {}
-  local parent = M.parent_thread_for(p.parent_id)
+  local parent = p.parent_thread or M.parent_thread_for(p.parent_id)
   if not parent then
     if p.worktree then return nil, "worktree = true needs a thread: spawn it from a thread's turn" end
     return nil
@@ -115,9 +118,10 @@ function M.prepare(p)
       return nil, "worktree = true needs the parent thread's repository; " .. tostring(parent) .. " has none"
     end
     -- the parent's HEAD: its committed work, not its uncommitted edits
-    local head = git1(src, { "rev-parse", "--verify", "-q", "HEAD" })
+    local head = p.base or git1(src, { "rev-parse", "--verify", "-q", "HEAD" })
     if not head then return nil, "the parent thread's checkout has no HEAD" end
-    meta.child.base_note = "cut from the parent's HEAD; its uncommitted changes are not in the child's tree"
+    meta.child.base_note = p.base and "cut from " .. tostring(p.base):sub(1, 12)
+      or "cut from the parent's HEAD; its uncommitted changes are not in the child's tree"
     row, why = TS().create_worktree{ repo = prow.repo, title = title, base = head,
       parent_thread = parent, model = p.model }
     if not row then return nil, "child worktree: " .. tostring(why) end
@@ -196,7 +200,9 @@ local function settle_tree(kid, row, outcome)
       agent_id = kid.agent_id,   -- the child's principal is the author (BTEAM-10)
       message = row.title .. "\n\nWork of a child thread of " .. tostring(kid.parent_thread)
         .. " (agent " .. tostring(kid.agent_id) .. ")." }
-    if r then info.commit = r.sha else info.commit_error = tostring(err) end
+    -- not committed (a hook refused it, say): the edits stay in the tree, and
+    -- so does the tree
+    if r then info.commit = r.sha else info.commit_error, info.uncommitted = tostring(err), n end
   elseif n > 0 then
     -- stopped part way: the edits stay in the tree, uncommitted, for a person
     -- to look at (the row keeps the worktree; DELETE /threads/:id removes it)
@@ -298,8 +304,11 @@ end
 -- is in their chain). A child's own tree is registered under the parent's
 -- worktree, so a write there is inside the parent's workspace too; nothing
 -- else is.
-function M.claim_root(kid)
-  if not (kid and kid.workdir) then return end
+-- dir: a tree the child only works in, not its own (a reviewer's: the tree of
+-- the work it reviews).
+function M.claim_root(kid, dir)
+  dir = kid and kid.workdir or dir
+  if not (kid and dir) then return end
   local prow = TS().get(kid.parent_thread)
   local pws = prow and prow.cwd
   if not pws then
@@ -307,12 +316,12 @@ function M.claim_root(kid)
     pws = tops and tops.current_cwd and tops.current_cwd()
   end
   if not pws then return end
-  kid.parent_ws = pws
-  require("perm").add_child_root(pws, kid.workdir)
+  kid.parent_ws, kid.root = pws, dir
+  require("perm").add_child_root(pws, dir)
 end
 function M.release_root(kid)
-  if kid and kid.parent_ws and kid.workdir then
-    pcall(require("perm").remove_child_root, kid.parent_ws, kid.workdir)
+  if kid and kid.parent_ws and kid.root then
+    pcall(require("perm").remove_child_root, kid.parent_ws, kid.root)
   end
 end
 
@@ -402,7 +411,7 @@ function M.cancel(tid)
   -- deadline (thread.kill does the same for an operator's kill)
   local th = package.loaded.thread
   local rec = th and th.live_recs and th.live_recs[kid.agent_id]
-  if rec and (rec.mailbox or rec.parent_id) ~= nil and rawget(_G, "swarm") and swarm.send then
+  if rec and rec.mailbox ~= false and (rec.mailbox or rec.parent_id) ~= nil and rawget(_G, "swarm") and swarm.send then
     pcall(swarm.send, kid.agent_id, rec.mailbox or rec.parent_id, require("json").encode{
       kind = "result", from = kid.agent_id, agent = rec.spec_name or "agent", ok = false,
       text = "(child thread " .. tid .. " cancelled)" })

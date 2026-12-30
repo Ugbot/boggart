@@ -607,6 +607,28 @@
         "tags": [
           "goals"
         ]
+      },
+      "post": {
+        "operationId": "post_goals",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "run a goal as independent tasks, as a turn of a thread: {thread, task, tasks: [text | {task, name?, after?, model?, backend?, machine?}], verify?, workers?, attempts?, deadline_s?, budget_usd?, approvals?}. Each task has an agent, worktree and branch of its own, is reviewed, and merged on the goal's branch, where verify runs",
+        "tags": [
+          "goals"
+        ]
       }
     },
     "/goals/locate/{locate_id}": {
@@ -671,7 +693,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "one stored goal: transitions, workers with terminal state, attention and review evidence, uncertain effects, artifacts",
+        "summary": "one stored goal: transitions, workers with terminal state, attention and review evidence, uncertain effects, artifacts; for a goal run as tasks also each task's state and review, and the integrated branch with the evidence of its verify command",
         "tags": [
           "goals"
         ]
@@ -738,6 +760,74 @@
           }
         },
         "summary": "move the shared selection: {op: move, delta} | {op: select, key} | {op: jump} (to the next input needed) | {op: back} (to the review evidence jump left); {surface} names who moved it",
+        "tags": [
+          "goals"
+        ]
+      }
+    },
+    "/goals/{goal_id}/retry": {
+      "post": {
+        "operationId": "post_goals_goal_id_retry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "goal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "try a goal's unfinished tasks again, or one: {task?}. A running goal takes up the named task at once; for one that ended this is a new turn of its thread",
+        "tags": [
+          "goals"
+        ]
+      }
+    },
+    "/goals/{goal_id}/stop": {
+      "post": {
+        "operationId": "post_goals_goal_id_stop",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "goal_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "stop a running goal, or one task of it while the others go on: {task?}",
         "tags": [
           "goals"
         ]

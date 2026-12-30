@@ -142,7 +142,7 @@ local function turn_view(t)
   return { id = t.id, thread_id = t.thread_id, state = t.state, queued_at = t.queued_at,
     started_at = t.started_at, ended_at = t.ended_at, ok = t.ok, error = t.error,
     reason = t.reason, resumed = t.resumed or nil,
-    item = t.item, cancel_requested = t.cancel_requested or nil }
+    item = t.item, goal_id = t.goal_id, cancel_requested = t.cancel_requested or nil }
 end
 
 local function op_view(o)
@@ -553,7 +553,8 @@ function M.prompt_thread(row, text, opts)
   end
   local jid = control.enqueue_prompt(text, opts.source or "threads",
     { thread_id = row.id, approvals = approvals, decorate = opts.decorate })
-  local t = { id = jid, thread_id = row.id, state = "queued", queued_at = os.time(), item = opts.item }
+  local t = { id = jid, thread_id = row.id, state = "queued", queued_at = os.time(), item = opts.item,
+    goal_id = opts.goal_id }
   active[row.id], turns_by_job[jid] = t, t
   record(row.id, "thread:turn_queued", { thread_id = row.id, turn = turn_view(t) })
   return ok({ accepted = true, id = jid, turn = turn_view(t), thread_id = row.id }, 202)
@@ -593,13 +594,29 @@ function M.resume_thread(tid, opts)
       return nil, "conflict"
     end
   end
-  local jid = control.enqueue_prompt(opts.interrupted and "(continued after an interruption)"
+  -- the cut-off turn was a goal's (BSWARM-11): the goal is taken up again,
+  -- from what each of its tasks had reached
+  local meta = type(row.meta) == "table" and row.meta or {}
+  local gid = opts.interrupted and type(meta.interrupted) == "table" and meta.interrupted.goal or nil
+  if gid and not require("goalstore").resume(gid, { why = "continued after an interruption" }) then
+    return nil, "conflict"
+  end
+  local jid = control.enqueue_prompt(gid and "(goal " .. gid .. " continued after an interruption)"
+      or opts.interrupted and "(continued after an interruption)"
       or "(continued after an approval)", opts.interrupted and "resume" or "approvals",
-    { thread_id = tid, approvals = "park", resume = true, interrupted = opts.interrupted and true or nil })
-  local t = { id = jid, thread_id = tid, state = "queued", queued_at = os.time(), resumed = true }
+    { thread_id = tid, approvals = "park", resume = true, interrupted = opts.interrupted and true or nil,
+      decorate = gid and function(ev) M.goal_job(ev, gid) end or nil })
+  local t = { id = jid, thread_id = tid, state = "queued", queued_at = os.time(), resumed = true, goal_id = gid }
   active[tid], turns_by_job[jid] = t, t
   record(tid, "thread:turn_queued", { thread_id = tid, turn = turn_view(t), resumed = true })
   return jid
+end
+
+-- goal_job(ev, goal_id): the queued job is that goal's run (lua/goaltasks.lua),
+-- not a prompt for the model.
+function M.goal_job(ev, goal_id)
+  ev.goal_id = goal_id
+  require("goalstore").hold(goal_id)
 end
 
 -- interrupted() -> rows whose last turn was cut off, newest first.
@@ -859,11 +876,23 @@ local function set_interrupted(tid, reason, turn_id, extra)
     -- unstarted: the cut-off turn never began; its prompt is first in the
     -- thread's queue (BSWARM-63)
     meta.interrupted = { reason = reason, at = os.time(), turn = turn_id,
-      unstarted = extra and extra.unstarted or nil }
+      unstarted = extra and extra.unstarted or nil, goal = extra and extra.goal or nil }
   end
   pcall(TS().set, tid, { meta = meta })
 end
 M.set_interrupted = set_interrupted
+
+-- The goal the thread's running turn is (BSWARM-11), or none: written as a
+-- turn starts, so a serve that dies under it leaves the next one knowing what
+-- to take up again. The read-modify-write does not yield.
+local function set_turn_goal(tid, goal_id)
+  local okg, row = pcall(TS().get, tid)
+  if not okg or not row then return end
+  local meta = type(row.meta) == "table" and row.meta or {}
+  if meta.turn_goal == goal_id then return end
+  meta.turn_goal = goal_id
+  pcall(TS().set, tid, { meta = meta })
+end
 
 -- ---- auto-settle (BMUX-191) ------------------------------------------------------
 -- A settled thread drops out of ?view=active. Besides PATCH {settled}, the
@@ -900,6 +929,7 @@ local function on_running(_, ev)
   if not t then return end
   t.state, t.started_at = "running", os.time()
   set_interrupted(t.thread_id, nil)
+  set_turn_goal(t.thread_id, ev.goal_id)
   pcall(auto_unsettle, t.thread_id)
   bog.events.emit("thread:turn_start", { thread_id = t.thread_id, turn = turn_view(t) })
 end
@@ -933,12 +963,12 @@ local function on_done(_, ev)
     t.state, t.ok, t.reason = "interrupted", false, tostring(ev.interrupted)
     local kept = not ev.resume and type(ev.prompt) == "string" and ev.prompt ~= ""
       and fu_push(t.thread_id, ev.prompt, ev.approvals == "headless" and "headless" or "park", true, nil, true)
-    set_interrupted(t.thread_id, t.reason, t.id, kept and { unstarted = true } or nil)
+    set_interrupted(t.thread_id, t.reason, t.id, (kept or ev.goal_id) and { unstarted = kept and true or nil, goal = ev.goal_id } or nil)
   elseif ev.cancelled and ev.interrupted then
     -- the serve is draining (BSWARM-55): not a cancel anyone asked for; the
     -- thread is marked so resume (or resume_on_start) continues it
     t.state, t.ok, t.reason = "interrupted", false, tostring(ev.interrupted)
-    set_interrupted(t.thread_id, t.reason, t.id)
+    set_interrupted(t.thread_id, t.reason, t.id, { goal = ev.goal_id })
   elseif ev.cancelled or t.cancel_requested then t.state, t.ok = "cancelled", false
   elseif ev.ok then t.state, t.ok = "done", true
   else t.state, t.ok, t.error = "failed", false, tostring(ev.result or "failed"):sub(1, 2000) end
@@ -2305,7 +2335,101 @@ local function routes(C)
     s.effects, s.transitions, s.artifacts = arr(s.effects), arr(s.transitions), arr(s.artifacts)
     return ok({ api = M.API, goal = s })
   end, "one stored goal: transitions, workers with terminal state, attention and review evidence, "
-    .. "uncertain effects, artifacts")
+    .. "uncertain effects, artifacts; for a goal run as tasks also each task's state and review, and the "
+    .. "integrated branch with the evidence of its verify command")
+
+  -- a goal run as independent tasks (BSWARM-11, lua/goaltasks.lua): it is a
+  -- turn of its thread, so the thread's rules, approvals, queue and cancel
+  -- apply to it as to any turn
+  R("POST", "/goals", function(req)
+    local b = body_table(req)
+    if type(b) ~= "table" then return err(400, "bad_request", "body must be a JSON object") end
+    if type(b.thread) ~= "string" then return err(400, "bad_request", "a goal runs in a thread: give its id as `thread`") end
+    local row, e1, e2, e3 = load(b.thread)
+    if not row then return e1, e2, e3 end
+    if not (row.repo and row.cwd) then
+      return err(409, "conflict", "thread " .. row.id .. " has no repository to give the tasks worktrees from")
+    end
+    local GT = require("goaltasks")
+    local o = { task = b.task, tasks = b.tasks, verify = b.verify, workers = b.workers, attempts = b.attempts,
+      deadline_s = b.deadline_s, budget_usd = b.budget_usd, parent_thread = row.id, cwd = row.cwd }
+    local okc, why = GT.check(o)
+    if not okc then return err(400, "bad_request", why) end
+    local opts = { source = "goal", approvals = b.approvals }
+    opts.decorate = function(ev)
+      local id, owhy = GT.open(o)
+      if not id then error("goal: " .. tostring(owhy), 0) end
+      opts.goal_id = id
+      M.goal_job(ev, id)
+    end
+    local s, body, h = M.prompt_thread(row, "Goal: " .. b.task, opts)
+    if s ~= 202 then return s, body, h end
+    return ok({ api = M.API, accepted = true, goal_id = opts.goal_id, thread_id = row.id,
+      turn = turn_view(active[row.id]) }, 202)
+  end, "run a goal as independent tasks, as a turn of a thread: {thread, task, tasks: [text | {task, name?, after?, "
+    .. "model?, backend?, machine?}], verify?, workers?, attempts?, deadline_s?, budget_usd?, approvals?}. Each task "
+    .. "has an agent, worktree and branch of its own, is reviewed, and merged on the goal's branch, where verify runs")
+
+  -- the goal of a route below, with the turn that runs it (or waits to)
+  local function split_goal(raw)
+    local g, row = require("goalstore").get(raw)
+    if not g then return nil, err(404, "not_found", "no such goal: " .. tostring(raw)) end
+    if not g.split then return nil, err(409, "conflict", "goal " .. row.id .. " is not run as tasks") end
+    local t = row.parent_thread and active[row.parent_thread]
+    return g, row, t and t.goal_id == row.id and t or nil
+  end
+
+  R("POST", "/goals/([^/]+)/retry", function(req, raw)
+    local b = body_table(req)
+    if type(b) ~= "table" then return err(400, "bad_request", "body must be a JSON object") end
+    local g, row, t, t2 = split_goal(raw)
+    if not g then return row, t, t2 end
+    local GT, GS = require("goaltasks"), require("goalstore")
+    local known, why = GT.has(g, b.task)
+    if not known then return err(404, "not_found", why) end
+    if t then
+      if not GT.running(row.id) then return err(409, "turn_active", "goal " .. row.id .. " is waiting for its turn") end
+      if b.task == nil then return err(409, "turn_active", "goal " .. row.id .. " is running; name the `task` to try again") end
+      local okr, rwhy = GT.retry(row.id, b.task)
+      if not okr then return err(409, "conflict", rwhy) end
+      return ok({ api = M.API, accepted = true, goal_id = row.id, turn = turn_view(t) }, 202)
+    end
+    if not GS.resumable(row.id) then
+      return err(409, "conflict", "goal " .. row.id .. " is " .. tostring(GS.status_of(row.id)))
+    end
+    local parent = row.parent_thread and TS().get(row.parent_thread)
+    if not parent then return err(409, "conflict", "goal " .. row.id .. " has no thread here; /goal retry in the REPL runs it") end
+    local opts = { source = "goal", approvals = b.approvals, goal_id = row.id }
+    opts.decorate = function(ev)
+      local spec, swhy = GS.resume(row.id, { task = b.task, why = "retried by a person" })
+      if not spec then error("goal: " .. tostring(swhy), 0) end
+      M.goal_job(ev, row.id)
+    end
+    local s, body, h = M.prompt_thread(parent, "Goal, tried again: " .. g.task, opts)
+    if s ~= 202 then return s, body, h end
+    return ok({ api = M.API, accepted = true, goal_id = row.id, turn = turn_view(active[parent.id]) }, 202)
+  end, "try a goal's unfinished tasks again, or one: {task?}. A running goal takes up the named task at once; "
+    .. "for one that ended this is a new turn of its thread")
+
+  R("POST", "/goals/([^/]+)/stop", function(req, raw)
+    local b = body_table(req)
+    if type(b) ~= "table" then return err(400, "bad_request", "body must be a JSON object") end
+    local g, row, t, t2 = split_goal(raw)
+    if not g then return row, t, t2 end
+    if not t then return err(409, "no_active_turn", "goal " .. row.id .. " is not running") end
+    local GT = require("goaltasks")
+    if b.task ~= nil then
+      local known, why = GT.has(g, b.task)
+      if not known then return err(404, "not_found", why) end
+      local oks, swhy = GT.stop(row.id, b.task)
+      if not oks then return err(409, "conflict", swhy) end
+      return ok({ api = M.API, accepted = true, goal_id = row.id, turn = turn_view(t) }, 202)
+    end
+    t.cancel_requested = true
+    control.cancel_job(t.id)
+    record(row.parent_thread, "thread:turn_cancel_requested", { thread_id = row.parent_thread, turn = turn_view(t) })
+    return ok({ api = M.API, accepted = true, goal_id = row.id, turn = turn_view(t) }, 202)
+  end, "stop a running goal, or one task of it while the others go on: {task?}")
 
   R("POST", "/threads/([^/]+)/cancel", function(req, raw)
     local row, e1, e2, e3 = load(raw)
@@ -3554,7 +3678,7 @@ function M.start(opts)
         local tid_ = "interrupted_" .. os.time()
         remember({ id = tid_, thread_id = r.id, state = "interrupted", ok = false, reason = "crash",
           ended_at = os.time(), error = "the serve stopped during this turn" })
-        set_interrupted(r.id, "crash", tid_)
+        set_interrupted(r.id, "crash", tid_, { goal = type(r.meta) == "table" and r.meta.turn_goal or nil })
       end
     end
   end

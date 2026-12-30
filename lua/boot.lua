@@ -1306,7 +1306,8 @@ local function handle_command(line)
       bog.save_session()
     end
   elseif cmd == "goal" then
-    -- /goal [status|resume|replan] <id>: reopen a stored goal (BSWARM-13/15).
+    -- /goal [status|resume|replan] <id>: reopen a stored goal (BSWARM-13/15);
+    -- /goal split|retry: one run as independent tasks (BSWARM-11).
     -- Resume and replan are always this explicit act; nothing resumes a goal
     -- on its own.
     local r = require("goalstore").command(rest, function(spec)

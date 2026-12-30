@@ -198,8 +198,9 @@ server on this machine reads `LOCAL_API_KEY`.
 In a conversation, `/help` lists the commands and `@path` mentions a file. In the
 full-screen UI and Studio, `!command` runs a shell command without the model and
 Shift-Tab changes the permission mode. `/until <check> :: <task>` keeps working
-until a shell command succeeds. In a terminal, while agents run, Ctrl-C cancels,
-`p` pauses and `k` stops the newest.
+until a shell command succeeds, and `/goal split GOAL; TASK; TASK; verify CMD`
+gives each task to an agent of its own and merges what passes review. In a
+terminal, while agents run, Ctrl-C cancels, `p` pauses and `k` stops the newest.
 
 `boggart --help` lists the commands, the flags and the main environment
 variables. [Run settings](docs/run-settings.md) covers effort, context window,

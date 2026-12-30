@@ -468,6 +468,17 @@ function M.new_agent(p)
       for t_name in pairs(comms_allow) do allow[t_name] = true end
     end
   end
+  -- p.only: a set of tool names a host holds this agent to, whatever its
+  -- skills grant (a goal's reviewer only reads). An empty allow set means the
+  -- whole registry, so a set with nothing left in it is refused.
+  if p.only then
+    local kept = {}
+    for t_name in pairs(p.only) do
+      if next(allow) == nil or bog.tools.allowed(allow, t_name) then kept[t_name] = true end
+    end
+    if next(kept) == nil then error("only: none of these tools is granted", 0) end
+    allow = kept
+  end
   -- WHICH MODEL THIS AGENT USES.
   --
   -- The precedence, which is the whole contract and is worth stating once:
@@ -603,7 +614,8 @@ function M.new_agent(p)
     -- its file tools, bash and permission workspace are this directory.
     workdir = p.workdir,
     -- where this agent's result goes: its parent's mailbox, when the parent's
-    -- actor id is not one (a serve turn, tools_swarm.mailbox)
+    -- actor id is not one (a serve turn, tools_swarm.mailbox). false: nobody
+    -- reads it as mail (lua/goaltasks.lua reads the child's row instead)
     mailbox = p.mailbox,
     -- a foreign coding agent's CLI runs this child instead of the turn loop
     -- (spawn{backend = "claude"|"codex"}, lua/foreignagent.lua)
@@ -1246,7 +1258,7 @@ function M._run(rec, task)
       local okg, gerr = pcall(require("ctxgraph").record_return, prec.session, rec.id, ok, text)
       if not okg then bog.log("graph memory: child answer not recorded: " .. tostring(gerr)) end
     end
-    swarm.send(rec.id, rec.mailbox or rec.parent_id, bog.json.encode{
+    if rec.mailbox ~= false then swarm.send(rec.id, rec.mailbox or rec.parent_id, bog.json.encode{
       kind = "result", from = rec.id, agent = rec.spec_name or "agent", ok = ok, text = text,
       -- the parsed object when the child was spawned with a schema, so the
       -- coordinator branches on a value instead of re-reading prose
@@ -1262,7 +1274,7 @@ function M._run(rec, task)
       session_id = rec.foreign and rec.foreign.session_id or nil,
       usage = rec.foreign and rec.foreign.usage or nil,
       workdir = rec.foreign and (rec.workdir or rec.foreign.cwd) or nil,
-    })
+    }) end
   end
   rec.final_status,rec.final_error=status,why
   M.live_recs[rec.id] = nil
@@ -1352,7 +1364,7 @@ function M.spawn(p)
   if kid then
     rec.parent_thread = kid.parent_thread
     kids.started(kid, rec)
-    kids.claim_root(kid)
+    kids.claim_root(kid, rec.workdir)
   end
   local task = p.task or ""
   if rec.forked_from then task = require("fork").directive(p.parent_id, task) end

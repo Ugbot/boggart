@@ -154,6 +154,10 @@ end
 --   goal_id   = string,                       -- continue a stored goal (from
 --                                             -- goalstore.resume / .spec)
 --   turns_done, resume_note, last_detail      -- set by goalstore.spec
+--   tasks     = {string | {task=, name=, ...}, ...},  -- run the goal as
+--                                             -- independent tasks, each by its
+--                                             -- own agent (lua/goaltasks.lua),
+--   verify    = string,                       -- and this command decides
 -- }
 -- returns { met, turns, detail, budget, stop, goal_id }
 --   stop is nil when the goal was met or its turns ran out, "deadline" or
@@ -204,8 +208,9 @@ function M.run(spec)
   -- crash part way leaves a goal a human can reopen (BSWARM-13). If the run
   -- unwinds with an error the goal stays "running" with no driver, which every
   -- reader sees as interrupted.
+  local tasks = type(spec.tasks) == "table" or spec.split == true
   local GS, goal_id
-  if spec.goal_id or spec.persist then
+  if (spec.goal_id or spec.persist) and not tasks then
     GS = require("goalstore")
     goal_id = spec.goal_id
     if not goal_id then
@@ -229,6 +234,7 @@ function M.run(spec)
     if spec.budget_usd and L.over_budget(sess) then return "budget_usd" end
     return nil
   end
+  if tasks then return require("goaltasks").run(spec, limit_hit) end
 
   -- What it may cost, before any turn spends anything (BMUX-338). The
   -- estimate goes back in the result; a front end shows it via on_estimate.

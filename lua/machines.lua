@@ -722,7 +722,7 @@ function M.spawn(ctx)
   if not there then
     return nil, "config.json does not say where " .. repo .. " is on " .. m.name .. " (machines." .. m.name .. ".repos)"
   end
-  local head = git1(dir, { "rev-parse", "--verify", "-q", "HEAD" })
+  local head = ctx.base or git1(dir, { "rev-parse", "--verify", "-q", "HEAD" })
   if not head then return nil, "the repository has no commit yet" end
   local conn, cwhy = M.open(m)
   if not conn then return nil, cwhy end
@@ -740,7 +740,7 @@ function M.spawn(ctx)
     job.deadline = now() + job.deadline_s
   end
   local kids = require("threadkids")
-  job.kid = kids.prepare({ parent_id = ctx.parent_id, name = ctx.args.name or m.name, task = ctx.task, model = job.model })
+  job.kid = kids.prepare({ parent_id = ctx.parent_id, parent_thread = ctx.parent_thread, name = ctx.args.name or m.name, task = ctx.task, model = job.model })
   if job.kid then kids.started(job.kid, { id = ctx.id }) end
   note_kid(job)
   M.jobs[job.id] = job

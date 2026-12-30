@@ -82,6 +82,10 @@ Arguments another machine cannot honour are refused, not ignored: `verify`,
 `deliverables`, `agent`, `skills`, `fork`, budgets and the rest. `task`,
 `name`, `model` and `deadline_s` are taken.
 
+A goal run as tasks can send one of them to a machine: `machine` on the task in
+`POST /goals` ([serve-threads-api.md](serve-threads-api.md)). The work is
+reviewed and merged here, like that of the tasks done here.
+
 ## Approvals
 
 The child runs in the parent's permission mode, or a stricter one if the other

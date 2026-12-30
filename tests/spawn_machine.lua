@@ -9,6 +9,8 @@
 --   * a refusal here is a refusal there; no branch is made for no change
 --   * "always" is kept on the child's thread there and nowhere here
 --   * stopping the parent stops the child, and what it had done comes back
+--   * a task of a goal can name the machine: its branch is reviewed and merged
+--     here like any other (BSWARM-11, lua/goaltasks.lua)
 --   * what another machine cannot keep is refused before anything is sent
 --   * with nobody to ask (-p) the child's calls are refused
 --   * a child left behind by a serve that died is listed and recovered
@@ -35,6 +37,8 @@ local function parent(match, task, name)
     { await_spawned = { id = "toolu_w" .. name, timeout_s = 200 } }, { text = "parent of " .. name .. " done" } } }
 end
 F.start_model({ routes = {
+  { match = "Review one task's work: far", replies = { { text = '{"accept": true, "summary": "fine"}' } } },
+  { match = "C-GOAL", replies = { write_call("toolu_c8", "far.txt", "from afar\n"), { text = "child did its part" } } },
   parent("P-OK", "C-OK make a file", "ok"),
   { match = "C-OK", replies = { write_call("toolu_c1", "made.txt", "made there\n"), { text = "child wrote it" } } },
   parent("P-NO", "C-NO make a file", "no"),
@@ -179,6 +183,24 @@ local function body()
   eq(c.outcome, "cancelled", "its row says it was stopped")
   ck(c.branch and at(c.branch, "partial.txt") == "half", "what it had written came back")
   F.write(hold, "")
+
+  -- a goal's task there
+  local s0, b0 = F.http("POST", "/threads", { repo = F.repo, title = "a goal", mode = "auto" })
+  eq(s0, 201, "goal: thread opened")
+  s0, b0 = F.http("POST", "/goals", { thread = b0.thread.id, task = "one file", verify = "grep afar far.txt",
+    tasks = { { name = "far", task = "C-GOAL make a file", machine = "attic" } } })
+  eq(s0, 202, "goal: taken")
+  ask = first_ask(b0.thread_id)
+  eq(ask and ask.agent, "far", "goal: its write asks here, under the task's name")
+  if ask then answer(b0.thread_id, ask, "allow") end
+  local goal = F.wait_for(function()
+    local _, r = F.http("GET", "/goals/" .. tostring(b0.goal_id))
+    return type(r) == "table" and r.goal and r.goal.status ~= "running" and r.goal
+  end) or { workers = {}, integration = {} }
+  eq(goal.status, "met", "goal: met [" .. F.oneline(tostring(goal.detail)) .. "]")
+  eq((goal.workers[1] or {}).machine, "attic", "goal: the work was done on attic")
+  ck(goal.integration.branch and at(goal.integration.branch, "far.txt") == "from afar", "goal: and merged here")
+  eq(#attic_threads(), 0, "goal: nothing is left on attic")
 
   -- refused before anything is sent
   id = begin("P-BAD")

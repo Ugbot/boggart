@@ -15,6 +15,8 @@
 --   worker:<thread>                 one worker
 --   attention:<kind>:<id>           something a person has to answer
 --   evidence:<thread>               a worker's review evidence
+--   integration                     a goal run as tasks: the merged branch and
+--                                   the result of its verify command
 --
 -- jump goes to the input a person is needed for and remembers where to come
 -- back to: the review evidence of the worker that asked (the goal for a
@@ -37,6 +39,8 @@ local function evidence_text(w)
   if ev.commit then parts[#parts + 1] = "commit " .. tostring(ev.commit):sub(1, 10) end
   if ev.branch then parts[#parts + 1] = "branch " .. tostring(ev.branch) end
   if ev.diff_stat then parts[#parts + 1] = tostring(ev.diff_stat) end
+  local review = ev.review and require("goaltasks").review_text(ev.review)
+  if review then table.insert(parts, 1, one_line(review, 160)) end
   if ev.uncommitted then parts[#parts + 1] = tostring(ev.uncommitted) .. " uncommitted" end
   if ev.error then parts[#parts + 1] = "error: " .. one_line(ev.error, 80) end
   if #parts == 0 then parts[1] = ev.outcome and ("outcome " .. tostring(ev.outcome)) or "no evidence yet" end
@@ -57,13 +61,27 @@ function M.rows(s)
   for _, a in ipairs(s.attention or {}) do
     if not a.worker then out[#out + 1] = attention_row(a, 1) end
   end
+  local tasks = {}
+  for _, t in ipairs(s.tasks or {}) do
+    if t.thread then tasks[t.thread] = t
+    else
+      -- no agent has it yet
+      out[#out + 1] = { key = "task:" .. t.name, kind = "worker", depth = 1,
+        text = one_line(require("goaltasks").task_text(t), 200) }
+    end
+  end
   for _, w in ipairs(s.workers or {}) do
     out[#out + 1] = { key = "worker:" .. w.id, kind = "worker", depth = 1, thread_id = w.id,
       text = string.format("%s  %s  %s%s", w.id, tostring(w.state or "?"), one_line(w.name or "", 40),
-        (w.outcome and w.outcome ~= "running") and ("  " .. tostring(w.outcome)) or "") }
+        (w.outcome and w.outcome ~= "running") and ("  " .. tostring(w.outcome)) or "")
+        .. (tasks[w.id] and "  " .. one_line(require("goaltasks").task_text(tasks[w.id]), 160) or "") }
     for _, a in ipairs(w.attention or {}) do out[#out + 1] = attention_row(a, 2) end
     out[#out + 1] = { key = "evidence:" .. w.id, kind = "evidence", depth = 2, thread_id = w.id,
       evidence = w.evidence, text = "review: " .. evidence_text(w) }
+  end
+  if s.integration then
+    out[#out + 1] = { key = "integration", kind = "evidence", depth = 1, thread_id = s.integration.thread,
+      evidence = s.integration.verify, text = one_line(require("goaltasks").integration_text(s), 240) }
   end
   return out
 end

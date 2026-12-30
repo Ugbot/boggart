@@ -3016,6 +3016,9 @@ function M.ask_providers(name, input, why, st, opts)
   return true, nil, rec.approval or { kind = "provider", name = chosen.name, actor = rec.actor }
 end
 
+-- wrap_run(run, st, hooks) -> run_tool, context: a tool runner under st and the
+-- hooks' approvals, and the invocation context it admits calls in, for host
+-- code that makes calls of its own in the same turn (lua/goaltasks.lua).
 function M.wrap_run(run, st, hooks)
   hooks=hooks or {}; st=st or M.state()
   local invoke=require("invoke")
@@ -3079,7 +3082,7 @@ function M.wrap_run(run, st, hooks)
       hooks.on_deny(name,input)
     end
     return result
-  end
+  end, context
 end
 
 -- Options a turn driver passes to api.run_on so chat-mode, the approval wrap,
@@ -3095,7 +3098,7 @@ function M.turn_opts(extra, hooks)
   extra = extra or {}
   local st = extra.state or (hooks and hooks.state) or M.state()
   if extra.run_tool == nil then
-    extra.run_tool = M.wrap_run(bog.tools.run, st, hooks)
+    extra.run_tool = (M.wrap_run(bog.tools.run, st, hooks))
   end
   if st.mode == "chat" and extra.tools == nil then
     extra.tools = function() return {} end

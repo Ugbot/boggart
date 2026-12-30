@@ -228,7 +228,7 @@ function M.remove_placer(name)
 end
 
 -- Hand a spawn to the first placer that accepts its placement. -> json | "Tool error: ..."
-local function place(a)
+local function place(a, host)
   local placer
   for _, p in ipairs(M.placers) do
     local okp, yes = pcall(p.accepts, a.placement, a)
@@ -238,7 +238,8 @@ local function place(a)
   local args = {}
   for k, v in pairs(a) do if k ~= "placement" then args[k] = v end end
   local parent = bog.sched.current()
-  local mailbox = M.mailbox()
+  local mailbox = host and host.mailbox
+  if mailbox == nil then mailbox = M.mailbox() end
   local db_parent = math.type(parent) == "integer" and parent or nil
   if not db_parent then
     local S = (bog.active_session and bog.active_session()) or bog.session
@@ -251,7 +252,8 @@ local function place(a)
     status = "running", spec = { placer = placer.name } }
   local reported = false
   local ctx = { placement = a.placement, task = a.task, args = args, id = id,
-    parent_id = parent, mailbox = mailbox, placer = placer.name }
+    parent_id = parent, mailbox = mailbox, placer = placer.name,
+    parent_thread = host and host.parent_thread, base = host and host.base }
   function ctx.report(ok, text, extra)
     if reported then return false end
     reported = true
@@ -261,7 +263,7 @@ local function place(a)
     if type(extra) == "table" then
       for k, v in pairs(extra) do if msg[k] == nil then msg[k] = v end end
     end
-    swarm.send(id, mailbox, json.encode(msg))
+    if mailbox then swarm.send(id, mailbox, json.encode(msg)) end
     return true
   end
   local okc, res, why = pcall(placer.spawn, ctx)
@@ -315,7 +317,9 @@ defs.spawn = {
     },
     required = { "task" },
   },
-  run = function(a)
+  -- host: what only code in this process may add (M.spawn_for); a tool call
+  -- has no way to pass it
+  run = function(a, _, host)
     if type(a.task) ~= "string" or a.task == "" then return "Tool error: spawn requires 'task'" end
     -- The fanout cap is what distinguishes single-agent mode from a swarm, and
     -- it is enforced here rather than by hiding the tool: refusing with the
@@ -331,7 +335,7 @@ defs.spawn = {
         return "Tool error: [validation_error] placement cannot be combined with fork: "
           .. "a fork copies your conversation in this process"
       end
-      return place(a)
+      return place(a, host)
     end
     local FA = require("foreignagent")
     local berr = FA.check_backend(a.backend)
@@ -386,6 +390,8 @@ defs.spawn = {
        and (type(a.verify.cmd) ~= "string" or not a.verify.cmd:find("%S") or a.verify.tool ~= nil) then
       return "Tool error: [validation_error] verify.cmd is a non-empty command, and not combined with verify.tool"
     end
+    local mailbox = host and host.mailbox
+    if mailbox == nil then mailbox = M.mailbox() end
     local okc, id = pcall(bog.thread.spawn, {
       task = a.task, agent = a.agent, model = (not foreign) and a.model or nil, skills = a.skills,
       pack = (not foreign) and type(a.pack) == "string" and a.pack or nil,
@@ -396,12 +402,15 @@ defs.spawn = {
       deliverables = a.deliverables, verify = a.verify, effort = a.effort,
       task_key = type(a.task_key) == "string" and a.task_key or nil,
       schema = a.schema, budget = a.budget, perms = a.perms, fork = fork or nil, sandbox = a.sandbox,
-      parent_id = bog.sched.current(), mailbox = (M.mailbox()), worktree = worktree == true or nil,
+      parent_id = bog.sched.current(), mailbox = mailbox, worktree = worktree == true or nil,
       name = type(a.name) == "string" and a.name or nil,
       deadline_s = tonumber(a.deadline_s), budget_usd = tonumber(a.budget_usd),
       budget_usd_unpriced = a.budget_usd_unpriced,
+      parent_thread = host and host.parent_thread, base = host and host.base,
+      workdir = host and host.workdir, only = host and host.only,
     })
     if not okc then return "Tool error: [validation_error] " .. tostring(id) end
+    if host then host.rec = bog.thread.live_recs[id] end
     local kid = require("threadkids").of_agent(id)
     local fmode = foreign and (foreign.backend == "claude" and foreign.policy.claude_mode or foreign.policy.sandbox) or nil
     local crec = bog.thread.live_recs[id]
@@ -413,6 +422,20 @@ defs.spawn = {
     return json.encode{ spawned = id, backend = foreign and foreign.backend or nil, permission = fmode, sandbox = sandbox }
   end,
 }
+
+-- spawn_for(args, host) -> what the spawn tool answers. The same spawn, admitted
+-- as the same call under the caller's permissions, for code in this process
+-- that starts children itself (lua/goaltasks.lua). host:
+--   parent_thread  the thread row the child goes under
+--   base           the commit its worktree is cut from
+--   workdir        the directory it works in when it has no worktree
+--   only           a set of tool names it is held to
+--   mailbox        where its result goes; false for nowhere
+-- and host.rec is the child's record once it has started here.
+function M.spawn_for(args, host)
+  return require("invoke").string(nil, "spawn", args, { registry = bog.tools,
+    runner = function(_, a) return defs.spawn.run(a, nil, host) end })
+end
 
 -- Every wait has a deadline (ben-2026-11-25-1): await gives up after
 -- timeout_s (default BOGGART_AWAIT_TIMEOUT, 1800 s; at most a day) and says

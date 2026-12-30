@@ -262,7 +262,10 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/threads/:id/cancel` | `{turn?}` | 202 `{accepted, turn}`; on a child thread 202 `{accepted, thread_id, child}` |
 | GET | `/threads/:id/children` | | 200 `{api, thread_id, children, running}` |
 | GET | `/goals` | | 200 `{api, goals:[{id, title, status, turns}]}` |
-| GET | `/goals/:id` | | 200 `{api, goal:{id, task, status, turns, max_turns, detail, plan, transitions, workers, attention, uncertain, effects, artifacts}}`; 404 unknown |
+| GET | `/goals/:id` | | 200 `{api, goal:{id, task, status, turns, max_turns, detail, plan, transitions, workers, attention, uncertain, effects, artifacts, tasks?, integration?}}`; 404 unknown |
+| POST | `/goals` | `{thread, task, tasks:[text \| {task, name?, after?, model?, backend?, machine?}], verify?, workers?, attempts?, deadline_s?, budget_usd?, approvals?}` | 202 `{api, accepted, goal_id, thread_id, turn}`; 400, or the 409s of a prompt (BSWARM-11) |
+| POST | `/goals/:id/retry` | `{task?}` | 202 `{api, accepted, goal_id, turn}`; 409 while it runs and no task is named, or when it is met |
+| POST | `/goals/:id/stop` | `{task?}` | 202 `{api, accepted, goal_id, turn}`; 409 when it is not running |
 | GET | `/goals/locate/:thread` | | 200 `{api, goal_id, worker, review}`: the goal above a worker thread and that worker's review evidence; 404 when none |
 | GET | `/threads/:id/events` | `?since=<seq>` | SSE stream |
 | GET | `/threads/:id/events/log` | `?since=<seq>` | 200 `{api, thread_id, epoch, last_seq, gap, events}` |
@@ -813,12 +816,62 @@ N]`, `/goal replan <id> [step; step]`). A resumed goal keeps its turn count, is
 told which effects are uncertain, and the identical call (same tool, same
 input) is refused unless the person chose that effect with `rerun N`.
 
+#### A goal run as tasks (BSWARM-11)
+
+`POST /goals` runs one goal as a few independent tasks (`lua/goaltasks.lua`).
+It is a turn of the thread it names: the thread's mode, rules and approvals
+hold for it, `POST /threads/:id/cancel` stops it, and what came of it is the
+turn's text. The steps:
+
+1. Each task gets an agent, a worktree and a branch of its own, started from
+   the thread's `HEAD` (edits not committed there are not in it). Two run at a
+   time; `workers` asks for up to four. `after: [names]` holds a task back until
+   those tasks are merged, and it then starts from the merged work.
+2. What an agent commits is reviewed by another agent. It is given the task and
+   the diff, can read the files and has no tool that writes, runs a command or
+   reaches the network. Only a clear yes accepts. A rejected task goes back to
+   an agent with the findings, on top of its own commit.
+3. Accepted work is merged on the goal's branch, a thread of its own under the
+   goal, so its diff, push and pull request routes are the usual ones. A task
+   that conflicts with one merged before it is done again on top of that one.
+4. Once every task is merged, `verify` runs in that tree, admitted as a `bash`
+   call. Without one, the project's own test command is used. The goal is `met`
+   when it passes. The thread's own branch never moves: taking the work from the
+   goal's branch is left to a person.
+
+A task is tried `attempts` times (2) before it waits for a person, up to 8 tasks
+in all. `machine` names a machine the task's agent runs on
+([machines.md](machines.md)); its work comes back as a branch and is reviewed
+and merged here.
+
+`GET /goals/:id` then has `tasks` (each with `state`, `attempt`, `thread`,
+`branch`, `commit`, `why`, `integrated` and `review: {verdict, summary, findings,
+commit}`) and `integration` (`thread`, `branch`, `commit` and `verify: {command,
+ok, code, output, commit, at, seconds}`, the output cut to its last 4,000
+bytes). A task's state is `pending`, `running`, `reviewing`, `accepted`,
+`rejected`, `failed`, `conflict`, `unreviewed`, `stopped` or, when its goal was
+cut off, `interrupted`. `goal:transition` names the `task` whose state changed.
+In `/nav` the worker and evidence rows carry the task and its review, a task no
+agent has yet is a `task:<name>` row, and `integration` is the merged branch.
+
+`POST /goals/:id/stop {task}` stops one task and leaves the rest at work;
+without `task` it stops the goal. `POST /goals/:id/retry` tries the unfinished
+tasks again, or the one it names: at once in a running goal, as a new turn of
+the thread otherwise. Naming a merged task after a failed `verify` opens it
+again with the output. A goal cut off by a drain or a crash goes on with `POST
+/threads/:id/resume` (or `resume_on_start` after a drain): merged tasks stay
+merged, and a commit that was with the reviewer is only reviewed again.
+
+The turn queue of a serve is serial, so other threads' turns wait while a goal
+runs, as they do for any turn. The REPL's forms are `/goal split GOAL; TASK;
+TASK [; verify CMD]` and `/goal retry <id> [TASK]`.
+
 Every surface moves one selection over a goal (`lua/goalnav.lua`), stored
 with the goal (`meta.goal.nav`), so the REPL, the bmux Goals pane (Ctrl-B `G`)
 and Studio's Goals tab (`goals:open`) never disagree on what is selected.
 `GET /goals/:id/nav` returns the goal as keyed rows, in drawing order (`goal`,
-`worker:<thread>`, `attention:<kind>:<id>`, `evidence:<thread>`, each with
-`kind`, `depth`, `text` and the `thread_id` it opens), with `selected`,
+`worker:<thread>`, `attention:<kind>:<id>`, `evidence:<thread>`, and for a goal
+run as tasks `task:<name>` and `integration`, each with `kind`, `depth`, `text` and the `thread_id` it opens), with `selected`,
 `return_to`, `surface` (who moved it last) and `revision`. `POST
 /goals/:id/nav` moves it: `{op: "move", delta}` (keys), `{op: "select", key}`
 (a click), `{op: "jump"}` (the next ask after the selection, remembering that

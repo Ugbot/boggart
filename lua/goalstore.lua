@@ -21,6 +21,10 @@
 --   transitions  {from, to, at, why}: every status change, so a human sees
 --                what resume and replan did
 --   owner        {pid, host} of the process driving it
+--   split        only for a goal run as tasks (BSWARM-11, lua/goaltasks.lua):
+--                the tasks with their state, attempt, commit and review, and
+--                the branch their accepted work is integrated on, with the
+--                evidence of the last verification
 --
 -- Resume and replan are explicit human actions, never automatic. A resumed
 -- goal never repeats an uncertain effect blindly: the identical call (same
@@ -32,6 +36,7 @@ local M = {}
 
 local function TS() return require("threadstore") end
 local function K() return require("threadkids") end
+local function GT() return require("goaltasks") end
 
 -- Goals this process is driving now: id -> {handles = {...}, session = sid}.
 -- A goal whose status is running and is not here (and whose owner process is
@@ -74,6 +79,22 @@ local function call_hash(name, input)
   if ok and h then return h end
   local okj, j = pcall(json.encode, input or {})
   return tostring(name) .. "\0" .. (okj and j or "")
+end
+
+-- effect(g, n): the effect numbered n. Numbers are never used again, so once
+-- the oldest settled ones have been dropped they are not positions.
+M.EFFECTS_MAX = 400
+local function effect(g, n)
+  for i = #g.effects, 1, -1 do if g.effects[i].n == n then return g.effects[i] end end
+end
+local function add_effect(g, e)
+  e.n = (g.effects[#g.effects] and g.effects[#g.effects].n or 0) + 1
+  g.effects[#g.effects + 1] = e
+  if #g.effects <= M.EFFECTS_MAX then return e end
+  for i, old in ipairs(g.effects) do
+    if old.state == "done" or old.state == "failed" then table.remove(g.effects, i); break end
+  end
+  return e
 end
 
 -- Read-only tools change nothing, so they are never an effect worth tracking.
@@ -143,13 +164,14 @@ end
 
 -- open(spec) -> id | nil, err. A new goal, running in this process. Its parent
 -- is the thread the current turn is bound to, and it works in that thread's
--- checkout, so a worktree worker is cut from the right repository.
+-- checkout, so a worktree worker is cut from the right repository. A caller
+-- outside a turn names them: spec.parent_thread, or spec.repo and spec.cwd.
 function M.open(spec)
   assert(type(spec) == "table" and type(spec.task) == "string", "goalstore.open needs a task")
   local done, done_kind = done_spec(spec.done)
-  local parent
+  local parent = spec.parent_thread
   local tops = package.loaded.threadops
-  if type(tops) == "table" and type(tops.current) == "function" then
+  if not parent and type(tops) == "table" and type(tops.current) == "function" then
     local ok, id = pcall(tops.current)
     if ok and type(id) == "string" and id ~= "" then parent = id end
   end
@@ -158,12 +180,12 @@ function M.open(spec)
     task = spec.task, done = done, done_kind = done_kind,
     max_turns = spec.max_turns, react = spec.react and true or nil,
     plan = type(spec.plan) == "table" and spec.plan or nil,
-    status = "running", turns = 0, effects = {}, transitions = {},
+    status = "running", turns = 0, effects = {}, transitions = {}, split = spec.split,
     owner = { pid = my_pid(), host = TS().hostname() }, created = now(),
   }
   g.transitions[1] = { to = "running", at = now(), why = "opened" }
   local row, err = TS().create{ title = "goal: " .. headline(spec.task), state = "running",
-    parent_thread = parent, repo = prow and prow.repo or nil, cwd = prow and prow.cwd or nil,
+    parent_thread = parent, repo = prow and prow.repo or spec.repo, cwd = prow and prow.cwd or spec.cwd,
     managed = false, meta = { goal = g } }
   if not row then return nil, err end
   emit("goal:transition", { goal_id = row.id, to = "running", why = "opened" })
@@ -173,16 +195,21 @@ end
 -- attach(id, session_id) -- this process drives the goal from now: its tool
 -- calls become effects, its spawns become its workers, and an uncertain effect
 -- not chosen for a re-run is refused. Returns a detach function.
-function M.attach(id, session_id)
+-- opts.tasks: a goal run as tasks (lua/goaltasks.lua). It names itself when it
+-- spawns, so it is not the process's active goal: on a serve, another thread's
+-- spawn must not become its worker. Only its workers' calls are its effects,
+-- and none is refused: a task that is tried again works in a tree of its own.
+function M.attach(id, session_id, opts)
   local row, g = load(id)
   if not row then return function() end end
   local ev = bog and bog.events
   local L = { handles = {}, session = session_id, pending = {}, blocked = {} }
-  for _, e in ipairs(g.effects) do
+  local tasks = opts and opts.tasks == true
+  for _, e in ipairs(tasks and {} or g.effects) do
     if e.state == "uncertain" and e.hash then L.blocked[e.hash] = e end
   end
   M.live[id] = L
-  stack[#stack + 1] = id
+  if not tasks then stack[#stack + 1] = id end
 
   local function worker_of(sid)
     if sid == nil or sid == session_id then return nil end
@@ -208,16 +235,15 @@ function M.attach(id, session_id)
       -- only the goal's own turns and its workers': another thread's turn in
       -- the same serve is not this goal's effect
       local worker = worker_of(d.session)
-      if session_id ~= nil and d.session ~= nil and tostring(d.session) ~= tostring(session_id)
-          and not worker then
+      if not worker and (tasks
+          or session_id ~= nil and d.session ~= nil and tostring(d.session) ~= tostring(session_id)) then
         return
       end
       local r2, g2 = load(id)
       if not r2 then return end
-      local e = { n = #g2.effects + 1, tool = d.name, summary = summarize(d.name, d.input),
+      local e = add_effect(g2, { tool = d.name, summary = summarize(d.name, d.input),
         hash = call_hash(d.name, d.input), worker = worker, state = "started",
-        at = now(), turn = g2.turns }
-      g2.effects[e.n] = e
+        at = now(), turn = g2.turns })
       if d.invocation_id ~= nil then L.pending[tostring(d.invocation_id)] = e.n end
       pcall(save, r2, g2)
     end, { desc = "goal: record effects", source = "goalstore" })
@@ -227,17 +253,45 @@ function M.attach(id, session_id)
       if not n then return end
       L.pending[tostring(d.invocation_id)] = nil
       local r2, g2 = load(id)
-      if not (r2 and g2.effects[n]) then return end
-      g2.effects[n].state = d.ok and "done" or "failed"
+      local e = r2 and effect(g2, n)
+      if not e then return end
+      e.state = d.ok and "done" or "failed"
       pcall(save, r2, g2)
     end, { desc = "goal: settle effects", source = "goalstore" })
   end
 
   return function()
-    for _, h in ipairs(L.handles) do pcall(ev.off, h) end
-    M.live[id] = nil
-    for i = #stack, 1, -1 do if stack[i] == id then table.remove(stack, i); break end end
+    if M.live[id] == L then M.release(id) end
   end
+end
+
+-- hold(id): the goal waits in the serve's queue, so nobody drives it yet and
+-- it is not interrupted either. release(id): this process no longer drives it
+-- (its run ended, or the actor that ran it was dropped).
+function M.hold(id) M.live[id] = M.live[id] or { handles = {} } end
+function M.release(id)
+  local L = M.live[id]
+  if not L then return end
+  for _, h in ipairs(L.handles) do pcall(bog.events.off, h) end
+  M.live[id] = nil
+  for i = #stack, 1, -1 do if stack[i] == id then table.remove(stack, i); break end end
+end
+
+-- update(id, fn) -> fn's result | nil, err. fn(goal, row) changes the stored
+-- goal in place. It must not yield: another write would be lost.
+function M.update(id, fn)
+  local row, g = load(id)
+  if not row then return nil, g end
+  local r = fn(g, row)
+  local okw, why = save(row, g)
+  if not okw then return nil, why end
+  return r == nil and true or r
+end
+-- get(id) -> the stored goal, its row | nil, err. A copy: change it with update.
+function M.get(id)
+  local row, g = load(id)
+  if not row then return nil, g end
+  return g, row
 end
 
 -- The goal this process is driving now (innermost), or nil. Spawns made while
@@ -260,7 +314,7 @@ function M.finish(id, r)
   g.turns, g.stop = r.turns, r.stop
   g.detail = r.detail and tostring(r.detail):sub(1, 2000) or nil
   local to = r.met and "met" or (r.stop and "stopped" or "unmet")
-  transition(row, g, to, r.met and "done-check passed" or (r.stop or "turn budget spent"))
+  transition(row, g, to, r.why or (r.met and "done-check passed" or (r.stop or "turn budget spent")))
   g.ended = now()
   save(row, g, "done")
 end
@@ -319,7 +373,10 @@ function M.status(id)
   for _, w in ipairs(workers) do
     if w.commit then artifacts[#artifacts + 1] = { kind = "commit", ref = w.commit, branch = w.branch, worker = w.id } end
   end
+  local tasks, integration
+  if g.split then tasks, integration = GT().view(g.split, st, workers, artifacts) end
   return { id = id, title = row.title, task = g.task, status = st, turns = g.turns,
+    tasks = tasks, integration = integration,
     max_turns = g.max_turns, detail = g.detail, stop = g.stop, plan = g.plan, done = g.done,
     parent_thread = row.parent_thread, effects = g.effects, uncertain = uncertain,
     transitions = g.transitions, workers = workers, attention = attention, artifacts = artifacts,
@@ -379,6 +436,7 @@ end
 -- ---- the human's choices ----------------------------------------------------------
 
 local RESUMABLE = { interrupted = true, unmet = true, stopped = true, replanning = true }
+function M.resumable(id) return RESUMABLE[M.status_of(id) or ""] == true end
 
 -- resume(id, opts) -> spec | nil, err. Marks every effect that never reported
 -- back uncertain, keeps the ones the human chose (opts.rerun = {n,...}) free
@@ -399,6 +457,10 @@ function M.resume(id, opts)
     if e.state == "started" then e.state = "uncertain" end
     if e.state == "uncertain" and rerun[e.n] then e.state = "rerun" end
   end
+  if g.split then
+    local okt, twhy = GT().reset(g, opts.task)
+    if not okt then return nil, twhy end
+  end
   if opts.max_turns then g.max_turns = math.max(tonumber(opts.max_turns) or 0, g.turns or 0) end
   transition(row, g, "running", opts.why or ("resumed from " .. st))
   g.owner = { pid = my_pid(), host = TS().hostname() }
@@ -415,6 +477,9 @@ function M.replan(id, plan, task)
   local st = derived(id, g)
   if not RESUMABLE[st] then
     return nil, string.format("goal %s is %s; only an interrupted, unmet or stopped goal is replanned", id, st)
+  end
+  if g.split then
+    return nil, "goal " .. id .. " is run as tasks: /goal retry " .. id .. " [TASK] tries them again; for other tasks start a new goal"
   end
   for _, e in ipairs(g.effects) do if e.state == "started" then e.state = "uncertain" end end
   if type(plan) == "string" then
@@ -437,6 +502,10 @@ end
 function M.spec(id)
   local row, g = load(id)
   if not row then return nil, g end
+  if g.split then
+    return { task = g.task, goal_id = id, split = true, max_turns = g.max_turns,
+      deadline_s = g.split.deadline_s, budget_usd = g.split.budget_usd }
+  end
   local note = {}
   if type(g.plan) == "table" and #g.plan > 0 then
     note[#note + 1] = "The plan:"
@@ -481,6 +550,7 @@ function M.render(s)
         t.why and ("  (" .. t.why .. ")") or "")
     end
   end
+  if s.tasks then for _, l in ipairs(GT().lines(s)) do L[#L + 1] = "  " .. l end end
   if #s.workers > 0 then
     L[#L + 1] = "  workers:"
     for _, w in ipairs(s.workers) do
@@ -521,6 +591,9 @@ end
 --   /goal status <id>                       one goal, its workers and evidence
 --   /goal resume <id> [rerun N...] [turns N] continue it
 --   /goal replan <id> [step; step; ...]     stop it with a new plan
+--   /goal split GOAL; TASK; TASK [; verify CMD]
+--                                           run a goal as independent tasks
+--   /goal retry <id> [TASK]                 try its unfinished tasks (or one) again
 --   /goal nav <id> [next|prev|select KEY|N|jump|back]
 --                                           the selection bmux and Studio share
 function M.command(rest, run)
@@ -536,6 +609,7 @@ function M.command(rest, run)
     return table.concat(L, "\n")
   end
   if not sub then sub, id, tail = "status", rest, "" end
+  if sub == "split" or sub == "retry" then return GT().command(sub, rest:match("^%S+%s+(.*)$"), run) end
   if sub == "nav" then
     return require("goalnav").command(id, tail)
   elseif sub == "status" then
@@ -563,6 +637,7 @@ function M.command(rest, run)
     return s and M.render(s) or ""
   end
   return "usage: /goal | /goal status <id> | /goal resume <id> [rerun N...] [turns N] | /goal replan <id> [steps]"
+    .. " | /goal split GOAL; TASK; TASK [; verify CMD] | /goal retry <id> [TASK]"
     .. " | /goal nav <id> [next|prev|select KEY|jump|back]"
 end
 
