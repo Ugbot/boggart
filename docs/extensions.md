@@ -301,6 +301,10 @@ so. Use `boggart pack` on that machine.
   than running the active one. Tools from packs the pin does not name, and
   every other tool, are the registry's. The schema an agent is offered is
   still the active version's.
+- A skill run as code (`bog.C(name)`, `skills.as_callable`, `skills.invoke`)
+  is the pinned version too, whether a tool call of the agent runs it or one of
+  its skills' own steps does (`run_pin()`). A pinned version that is refused, or
+  that has no such skill, is an error and not the active one.
 - `retain(pin, label)` / `release(ref)` hold a pin for any other kind of run.
 
 ### Sharing a pin with a worker thread

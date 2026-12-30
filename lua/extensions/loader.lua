@@ -1262,11 +1262,10 @@ function M.inherit(text)
 end
 function M.inherited() return inherited and copy(inherited) or nil end
 
--- handover() -> text | nil: what a worker spawned here should inherit. The
--- pin of the agent whose tool call is running (with_pin), else the agent
--- record of the agent the scheduler is running. nil outside any agent: a
--- plain script's worker gets no pin and sees the active set as before.
-function M.handover()
+-- run_pin() -> the pin of the run this code is part of, or nil: that of the
+-- agent whose tool call is running (with_pin), else the agent record of the
+-- agent the scheduler is running. nil outside any agent.
+function M.run_pin()
   local pin = current_pins[coroutine.running()]
   if not pin then
     local th = package.loaded["thread"]
@@ -1274,6 +1273,13 @@ function M.handover()
     local rec = id and th and type(th.live_recs) == "table" and th.live_recs[id]
     pin = rec and rec.skill_pin
   end
+  return pin or nil
+end
+
+-- handover() -> text | nil: what a worker spawned here should inherit, the
+-- run's pin. A plain script's worker gets none and sees the active set.
+function M.handover()
+  local pin = M.run_pin()
   if not (pin and (pin.packs or pin.team)) then return nil end
   return M.share(pin)
 end

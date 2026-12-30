@@ -2346,8 +2346,11 @@ end
 -- for "call this thing from anywhere": chain them, invoke them, attach to them,
 -- the same objects the model reaches by name.
 function bog.C(name)
-  if bog.skills and bog.skills.load and bog.skills.load(name) then
-    return bog.skills.as_callable(name)
+  if bog.skills and bog.skills.as_callable then
+    local node, why = bog.skills.as_callable(name)
+    if node then return node end
+    -- the version this run is pinned to is refused: not whatever else has the name
+    if why then error(why, 0) end
   end
   return bog.tools.get(name)
 end

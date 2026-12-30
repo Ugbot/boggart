@@ -71,7 +71,9 @@ local function review_pack(version, opts)
   }, "\n"), {
     ["skills/review_notes.lua"] = opts.bad_skill
       and "return { description = 'broken', tools = 'nope' }"
-      or ("return { description = 'Review notes " .. version .. "', instructions = 'notes " .. version .. "', tools = { 'acme_lint' } }"),
+      or ("return { description = 'Review notes " .. version .. "', instructions = 'notes " .. version .. "', tools = { 'acme_lint' }"
+        -- only v1 checks its answer, with the pack's tool
+        .. (version == "1.0.0" and ", verify = { tool = 'acme_lint', code = true }" or "") .. " }"),
     ["tools/lint.lua"] = tool_file("return 'lint " .. version .. "'"),
     ["tools/extra.lua"] = tool_file("return 'extra'"),
     ["workflows/flow.lua"] = wf,
@@ -201,6 +203,36 @@ do
      "a pin to a version that is not installed fails closed, never runs the active tool")
   local d = tools.lookup("acme_lint")
   ok(d and d.pack.version == "2.0.0", "outside a pin, lookup is the registry's")
+  -- the skill run as code, by each way there is: v1's fails its check, which
+  -- quotes the tool that made it; v2's has none
+  local V1, V2 = "lint 1.0.0", "no check"
+  local function said(fn, ...)
+    local okr, why = pcall(fn, ...)
+    return okr and V2 or tostring(why):match("lint [%d.]+") or tostring(why)
+  end
+  local ways = {
+    as_callable = function() return assert(skills.as_callable("review_notes"))({}) end,
+    invoke = function() return skills.invoke("review_notes", {}) end,
+    ["bog.C"] = function() return bog.C("review_notes")({}) end,
+  }
+  local was = bog.current_agent
+  for way, run in pairs(ways) do
+    ok(said(loader.with_pin, pin_v1, run) == V1, way .. " in a pinned run's tool call runs v1")
+    ok(said(run) == V2, way .. " outside a run is the active version")
+    -- a skill's own steps run as the agent, outside any tool call of its
+    bog.current_agent = "pin-sess"
+    ok(said(run) == V1, way .. " in the agent's own steps runs v1")
+    bog.current_agent = "pin-sess2"
+    ok(said(run) == V2, way .. " for an agent started after the upgrade runs v2")
+    bog.current_agent = was
+    local okg, whyg = pcall(loader.with_pin, gone, run)
+    ok(not okg and tostring(whyg):find("9.9.9", 1, true), way .. " never runs the active one for a pin that is gone ("
+      .. tostring(whyg) .. ")")
+    ok(said(loader.with_pin, { packs = {} }, run) == V2, way .. " of a pack the pin does not name is the active one")
+  end
+  -- and a child whose job is the skill: its check is v1's tool as well
+  local unit = skills.unit({ "review_notes" }, function() return "an answer" end, { pin = pin_v1 })
+  ok(said(unit, {}) == V1, "a unit of a pinned agent is checked by the pinned version's tool (" .. said(unit, {}) .. ")")
   thread.live_recs["pin-sess"] = nil; thread.live_recs["pin-sess2"] = nil
   G.mode = old_mode
 end

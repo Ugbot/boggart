@@ -121,6 +121,10 @@ Everything else in the file is a special form or a compiled primitive.
     bog.skills.as_callable(name)   -- a Callable GameObject for a skill
     bog.skills.invoke(name, ctx)   -- run a skill's code path directly
 
+A skill from a pack or a team is called at the version the calling run is
+pinned to ([extensions.md](extensions.md#pins-runs-keep-the-version-they-started-on)),
+as its tools are: an upgrade while the run goes on changes later runs only.
+
 The model invokes a skill or tool by name; any Lua invokes it identically;
 both go through one path. So a skill can call another skill as code, a tool can
 be a step in a chain, and a stop-evaluation can invoke a tool to check state —

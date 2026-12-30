@@ -1205,24 +1205,48 @@ local function verify_tool_component(name, sk)
   }
 end
 
+-- A component whose steps run at `pin`: what they call by name (a verify tool)
+-- is the version that came with the skill, also outside the agent's tool calls.
+local function pinned(pin, c)
+  local ext = package.loaded["extensions.loader"]
+  if not (pin and ext) then return c end
+  local out = {}
+  for k, v in pairs(c) do
+    out[k] = type(v) == "function" and function(...) return ext.with_pin(pin, v, ...) end or v
+  end
+  return out
+end
+
 -- as_callable(name) -> a Callable GameObject for the skill: its before/run/
 -- finally become the main component, and any `components` list on the skill is
 -- attached in order. Nil for an unknown skill. This is how a skill runs as
 -- CODE -- before can short-circuit the model with { done = ... }, finally
 -- always runs the verify/teardown -- callable from anywhere, the same object
--- the model adopts as prose.
-function M.as_callable(name)
-  local sk = M.load(name)
-  if not sk then return nil end
+-- the model adopts as prose. The version is the one the run calling it is
+-- pinned to (pin, else loader.run_pin). A pack the pin does not name is taken
+-- as it is, as its tools are; nil, why when the pinned version is refused or
+-- has no such skill.
+function M.as_callable(name, pin)
+  local ext = package.loaded["extensions.loader"]
+  pin = pin or (ext and ext.run_pin()) or nil
+  local sk, prov = M.load(name, pin)
+  if not sk and pin and not prov then
+    sk, prov = M.load(name)
+    local held = sk and prov and prov.pack and (pin.packs or {})[prov.pack]
+    if held then
+      return nil, prov.pack .. "@" .. held.version .. ", which this run is pinned to, has no skill " .. name
+    end
+  end
+  if not sk then return nil, type(prov) == "string" and prov or nil end
   local callable = require("callable")
   local node = callable.new({ name = name })
   node:attach(unit_scope({ [name] = true }))
-  node:attach({ name = name, before = sk.before, run = sk.run, finally = sk.finally,
-    prefer = sk.prefer })
-  for _, c in ipairs(sk.components or {}) do node:attach(c) end
-  if type(sk.verify) == "function" then node:attach(verify_component(name, sk.verify)) end
+  node:attach(pinned(pin, { name = name, before = sk.before, run = sk.run, finally = sk.finally,
+    prefer = sk.prefer }))
+  for _, c in ipairs(sk.components or {}) do node:attach(pinned(pin, c)) end
+  if type(sk.verify) == "function" then node:attach(pinned(pin, verify_component(name, sk.verify))) end
   local vt = verify_tool_component(name, sk)
-  if vt then node:attach(vt) end
+  if vt then node:attach(pinned(pin, vt)) end
   return node
 end
 
@@ -1259,17 +1283,17 @@ function M.unit(names, body, opts)
     end
     if sk then
       if sk.before or sk.finally then
-        node:attach({ name = n, before = setup(sk.before), finally = sk.finally }); any = true
+        node:attach(pinned(pin, { name = n, before = setup(sk.before), finally = sk.finally })); any = true
       end
       for _, c in ipairs(sk.components or {}) do
         local copy = {}
         for k, v in pairs(c) do if k ~= "run" then copy[k] = v end end
         copy.before = setup(copy.before)
-        node:attach(copy); any = true
+        node:attach(pinned(pin, copy)); any = true
       end
-      if type(sk.verify) == "function" then node:attach(verify_component(n, sk.verify)); any = true end
+      if type(sk.verify) == "function" then node:attach(pinned(pin, verify_component(n, sk.verify))); any = true end
       local vt = verify_tool_component(n, sk)
-      if vt then node:attach(vt); any = true end
+      if vt then node:attach(pinned(pin, vt)); any = true end
     end
   end
   node:attach({ name = "body", run = body })
@@ -1280,8 +1304,8 @@ end
 -- door: no model turn unless a run demands one. Raises for an unknown skill so
 -- a typo is loud.
 function M.invoke(name, ctx)
-  local node = M.as_callable(name)
-  if not node then error("unknown skill: " .. tostring(name), 0) end
+  local node, why = M.as_callable(name)
+  if not node then error("unknown skill: " .. tostring(name) .. (why and ": " .. why or ""), 0) end
   return node(ctx)
 end
 
