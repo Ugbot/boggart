@@ -168,6 +168,12 @@ local function body()
   eq(w.version, v1, "by name")
   local s2, rec2 = run("second", { "review" })
   has(s2[1], "REVIEW-TWO", "an agent started since has the new version")
+  -- as `boggart swarm --resume` makes a cut-off agent again (lua/swarmresume.lua)
+  local again = bog.store.thread_load(id).spec.spawn
+  again.resume_id = id
+  local rec3 = bog.thread.new_agent(again)
+  has(rec3.instructions, "REVIEW-ONE", "the first one, resumed later, still has the version it started with")
+  eq(rec3.skill_provenance.review.version, v1, "by name")
 
   -- ---- 2. where it came from --------------------------------------------------------------------
   local prov = rec.skill_provenance.review

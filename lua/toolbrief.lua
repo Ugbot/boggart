@@ -52,11 +52,12 @@ M.TEXT = {
       budget_usd_unpriced = "let budget_usd take a model with no price",
     },
   },
-  define_tool = { of = "f84bbef0",
+  define_tool = { of = "7f9f5f40",
     "Create a tool by writing its Lua: the body gets a table `args` and returns a string. In scope: sys (exec, listdir, "
       .. "stat, mkdir_p, rmtree, home, shell), json, gold.re, gold.fs.read/write/glob, tools.call(name, args), "
       .. "events.notify(msg, level) and pure Lua; no io, os, require or uv.",
     params = {
+      cpu = "true if it computes for long",
       expected_revision = "the revision you read, refused if it has changed; \"none\" = must not exist yet",
       input_schema = "JSON Schema of args",
       lua = "the body",

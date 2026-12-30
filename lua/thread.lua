@@ -445,12 +445,12 @@ function M.new_agent(p)
   -- agent pins, so a pack upgraded mid-run changes later agents only.
   local pack_id = p.pack or spec.pack
   if pack_id ~= nil and type(pack_id) ~= "string" then error("pack: must be a pack id", 0) end
-  if pack_id then require("extensions.loader") end
+  if pack_id or p.skill_pin then require("extensions.loader") end
 
   -- A misspelled skill name used to vanish here: the agent started without the
   -- tools it asked for and nothing said so. Refuse instead -- spawning an agent
   -- that quietly cannot do its job is worse than not spawning it.
-  local pin = skill_pin()
+  local pin = p.skill_pin or skill_pin() -- its own when it is resumed (keep_spawn)
   local pack_profile, pack_version
   if pack_id then
     pack_profile, pack_version = require("extensions.loader").profile(pack_id, pin)
@@ -1408,6 +1408,7 @@ local function keep_spawn(rec, p, task)
   local args = {}
   for k, v in pairs(p) do args[k] = v end
   args.parent_id, args.task = nil, task
+  args.skill_pin = rec.skill_pin -- it goes on with the versions it started with
   local cannot
   if p.foreign then cannot = "another program ran it (" .. tostring(p.foreign.backend) .. ")"
   elseif type(p.model) == "table" then cannot = "its model was given as a table, which is not stored" end
