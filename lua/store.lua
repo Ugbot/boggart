@@ -616,7 +616,10 @@ function M.open(path_override)
   if found ~= M.SCHEMA_VERSION and M.state and not M.state.first_run
      and not M.state.recovered and not M.state.snapshot then
     local tables = bog.db:query("SELECT count(*) AS n FROM sqlite_master WHERE type='table'")
-    if found or (tables and tables[1] and (tables[1].n or 0) > 0) then
+    -- tables, no version and the mark: another process is making it right now
+    local marked = bog.db:query("PRAGMA user_version")
+    marked = marked and marked[1] and tonumber(marked[1].user_version or marked[1][1]) or 0
+    if found or (marked == 0 and tables and tables[1] and (tables[1].n or 0) > 0) then
       local path = M.state.path or M.path()
       local snap, serr = require("storesnap").take(bog.db, path, found)
       if not snap then
@@ -631,6 +634,13 @@ function M.open(path_override)
       M.state.snapshot = snap
       bog.log("store snapshot before migration: " .. snap)
     end
+  end
+  -- Marks a store made by a build that keeps a version, before it has any
+  -- table: a process that starts beside this one can see the tables before the
+  -- version is there, and must not take them for an old store.
+  if found == nil then
+    local any = bog.db:query("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1")
+    if not (any and any[1]) then assert(bog.db:run("PRAGMA user_version=1")) end
   end
   assert(bog.db:exec(SCHEMA))
   -- migrate older DBs to the agent/thread columns

@@ -99,6 +99,40 @@ do
   ok(s and s:find("boggart%.db%.v0%.") ~= nil, "an unversioned store with tables is snapshotted as v0")
 end
 
+-- ---- a new store another process is still making is not an old one -----------
+do
+  local dir = ROOT .. "/half"
+  sys.mkdir_p(dir)
+  -- what this build leaves between its first table and its version: made here
+  -- by cutting the version out of a store it just created
+  open_at(dir .. "/boggart.db")
+  bog.db:run("DELETE FROM meta WHERE key='schema_version'")
+  local good = open_at(dir .. "/boggart.db")
+  ok(good and not store.state.first_run, "a half-made store opens, and is not a first run")
+  ok(not store.state.snapshot, "...and is not copied as if it were old (" .. tostring(store.state.snapshot) .. ")")
+  eq(store.schema_version(bog.db), store.SCHEMA_VERSION, "...and has its version")
+end
+-- the same from outside: several processes start at once on a new directory
+if sys.caps().shell_kind ~= "cmd" then
+  local dir = ROOT .. "/together"
+  local exe = require("uv").exepath()
+  local cmd = {}
+  for i = 1, 8 do
+    cmd[#cmd + 1] = string.format("BOGGART_HOME=%q %q sessions > %q 2>&1 &", dir, exe, ROOT .. "/out" .. i)
+  end
+  os.execute(table.concat(cmd, " ") .. " wait")
+  local said = {}
+  for i = 1, 8 do
+    local f = io.open(ROOT .. "/out" .. i, "r")
+    said[#said + 1] = f and f:read("a") or "no output"
+    if f then f:close() end
+  end
+  said = table.concat(said, "\n")
+  ok(not said:find("snapshot", 1, true), "eight processes starting at once copy nothing [" .. said:sub(1, 300) .. "]")
+  ok(not said:find("boggart: ", 1, true), "...and none of them fails [" .. tostring(said:match("boggart: .*")):sub(1, 600) .. "]")
+  eq(sys.stat(dir .. "/snapshots"), nil, "...so there is no snapshots directory")
+end
+
 -- ---- only the newest KEEP are kept ------------------------------------------
 do
   local path = schema1(ROOT .. "/keep")

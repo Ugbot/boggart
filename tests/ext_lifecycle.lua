@@ -191,7 +191,8 @@ return 0
   out, code = run(h, "ANTHROPIC_BASE_URL=http://127.0.0.1:9", "--safe doctor")
   ck(out:find("safe mode%s+ON"), "--safe before the verb runs the verb in safe mode [" .. out .. "]")
   out, code = run(h, "ANTHROPIC_BASE_URL=http://127.0.0.1:9", "--safe test --help")
-  local plain = run(h, "", "test --help")
+  -- without extensions both times: a build with some lists their commands too
+  local plain = run(h, "BOGGART_SAFE=1", "test --help")
   ck(code == 0 and out == plain, "--safe test --help is test's own help [" .. out .. "]")
   out = run(h, "", "doctor")
   ck(not out:find("safe mode%s+ON"), "doctor does not report safe mode when it is off")

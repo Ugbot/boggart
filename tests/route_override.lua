@@ -150,6 +150,7 @@ if bin and bin ~= "" and posix and has_python() then
     local said = rp:read("a"); rp:close()
     local seen = read_lines(log .. ".auth")
     local last = #seen > before and json.decode(seen[#seen]) or nil
+    for k, v in pairs(last or {}) do if v == json.null then last[k] = nil end end
     return last, said
   end
   local a, said = run_at("http://model.docker.internal:8123")
@@ -157,9 +158,9 @@ if bin and bin ~= "" and posix and has_python() then
   a = run_at("http://model.docker.internal:8123", "DOCKER_API_KEY=own-key")
   eq(a and a["x-api-key"], "own-key", "the endpoint's own variable still wins")
   a, said = run_at("http://api.deepseek.com/anthropic")
-  ck(not (a and (a["x-api-key"] or a.authorization)), "a known vendor is never sent the Anthropic key [" .. oneline(said) .. "]")
+  ck(not (a and (a["x-api-key"] or a.authorization)), "a known vendor is never sent the Anthropic key [" .. json.encode(a or {}) .. " " .. oneline(said) .. "]")
   a, said = run_at("http://model.docker.internal:8123", "ANTHROPIC_WIRE=openai")
-  ck(not (a and (a["x-api-key"] or a.authorization)), "nor an endpoint on another wire [" .. oneline(said) .. "]")
+  ck(not (a and (a["x-api-key"] or a.authorization)), "nor an endpoint on another wire [" .. json.encode(a or {}) .. " " .. oneline(said) .. "]")
 
   pcall(http.request, { url = "http://127.0.0.1:" .. tostring(port) .. "/quit", method = "GET", timeout = 5 })
   pcall(http.request, { url = proxy .. "/quit", method = "GET", timeout = 5 })
