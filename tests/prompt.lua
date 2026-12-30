@@ -27,9 +27,17 @@ local text, name = prompt.project_instructions()
 ok(text and text:find("use tabs") and name == "AGENTS.md", "finds AGENTS.md")
 ok(text:find("Project instructions %(from AGENTS.md%)"), "titled header")
 
--- BOGGART.md wins the priority order
+-- every one of them counts (BPROJ-18)
 write("BOGGART.md", "native rules")
-ok(select(2, prompt.project_instructions()) == "BOGGART.md", "BOGGART.md beats AGENTS.md")
+write("CLAUDE.md", "prefer spaces")
+write("CLAUDE.local.md", "my own notes")
+text, name = prompt.project_instructions()
+ok(name == "BOGGART.md, AGENTS.md, CLAUDE.md, CLAUDE.local.md", "every project file is used: " .. tostring(name))
+ok(text:find("native rules", 1, true) and text:find("use tabs", 1, true) and text:find("prefer spaces", 1, true)
+  and text:find("my own notes", 1, true), "AGENTS.md and CLAUDE.md are both included")
+write("CLAUDE.md", "use tabs\n")
+ok(select(2, prompt.project_instructions()) == "BOGGART.md, AGENTS.md, CLAUDE.local.md", "a copy is included once")
+os.remove(dir .. "/CLAUDE.md"); os.remove(dir .. "/CLAUDE.local.md")
 
 -- capping
 rm("BOGGART.md")
@@ -51,6 +59,129 @@ end
 ok(not has_proj(prompt.system()), "system() omits the block with no file")
 write("AGENTS.md", "team conventions")
 ok(has_proj(prompt.system()), "system() includes the block when present")
+
+-- ---- user files, nesting, @imports (BPROJ-18) --------------------------------
+do
+  local uv = require("uv")
+  local home = os.getenv("HOME")
+  local cwd, userdir = uv.cwd(), bog.userdir
+  dir = uv.fs_realpath(dir)
+  local function put(path, s)
+    sys.mkdir_p(path:match("^(.*)/"))
+    local f = assert(io.open(path, "wb")); f:write(s); f:close()
+  end
+  local function at(needle) return (text or ""):find(needle, 1, true) end
+  bog.userdir = dir .. "/userdir"
+  put(bog.userdir .. "/BOGGART.md", "USER-BOGGART")
+  put(home .. "/.claude/CLAUDE.md", "USER-CLAUDE @shared.md @../imported-home.md")
+  put(home .. "/.claude/shared.md", "USER-SHARED")
+  put(home .. "/imported-home.md", "USER-HOME")
+  put(home .. "/.codex/AGENTS.md", "USER-CODEX")
+  put(home .. "/.aws/credentials", "HOME-SECRET")
+  put(dir .. "/AGENTS.md", "ROOT-RULES")
+  put(dir .. "/a/AGENTS.md", "A-RULES")
+  put(dir .. "/a/b/CLAUDE.md", "B-RULES")
+  put(dir .. "/a/b/c/CLAUDE.md", "BELOW-CWD")
+  put(dir .. "/other/AGENTS.md", "ELSEWHERE")
+  uv.chdir(dir .. "/a/b")
+  text, name = prompt.project_instructions()
+  local last, sorted = 0, true
+  for _, n in ipairs({ "USER-BOGGART", "USER-CLAUDE", "USER-SHARED", "USER-HOME", "USER-CODEX",
+      "ROOT-RULES", "A-RULES", "B-RULES" }) do
+    local p = at(n)
+    if not p or p < last then sorted = false else last = p end
+  end
+  ok(sorted, "the user's files first, then the root down to the working directory: " .. tostring(name))
+  ok(not at("BELOW-CWD") and not at("ELSEWHERE"), "only directories on the way to the working directory")
+  ok(at("(from a/b/CLAUDE.md)") and at("(from ~/.claude/CLAUDE.md)"), "each file is under a header naming it")
+  ok(text == prompt.project_instructions(), "two builds are byte-identical")
+
+  bog.store.kv_set("config.instructions.import_foreign", "false")
+  text = prompt.project_instructions()
+  ok(not at("USER-CLAUDE") and not at("USER-CODEX") and at("USER-BOGGART") and at("ROOT-RULES"),
+    "import_foreign=false drops the other agents' user files only")
+
+  -- imports in a project file
+  put(dir .. "/docs/extra.md", "EXTRA-TEXT\n@more.md\n@../a/b/CLAUDE.md")
+  put(dir .. "/docs/more.md", "MORE-TEXT @extra.md")
+  put(dir .. "/notes.md", "NOTES-TEXT")
+  put(dir .. "/AGENTS.md", table.concat({ "ROOT-RULES", "See @docs/extra.md, and @nobody or me@example.invalid.",
+    "Not `@notes.md` in code.", "```", "@notes.md", "```", "@/etc/passwd", "@~/imported-home.md",
+    "@~/.aws/credentials", "TAIL" }, "\n"))
+  uv.fs_symlink("/etc/passwd", dir .. "/link.md")
+  put(dir .. "/a/AGENTS.md", "A-RULES @../link.md")
+  text = prompt.project_instructions()
+  ok(at("EXTRA-TEXT") and at("MORE-TEXT") and at("TAIL"),
+    "@docs/extra.md expands, and what it imports from its own directory")
+  ok(select(2, text:gsub("EXTRA%-TEXT", "")) == 1 and select(2, text:gsub("B%-RULES", "")) == 1,
+    "a cycle stops, and a file reached twice is there once")
+  ok(at("@nobody or me@example.invalid"), "a mention that is no file is left alone")
+  ok(not at("NOTES-TEXT"), "an @path in code is not an import")
+  ok(not at("root:") and at("@/etc/passwd not imported"), "@/etc/passwd is refused, and says so")
+  ok(at("@../link.md not imported"), "so is a link that leaves the project")
+  ok(not at("USER-HOME") and not at("HOME-SECRET"), "a project file imports nothing from the home directory")
+
+  -- a credential is refused even to the user's own file
+  bog.store.kv_del("config.instructions.import_foreign")
+  put(home .. "/.claude/CLAUDE.md", "USER-CLAUDE @~/.aws/credentials")
+  text = prompt.project_instructions()
+  ok(at("USER-CLAUDE") and not at("HOME-SECRET"), "a credential is never imported")
+
+  for i = 1, 7 do put(dir .. "/d" .. i .. ".md", "DEPTH-" .. i .. " @d" .. (i + 1) .. ".md") end
+  put(dir .. "/AGENTS.md", "@d1.md")
+  text = prompt.project_instructions()
+  ok(at("DEPTH-5") and not at("DEPTH-6"), "imports nest five deep")
+
+  -- a project file that is itself a link out of the project
+  os.remove(dir .. "/AGENTS.md")
+  uv.fs_symlink(home .. "/imported-home.md", dir .. "/AGENTS.md")
+  text = prompt.project_instructions()
+  ok(not at("USER-HOME"), "a project file linked to one outside the project is not read")
+  os.remove(dir .. "/AGENTS.md")
+
+  -- the budget: what is nearest the working directory stays
+  put(home .. "/.claude/CLAUDE.md", "USER-CLAUDE " .. string.rep("u", 30000))
+  put(dir .. "/AGENTS.md", "ROOT-RULES " .. string.rep("\u{e9}", 20000))
+  put(dir .. "/a/AGENTS.md", "A-RULES " .. string.rep("a", 25000))
+  text = prompt.project_instructions()
+  ok(#text <= 65 * 1024 and at("B-RULES") and at("A-RULES") and not at("USER-CLAUDE u"),
+    "64 KB in all, the least specific left out: " .. #text)
+  ok(at("left out") and at("~/.claude/CLAUDE.md"), "and named")
+  ok(utf8.len(text) ~= nil, "a cut does not split a character")
+  uv.chdir(cwd)
+  bog.userdir = userdir
+
+  -- live: the file reaches the request (against the stand-in Messages API)
+  local py = io.popen("command -v python3 2>/dev/null")
+  local has = py and py:read("l")
+  if py then py:close() end
+  if has and package.config:sub(1, 1) == "/" then
+    local json = require("json")
+    put(home .. "/.claude/CLAUDE.md", "SENTINEL-FROM-CLAUDE-HOME")
+    local log = dir .. "/requests.jsonl"
+    local srv = io.popen(string.format("python3 %q %q 60",
+      cwd .. "/tests/fixtures/http/messages_server.py", log), "r")
+    local port = srv:read("l")
+    local p = io.popen(string.format("cd %q && env -u BOGGART_HOME -u CLAUDE_CONFIG_DIR ANTHROPIC_API_KEY=test-key "
+      .. "ANTHROPIC_BASE_URL=http://127.0.0.1:%s %q -p hello --model claude-test-local </dev/null 2>&1",
+      dir .. "/a", port, uv.exepath()), "r")
+    local out = p:read("a"); p:close()
+    pcall(http.request, { url = "http://127.0.0.1:" .. tostring(port) .. "/quit", method = "GET", timeout = 5 })
+    srv:close()
+    local f = io.open(log, "r")
+    local line = f and f:read("l") or "{}"
+    if f then f:close() end
+    local system = json.encode(json.decode(line).system or "")
+    ok(system:find("SENTINEL-FROM-CLAUDE-HOME", 1, true),
+      "live: ~/.claude/CLAUDE.md is in the system field sent: " .. out:sub(1, 300))
+    ok(system:find("A-RULES", 1, true), "live: and so is the project's")
+  end
+  for _, f in ipairs({ "/.claude/CLAUDE.md", "/.claude/shared.md", "/imported-home.md", "/.codex/AGENTS.md",
+      "/.aws/credentials" }) do
+    os.remove(home .. f)
+  end
+end
+
 
 bog.tools.project_root_cached = saved
 sys.rmtree(dir)

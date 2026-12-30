@@ -97,6 +97,10 @@ M.KEYS = {
     help = "JSON file of endpoint presets merged read-only under your own" },
   ["skills.import_claude"] = { valid = function(v) return v == "on" or v == "off" end, default = "on",
     user_only = true, help = "on: offer Claude Code skills (~/.claude/skills, project .claude/skills, plugins)" },
+  -- the user's own CLAUDE.md and AGENTS.md in the prompt (lua/prompt.lua)
+  ["instructions.import_foreign"] = { valid = function(v) return v == "on" or v == "off" or v == "true" or v == "false" end,
+    default = "on", user_only = true,
+    help = "on: the system prompt also carries ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md" },
   -- A TUI started by hand in a bmux pane joins that server's Fleet as an
   -- attached agent (BMUX-162, lua/tui/fleetattach.lua) unless this is off.
   ["bmux.join"] = { valid = function(v) return v == "on" or v == "off" or v == "true" or v == "false" end,

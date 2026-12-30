@@ -204,47 +204,186 @@ function M.place()
   return text
 end
 
--- Project instructions: the per-repository steering file every other coding
--- agent has (Codex's AGENTS.md, Cursor's rules, Claude Code's CLAUDE.md) and
--- boggart lacked. The first of these found at the project root (or, failing a
--- git root, the working directory) is injected into the system prompt, so a
--- repo can tell the agent its conventions without the user retyping them.
+-- Project instructions: the steering files every coding agent has (Codex's
+-- AGENTS.md, Claude Code's CLAUDE.md, boggart's own BOGGART.md), injected into
+-- the system prompt so neither a person nor a repo has to retype its
+-- conventions. All of them count, least specific first: the user's own files,
+-- then each project directory from the root down to the working directory.
+-- Each file is under a header naming it; one whose text is already there
+-- (CLAUDE.md is often a copy of AGENTS.md, or a link to it) is left out.
+--
+-- A line may import another file with @path, as in Claude Code. A repository
+-- is somebody else's text: its files, and what they import, must really be
+-- (links resolved) inside the project, or a clone could have the user's own
+-- files sent to the model. The user's files may import from the home
+-- directory. Neither imports a credential.
 --
 -- Uses project_root_cached (never project_root): building the prompt happens
 -- where a subprocess yield is illegal, and the cache is already warm by then --
 -- the same rule M.place() follows. Bounded so a runaway file cannot swamp the
--- prompt. Read with the real io because this is trusted harness code, not a
--- model-written body.
-local PROJECT_FILES = { "BOGGART.md", "AGENTS.md", "CLAUDE.md" }
-local PROJECT_MAX = 32 * 1024
+-- prompt, and free of anything that varies between calls: the same files make
+-- the same bytes. Read with the real io because this is trusted harness code,
+-- not a model-written body.
+local PROJECT_FILES = { "BOGGART.md", "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md" }
+local PROJECT_MAX = 32 * 1024      -- one file, with what it imports
+local INSTRUCTIONS_MAX = 64 * 1024 -- all of them
+local IMPORT_DEPTH = 5
+local IMPORT_TRIES = 100           -- @paths looked up for one file
+
+-- s cut to n bytes, never inside a UTF-8 sequence
+local function cut(s, n)
+  if #s <= n then return s end
+  while n > 0 do
+    local b = s:byte(n + 1)
+    if b < 0x80 or b >= 0xC0 then break end
+    n = n - 1
+  end
+  return s:sub(1, n)
+end
 
 local function read_capped(path, cap)
-  local f = io.open(path, "r")
+  -- a fifo or a device would hold the read
+  if sys.stat(path) ~= "file" then return nil end
+  local f = io.open(path, "rb")
   if not f then return nil end
   local data = f:read(cap + 1)
   f:close()
-  if not data or not data:match("%S") then return nil end
-  if #data > cap then return data:sub(1, cap), true end
+  if not data or not data:match("%S") or data:find("\0", 1, true) then return nil end
+  if #data > cap then return cut(data, cap), true end
   return data, false
 end
 
-function M.project_instructions()
-  local root = bog.tools and bog.tools.project_root_cached and bog.tools.project_root_cached()
-  local cwd = sys.cwd()
-  local dirs = {}
-  if root and root ~= "" then dirs[#dirs + 1] = root end
-  if cwd and cwd ~= "" and cwd ~= root then dirs[#dirs + 1] = cwd end
-  for _, dir in ipairs(dirs) do
-    for _, name in ipairs(PROJECT_FILES) do
-      local data, truncated = read_capped(dir .. "/" .. name, PROJECT_MAX)
-      if data then
-        if truncated then data = data .. "\n\n[...truncated at 32KB...]" end
-        return "# Project instructions (from " .. name .. ")\n" .. data, name
+local function canon(p) return require("project").canon(p) end
+local function under(path, dir)
+  return path == dir or dir == "/" or path:sub(1, #dir + 1) == dir .. "/"
+end
+
+local function home_dir() return os.getenv("HOME") or os.getenv("USERPROFILE") or "" end
+
+-- Whether other agents' user-wide files are read: `boggart config set
+-- instructions.import_foreign off` leaves only ~/.boggart/BOGGART.md.
+local function import_foreign()
+  local ok, v = pcall(function() return require("threadconfig").user("instructions.import_foreign") end)
+  return not (ok and (v == "off" or v == "false"))
+end
+
+-- One file with its imports in place, or nil (and why, when it was refused).
+-- ctx: allow (the directory it and its imports must be in; where names it),
+-- seen (text hash -> true), tries.
+local function load_instructions(path, ctx, depth)
+  if sys.stat(path) ~= "file" then return nil end
+  local real = canon(path)
+  if not real or not under(real, ctx.allow) then return nil, "outside " .. ctx.where end
+  if require("perm").is_credential(real) then return nil, "it holds credentials" end
+  local data, truncated = read_capped(real, PROJECT_MAX)
+  if not data then return nil end
+  local body = data:gsub("\r\n", "\n"):gsub("%s+$", "")
+  local hash = require("hash_c").sha256(body)
+  if ctx.seen[hash] then return nil, "already included" end
+  ctx.seen[hash] = true
+  local out, size, fenced = {}, 0, false
+  local dir = real:match("^(.*)/[^/]*$")
+  local function add(text)
+    if size >= PROJECT_MAX then truncated = true; return end
+    if size + #text > PROJECT_MAX then truncated = true; text = cut(text, PROJECT_MAX - size) end
+    out[#out + 1] = text
+    size = size + #text + 1
+  end
+  for line in (body .. "\n"):gmatch("(.-)\n") do
+    add(line)
+    if size >= PROJECT_MAX then break end
+    if line:match("^%s*```") or line:match("^%s*~~~") then fenced = not fenced
+    elseif not fenced and line:find("@", 1, true) then
+      -- a path in `code` is being talked about, not imported
+      local text = " " .. line:gsub("`[^`]*`", " ")
+      for word in text:gmatch("%s@([^%s@]+)") do
+        local ref = word:gsub("[.,;:!?)%]]+$", "")
+        local target = ref:sub(1, 2) == "~/" and home_dir() .. ref:sub(2)
+          or ref:sub(1, 1) == "/" and ref or (dir .. "/" .. ref)
+        ctx.tries = ctx.tries + 1
+        -- not a file: a mention or a package name, left as it is
+        if ref ~= "" and ctx.tries <= IMPORT_TRIES and sys.stat(target) == "file" then
+          local inner, why
+          if depth >= IMPORT_DEPTH then why = "imports nest at most " .. IMPORT_DEPTH .. " deep"
+          else inner, why = load_instructions(target, ctx, depth + 1) end
+          if inner then add("<!-- @" .. ref .. " -->\n" .. inner .. "\n<!-- end of @" .. ref .. " -->")
+          elseif why then add("<!-- @" .. ref .. " not imported: " .. why .. " -->") end
+        end
       end
     end
   end
-  return nil
+  local text = table.concat(out, "\n")
+  if truncated then text = text .. "\n\n[...truncated at 32KB...]" end
+  return text
 end
+
+-- project_instructions() -> text, names | nil. names lists the files used, in
+-- order, joined with ", ".
+function M.project_instructions()
+  local seen, parts = {}, {}
+  local function take(path, name, title, allow, where)
+    local text = load_instructions(path, { allow = allow, where = where, seen = seen, tries = 0 }, 0)
+    if text then
+      parts[#parts + 1] = { name = name, text = "# " .. title .. " (from " .. name .. ")\n" .. text }
+    end
+  end
+
+  -- the user's own
+  local h = home_dir()
+  local hreal = h ~= "" and canon(h) or nil
+  local function user_file(dir, file)
+    local real = canon(dir)
+    if not real then return end
+    local athome = hreal and under(real, hreal)
+    take(dir .. "/" .. file, (athome and "~" .. real:sub(#hreal + 1) or real) .. "/" .. file,
+      "User instructions", athome and hreal or real, "the home directory")
+  end
+  if bog.userdir then user_file(bog.userdir, "BOGGART.md") end
+  if h ~= "" and import_foreign() then
+    local function env(k, d) local v = os.getenv(k); return v and v ~= "" and v or d end
+    user_file(env("CLAUDE_CONFIG_DIR", h .. "/.claude"), "CLAUDE.md")
+    user_file(env("CODEX_HOME", h .. "/.codex"), "AGENTS.md")
+  end
+
+  -- the project's: every directory from its root to the working directory
+  local cwd = canon(sys.cwd())
+  local root = bog.tools and bog.tools.project_root_cached and bog.tools.project_root_cached()
+  root = root and root ~= "" and canon(root) or cwd and require("mcpconfig").root_of(cwd)
+  local dirs = { root }
+  if cwd and root and under(cwd, root) then
+    local d = root == "/" and "" or root
+    for seg in cwd:sub(#d + 1):gmatch("[^/]+") do d = d .. "/" .. seg; dirs[#dirs + 1] = d end
+  elseif cwd then
+    dirs[#dirs + 1] = cwd
+  end
+  for _, dir in ipairs(dirs) do
+    local allow = under(dir, root) and root or dir
+    local rel = dir == allow and "" or dir:sub((allow == "/" and 1 or #allow + 1) + 1) .. "/"
+    for _, file in ipairs(PROJECT_FILES) do
+      take(dir .. "/" .. file, rel .. file, "Project instructions", allow, "the project")
+    end
+  end
+  if #parts == 0 then return nil end
+
+  -- Over the budget the least specific go first: what the working directory's
+  -- own files say is what the task is most likely to need.
+  local left, from = INSTRUCTIONS_MAX, #parts + 1
+  while from > 1 and #parts[from - 1].text + 2 <= left do
+    from = from - 1
+    left = left - #parts[from].text - 2
+  end
+  local texts, names, dropped = {}, {}, {}
+  for i, part in ipairs(parts) do
+    if i < from then dropped[#dropped + 1] = part.name
+    else texts[#texts + 1] = part.text; names[#names + 1] = part.name end
+  end
+  if #dropped > 0 then
+    table.insert(texts, 1, cut("[Instruction files left out at 64KB; read them if they matter: "
+      .. table.concat(dropped, ", "), 1000) .. "]")
+  end
+  return table.concat(texts, "\n\n"), table.concat(names, ", ")
+end
+
 
 -- Current-project framing. A project is the unit of context (lua/project.lua):
 -- it scopes memory, skills, and where work happens (its first root anchors bash

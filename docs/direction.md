@@ -91,8 +91,9 @@ whole.
 ## Other coding-agent work
 
 - **Project-instructions file** — `BOGGART.md` / `AGENTS.md` / `CLAUDE.md` in the
-  system prompt (the per-repo steering file boggart lacked vs Codex/Cursor).
-  **Built, tested (9/9).**
+  system prompt (the per-repo steering file boggart lacked vs Codex/Cursor),
+  all of them, with your own user-wide files and `@path` imports
+  ([instruction files](use-what-you-have.md#instruction-files)). **Built.**
 
 ## Built vs specced
 

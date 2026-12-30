@@ -219,6 +219,27 @@ an agent to only part of what it asked for. Command patterns such as
 which commands run. A name a native skill already has is listed as `claude:<name>`.
 `boggart config set skills.import_claude off` turns this off.
 
+## Instruction files
+
+The system prompt carries every instruction file that applies, least specific
+first, each under a header naming it (BPROJ-18):
+
+1. yours: `~/.boggart/BOGGART.md`, then `~/.claude/CLAUDE.md` and
+   `~/.codex/AGENTS.md` (`CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured).
+   `boggart config set instructions.import_foreign off` leaves those two out;
+2. the project's: `BOGGART.md`, `AGENTS.md`, `CLAUDE.md` and `CLAUDE.local.md`
+   in each directory from the project root down to the working directory.
+
+A file with the same text as one already there is included once. `@path` on a
+line, outside code, imports a file in place: relative to the file that says
+it, five levels deep, each file once. A project's files, and what they import,
+must be inside the project once links are resolved; yours may import from your
+home directory. A credential file is never imported. A refused import says so
+in the prompt.
+
+One file counts for at most 32 KB with its imports, all of them for 64 KB.
+Over that the least specific files are left out and named.
+
 ## Export: a role in the same formats
 
 `boggart export --role ROLE [--dir DIR] [--json]` (lua/portable.lua) writes a
