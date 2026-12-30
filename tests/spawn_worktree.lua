@@ -6,11 +6,22 @@
 -- BOGGART_SPAWN_WORKTREE=1 gives an edit-capable child a tree without asking
 -- for one, and a read-only child none. A child that changed nothing gives its
 -- tree and branch back; one whose commit a hook refuses keeps them, with its
--- edits. Real HTTP against `boggart serve` and the stand-in
+-- edits. A program the parent or a child runs with the lua tool works in the
+-- same tree as the agent's own calls. Real HTTP against `boggart serve` and the stand-in
 -- Messages API with one script per conversation.
 local json = require("json")
 local F = dofile("tests/serve_fixture.lua")("spawn_worktree")
 local ck, eq = F.ck, F.eq
+
+-- what a program writes, reads and lists by relative path
+local PROGRAM = [[
+tools.call("write", { path = "src/called.txt", content = "%s\n" })
+sys.write("src/direct.txt", "%s\n")
+local seen = {}
+for _, n in ipairs(sys.listdir("src")) do seen[#seen + 1] = tostring(type(n) == "table" and n.name or n) end
+table.sort(seen)
+return "cwd=" .. sys.cwd() .. " read=" .. tostring(sys.read("src/called.txt")):gsub("%%s+$", "") .. " list=" .. table.concat(seen, ",")
+]]
 
 local function thread(id) local s, b = F.http("GET", "/threads/" .. id); return s == 200 and b.thread or nil end
 local function idle(id)
@@ -40,6 +51,14 @@ F.start_model({ routes = {
     { tool_use = { id = "toolu_h1", name = "spawn", input = { task = "KID-HOOK write", name = "hooked", worktree = true } } },
     { await_spawned = { id = "toolu_h2", timeout_s = 120 } },
     { text = "parent hook done" } } },
+  { match = "PARENT-PROG", replies = {
+    { tool_use = { id = "toolu_p1", name = "lua", input = { code = PROGRAM:format("parent", "parent") } } },
+    { tool_use = { id = "toolu_p2", name = "spawn", input = { task = "KID-PROG run a program", name = "prog", worktree = true } } },
+    { await_spawned = { id = "toolu_p3", timeout_s = 120 } },
+    { text = "parent prog done" } } },
+  { match = "KID-PROG", replies = {
+    { tool_use = { id = "toolu_p4", name = "lua", input = { code = PROGRAM:format("child", "child") } } },
+    { text = "prog done" } } },
   { match = "KID-HOOK", replies = {
     { tool_use = { id = "toolu_h3", name = "write", input = { path = "blocked.txt", content = "kept\n" } } },
     { text = "hooked done" } } },
@@ -102,6 +121,24 @@ F.finish(xpcall(function()
   eq(sys.stat(Id.cwd or "/nonexistent-idle"), nil, "idle's worktree is gone")
   ck(not wl:find("boggart/idle", 1, true), "and its branch is not checked out anywhere")
   eq(F.git(F.repo, "branch --list " .. F.q("boggart/idle*")), "", "its branch is deleted")
+
+  -- a program's relative paths are taken from its agent's tree, not from the
+  -- folder the serve was started in
+  s, b = F.http("POST", "/threads", { repo = F.repo, title = "programs", mode = "auto" })
+  eq(s, 201, "open a thread for programs")
+  local R = b.thread
+  eq((F.http("POST", "/threads/" .. R.id .. "/prompt", { text = "PARENT-PROG go" })), 202, "prompt it")
+  ck(idle(R.id) ~= nil, "its turn ends")
+  local Kp = by_name(children(R.id), "prog") or {}
+  eq(Kp.outcome, "ok", "the child ran its program")
+  eq(F.read(R.cwd .. "/src/called.txt"), "parent\n", "the parent's tools.call wrote in the parent's tree")
+  eq(F.read(R.cwd .. "/src/direct.txt"), "parent\n", "and so did its sys.write")
+  local hr, hk = history_text(R.id), history_text(Kp.id)
+  ck(hr:find("read=parent", 1, true) and hr:find("called.txt,direct.txt", 1, true), "it read and listed them there")
+  eq(F.git(F.repo, "show " .. F.q(tostring(Kp.branch) .. ":src/called.txt")), "child", "the child's tools.call wrote on the child's branch")
+  eq(F.git(F.repo, "show " .. F.q(tostring(Kp.branch) .. ":src/direct.txt")), "child", "and so did its sys.write")
+  ck(hk:find("read=child", 1, true) and hk:find("called.txt,direct.txt", 1, true), "it read and listed them there")
+  eq(sys.stat(F.repo .. "/src/called.txt"), nil, "nothing reached the source checkout")
 
   -- a hook refuses the commit of what a child did: nothing of it is lost
   F.write(F.repo .. "/.git/hooks/pre-commit", "#!/bin/sh\necho not on my watch; exit 1\n")

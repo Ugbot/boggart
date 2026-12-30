@@ -176,7 +176,9 @@ function M.agent_opts(rec)
       guards = pp.guards == true } }, parent)
   end
   local context=invoke.context({state=st, follow=follow, base=rec.perm_base ~= nil,
-    turn={ workdir = rec.workdir },
+    -- anchored: what a program it runs reads and writes by relative path is
+    -- its own tree's too, not the process's folder
+    turn={ workdir = rec.workdir, anchor = rec.workdir ~= nil or nil },
     allow=rec.allow and next(rec.allow) and rec.allow or nil,
     approve=approve},
     parent)
