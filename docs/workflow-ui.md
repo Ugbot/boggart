@@ -108,6 +108,24 @@ publish_tool{ name = "elapsed", expected_revision = "3f2a...",
 Once published, the private copy is archived in its revisions and removed, so it
 does not shadow the shared tool for its owner.
 
+A client of `boggart serve` asks for the same publish over HTTP
+(`lua/savedtools.lua`; the Bmux terminal's Ctrl-B `L` is one):
+
+| route | what |
+| --- | --- |
+| `GET /tools/saved` | `{private, shared, reviews}`: the tools of each scope and the publishes asked for |
+| `GET /tools/saved/<scope>/<name>` | the tool, its `revisions` newest first, `shared_revision`, and `sample_args` for a test run |
+| `GET /tools/saved/<scope>/<name>/diff?from=&to=` | what changed; by default the live revision against the one before it |
+| `POST /tools/saved/<scope>/<name>/publish` | `{expected_revision, shared_revision?, cases?}` -> 202 `{review}` |
+
+The POST publishes nothing. It puts a `publish_tool` call in the approval inbox
+([approvals.md](approvals.md)) with the exact source, whatever mode the server
+runs in, and the review's `state` says what came of it: `waiting`, `publishing`,
+`published` or `refused`, with the reason. A tool has one open review at a time
+and a server holds eight. A review ends with its server, or unanswered after
+`BOGGART_SERVE_PARK_TIMEOUT` seconds (600); the tool stays private and can be
+asked for again.
+
 `remove_tool{name, scope}` and the Library's Delete both go through
 `toolshare.remove`, which archives the file first. A shared tool that another
 shared tool calls cannot be removed: the refusal names the callers. Removing a

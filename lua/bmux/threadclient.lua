@@ -208,6 +208,28 @@ end
 -- jobs and Fleet agents. decision is allow | deny | always | block; scope,
 -- with the last two, is where the rule is kept (one of the item's `scopes`).
 function Client:inbox(callback) return self:request('GET', '/approvals', nil, callback) end
+-- The tools agents saved (lua/savedtools.lua): the private and shared lists,
+-- one tool's revisions, what changed between two, and asking to publish one.
+local function saved_path(scope, name, callback)
+  if type(scope) == 'string' and scope:match('^%l+$') and type(name) == 'string' and name:match('^[%a_][%w_]*$') then
+    return '/tools/saved/' .. scope .. '/' .. name
+  end
+  callback({ kind = 'request', message = 'invalid tool name' })
+end
+function Client:saved_tools(callback) return self:request('GET', '/tools/saved', nil, callback) end
+function Client:saved_tool(scope, name, callback)
+  local p = saved_path(scope, name, callback)
+  return p and self:request('GET', p, nil, callback)
+end
+function Client:saved_diff(scope, name, to, callback)
+  local p = saved_path(scope, name, callback)
+  if p and not tostring(to):match('^%x+$') then callback({ kind = 'request', message = 'invalid revision' }); return end
+  return p and self:request('GET', p .. '/diff?to=' .. to, nil, callback)
+end
+function Client:saved_publish(scope, name, body, callback)
+  local p = saved_path(scope, name, callback)
+  return p and self:request('POST', p .. '/publish', body, callback)
+end
 -- every open agent question: {id, thread_id, prompt, ...}
 function Client:open_questions(callback) return self:request('GET', '/questions', nil, callback) end
 function Client:decide_inbox(item_id, decision, callback, scope)

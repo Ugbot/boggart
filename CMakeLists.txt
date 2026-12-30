@@ -2960,6 +2960,8 @@ list(APPEND BOGGART_BMUX_SUITES bmux_ctui_tracker)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_follow)
 # bmux_ctui_runs: Ctrl-B R, the live code-mode runs over GET /runs, and cancel (BBONE-174)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_runs)
+# bmux_ctui_saved: Ctrl-B L, saved tools and publishing through the inbox (BBONE-180)
+list(APPEND BOGGART_BMUX_SUITES bmux_ctui_saved)
 # bmux_trace: the invocation log as a call tree, from Threads, inbox, Fleet and Runs (BBONE-181)
 list(APPEND BOGGART_BMUX_SUITES bmux_trace)
 # bmux_thread_followups: child threads nested under their parent and child-labelled
@@ -3088,6 +3090,7 @@ set_tests_properties(bmux_ctui_fleet PROPERTIES TIMEOUT 120)
 set_tests_properties(bmux_ctui_sidebar bmux_agent_team PROPERTIES TIMEOUT 120)
 set_tests_properties(bmux_browser_pane PROPERTIES TIMEOUT 300) # above its 60 s hang bounds
 set_tests_properties(bmux_ctui_runs PROPERTIES TIMEOUT 300) # the same
+set_tests_properties(bmux_ctui_saved PROPERTIES TIMEOUT 300) # and here
 set_tests_properties(bmux_server_agents PROPERTIES TIMEOUT 60)
 set_tests_properties(fleet_attach_tui PROPERTIES TIMEOUT 90)
 set_tests_properties(studio_fleet_attach PROPERTIES TIMEOUT 60)

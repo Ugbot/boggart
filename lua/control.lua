@@ -1318,6 +1318,10 @@ require("mcpcode").install(M, function()
   return out
 end)
 
+-- the tools agents saved, private and shared: GET /tools/saved, its revisions
+-- and their diffs, POST .../publish (BBONE-180)
+require("savedtools").install(M)
+
 -- the invocation log, read-only: GET /trace, GET /trace/:id (BBONE-181)
 require("invocation_log").install(M)
 

@@ -23,6 +23,7 @@ Press **Ctrl-B**, release it, then a command:
 | `F` | Read along with a [shared session](team.md#session-shares): paste a `#follow=` link, or pick a share this machine follows |
 | `R` | Open the Runs view: the server's code-mode runs ([be-driven.md](be-driven.md#watching-runs-runs-bbone-175)), live ones and those it still remembers, with status, elapsed time against the budget, caller and intent. Enter shows one with the head of its program and its output so far, following the end as it grows; `x` asks and then cancels it; `o` leaves only the running ones. The view reads the server once a second while it is open |
 | `Y` | Open [the trace](#the-trace-bbone-181) on every recorded call |
+| `L` | Open [the saved tools](#saved-tools-bbone-180): private and shared, revisions and their diff, ask to publish |
 | `a` | Launch a server agent |
 | `e` | Sessions: status, checkpoint files, saved-session inspection |
 | `t` | New server terminal; initializes an empty host |
@@ -499,6 +500,27 @@ where it was opened from.
 | `/`, `c` | Only calls of one tool, by one caller |
 | `u` | No filters |
 | `o`, `R` | Older calls, the newest again |
+
+### Saved tools (BBONE-180)
+
+The tools agents wrote and kept, over `GET /tools/saved`
+([workflow-ui.md](workflow-ui.md#private-and-shared-tools-publish-and-removal)).
+Private ones (session, project, global) are listed first, shared ones below.
+Enter shows a tool's revisions, newest first, and what the selected one changed
+from the one before it.
+
+| Saved tools key | Action |
+| --- | --- |
+| Up/Down or `j`/`k` | Select a tool, or a revision |
+| Enter | The tool's revisions and diff; `q` back |
+| Space / PageUp | Scroll the diff |
+| `P` | Ask to publish a private tool. Type the arguments for one test run as JSON, or `none` to rely on its recorded calls |
+| `I` | Open the approval inbox, on this tool's ask when one waits |
+| `R` | Refetch |
+
+`P` writes nothing. The source waits in the approval inbox as a diff against
+what is shared now, and an allow there publishes it. The pane says whether it
+waits, was published or was not, and why.
 
 Observation is stream driven; there is no idle screen/layout polling timer.
 SIGWINCH wakes libuv, and incomplete Escape input has a one-shot 30 ms ambiguity

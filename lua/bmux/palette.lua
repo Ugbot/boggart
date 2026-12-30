@@ -72,6 +72,7 @@ M.ACTIONS = {
   { id = 'detach_pane', key = 'D', text = 'Detach this pane only (others keep streaming); again reattaches' },
   { id = 'runs', key = 'R', text = 'Runs: code-mode programs running on the server, their output, cancel' },
   { id = 'trace', key = 'Y', text = 'Trace: the tool calls agents and programs made, with what went in and out' },
+  { id = 'saved_tools', key = 'L', text = 'Saved tools: private and shared, revisions and their diff, ask to publish' },
   { id = 'reload_config', text = 'Reload config (keybindings)' },
 }
 M.BY_ID = {}

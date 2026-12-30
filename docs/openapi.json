@@ -6455,6 +6455,156 @@
         ]
       }
     },
+    "/tools/saved": {
+      "get": {
+        "operationId": "get_tools_saved",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the tools agents saved: private (session, project, global) and shared, and the publishes asked for",
+        "tags": [
+          "tools"
+        ]
+      }
+    },
+    "/tools/saved/{scope}/{name}": {
+      "get": {
+        "operationId": "get_tools_saved_scope_name",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scope",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "one saved tool and its revisions, newest first",
+        "tags": [
+          "tools"
+        ]
+      }
+    },
+    "/tools/saved/{scope}/{name}/diff": {
+      "get": {
+        "operationId": "get_tools_saved_scope_name_diff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scope",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "what changed between two revisions of a saved tool: ?from=&to= (default: the live one against the one before it)",
+        "tags": [
+          "tools"
+        ]
+      }
+    },
+    "/tools/saved/{scope}/{name}/publish": {
+      "post": {
+        "operationId": "post_tools_saved_scope_name_publish",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scope",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "ask to publish a private tool: {expected_revision, shared_revision?, cases?}; the source waits in the approval inbox",
+        "tags": [
+          "tools"
+        ]
+      }
+    },
     "/trace": {
       "get": {
         "operationId": "get_trace",

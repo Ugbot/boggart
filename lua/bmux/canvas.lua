@@ -172,6 +172,7 @@ function M.draw(tc,scene,remotes,state)
       'G Goals: workers, input needed (a), back to review evidence (b); selection shared with Studio and /goal nav',
       'R Runs: code-mode programs on this server, live and finished: caller, budget, output, x cancels',
       'Y Trace: recorded tool calls as a tree (Y in Threads, inbox, Fleet, Runs: the selected row\'s calls)',
+      'L Saved tools: private and shared, revisions and their diff, P asks to publish (answered in the inbox)',
       'e Sessions: status, export/import checkpoint files, inspect saved sessions',
       'U browser pane: o address, b/f/r back forward reload, Tab/Enter controls, / find, d devtools',
       't new terminal   % split right   " split down   x close tab reference',
