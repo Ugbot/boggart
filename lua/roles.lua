@@ -524,12 +524,12 @@ function M.main(args)
     else rest[#rest + 1] = a end
     i = i + 1
   end
+  if verb == nil or verb == "-h" or verb == "--help" or verb == "help" then return M.USAGE, verb and 0 or 2 end
   if not store() or (bog.store.is_open and not bog.store.is_open()) then return "role: the store is not open", 1 end
   local function show(r)
     if flags.json then return json.encode(public(r)), 0 end
     return M.describe(r), 0
   end
-  if verb == nil or verb == "-h" or verb == "--help" or verb == "help" then return M.USAGE, verb and 0 or 2 end
   if verb == "list" or verb == "ls" then
     local list = M.list()
     if flags.json then

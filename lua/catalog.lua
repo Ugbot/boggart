@@ -17,6 +17,17 @@ local json = require "json"
 M.SEED = "models.json"          -- baked into the binary (see tools/bake_embedded.cmake)
 M.SOURCES = { seed = true, import = true, refresh = true, user = true }
 
+M.USAGE = [=[usage: boggart models [list | sync | refresh [provider] | import <file> | export [file]
+                       | role [name] [spec]]
+
+  list                  roles, providers (and whether a key is stored) and models
+  sync                  the built-in catalog again, then each provider's live list
+  refresh [provider]    the list a provider publishes, or every provider's
+  import <file>         add the providers, models and roles in a JSON file
+  export [file]         the catalog as JSON, to the file or stdout
+  role [name] [spec]    the model a role uses; spec sets it, and a,b,c tries each in turn]=]
+function M.help() return M.USAGE end
+
 -- ---------------------------------------------------------------------------
 -- row conversions
 -- ---------------------------------------------------------------------------

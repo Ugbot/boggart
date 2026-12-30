@@ -289,7 +289,7 @@ int boggart_ctl_main(int argc,char **argv) {
   int i=0;const char *serve=getenv("BOGGART_SERVE_SOCKET");
   if(argc>1 && !strcmp(argv[0],"--socket")){w.socket=serve=argv[1];i=2;}
   if(i>=argc)return usage();const char *verb=argv[i++];
-  if(!strcmp(verb,"--help") || !strcmp(verb,"help")){usage();return 0;}
+  if(!strcmp(verb,"--help") || !strcmp(verb,"-h") || !strcmp(verb,"help")){usage();return 0;}
   /* Terminal verbs talk to the serve that owns the terminals, not the pane
    * socket: --socket names that serve for them. */
   if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK)return 1;

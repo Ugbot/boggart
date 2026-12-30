@@ -28,6 +28,25 @@ local NOUNS = { project = 1, task = 1, status = 1, criteria = 1, tag = 1, commit
                 issue = 1, query = 1, import = 1, sync = 1 }
 local NO_ACTION = { status = true, query = true, import = true, sync = true }
 
+M.USAGE = [[
+usage: boggart tracker                               projects
+       boggart tracker PROJECT [done | tree]         what is next, finished, or the hierarchy
+       boggart tracker KEY-123 [full]                one ticket
+       boggart tracker NOUN ACTION [name=value ...]  any call the agent's tracker tool takes:
+           boggart tracker task create project=BOG title="Fix the thing"
+           boggart tracker commits scan repo=. close_keywords=true
+           boggart tracker issue sync project=BOG
+       boggart tracker export-file [PATH] [project=K,...]   (default .boggart/tracker.jsonl)
+       boggart tracker import-file [PATH]
+       boggart tracker record-junit RESULTS.xml [project=K,...]
+       boggart tracker prove TASK [root=DIR] [profile=NAME] [criterion=N]
+                       run the tests its criteria name and record the results
+       boggart tracker help                          the shorter forms, as /tracker has them
+
+NOUN is project, task, status, criteria, tag, commits, deps, issue, query,
+import or sync. Exit 1 on an error; prove exits 1 on a failure and 2 when a
+criterion's test was not found.]]
+
 local function kv(args, from)
   local a = {}
   for i = from, #args do
@@ -50,6 +69,7 @@ end
 function M.run(args)
   args = args or {}
   local first = args[1]
+  if first == "-h" or first == "--help" then return M.USAGE, 0 end
   local tc, tf = require("tracker_core"), require("tracker_file")
   if first == "export-file" or first == "import-file" or first == "record-junit" then
     local path = args[2]

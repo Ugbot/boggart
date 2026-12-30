@@ -275,7 +275,7 @@ function M.main(args)
       i = i + 1
       if args[i] == nil then return M.USAGE, 2 end
       flags[a:sub(3)] = args[i]
-    elseif a == "-h" or a == "--help" then return M.USAGE, 0
+    elseif a == "-h" or a == "--help" then rest = { "help" }; break
     else rest[#rest + 1] = a end
     i = i + 1
   end

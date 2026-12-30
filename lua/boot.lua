@@ -2860,8 +2860,9 @@ elseif bog.mode == "models" then
     return 0
   end
 
-  io.stderr:write("usage: boggart models [list|import <file>|export [file]|refresh [provider]|role [name] [spec]]\n")
-  return 1
+  local asked = cmd == "help"
+  (asked and io.stdout or io.stderr):write(C.USAGE, "\n")
+  return asked and 0 or 1
 
 elseif bog.mode == "eval" then
   local chunk = assert(loadfile(boggart.eval_file))

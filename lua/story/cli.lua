@@ -14,9 +14,22 @@
 -- issues is NOT an error; grep its VERDICT line).
 local M = {}
 
+M.USAGE = [[
+usage: boggart story                                    the books
+       boggart story chapters [BOOK]                    the chapters
+       boggart story NOUN ACTION [name=value ...]       any call the agent's story tool takes:
+           boggart story book init path=.
+           boggart story style check n=7 book=novel
+           boggart story kb search query="red door"
+       boggart story help                               every view, as /story has them
+
+Exit 1 when the answer is an error. A style check that finds something is not
+one: read its VERDICT line. (docs/story-model.md)]]
+
 -- -> text, exit code
 function M.run(args)
   args = args or {}
+  if args[1] == "-h" or args[1] == "--help" then return M.USAGE, 0 end
   local parts = {}
   for _, w in ipairs(args) do
     local k, v = w:match("^([%w_]+)=(.*)$")

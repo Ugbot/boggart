@@ -261,13 +261,18 @@ function M.command(rest, sess)
   return string.format("exported %d message%s to %s", #sess.messages, #sess.messages == 1 and "" or "s", path)
 end
 
-local USAGE = "usage: boggart sessions export [id] [--format md|json] [--out path] [--images inline]\n"
-  .. "       boggart sessions list"
+local USAGE = [[usage: boggart sessions [list]
+       boggart sessions export [id] [--format md|json] [--out path] [--images inline]
+
+  list      the 20 most recent sessions: id, when it was last used, title
+  export    one session as Markdown or JSON, to stdout or the --out file; with
+            no id the most recent one. --images inline puts its images in too]]
 
 -- `boggart sessions ...` -> out, exit code (0, 1 on an error, 2 on usage)
 function M.cli(args)
   args = args or {}
   local verb = args[1] or "list"
+  if verb == "help" or verb == "-h" or verb == "--help" then return USAGE, 0 end
   if verb == "list" or verb == "ls" then
     local rows = bog.store.sess_list(20)
     local lines = {}

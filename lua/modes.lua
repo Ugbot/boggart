@@ -314,18 +314,41 @@ function M.help_section()
   return table.concat(s)
 end
 
+-- Built-in commands whose usage is in Lua and that C hands to the help pass:
+-- the module, and the function that answers {"--help"} with it. The others are
+-- answered in src/boggart.c, or by the command itself (thread_verb there).
+local COMMANDS = {
+  auth = { "githubauth", "cli" }, config = { "threadconfig", "cli" }, export = { "portable", "main" },
+  models = { "catalog", "help" }, role = { "roles", "main" }, sessions = { "sessexport", "cli" },
+  story = { "story.cli", "run" }, team = { "access", "main" }, test = { "testrun.cli", "main" },
+  tracker = { "tracker_cli", "run" },
+}
+
+local function command_help(name)
+  local c = builtin(name) and COMMANDS[name]
+  if not c then return nil end
+  local ok, text = pcall(function() return (require(c[1])[c[2]]({ "--help" })) end)
+  return ok and type(text) == "string" and text or nil
+end
+
 -- The --help pass (src/boggart.c runs boot.lua in mode "help"). C has already
--- printed the core text unless the first word might be an extension mode.
+-- printed the core text unless there is a first word that is not a flag.
 function M.help(bog)
   local b = cli()
-  require("ext").load(bog, { mode = "help", quiet = true })
   local sub = b.subcommand
+  local own = sub and command_help(sub)
+  if own then
+    io.write(own, "\n")
+    io.flush()
+    return 0
+  end
+  require("ext").load(bog, { mode = "help", quiet = true })
   if sub and not builtin(sub) and registry[sub] then
     io.write(M.mode_help(sub))
     io.flush()
     return 0
   end
-  if sub and not builtin(sub) and b.core_help then b.core_help() end
+  if sub and b.core_help then b.core_help() end
   io.write(M.help_section())
   io.flush()
   return 0

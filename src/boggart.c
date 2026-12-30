@@ -559,9 +559,11 @@ static void print_core_help(void) {
         "  boggart swarm \"<task>\"     swarm mode (coordinator; --tui watches it full-screen)\n"
         "  boggart serve              run as a service: control plane + webhooks\n"
         "                             (boggart serve --help)\n"
+        "  boggart service <command>  keep a serve running as a user service: install,\n"
+        "                             status, uninstall\n"
         "  boggart thread <command>   threads on their own worktrees: list, new,\n"
         "                             prompt, diff, approve, commit, push, ...\n"
-        "                             (boggart thread --help)\n"
+        "                             (boggart thread --help; boggart threads is the same)\n"
         "  boggart mcp [--allow t,..]  serve allow-listed tools over MCP on stdio\n"
         "                             (boggart mcp --help)\n"
         "  boggart connect <url|sock> <verb>  drive a running serve: health, sessions,\n"
@@ -578,6 +580,10 @@ static void print_core_help(void) {
         "  boggart test [args]        run boggart.tests.lua; exit 0 pass, 1 fail, 2 inconclusive, 3 infra\n"
         "  boggart story [args]       the story layer: books, chapters, style checks (`story help`)\n"
         "  boggart config [cmd]       thread defaults by layer: list, explain KEY, set, unset\n"
+        "  boggart role [cmd]         role bundles of skills and tools: list, show, create, ...\n"
+        "  boggart team [cmd]         teams and what they share: list, join, share, ...\n"
+        "  boggart export --role <r>  a role as SKILL.md, AGENTS.md and .mcp.json files\n"
+        "  boggart auth github        store a GitHub token, read from stdin\n"
         "  boggart acp                an Agent Client Protocol agent on stdio (Zed, t3code)\n"
         "  boggart review <pr>        review a GitHub PR, post the findings as line comments\n"
         "                             (boggart review --help)\n"
@@ -592,6 +598,8 @@ static void print_core_help(void) {
         "  boggart doctor             check the install and say what is wrong\n"
         "  boggart init               copy the built-in Lua into the data dir to edit\n"
         "  boggart --reset [file]     drop overlay Lua (all, or one module)\n\n"
+        "Each command has its own --help. Boggart starts three more for itself:\n"
+        "boggart jail, boggart exec-limits and boggart extension-host.\n\n"
         "Every mode runs the one swarm runtime; they differ only in the front end.\n"
         "While a turn's fleet runs: Ctrl-C cancels, p pauses/resumes, k kills the newest.\n\n"
         "options:\n"
@@ -602,6 +610,7 @@ static void print_core_help(void) {
         "      --deadline <s>         wall clock for a json/stream-json run, in seconds\n"
         "                             (default 3600; 0 = none; BOGGART_DEADLINE)\n"
         "      --model <id>           model for this run\n"
+        "      --role <name>          run as a role bundle (boggart role list)\n"
         "      --effort <level>       reasoning effort: minimal|low|medium|high|xhigh|max\n"
         "      --context-window <n>   context window in tokens (compaction, reply room)\n"
         "      --max-output <n>       longest reply in tokens (default: the model's, else 16000)\n"
@@ -627,7 +636,8 @@ static void print_core_help(void) {
         "      --token <secret>       serve: require this bearer token\n"
         "      --socket <path>        serve: private Unix-domain socket\n"
         "      --bmux-session <name>  serve: saved Bmux session (default: socket path)\n"
-        "  -V, --version              print the version\n\n"
+        "  -V, --version              print the version\n"
+        "  -h, --help                 print this; after a command, the command's own help\n\n"
         "exit codes (-p, --headless):\n"
         "  0 done, 1 the turn failed, 2 bad flags, 3 a tool call was refused (each\n"
         "  refusal is printed to stderr as `refused: <tool> (<why>)`)\n\n"
@@ -654,9 +664,9 @@ static void print_core_help(void) {
         "                             them in GET /approvals; elsewhere exit 3);\n"
         "                             unset refuses them\n"
         "  BOGGART_PERM_MODE          permission mode for runs with nobody at a\n"
-        "                             terminal (serve, -p, --headless): auto | smart\n"
-        "                             | manual | chat (default smart; the mode saved\n"
-        "                             by the TUI is not used)\n"
+        "                             terminal (serve, -p, --headless): auto | edits\n"
+        "                             | smart | manual | chat (default smart; the mode\n"
+        "                             saved by the TUI is not used)\n"
         "  BOGGART_SKILL_TRUST        full: model-written skill code runs unsandboxed\n"
         "  BOGGART_SANDBOX            off | workspace-write | read-only: OS jail for bash\n"
         "                             and sys.exec (as --sandbox; docs/sandbox.md)\n"
@@ -739,12 +749,73 @@ static void print_bmux_help(void) {
   fflush(stdout);
 }
 
+static void print_swarm_help(void) {
+  printf(
+    "usage: boggart swarm [\"<task>\"] [options]\n\n"
+    "Give the task to a coordinator, which hands parts of it to other agents and\n"
+    "puts their results together. With no task it reads one after another from the\n"
+    "terminal. With a task the exit code is 1 when an agent failed, else 0.\n\n"
+    "options:\n"
+    "  --tui                  watch the agents full-screen\n"
+    "  --resume               first redeliver messages an earlier run left undelivered\n"
+    "  --model, --effort, --context-window, --max-output, --memory, --sandbox\n"
+    "                         as in boggart --help\n\n"
+    "environment:\n"
+    "  BOGGART_MAX_AGENTS     how many agents may run (default 16)\n");
+  fflush(stdout);
+}
+
+static void print_doctor_help(void) {
+  printf(
+    "usage: boggart doctor [--safe]\n\n"
+    "Check the install and say what is wrong: the data directory and its files, the\n"
+    "store, the credential and endpoint, MCP servers, overlay Lua and extensions.\n"
+    "It repairs nothing. Exit 0 when nothing needs doing, else 1.\n\n"
+    "  --safe                 start with no overlay Lua and no extensions, for when\n"
+    "                         one of them stops doctor from starting\n");
+  fflush(stdout);
+}
+
+static void print_init_help(void) {
+  printf(
+    "usage: boggart init\n\n"
+    "Copy the built-in Lua modules into $BOGGART_HOME/lua to edit. A copy changes\n"
+    "nothing until it is edited; then it is used instead of the built-in module. A\n"
+    "file that is already there is kept.\n\n"
+    "  boggart --reset [module]   drop every file there, or one module's\n"
+    "  boggart --safe             start without them\n");
+  fflush(stdout);
+}
+
+static void print_limits_help(void) {
+  printf(
+    "usage: boggart exec-limits [--cpu=SECONDS] [--as=BYTES] [--nofile=N] [--fsize=BYTES]\n"
+    "                           -- program [args...]\n"
+    "  Runs the program under these resource limits. Boggart starts it for itself.\n"
+    "  A limit this platform does not hold is refused, and nothing is run (exit 125).\n");
+  fflush(stdout);
+}
+
+static void print_extension_host_help(void) {
+  printf(
+    "usage: boggart extension-host <library>\n"
+    "  Loads one native plugin and answers calls to it on stdin and stdout, so that\n"
+    "  a crash in it ends this process only. Boggart starts it for itself\n"
+    "  (docs/native-extensions.md).\n");
+  fflush(stdout);
+}
+
 /* The mode whose own help answers this argv, or NULL. `serve pair` and `serve
  * tokens` are commands of their own and print it from Lua. */
 typedef void (*help_fn)(void);
 static help_fn mode_help(int argc, char **argv) {
   if (argc < 2) return NULL;
   if (strcmp(argv[1], "bmux") == 0) return print_bmux_help;
+  if (strcmp(argv[1], "swarm") == 0) return print_swarm_help;
+  if (strcmp(argv[1], "doctor") == 0) return print_doctor_help;
+  if (strcmp(argv[1], "init") == 0) return print_init_help;
+  if (strcmp(argv[1], "exec-limits") == 0) return print_limits_help;
+  if (strcmp(argv[1], "extension-host") == 0) return print_extension_host_help;
   if (strcmp(argv[1], "serve") == 0) {
     if (argc > 2 && (strcmp(argv[2], "pair") == 0 || strcmp(argv[2], "tokens") == 0)) return NULL;
     return print_serve_help;
@@ -752,23 +823,24 @@ static help_fn mode_help(int argc, char **argv) {
   return NULL;
 }
 
+static int is_help_flag(const char *a) { return strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0; }
+
 /* 0: run normally. 1: answered here, exit 0. 2: help was asked for and the
  * Lua help pass runs next (lua/modes.lua): it adds the commands extensions
- * register, and answers `boggart <extension-mode> --help`. The core text is
- * still printed here first whenever the first word is not a possible
- * extension mode, so a broken install still gets it; main() prints it
+ * register, and answers for a command whose usage is in Lua and for an
+ * extension's mode. The core text is still printed here first whenever the
+ * first word is a flag, so a broken install still gets it; main() prints it
  * afterwards if the Lua pass fails before printing anything. */
 static int early_exit_flags(int argc, char **argv) {
   if (bog_version_flag(argc, argv)) return 1; /* src/bogversion.h */
   for (int i = 1; i < argc; i++) {
     if (strcmp(argv[i], "--") == 0) break;
-    if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+    if (is_help_flag(argv[i])) {
       help_fn own = mode_help(argc, argv);
       if (own) { own(); return 1; }
-      int maybe_ext = argc > 1 && argv[1][0] != '-' && !is_builtin_subcommand(argv[1]);
-      if (!maybe_ext) print_core_help();
+      if (argv[1][0] == '-') print_core_help();
       const char *off = getenv("BOGGART_NO_EXTENSIONS");
-      if (off && *off && strcmp(off, "0") != 0) {
+      if (off && *off && strcmp(off, "0") != 0 && !is_builtin_subcommand(argv[1])) {
         if (!core_help_printed) print_core_help();
         return 1;
       }
@@ -798,6 +870,10 @@ int main(int argc, char **argv) {
   /* `boggart jail` runs before any Lua state or store exists: it is the
    * sandboxed child of a bash call, and must cost one exec, not a boot. */
   if(argc>1 && !strcmp(argv[1],"jail"))return boggart_jail_main(argc-2,argv+2);
+  if(argc==3 && (!strcmp(argv[1],"exec-limits") || !strcmp(argv[1],"extension-host")) && is_help_flag(argv[2])) {
+    mode_help(argc, argv)();
+    return 0;
+  }
   if(argc>1 && !strcmp(argv[1],"exec-limits"))return boggart_limits_main(argc-2,argv+2);
   /* `boggart extension-host` likewise: an isolated native plugin needs a
    * process to crash in, not a Lua boot (docs/native-extensions.md). */

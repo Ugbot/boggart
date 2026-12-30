@@ -133,6 +133,9 @@ end
 -- cli(args) -> text, exit code. args are what follows `boggart auth`.
 function M.cli(args)
   args = args or {}
+  for _, a in ipairs(args) do
+    if a == "-h" or a == "--help" then return USAGE, 0 end
+  end
   if args[1] ~= "github" then return USAGE, 2 end
   local host, mode = nil, "login"
   local i = 2
