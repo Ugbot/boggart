@@ -312,7 +312,7 @@ profile "gate" { select = "affected", sandbox = "best" }
   ok(unenforced(v, "profile", "gate", "select") ~= nil, "select = affected is stamped")
   ok(unenforced(v, "profile", "gate", "sandbox") == nil and v.sandbox == "none",
     "sandbox = best falls back to none, which the record says")
-  ok(unenforced(v, "project", "demo", "protect") ~= nil, "protect is stamped (no tamper guard)")
+  ok(unenforced(v, "project", "demo", "protect") == nil, "protect is enforced (tests/testrun_protect.lua)")
   ok(unenforced(v, "project", "demo", "env_allow") == nil, "env_allow is enforced")
   ok(unenforced(v, "build", "b", "inputs") ~= nil, "build inputs are stamped")
   ok(v.status == "pass", "stamping does not change the status")

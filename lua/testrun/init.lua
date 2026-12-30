@@ -109,6 +109,10 @@ function test(p, opts)
     end)
     if not okh then past = nil; vopts.history_error = type(herr) == "table" and herr.code or tostring(herr) end
   end
+  if vopts.tamper == nil and p.root then
+    local okt, t = pcall(function() return require("testrun.protect").compare(p.root) end)
+    if okt then vopts.tamper = t end
+  end
   local v = verdict.make(p, res, vopts)
   local info = { res = res, history_error = vopts.history_error }
   if past then

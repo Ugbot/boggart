@@ -349,6 +349,7 @@ end
 --   opts.last_green   suite name -> tests in its last green run (ratchet)
 --   opts.flaked       suite name -> recorded runs in which it was flaky
 --   opts.sha, opts.dirty, opts.base_sha   override what git reports
+--   opts.tamper       what testrun.protect.compare found since the task started
 --   opts.started      wall seconds the run started (default res.started)
 function M.make(plan, res, opts)
   opts = opts or {}
@@ -380,7 +381,7 @@ function M.make(plan, res, opts)
     network_enforced = false,
     toolchain = { os = (plan.cell and plan.cell.os) or (plan.host and plan.host.os) or json.null, lua = _VERSION },
     base_sha = opts.base_sha or json.null,
-    f2p = json.null, p2p = json.null, tamper = json.null, review = false,
+    f2p = json.null, p2p = json.null, tamper = opts.tamper or json.null, review = false,
     ms = res.ms or 0,
   }
   local sha, dirty = opts.sha, opts.dirty

@@ -162,7 +162,8 @@ of read-only tools runs and everything else is denied. For one call
 2. The matching rule and the tool's own entry (the session's `tool_policy`,
    then the persisted table) are read; if both speak, the stricter wins.
 3. The guards: a credentials file or a path that is not a regular file is
-   denied. A path outside the workspace, a `bash` `cwd` there, or a change to `config.*` asks unless a
+   denied, and so is a write to a file the project's test manifest protects
+   (`docs/testrun.md`, "Protected paths"). A path outside the workspace, a `bash` `cwd` there, or a change to `config.*` asks unless a
    rule allows it, and the same call repeated asks if nothing in step 2 spoke.
 4. Calls judged by what they would start (`choose` with a `run` option, a
    foreign `spawn`, `mcp_add` outside the jail, `publish_tool`) can only get

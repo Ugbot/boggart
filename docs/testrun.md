@@ -312,7 +312,7 @@ has a rule):
 | Field | What happens |
 |---|---|
 | `project.env_allow` | passed through to every step (Running a plan) |
-| `project.protect` | **unenforced**: the tamper guard is not built |
+| `project.protect` | the guard on an agent's writes, and the hashes in the verdict's `tamper` (Protected paths) |
 | `build.cmd`, `size`, `env`, `timeout_s` | run as described under Running a plan |
 | `build.inputs`, `build.outputs` | **unenforced**: no build cache or affected selection reads them |
 | `suite.adapter`, `cmd`, `args`, `needs`, `size`, `env`, `timeout_s`, `locks` | the scheduler |
@@ -749,8 +749,8 @@ A gate verdict has to come from Boggart's own code. Every `--mode gate` run is g
 `harness_digest` is the sha256 of the version and every baked-in module, in both modes: two runs of one build agree,
 and a build with any other Lua does not.
 
-Not applied yet: F2P/P2P come with the baseline proof, the tamper guard later; until then `f2p`, `p2p` and `tamper` are `null` and
-`review` is `false`. There are no shards yet, so no merge check.
+Not applied yet: F2P/P2P come with the baseline proof; until then `f2p` and `p2p` are `null`. What the tamper guard
+finds is recorded in `tamper` and does not change the status, and `review` is `false`. There are no shards yet, so no merge check.
 
 ### Files
 
@@ -831,7 +831,7 @@ The table between the markers is read by `tests/testrun_verdict.lua`, which chec
 | `tests` | `array` | one entry per parsed test |
 | `f2p` | `array\|null` | fail-to-pass results; null until the baseline proof is built |
 | `p2p` | `array\|null` | pass-to-pass results; null until then |
-| `tamper` | `object\|null` | the tamper guard's findings; null until it is built |
+| `tamper` | `object\|null` | the protected files at the task's start and what changed since (see "Protected paths"); null when no start was recorded |
 | `review` | `boolean` | a human or judge must look before this counts; false for now |
 | `started` | `integer` | wall clock, Unix seconds, when the run started |
 | `ms` | `integer` | how long the run took |
@@ -958,6 +958,49 @@ a child in the checkout would start the same run again, without end.
 The completion record carries the run: `rec.testrun = { status, kind, profile, mode, run_id, digest, failing }` on
 the child, in its `agent:exit` telemetry record and in the result message its parent receives. `digest` is the
 sha256 of the run's `verdict.json` (`testrun.digest`), as `tracker prove` records it.
+
+### Protected paths
+
+An agent told to make a test pass can also change the test. A project that declares `protect` in its manifest
+
+```lua
+project "invoice-svc" { protect = { "tests/**", "conftest.py" } }
+```
+
+keeps these files from its agents (`lua/testrun/protect.lua`, `perm.protected`): what the globs match (a pattern
+that names a directory covers what is under it), `boggart.tests.lua` itself, test configuration by name in any
+directory (`conftest.py`, `pytest.ini`, `tox.ini`, `jest.config.*`, `vitest.config.*`, `CTestCustom.cmake`,
+`.busted`, `nextest.toml`) and the files the task's criteria name in their `test_ref`. `pyproject.toml`,
+`package.json` and `setup.cfg` hold more than test settings and are only covered when a glob names them.
+
+**Denied.** `write`, `edit`, `multi_edit`, `apply_patch`, and a `bash` command that visibly writes one (a `>` or `>>`
+redirection, `tee`, `sed -i`, also after a `cd`, in `sh -c '...'` or in a substitution) are denied with a reason that
+starts `protected-path:`. No mode, "always" or rule lifts it; a state with `guards = false` has no guards, this one
+included. Links are followed. Every manifest above the file counts, so a new one in a subdirectory lifts nothing. A
+manifest that does not load, and whose `protect` is not a plain list of strings either, makes the write ask.
+
+**Still allowed.** A new test file, and changing it afterwards: "new" means not there at the task's start or, with no
+start recorded, not in `HEAD`. New test configuration is not a new test and is denied. A person can let one task
+change existing tests:
+
+```sh
+boggart tracker criteria update criterion_id=42 tests_may_change=true
+```
+
+It holds in the checkout of a child spawned with that `task_key` in a worktree of its own, until it is set back to
+`false`. The `tracker` tool refuses the field to a model, the command refuses it in a shell an agent drives, and it is
+not in the exported tracker file. A `bash` call that gives a switch like this one (`--accept-drop` is another) is
+denied as `person-only`.
+
+**Hashes.** Reading a command cannot show what a program opens (`python -c`, a script), so when a child starts in a
+worktree of its own that holds a manifest, the sha256 of every protected file is kept in the run store. The same task
+starting there again (a retry, a restart) keeps the first record. Every later verdict of that checkout carries
+`tamper`: `task`, `at`, `start` (`{ path, sha256 }` each, at most 2000; `truncated` says there were more; a file over
+16 MiB, and every one after the first 256 MiB, has its size in place of the hash), `start_digest`, `changed`
+(`{ path, start, now }`, `now` null for a file that is gone and `start` null for test configuration that is new) and
+`tests_may_change`. The evidence row leaves out `start` and has the first 20 of `changed`. This happens without a
+`protect` too, for the manifest, the configuration and the criteria's files. A change someone else made and that was
+merged into the checkout shows as well: `changed` says what differs, not who did it.
 
 ### Remote backends
 

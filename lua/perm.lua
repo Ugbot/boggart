@@ -1451,7 +1451,8 @@ end
 -- simple_commands(line) -> { { text =, full =, plain = {...} }, ... }, readable,
 -- nested. text is the command's words joined by one space, quotes resolved and
 -- redirections left out; full has the files it is redirected to as well, when
--- there are any. readable is false when the text does not settle what will
+-- there are any; words and opens are the same as lists, opens only the files
+-- written to. readable is false when the text does not settle what will
 -- run: it does not lex, or an expansion or a brace list stands for words it
 -- does not show. nested is the text of each command substitution in it.
 local function simple_commands(line)
@@ -1465,7 +1466,7 @@ local function simple_commands(line)
   -- dash reads `a &>f` as `a &` and `>f`, bash as one redirection: split says
   -- which, and a line with one is read both ways
   local function read(split)
-    local words, masks, target, files = {}, {}, nil, {}
+    local words, masks, target, files, opens = {}, {}, nil, {}, {}
     local function flush()
       while words[1] and GRAMMAR[words[1]] and not masks[1]:find("q", 1, true) do
         local w = table.remove(words, 1); table.remove(masks, 1)
@@ -1479,9 +1480,9 @@ local function simple_commands(line)
       -- a redirection of its own, or of a whole compound, still opens the file
       if #files > 0 or (words[1] and not (#words == 1 and CLOSERS[words[1]])) then
         out[#out + 1] = { text = text, full = #files > 0 and text .. table.concat(files) or nil,
-          plain = plain_words(words) }
+          plain = plain_words(words), words = words, opens = opens }
       end
-      words, masks, target, files = {}, {}, nil, {}
+      words, masks, target, files, opens = {}, {}, nil, {}, {}
     end
     for _, t in ipairs(toks) do
       if t.op then
@@ -1494,6 +1495,7 @@ local function simple_commands(line)
         local dup = target:sub(-1) == "&" and t.w:find("^[%d-]+$")
         if not dup and not target:find("^<<") and not M.BASH_DEVICES[t.w] then
           files[#files + 1] = " " .. target .. " " .. t.w
+          if target:find(">", 1, true) then opens[#opens + 1] = t.w end
         end
         target = nil
       else
@@ -1575,6 +1577,129 @@ bash_rule = function(line, list)
     if v ~= "allow" then covered = false; verdict = stricter(verdict, v) end
   end
   return verdict or (covered and "allow" or nil)
+end
+
+-- bash_writes(command, base) -> the absolute paths a command can be seen to
+-- write: what it redirects to, and what tee and sed -i are given, also inside
+-- substitutions and sh -c '...'. A relative one is taken from base and from
+-- every directory the command changes to. What a program opens by itself is not
+-- seen (testrun.protect compares hashes for that).
+local SHELLS = { sh = true, bash = true, zsh = true, dash = true, ksh = true, eval = true }
+function M.bash_writes(command, base)
+  if type(command) ~= "string" then return {} end
+  local bases, out, seen, collecting = { base }, {}, {}, false
+  local function add(w)
+    if w == "" or M.BASH_DEVICES[w] then return end
+    for _, b in ipairs(bases) do
+      local p = join(expand_home(w), b)
+      if not seen[p] then seen[p] = true; out[#out + 1] = p end
+    end
+  end
+  local left = 200
+  local function read(text, depth)
+    left = left - 1
+    if depth > 6 or left < 0 then return end
+    local cmds, _, nested = simple_commands(text)
+    for _, c in ipairs(cmds) do
+      if collecting then for _, f in ipairs(c.opens) do add(f) end end
+      local shell = false
+      for i, w in ipairs(c.words) do
+        local name = w:match("[^/]*$"):lower()
+        if shell and w:find("[%s;&|<>]") then read(w, depth + 1) end
+        shell = shell or SHELLS[name] or false
+        if not collecting then
+          if (name == "cd" or name == "pushd") and c.words[i + 1] and #bases < 32 then
+            for k = 1, #bases do bases[#bases + 1] = join(expand_home(c.words[i + 1]), bases[k]) end
+          end
+        elseif name == "tee" or name == "sed" or name == "gsed" then
+          local writes = name == "tee"
+          for k = i + 1, #c.words do
+            writes = writes or c.words[k]:find("^%-%a*i") ~= nil or c.words[k]:find("^%-%-in%-place") ~= nil
+          end
+          for k = i + 1, writes and #c.words or i do
+            if c.words[k]:sub(1, 1) ~= "-" then add(c.words[k]) end
+          end
+        end
+      end
+    end
+    for _, s in ipairs(nested) do read(s, depth + 1) end
+  end
+  read(command, 0)
+  collecting, left = true, 200
+  read(command, 0)
+  return out
+end
+
+-- The switches of Boggart's own commands by which a person overrules the test
+-- runner: `boggart test` flags, and fields of `boggart tracker criteria`.
+-- person_only(command) -> the switch a command gives, or nil. The commands
+-- refuse them by themselves in a shell an agent drives; this also sees a call
+-- that first drops the mark of such a shell (env -i boggart ...).
+M.PERSON_SWITCHES = { test = { "--accept-drop" }, criteria = { "tests_may_change=" } }
+function M.person_only(command)
+  if type(command) ~= "string" then return nil end
+  local left = 200
+  local function read(text, depth)
+    left = left - 1
+    if depth > 6 or left < 0 then return nil end
+    local cmds, _, nested = simple_commands(text)
+    for _, c in ipairs(cmds) do
+      local shell, switches = false, nil
+      for _, w in ipairs(c.words) do
+        for _, s in ipairs(switches or {}) do if w:sub(1, #s) == s then return s end end
+        switches = switches or M.PERSON_SWITCHES[w]
+        if shell and w:find("%s") then
+          local s = read(w, depth + 1)
+          if s then return s end
+        end
+        shell = shell or SHELLS[w:match("[^/]*$"):lower()] or false
+      end
+    end
+    for _, s in ipairs(nested) do
+      local hit = read(s, depth + 1)
+      if hit then return hit end
+    end
+  end
+  return read(command, 0)
+end
+
+-- protected(name, input, st) -> nil | verdict, why: the call would write a
+-- file the project's test manifest protects (testrun.protect).
+M.WRITE_TOOLS = { write = true, edit = true, multi_edit = true, apply_patch = true }
+function M.protected(name, input, st)
+  local targets
+  if name == "bash" then
+    local base = bash_base(st) or base_dir(st.workspace, uv_mod())
+    if type(input.cwd) == "string" and input.cwd ~= "" then base = join(expand_home(input.cwd), base) end
+    targets = {}
+    for _, p in ipairs(M.bash_writes(input.command, base)) do
+      local dir, leaf = p:match("^(.*)/([^/]*)$")
+      local h = leaf and leaf:find("[*?]") and uv_mod() and uv_mod().fs_scandir(dir == "" and "/" or dir)
+      if h then                                     -- tests/*.py: what it is now
+        for _ = 1, 5000 do
+          local entry = uv_mod().fs_scandir_next(h)
+          if not entry then break end
+          if M.glob(leaf, entry, true) then targets[#targets + 1] = dir .. "/" .. entry end
+        end
+      else
+        targets[#targets + 1] = p
+      end
+    end
+  elseif M.WRITE_TOOLS[name] then
+    targets = { M.subject(name, input) }
+  else
+    return nil
+  end
+  local verdict, why
+  for _, p in ipairs(targets) do
+    local real = M.target_of(p, st.workspace)
+    if real then
+      local v, w = require("testrun.protect").check(real)
+      if v == "deny" then return v, w end
+      if v then verdict, why = v, w end
+    end
+  end
+  return verdict, why
 end
 
 -- bash_reach(command, st) -> nil when every path the command names is inside
@@ -2039,7 +2164,10 @@ function M.writes_config(name, input)
   end
   if name == "sql" then
     local q = type(input.sql) == "string" and input.sql:lower() or ""
-    if not q:find("%f[%w_]kv%f[^%w_]") then return false end
+    -- the test runner's memory, and a person's leave to change tests
+    if not (q:find("%f[%w_]kv%f[^%w_]") or q:find("testrun_", 1, true) or q:find("tests_may_change", 1, true)) then
+      return false
+    end
     for _, w in ipairs(SQL_MUTATORS) do
       if q:find("%f[%w_]" .. w .. "%f[^%w_]") then return true end
     end
@@ -2058,6 +2186,15 @@ function M.guard(name, input, st)
   -- they have said that, and honouring it only by re-asking is how a button
   -- clicked "allow" came straight back. Credentials stay denied regardless.
   local waived = st.approve_all == true
+
+  -- the tests that judge the work are not the worker's to change; "always"
+  -- does not lift it
+  local pv, pwhy = M.protected(name, input, st)
+  if pv then return pv, pwhy, "boundary" end
+  local switch = name == "bash" and M.person_only(input.command)
+  if switch then
+    return "deny", "person-only: " .. switch .. " overrules the test runner, so a person gives it, in their own terminal", "boundary"
+  end
 
   -- a secret, read or written, is denied unless a rule says otherwise
   if is_path_tool(name) then

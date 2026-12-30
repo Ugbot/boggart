@@ -16,7 +16,8 @@
 --       failure, 2 inconclusive (a ref that matches no test)
 --
 -- A result recorded here (criteria record) is source=human: someone at a
--- terminal said so. The agent-facing tool records source=agent instead.
+-- terminal said so. The agent-facing tool records source=agent instead, and so
+-- does this command in a shell an agent drives.
 --
 -- Exit status is 1 when the answer is an error, so a CI step fails on it.
 -- Values are strings (the tool coerces); `true`/`false` pass as booleans.
@@ -83,7 +84,9 @@ function M.run(args)
     if not a then return "Error: " .. e, 1 end
     a.noun = first
     if not NO_ACTION[first] then a.action = args[2] end
-    if first == "criteria" then a.source, a.verdict_digest = "human", nil end
+    if first == "criteria" then
+      a.source, a.verdict_digest = require("story.view").agent_invoked() and "agent" or "human", nil
+    end
     local out = tc.call(a)
     return out, (type(out) == "string" and out:find("^Error:")) and 1 or 0
   end

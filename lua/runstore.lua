@@ -329,7 +329,7 @@ end
 -- What the test runner remembers between runs (testrun.history decides what it
 -- means): each suite's green runs with the number of tests collected, for the
 -- ratchet, and its flakes. Bounded per suite and in all, oldest dropped.
-M.tests={GREEN_KEEP=50,FLAKE_KEEP=200,ROWS_KEEP=20000}
+M.tests={GREEN_KEEP=50,FLAKE_KEEP=200,ROWS_KEEP=20000,START_KEEP=1000}
 local tests_ready=setmetatable({},{__mode='k'})
 local function tests_db()
   local db=connection()
@@ -339,6 +339,7 @@ CREATE TABLE IF NOT EXISTS testrun_green (id INTEGER PRIMARY KEY AUTOINCREMENT, 
 CREATE INDEX IF NOT EXISTS testrun_green_by ON testrun_green(project,selector,id);
 CREATE TABLE IF NOT EXISTS testrun_flakes (id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, selector TEXT NOT NULL, test TEXT NOT NULL, level TEXT NOT NULL, mode TEXT NOT NULL, seed INTEGER NOT NULL, run_id TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS testrun_flakes_by ON testrun_flakes(project,selector,id);
+CREATE TABLE IF NOT EXISTS testrun_starts (root TEXT PRIMARY KEY, task TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL);
 ]]))
     tests_ready[db]=true
   end
@@ -370,6 +371,18 @@ end
 -- Newest first: { test, level, mode, seed, run_id, at }.
 function M.tests.flakes(project,selector)
   return checked(tests_db():query('SELECT test,level,mode,seed,run_id,at FROM testrun_flakes WHERE project=? AND selector=? ORDER BY id DESC',{project,selector}))
+end
+-- A checkout's protected files as work on it started (testrun.protect). The
+-- same task never replaces its own first record.
+function M.tests.start(root)
+  return checked(tests_db():query('SELECT task,at,body FROM testrun_starts WHERE root=?',{root}))[1]
+end
+function M.tests.set_start(root,task,body)
+  local db=tests_db()
+  checked(db:run('INSERT INTO testrun_starts(root,task,at,body) VALUES(?,?,?,?) ON CONFLICT(root) DO UPDATE SET '..
+    'task=excluded.task,at=excluded.at,body=excluded.body WHERE testrun_starts.task<>excluded.task',{root,task,os.time(),body}))
+  checked(db:run('DELETE FROM testrun_starts WHERE root<>? AND root NOT IN (SELECT root FROM testrun_starts ORDER BY at DESC LIMIT ?)',{root,M.tests.START_KEEP}))
+  return true
 end
 M.cache={}
 local function owned_cache(key,options)

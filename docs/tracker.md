@@ -38,7 +38,7 @@ priority 1–5 and a status: `open`, `in_progress`, `blocked`, `in_review`,
   |---|---|---|
   | `runner` | `boggart tracker prove`, the `test_run{criterion=N}` tool (Boggart's test runner) | yes |
   | `ci` | `boggart tracker record-junit` | yes |
-  | `human` | `boggart tracker criteria record ...` at a terminal | yes |
+  | `human` | `boggart tracker criteria record ...` at a terminal (in a shell an agent drives it counts as `agent`) | yes |
   | `agent` | the `tracker` tool (whatever source a model passes) | no: shown as `[agent]`, and the close names it |
   | `legacy` | results recorded before provenance existed | yes, with a warning |
   | `peer` | `tracker sync`, copying a result from another tracker | no: proven, if at all, over there |
@@ -47,6 +47,9 @@ priority 1–5 and a status: `open`, `in_progress`, `blocked`, `in_review`,
   `tracker prove`, whose result is the runner's. A tracker made before this
   gains the two columns on first open, keeps every row and stamps them
   `legacy`; `import-file` does the same for a file without `source`.
+  `boggart tracker criteria update criterion_id=N tests_may_change=true` lets
+  the work on that ticket change existing protected tests (docs/testrun.md,
+  "Protected paths"); a model cannot set it.
 - **Dependencies** are cycle-checked and stay inside a project. The resolver
   sorts open tickets into ready / blocked (and on what) / waiting on subtasks,
   and orders them into layers that can run in parallel

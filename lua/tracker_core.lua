@@ -104,6 +104,10 @@ function M.migrate_provenance(d)
   d = d or db()
   local have = {}
   for _, r in ipairs(d:query("PRAGMA table_info(trk_criteria)") or {}) do have[r.name] = true end
+  -- May the work on this criterion change existing tests? A person's to say.
+  if not have.tests_may_change then
+    d:run("ALTER TABLE trk_criteria ADD COLUMN tests_may_change INTEGER NOT NULL DEFAULT 0")
+  end
   if have.source and have.verdict_digest then return false end
   if not have.source then
     d:run("ALTER TABLE trk_criteria ADD COLUMN source TEXT DEFAULT ''")
@@ -417,7 +421,27 @@ function M.criterion_line(c)
   -- Name the source only where the close gate treats it differently.
   local by = ""
   if c.last_result ~= "" and (c.source == "agent" or c.source == "legacy" or c.source == "peer") then by = "  [" .. c.source .. "]" end
-  return string.format("- %s #%d %s%s%s", mark, c.id, c.text, c.test_ref ~= "" and ("  (" .. c.test_ref .. ")") or "", by)
+  return string.format("- %s #%d %s%s%s", mark, c.id, c.text, c.test_ref ~= "" and ("  (" .. c.test_ref .. ")") or "",
+    by .. (c.tests_may_change == 1 and "  [tests may change]" or ""))
+end
+
+-- tests_may_change(key) -> true when a person set it on one of the task's
+-- criteria (testrun.protect lets the work on it edit existing tests).
+function M.tests_may_change(key)
+  if not M.ensure_schema() then return false end
+  local t = task_row(key)
+  return t ~= nil and one("SELECT id FROM trk_criteria WHERE task_id = ? AND tests_may_change = 1 LIMIT 1",
+    { t.id }) ~= nil
+end
+
+-- test_refs(key) -> the test_refs of the task's criteria.
+function M.test_refs(key)
+  if not M.ensure_schema() then return {} end
+  local t = task_row(key)
+  local out = {}
+  for _, c in ipairs(t and q("SELECT test_ref FROM trk_criteria WHERE task_id = ? AND test_ref <> '' ORDER BY id",
+    { t.id }) or {}) do out[#out + 1] = c.test_ref end
+  return out
 end
 
 -- record_result(id, result, source, digest) -> true | nil, err
@@ -434,12 +458,26 @@ function M.record_result(id, result, source, digest)
 end
 
 local C = {}
+-- tests_may_change as asked for: 1, 0 or nil (not said); nil, err when it is not
+-- the caller's to say. No source means an agent, as in C.record.
+local function may_change_arg(a)
+  local v = a.tests_may_change
+  if v == nil or v == "" then return nil end
+  if a.source ~= "human" then
+    return nil, err("only a person sets tests_may_change: boggart tracker criteria update criterion_id=N tests_may_change=true")
+  end
+  if v == true or v == "true" or v == 1 or v == "1" then return 1 end
+  if v == false or v == "false" or v == 0 or v == "0" then return 0 end
+  return nil, err("tests_may_change is true or false")
+end
 function C.add(a)
   local t = task_row(a.key)
   if not t then return err("no such task '" .. tostring(a.key) .. "'") end
   if type(a.text) ~= "string" or a.text:match("^%s*$") then return err("criteria add needs `text`") end
-  local r = run("INSERT INTO trk_criteria(uid,task_id,text,test_ref,created) VALUES(?,?,?,?,?)",
-    { uid(), t.id, a.text, a.test_ref or "", now() })
+  local may, merr = may_change_arg(a)
+  if merr then return merr end
+  local r = run("INSERT INTO trk_criteria(uid,task_id,text,test_ref,created,tests_may_change) VALUES(?,?,?,?,?,?)",
+    { uid(), t.id, a.text, a.test_ref or "", now(), may or 0 })
   return "Added criterion #" .. r.rowid .. " to `" .. t.key .. "`"
 end
 local function crit(a)
@@ -451,8 +489,11 @@ local function crit(a)
 end
 function C.update(a)
   local c, e = crit(a); if not c then return e end
-  run("UPDATE trk_criteria SET text = ?, test_ref = ? WHERE id = ?",
-    { (a.text ~= nil and a.text ~= "") and a.text or c.text, a.test_ref ~= nil and a.test_ref or c.test_ref, c.id })
+  local may, merr = may_change_arg(a)
+  if merr then return merr end
+  run("UPDATE trk_criteria SET text = ?, test_ref = ?, tests_may_change = ? WHERE id = ?",
+    { (a.text ~= nil and a.text ~= "") and a.text or c.text, a.test_ref ~= nil and a.test_ref or c.test_ref,
+      may or c.tests_may_change or 0, c.id })
   return "Updated " .. M.criterion_line(one("SELECT * FROM trk_criteria WHERE id = ?", { c.id })):sub(3)
 end
 function C.record(a)

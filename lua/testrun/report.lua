@@ -176,6 +176,13 @@ end
 function M.evidence_payload(v)
   local p = {}
   for k, x in pairs(v) do if k ~= "tests" and k ~= "secret_ok" then p[k] = x end end
+  -- the start hashes can be thousands; start_digest stands for them
+  if not null(v.tamper) then
+    p.tamper = {}
+    for k, x in pairs(v.tamper) do if k ~= "start" then p.tamper[k] = x end end
+    local changed = list(v.tamper.changed)
+    if #changed > 20 then p.tamper.changed, p.tamper.changed_count = { table.unpack(changed, 1, 20) }, #changed end
+  end
   local admitted = {}
   for k in pairs(type(v.secret_ok) == "table" and v.secret_ok or {}) do admitted[#admitted + 1] = k end
   table.sort(admitted)

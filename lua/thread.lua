@@ -1199,6 +1199,17 @@ end
 -- on the bus now means delivered + verified -- not merely "did not crash".
 function M._run(rec, task)
   local ok, text, why, stop, delivered, verified
+  -- Its tests as they are now, before it can touch them (testrun.protect). Only
+  -- a checkout of its own: in a shared one the changes are not all this child's.
+  if rec.workdir then
+    local okp, perr = pcall(function()
+      return require("testrun.protect").begin(rec.workdir, { task = rec.task_key or ("agent:" .. tostring(rec.id)) })
+    end)
+    if not okp and bog.log then
+      bog.log("testrun: the start of agent " .. tostring(rec.id) .. " was not recorded: "
+        .. tostring(type(perr) == "table" and perr.code or perr))
+    end
+  end
   if rec.unit_skills and not rec.foreign then
     ok, text, why, stop, delivered, verified = unit_attempts(rec, task)
   else

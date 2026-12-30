@@ -227,7 +227,7 @@ local NO_SELECT = "affected selection is not built, so it does not narrow the ru
 M.ENFORCEMENT = {
   project = {
     env_allow = true,
-    protect = function() return "the tamper guard is not built: protected paths are not checked" end,
+    protect = true,
   },
   build = {
     cmd = true, size = true, env = true, timeout_s = true,

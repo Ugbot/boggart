@@ -93,6 +93,8 @@ has(T{ noun = "status", key = "PRV-1", status = "done", override = true }, "crit
 T{ noun = "status", key = "PRV-1", status = "open" }
 
 local cli = require("tracker_cli")
+-- (a shell of a person's, even when an agent runs this suite)
+for _, name in ipairs{ "BOGGART_AGENT_SHELL", "BOGGART_AGENT_ID" } do require("uv").os_unsetenv(name) end
 local text, code = cli.run{ "criteria", "record", "criterion_id=" .. cid, "result=pass", "source=runner" }
 ok(code == 0 and text:find("source human", 1, true), "the CLI records source=human -- got: " .. tostring(text))
 out = T{ noun = "status", key = "PRV-1", status = "done" }
