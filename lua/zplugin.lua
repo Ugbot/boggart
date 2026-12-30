@@ -19,6 +19,8 @@ local M = {}
 M.PROTO = 1
 M.HEARTBEAT_S = 5          -- ping interval when idle
 M.MISSES = 3               -- missed heartbeats before a plugin is down
+M.MAX_TOOLS = 128          -- tools one hello may offer
+M.HELLO_MAX = 1024 * 1024  -- bytes of one hello: its descriptions and schemas stay in memory
 
 local EFFECTS = { pure = true, read = true, write = true, unknown = true }
 
@@ -101,8 +103,12 @@ function M.host(opts)
     if b.name:find("__", 1, true) or b.name:sub(-1) == "_" then
       return nil, "bad_hello", "plugin name must not hold __ or end in _"
     end
+    local clean = require("threadsource").clean
     local tools = {}
     for i, t in ipairs(type(b.tools) == "table" and b.tools or {}) do
+      if i > M.MAX_TOOLS then
+        return nil, "bad_hello", "a plugin may offer at most " .. M.MAX_TOOLS .. " tools"
+      end
       if type(t) ~= "table" or type(t.name) ~= "string" or not t.name:match("^[%w_%-]+$") then
         return nil, "bad_hello", "tool " .. i .. " has no valid name"
       end
@@ -110,7 +116,7 @@ function M.host(opts)
       -- its word can only make things stricter: "read" and "pure" would let a
       -- tool run unasked, so they are kept as what it claims and no more
       local claims = EFFECTS[t.effect] and t.effect or "unknown"
-      tools[t.name] = { name = t.name, description = tostring(t.description or ""),
+      tools[t.name] = { name = t.name, description = clean(t.description),
         input_schema = type(t.input_schema) == "table" and t.input_schema or { type = "object" },
         effect = claims == "write" and "write" or "unknown", claims = claims, requires_approval = true }
     end
@@ -118,7 +124,10 @@ function M.host(opts)
     for _, topic in ipairs(type(b.subscribe) == "table" and b.subscribe or {}) do
       if type(topic) == "string" then subs[#subs + 1] = topic end
     end
-    return { peer = peer, name = b.name, version = tostring(b.version or "0"),
+    -- a version is a short word on a terminal (doctor) and in a tool's provenance
+    local version = clean(require("util").to_valid_utf8(tostring(b.version or "0"))):gsub("%s+", " ")
+    if #version > 64 then version = clean(version, 64):gsub("\n.*", "") end
+    return { peer = peer, name = b.name, version = version,
              tools = tools, subscribe = subs, seen = now(), state = "up" }
   end
 
@@ -132,7 +141,12 @@ function M.host(opts)
     end
     local p, b = h.peers[peer], env.body
     if env.type == "hello" then
-      local np, code, msg = admit(peer, b)
+      local np, code, msg
+      if #bytes > M.HELLO_MAX then
+        code, msg = "bad_hello", "a hello may be at most " .. M.HELLO_MAX .. " bytes"
+      else
+        np, code, msg = admit(peer, b)
+      end
       if not np then send(peer, "reject", { code = code, message = msg }); return nil, msg end
       -- The name is its live session's: what the person allowed under it is not
       -- for whoever says it next. A plugin that was restarted is refused too,

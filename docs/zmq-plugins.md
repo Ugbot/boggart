@@ -78,6 +78,11 @@ that holds `__` or ends in `_`: its tools' names could be read as another
 plugin's. `effect` is one of `pure | read | write | unknown`, and any other
 word is treated as `unknown`.
 
+A `hello` offers at most 128 tools and is at most 1 MiB; a larger one gets
+`reject{code="bad_hello"}` with the limit, and none of its tools are taken.
+Escape sequences and control bytes are taken out of descriptions and of
+`version`, which is one line of at most 64 bytes.
+
 `effect` is what the plugin says about itself, and nothing checks it, so it
 never lets a tool run. A tool declared `write` is registered as `write`, every
 other one as `unknown`, and both ask. What was declared is kept as `claims`.

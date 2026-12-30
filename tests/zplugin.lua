@@ -99,6 +99,35 @@ ok(replies[5].type == "reject", "an invalid plugin name is rejected")
 raw:receive("x", zp.encode("hello", { proto = zp.PROTO, name = "w", tools = { { name = "t", effect = "harmless" } } }))
 ok(replies[6].type == "welcome" and raw:descriptors("w")[1].effect == "unknown" and raw:descriptors("w")[1].requires_approval,
   "an effect word outside the contract is treated as unknown")
+-- what a hello says is shown on a terminal and kept: cleaned, and bounded
+local function hello(name, more)
+  local b = { proto = zp.PROTO, name = name }
+  for k, v in pairs(more) do b[k] = v end
+  raw:receive(name, zp.encode("hello", b))
+  return replies[#replies], (raw:descriptors(name) or {})[1]
+end
+local _, d1 = hello("ver", { version = "1.2\27[2J\27]0;owned\7\r\n3\0\194\155K\255", tools = { { name = "t", description = "a\27[31m b\8\nc" } } })
+ok(d1 and not d1.version:find("[%c\127]") and not d1.version:find("\194\155", 1, true) and utf8.len(d1.version)
+  and d1.version:find("^1%.2 3"), "a version is one line without control bytes: " .. string.format("%q", tostring(d1 and d1.version)))
+ok(d1 and d1.description == "a b\nc", "and a description has no escape sequences")
+_, d1 = hello("long", { version = ("\195\169"):rep(5000), tools = { { name = "t" } } })
+ok(d1 and #d1.version <= 64 and #d1.version >= 60 and utf8.len(d1.version), "a long version is cut on a character")
+_, d1 = hello("none", { version = "", tools = { { name = "t" } } })
+ok(d1 and d1.version == "", "an empty one stays empty")
+local many = {}
+for i = 1, 128 do many[i] = { name = "t" .. i } end
+local last = hello("many", { tools = many })
+ok(last.type == "welcome" and #raw:descriptors("many") == 128, "128 tools are let in")
+many[129] = { name = "t129" }
+last = hello("toomany", { tools = many })
+ok(last.type == "reject" and last.body.code == "bad_hello" and last.body.message:find("at most 128 tools", 1, true)
+  and raw:descriptors("toomany") == nil, "one more is refused, with the limit")
+last = hello("many", { tools = many })
+ok(last.type == "reject" and #raw:descriptors("many") == 128, "and the session there was goes on as it was")
+last = hello("huge", { tools = { { name = "t", description = ("x"):rep(1024 * 1024) } } })
+ok(last.type == "reject" and last.body.code == "bad_hello" and last.body.message:find("bytes", 1, true)
+  and raw:descriptors("huge") == nil, "so is a hello of more than a megabyte")
+
 local env = zp.decode(zp.encode("ping", nil, "p1"))
 ok(env.v == zp.PROTO and env.type == "ping" and env.id == "p1" and type(env.body) == "table", "envelope round-trips")
 ok(select(2, zp.decode(zmq.pack{ v = 2, type = "ping" })):match("protocol"), "a future protocol version is refused")
