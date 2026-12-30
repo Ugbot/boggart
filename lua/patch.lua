@@ -101,10 +101,14 @@ end
 --     anchor = line to find first | nil, eof = bool,
 --     old_no_eol = bool, new_no_eol = bool }
 
+-- A patch that came with CRLF line ends throughout loses them; where only some
+-- lines end in one, those are lines of a CRLF file, and keep it.
 local function patch_lines(text)
-  local out = {}
-  for line in (text .. "\n"):gmatch("(.-)\n") do out[#out + 1] = (line:gsub("\r$", "")) end
+  local out, crlf = {}, true
+  for line in (text .. "\n"):gmatch("(.-)\n") do out[#out + 1] = line end
   if out[#out] == "" then out[#out] = nil end
+  for _, line in ipairs(out) do crlf = crlf and line:sub(-1) == "\r" end
+  if crlf then for i, line in ipairs(out) do out[i] = line:sub(1, -2) end end
   return out
 end
 
@@ -408,6 +412,19 @@ local function locate(lines, seq, from, hint, prefer_end)
   return nil
 end
 
+local function cr(s) return s ~= nil and s:sub(-1) == "\r" end
+
+-- What a hunk puts into a CRLF file ends its lines as the file does, though the
+-- patch, as a model writes it, has none of that.
+local function line_ends(lines, at, ch)
+  if not (cr(lines[at]) or (#ch.old == 0 and cr(lines[at - 1]))) then return ch.new end
+  for _, l in ipairs(ch.new) do if cr(l) then return ch.new end end
+  for _, l in ipairs(ch.old) do if cr(l) then return ch.new end end
+  local new = {}
+  for i, l in ipairs(ch.new) do new[i] = l .. "\r" end
+  return new
+end
+
 -- apply_chunks(text, chunks, path) -> new_text | nil, err
 local function apply_chunks(text, chunks, path)
   local lines, eol = M.split(text)
@@ -439,7 +456,7 @@ local function apply_chunks(text, chunks, path)
           ch.hint and (" at or after line " .. ch.hint) or "", ch.old[1], why)
       end
     end
-    repl[#repl + 1] = { at = at, len = #ch.old, new = ch.new }
+    repl[#repl + 1] = { at = at, len = #ch.old, new = line_ends(lines, at, ch) }
     cursor = at + #ch.old
     if ch.new_no_eol then eol = false elseif ch.old_no_eol then eol = true end
   end
@@ -452,6 +469,8 @@ local function apply_chunks(text, chunks, path)
   for k = i, #lines do out[#out + 1] = lines[k] end
   -- a file that was empty gains a trailing newline like any added file
   if #lines == 0 then eol = true end
+  -- a last line with no end has no half of one either
+  if not eol and cr(out[#out]) and not cr(lines[#lines]) then out[#out] = out[#out]:sub(1, -2) end
   return M.join(out, eol)
 end
 M.apply_chunks = apply_chunks

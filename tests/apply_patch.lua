@@ -314,6 +314,27 @@ do
   eq(util.read_file("src/a.txt"), A, "...with nothing written"); eq(util.read_file("src/latin.txt"), latin, "...to either file")
 end
 
+-- ---- a file with CRLF line ends keeps them ----------------------------------------
+do
+  local crlf = "one\r\ntwo\r\nthree\r\nfour"
+  local function on(body, patch)
+    util.write_file("src/crlf.txt", body)
+    local out = tostring(bog.tools.run("apply_patch", { patch = patch }))
+    ck(out:find("^Applied"), "it applies: " .. out)
+    return util.read_file("src/crlf.txt")
+  end
+  local mid = "--- a/src/crlf.txt\n+++ b/src/crlf.txt\n@@ -1,3 +1,4 @@\n one\n-two\n+TWO\n+and more\n three\n"
+  local want = "one\r\nTWO\r\nand more\r\nthree\r\nfour"
+  eq(on(crlf, mid), want, "a patch written without them, as a model does")
+  eq(on(crlf, "*** Begin Patch\n*** Update File: src/crlf.txt\n@@\n one\n-two\n+TWO\n+and more\n*** End Patch\n"), want, "in the other form too")
+  eq(on(crlf, (mid:gsub("\n([ %+%-]%a[%a ]*)%f[\n]", "\n%1\r"))), want, "git's own, which has them")
+  eq(on(crlf, (mid:gsub("\n", "\r\n"))), want, "one that was sent with CRLF throughout")
+  eq(on("one\ntwo\nthree\nfour", (mid:gsub("\n", "\r\n"))), (want:gsub("\r", "")), "which does not give them to a file that has none")
+  eq(on(crlf, "--- a/src/crlf.txt\n+++ b/src/crlf.txt\n@@ -3,2 +3,2 @@\n three\n-four\n\\ No newline at end of file\n+five\n\\ No newline at end of file\n"),
+    "one\r\ntwo\r\nthree\r\nfive", "a last line without an end gets none")
+  eq(on(crlf .. "\r\n", "--- a/src/crlf.txt\n+++ b/src/crlf.txt\n@@ -1,1 +1,1 @@\n-one\r\n+one\n"), "one\ntwo\r\nthree\r\nfour\r\n", "a change of the line end itself is made")
+end
+
 uv.chdir(home_cwd)
 os.execute(string.format("rm -rf %q", base))
 io.write(string.format("apply_patch: %d passed, %d failed\n", passes, fails))
