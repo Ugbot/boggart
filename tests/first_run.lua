@@ -44,7 +44,11 @@ end
 local all = table.concat(outputs, "\n", 2)
 ck(all:find("fixture", 1, true), "the demonstration calls its numbers fixture numbers")
 ck(all:find("no snapshots", 1, true), "a new home has no store snapshot")
-ck(sys.stat(ROOT .. "/home/.boggart/boggart.db") == "file", "and everything went into that home")
+-- ~/.boggart on macOS, ~/.local/share/boggart on Linux (docs/data-directory.md)
+bog.util.write_file(ROOT .. "/where.lua", "io.write(sys.paths().data) return 0")
+local where = sys.exec(env .. q(ROOT .. "/home") .. " " .. q(bin) .. " --eval " .. q(ROOT .. "/where.lua") .. " </dev/null", 60).out or ""
+ck(where:sub(1, #ROOT + 6) == ROOT .. "/home/" and sys.stat(where .. "/boggart.db") == "file",
+  "and everything went into that home: " .. where)
 
 -- ---- the policy recipe -------------------------------------------------------
 local recipe = assert(page:match("\n## Policy recipes.-```\n(.-)```"), "the policy recipe")
