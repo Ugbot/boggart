@@ -245,6 +245,15 @@ SE.switch(sid, function() return true end)
 eq(mode(), "read-only/allow", "/resume of the thread's holds it too")
 SE.leave("new")
 eq(mode(), "workspace-write/allow", "a new session does not")
+-- a swarm that was cut off, gone on with by `boggart swarm --resume`
+bog.session = bog.session or bog.new_session()
+bog.store.thread_save(sid, { spec = { agent = "coordinator" }, messages = { { role = "user", content = "go" } } })
+bog.store.thread_set_status(sid, "interrupted")
+local coord, cwhy = require("swarmresume").open(sid, {})
+ck(coord, "the thread's swarm is resumed: " .. tostring(cwhy))
+eq(mode(), "read-only/allow", "in the thread's sandbox")
+eq(coord and coord.sandbox_floor and coord.sandbox_floor.mode, "read-only", "as its coordinator is, and so the agents it starts")
+TM.hold_session(nil)
 
 jail.backend = real_backend
 jail.set(nil)

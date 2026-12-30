@@ -234,6 +234,8 @@ function M.open(id, opts)
   if held or not bog.store.thread_claim(row.id, row.status) then
     return nil, string.format("--resume %d: %s", row.id, held and held.why or "another process has just resumed it")
   end
+  -- a swarm that is a serve thread's keeps to that thread's sandbox out here
+  if bog.mode ~= "serve" then require("threadmode").hold_session(row.id) end
   bog.log(string.format("resuming swarm %d: %s", row.id, (row.title or ""):gsub("%s+", " "):sub(1, 60)))
   local coord = bog.thread.new_agent{ agent = "coordinator", title = "coordinator",
     model = bog.session.model, resume_id = row.id, keep_model = boggart.model ~= nil }
