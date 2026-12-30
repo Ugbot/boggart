@@ -394,6 +394,7 @@ local function play_start(a)
               voices = voices == "each" and "each" or nil, pos = sc.pos }
   s.world = seed_world(b.name, people, t0)
   take_turn(b.name, s, nil, a)
+  s.id = next_id(b)   -- again: another scene may have opened while the model answered
   M.save(b, s)
   return string.format("Play %s: scene %s%s, you are %s.%s\n\n", s.id, sc.id,
     sc.title ~= "" and (" \"" .. sc.title .. "\"") or "", name_of(b.name, me.id),
@@ -414,7 +415,13 @@ local function play_turn(a)
   end
   action = trim(action)
   if action == "" then return E("play turn needs choice=N or say=\"what you do\"") end
+  local had = #s.turns
   local t = take_turn(b.name, s, action, a)
+  -- somebody else may have played on, or ended it, while the model answered
+  local now = M.load(b, s.id)
+  if not now or now.status ~= "open" or #now.turns ~= had then
+    return E("session " .. s.id .. " went on while this turn was being answered, so the turn was not kept; look at it, then take it again")
+  end
   M.save(b, s)
   return after_turn(b.name, s, t)
 end

@@ -14,7 +14,8 @@
 -- author, so a click decides it as /story proposal accept would. The edits
 -- view is the review queue for span edits and redos (story/edit.lua): each
 -- shows its diff, and a pending one has apply and discard (a stale one,
--- discard), decided as /story edit apply|discard would.
+-- discard), decided as /story edit apply|discard would. The play view plays a
+-- planned scene with a model as the rest of the cast (core/storyplay.lua).
 local core = require "core"
 local common = require "core.common"
 local style = require "core.style"
@@ -23,6 +24,7 @@ local View = require "core.view"
 
 local sv = require "story.view"
 local sb = require "story.book"
+local play = require "core.storyplay"
 
 local M = {}
 local StoryView = View:extend()
@@ -32,7 +34,7 @@ M.LAST_BOOK_KEY = "studio.story.book"
 -- on a timer slow enough to stay out of the way, and at once when asked.
 local REFRESH_S = 3.0
 M.TABS = { { "books", "Books" }, { "chapters", "Chapters" }, { "bible", "Bible" }, { "timeline", "Timeline" },
-           { "scenes", "Scenes" }, { "findings", "Findings" }, { "proposals", "Proposals" }, { "edits", "Edits" } }
+           { "scenes", "Scenes" }, { "play", "Play" }, { "findings", "Findings" }, { "proposals", "Proposals" }, { "edits", "Edits" } }
 
 local function kv_get(k) return bog and bog.store and bog.store.kv_get and bog.store.kv_get(k) end
 local function kv_set(k, v) if bog and bog.store and bog.store.kv_set then pcall(bog.store.kv_set, k, v) end end
@@ -78,6 +80,13 @@ function StoryView:refresh(force)
     return
   end
   local name, arg = self.view_name, nil
+  self.play_at = nil
+  if name == "play" then
+    local ok, lines, act = pcall(play.lines, self, b)
+    self.entity_at, self.scene_at, self.proposal_at, self.edit_at = nil, nil, nil, nil
+    if ok then self.lines, self.play_at = lines, act else self.lines = { "story: " .. tostring(lines) } end
+    return
+  end
   if name == "char" then arg = self.char end
   if name == "context" then arg = self.scene end
   local ok, text, err = pcall(sv.render_view, name, b and b.root, arg, self.at, self.cols)
@@ -173,7 +182,7 @@ end
 function StoryView:set_book(spec)
   self.book = spec
   kv_set(M.LAST_BOOK_KEY, spec)
-  self.char, self.scroll_y = nil, 0
+  self.char, self.play, self.play_error, self.play_unsaid, self.scroll_y = nil, nil, nil, nil, 0
   if self.view_name == "char" then self.view_name = "bible" end
   self:refresh(true)
   core.redraw = true
@@ -229,6 +238,7 @@ function StoryView:on_mouse_pressed(button, x, y, clicks)
 end
 
 local function key_action(self, key)
+  if self.view_name == "play" and play.key(self, key) then return true end
   if key == "]" or key == "tab" then self:cycle(1) return true end
   if key == "[" then self:cycle(-1) return true end
   if key == "p" then self:pick_book() return true end
@@ -256,6 +266,11 @@ function StoryView:draw_toolbar(x, y, w)
   common.draw_text(font, style.accent, label, "center", cx, y, lw, bh)
   hit(self, cx, y, lw, bh, function() self:pick_book() end)
   cx = cx + lw + pad
+  -- the time chip keeps the right end of the first row; tabs that do not fit
+  -- beside it go on to the next row
+  local tl = self.at and (tonumber(self.at) and ("t=" .. tostring(self.at)) or ("@" .. tostring(self.at))) or "t=now"
+  local ttw = font:get_width(tl) + pad * 2
+  local ry, right = y, x + w - ttw - pad
   local tabs = {}
   for _, t in ipairs(M.TABS) do tabs[#tabs + 1] = t end
   if self.char then tabs[#tabs + 1] = { "char", self.char } end
@@ -263,18 +278,19 @@ function StoryView:draw_toolbar(x, y, w)
   for _, t in ipairs(tabs) do
     local tw = font:get_width(t[2]) + pad * 2
     local on = self.view_name == t[1]
-    renderer.draw_rect(cx, y, tw, bh, on and style.selection or style.background2)
-    common.draw_text(font, on and style.text or style.dim, t[2], "center", cx, y, tw, bh)
+    if cx > x and cx + tw > right then cx, ry, right = x, ry + bh, x + w end
+    renderer.draw_rect(cx, ry, tw, bh, on and style.selection or style.background2)
+    common.draw_text(font, on and style.text or style.dim, t[2], "center", cx, ry, tw, bh)
     local name = t[1]
-    hit(self, cx, y, tw, bh, function() self:set_view(name) end)
+    hit(self, cx, ry, tw, bh, function() self:set_view(name) end)
+    self.hits[#self.hits].tab = name
     cx = cx + tw
   end
-  local tl = self.at and (tonumber(self.at) and ("t=" .. tostring(self.at)) or ("@" .. tostring(self.at))) or "t=now"
-  local tw = font:get_width(tl) + pad * 2
-  renderer.draw_rect(x + w - tw, y, tw, bh, style.background2)
-  common.draw_text(font, style.dim, tl, "center", x + w - tw, y, tw, bh)
-  hit(self, x + w - tw, y, tw, bh, function() self:ask_time() end)
-  return bh + style.padding.y
+  renderer.draw_rect(x + w - ttw, y, ttw, bh, style.background2)
+  common.draw_text(font, style.dim, tl, "center", x + w - ttw, y, ttw, bh)
+  hit(self, x + w - ttw, y, ttw, bh, function() self:ask_time() end)
+  self.hits[#self.hits].tab = "time"
+  return ry - y + bh + style.padding.y
 end
 
 function StoryView:draw()
@@ -289,19 +305,25 @@ function StoryView:draw()
   -- lay the text out at the tab's width: re-render when it changes
   local cols = math.max(40, math.floor(w / math.max(1, font:get_width("M"))))
   if cols ~= self.cols then self.cols = cols; self:refresh(true) end
+  if self.play_end then self.scroll_y, self.play_end = math.huge, nil end
   self.scroll_y = common.clamp(self.scroll_y, 0, math.max(0, #self.lines * lh - h))
   core.push_clip_rect(x, y, w, h)
   for i, l in ipairs(self.lines) do
     local ly = y + (i - 1) * lh - self.scroll_y
     if ly + lh >= y and ly <= y + h then
       local id = self.entity_at and self.entity_at[i]
-      local colour = (i == 1) and style.accent or style.text
+      local pact = self.play_at and self.play_at[i]
+      local colour = (i == 1 or pact) and style.accent or style.text
       -- a finding's head line: the colour comes with its glyph, never alone
       if l:sub(1, #"✗ ") == "✗ " or l:sub(1, 2) == "! " then colour = style.warn or style.accent end
       renderer.draw_text(font, l, x, ly, colour)
       if id then
         hit(self, x, ly, w, lh, function() self:open_char(id) end)
         self.hits[#self.hits].entity = id
+      end
+      if pact then
+        hit(self, x, ly, w, lh, function() pact.run() end)
+        self.hits[#self.hits].play = pact.id
       end
       local sid = self.scene_at and self.scene_at[i]
       if sid then

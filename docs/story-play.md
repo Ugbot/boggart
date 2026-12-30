@@ -108,8 +108,20 @@ Sessions are files under `<book>/.boggart/story/play/<id>.json`. They're in
 the book's repo, so they can be committed or ignored like any other working
 file.
 
+## In Studio
+
+The Story tab has a Play view. It lists the book's sessions and starts one:
+pick a scene, then who you are in it. A session shows the exchange so far, who
+is on stage and what they hold, and the choices. Click a choice, or press Enter
+to say or do something else. While the others answer, the window goes on as
+usual. When a scene has ended, the view shows what would change in the book, and
+one click puts it forward as proposals, to be decided in the Proposals view.
+
+Each of these is the command above with the same name. The view keeps nothing of
+its own.
+
 ## Not built yet
 
 - A different model per character: `voices=each` uses one model for all.
 - A graphical VN player. The VN script is the contract it would read.
-- A TUI or studio view for play. Today it is the `story` tool's text.
+- A view for play in the terminal. There it is the `story` tool's text.

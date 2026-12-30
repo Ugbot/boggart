@@ -330,5 +330,25 @@ sp.model_impl = function(system) n1 = n1 + 1; ok(system == sp.SYSTEM, "the defau
 A{ noun = "play", action = "start", scene = SC, as = "vera" }
 ok(n1 == 1, "and one call only")
 
+-- a model call takes time, and somebody else can play meanwhile: two scenes
+-- opened together are two sessions, and a turn never writes over another
+local inner
+sp.model_impl = function()
+  if inner then local f = inner; inner = nil; f() end
+  return '{"narration":"Rain."}', "end_turn"
+end
+local first
+inner = function() first = A{ noun = "play", action = "start", scene = SC, as = "vera" } end
+local second = A{ noun = "play", action = "start", scene = SC, as = "vera" }
+ok(first:match("Play (P%d+)") and first:match("Play (P%d+)") ~= second:match("Play (P%d+)"), "two scenes opened together have an id each")
+local PT = second:match("Play (P%d+)")
+inner = function() A{ noun = "play", action = "turn", id = PT, say = "I go first." } end
+has(A{ noun = "play", action = "turn", id = PT, say = "I go second." }, "went on while this turn was being answered", "the later turn is refused")
+local pt = A{ noun = "play", action = "show", id = PT }
+has(pt, "I go first.", "the turn that was kept stays")
+hasnt(pt, "I go second.", "and the other is not there")
+inner = function() A{ noun = "play", action = "end", id = PT } end
+has(A{ noun = "play", action = "turn", id = PT, say = "Wait." }, "went on while", "nor is a scene that was ended opened again")
+
 io.write(string.format("story_play: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

@@ -259,6 +259,39 @@ core.add_thread(function()
     check(not listening and not core.talking, "talk: the microphone is not closed")
     rawset(_G, "voice", real_voice)
     spk.say_command = real_say
+
+    -- 9. play a scene: a session in the Story tab, with choices to click. The
+    -- cast is a stand-in, and the book is a scratch one.
+    local sc, sp, B = require "story.core", require "story.play", os.tmpname() .. "-uiaudit-book"
+    sys.mkdir_p(B .. "/.boggart")
+    util.write_file(B .. "/.boggart/story.json", '{"title":"The Lamp at Hollowmere"}')
+    local function A(a) a.book, a._author = B, true; return sc.call(a) end
+    A{ noun = "entity", action = "add", kind = "character", name = "Vera Lind", aliases = "Vera" }
+    A{ noun = "entity", action = "add", kind = "character", name = "Moth" }
+    A{ noun = "entity", action = "add", kind = "place", name = "The Lamp Room" }
+    A{ noun = "entity", action = "add", kind = "item", name = "Brass Key" }
+    A{ noun = "event", action = "add", t = 1, summary = "They climb", deltas = "move vera to the-lamp-room; move moth to the-lamp-room; moth acquires brass-key" }
+    A{ noun = "scene", action = "add", chapter = 1, title = "The Lamp Room", pov = "vera", cast = "moth", place = "the-lamp-room", t = 2 }
+    local real_model = sp.model_impl
+    sp.model_impl = function()
+      return '{"narration":"The stair ends in a round room. Rain runs down the glass, and the great lamp is cold.",'
+        .. '"lines":[{"speaker":"Moth","text":"I said I would show you. I did not say I would light it."}],'
+        .. '"choices":["Ask him for the key","Look for matches"],"changes":[]}', "end_turn"
+    end
+    sc.call{ noun = "play", action = "start", scene = "S1", as = "vera", book = B }
+    local book_before = bog.store.kv_get(require("core.storyview").LAST_BOOK_KEY)
+    local story = require("core.storyview").open(B, "play")
+    shot("play-sessions")
+    require("core.storyplay").open(story, "P1")
+    shot("play-session")
+    local rows = {}
+    for _, h in ipairs(story.hits) do if h.play then rows[h.play] = true end end
+    check(rows["choice 1"] and rows["choice 2"] and rows.answer, "play: the choices and the answer row are not on screen")
+    for _, h in ipairs(story.hits) do
+      if h.tab then check(h.x + h.w <= story.position.x + story.size.x, "play: the '" .. h.tab .. "' tab is cut off") end
+    end
+    sp.model_impl = real_model
+    bog.store.kv_set(require("core.storyview").LAST_BOOK_KEY, book_before or "")
   end)
   check(ok, "audit raised: " .. tostring(err))
 

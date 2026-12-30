@@ -130,6 +130,88 @@ local ok, err = xpcall(function()
   assert(text(v):find('» ED2: discarded', 1, true), 'the other is discarded: ' .. text(v))
   assert(text(v):find('0 pending', 1, true) and not ebutton('ED2', true), 'nothing left to decide')
 
+  -- the Play view: a planned scene, a character, choices and an answer, through
+  -- the story play actions; what changed is put forward, not written
+  local sp = require 'story.play'
+  local json = require 'json'
+  local replies, packets = {}, {}
+  sp.model_impl = function(_, user) packets[#packets + 1] = user; return table.remove(replies, 1) or '{}', 'end_turn' end
+  -- a turn waits on a model, so the view runs it on a studio thread: here, when the test says
+  local real_thread, thread = core.add_thread, nil
+  core.add_thread = function(f, ...)
+    if not debug.getinfo(f, 'S').source:find('storyplay', 1, true) then return real_thread(f, ...) end
+    thread = f; return 1
+  end
+  local function act(id) for _, h in ipairs(v.hits) do if h.play == id then return h end end end
+  local function press(id)
+    local h = act(id); assert(h, 'a ' .. id .. ' row: ' .. text(v))
+    v:on_mouse_pressed('left', math.floor(h.x + 4), math.floor(h.y + h.h / 2), 1)
+  end
+  A{ noun = 'scene', action = 'add', chapter = 1, title = 'The Stair', pov = 'vera', cast = 'moth', t = 5 }
+  v:set_view('play'); frame()
+  assert(text(v):find('Play a scene: you take one character', 1, true), text(v))
+  press('start')
+  assert(core.active_view == core.command_view, 'it asks which scene')
+  core.command_view:set_text('S2'); core.command_view:submit()
+  core.command_view:set_text('Vera Lind'); core.command_view:submit()
+  frame()
+  assert(text(v):find('The scene is opening', 1, true) and not act('start'), 'it says so while the model answers: ' .. text(v))
+  replies[1] = json.encode{ narration = 'The stair creaks.\27[2J', lines = { { speaker = 'Moth', text = 'Give me a minute.' } },
+    choices = { 'Wait for him', 'Take the key back' }, changes = {} }
+  thread(); thread = nil; frame()
+  assert(v.play == 'P1', 'the session is open: ' .. text(v))
+  for _, w in ipairs{ 'P1 S2 The Stair, you are Vera Lind', 'The stair creaks.', 'Moth: "Give me a minute."', 'On stage',
+      'Vera Lind (you)', 'Moth, holds Brass Key', 'What do you do?', '1. Wait for him', '2. Take the key back', 'Say or do something else' } do
+    assert(text(v):find(w, 1, true), w .. ' in: ' .. text(v))
+  end
+  assert(not text(v):find('\27', 1, true) and not text(v):find('Choices:', 1, true), 'clean, and the menu once: ' .. text(v))
+  press('choice 2'); frame()
+  assert(thread and text(v):find('The others are answering', 1, true) and not act('choice 1'), 'one move at a time')
+  replies[1] = json.encode{ narration = 'She has it.', choices = {}, changes = { 'moth loses brass-key', 'vera acquires brass-key' } }
+  thread(); thread = nil; frame()
+  assert(packets[2]:find('does: Take the key back', 1, true), 'the choice was played')
+  assert(text(v):find('> Vera Lind: Take the key back', 1, true) and text(v):find('Vera Lind (you), holds Brass Key', 1, true),
+    'the exchange and the stage follow: ' .. text(v))
+  v:on_key_pressed('return'); assert(core.active_view == core.command_view, 'enter asks for words of one\'s own')
+  core.command_view:set_text('I lock the door.'); core.command_view:submit()
+  sp.model_impl = function() error('no route to the model') end
+  thread(); thread = nil; frame()
+  assert(text(v):find('! ', 1, true) and text(v):gsub('%s+', ' '):find('no route to the model', 1, true) and act('answer'), 'a failed turn says why, and can be tried again: ' .. text(v))
+  press('answer'); assert(core.command_view:get_text() == 'I lock the door.', 'with the words still there: ' .. core.command_view:get_text())
+  core.command_view:exit(false); frame()
+  press('end'); thread(); thread = nil; frame()
+  assert(text(v):find('The scene has ended.', 1, true) and not act('answer'), text(v))
+  local function canon() return #sm.q("SELECT id FROM st_event WHERE book = ?", { require('story.book').resolve(B).name }) end
+  local events = canon()
+  press('propose'); thread(); thread = nil; frame()
+  assert(text(v):find('was put forward as Q', 1, true) and not act('propose'), 'once: ' .. text(v))
+  assert(canon() == events, 'and nothing is written into the book')
+  v:on_key_pressed('escape'); frame()
+  assert(not v.play and act('open P1') and text(v):find('put forward', 1, true), 'back to the sessions: ' .. text(v))
+  -- a scene that opens after the person has gone elsewhere does not pull them back
+  sp.model_impl = function() return '{"narration":"Rain."}', 'end_turn' end
+  press('start'); core.command_view:set_text('S2'); core.command_view:submit()
+  core.command_view:set_text('Moth'); core.command_view:submit(); frame()
+  press('open P1'); frame(); assert(v.play == 'P1', 'one opens again')
+  thread(); thread = nil; frame()
+  assert(v.play == 'P1', 'and stays open')
+  v:on_key_pressed('escape'); frame()
+  assert(act('open P2') and text(v):find('as Moth, 1 turn, open', 1, true), 'the other is in the list: ' .. text(v))
+  -- every tab is on screen in a narrow window, none under another
+  local size = { x = v.size.x, y = v.size.y }
+  v.size.x = 600; v:draw()
+  local seen = {}
+  for _, h in ipairs(v.hits) do if h.tab then
+    assert(h.x >= v.position.x and h.x + h.w <= v.position.x + v.size.x, 'the ' .. h.tab .. ' tab is cut off')
+    for _, o in ipairs(seen) do
+      assert(h.x >= o.x + o.w or o.x >= h.x + h.w or h.y >= o.y + o.h or o.y >= h.y + h.h, h.tab .. ' and ' .. o.tab .. ' overlap')
+    end
+    seen[#seen + 1] = h
+  end end
+  assert(#seen > #SV.TABS, 'all of them: ' .. #seen)
+  v.size.x = size.x; frame()
+  core.add_thread = real_thread
+
   -- opening again reuses the tab
   assert(SV.open() == v, 'one Story tab')
   print('Studio story: bible, character as of t, timeline, scenes, context, findings, proposals and edits decided inline pass')
