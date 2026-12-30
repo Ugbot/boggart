@@ -188,14 +188,22 @@ function M.touch(rows, now)
   if #ids > 0 then bog.store.mem_touch(ids, now or M.now(), M.PROMOTE) end
 end
 
--- sweep(now) -> number forgotten. Consolidation over every project.
-function M.sweep(now)
+-- expired_before(tier, now) -> the time a memory of the tier must have been
+-- written or used after, or its recency is under FORGET_BELOW.
+function M.expired_before(tier, now)
+  local max_age = M.TIERS[tier].half_life * (math.log(1 / M.FORGET_BELOW) / math.log(2))
+  return (now or M.now()) - math.floor(max_age)
+end
+
+-- sweep(now, spare?) -> number forgotten, over every project. spare: seconds
+-- more that expired working memories are left for a serve to summarise
+-- (lua/consolidate.lua).
+function M.sweep(now, spare)
   now = now or M.now()
   local n = 0
   for _, tier in ipairs(M.SWEPT) do
-    -- the age at which recency reaches FORGET_BELOW
-    local max_age = M.TIERS[tier].half_life * (math.log(1 / M.FORGET_BELOW) / math.log(2))
-    n = n + bog.store.mem_sweep(tier, now - math.floor(max_age), M.KEEP_IMPORTANCE)
+    local before = M.expired_before(tier, now) - (tier == "working" and spare or 0)
+    n = n + bog.store.mem_sweep(tier, before, M.KEEP_IMPORTANCE)
   end
   return n
 end

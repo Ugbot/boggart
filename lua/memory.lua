@@ -173,7 +173,7 @@ function M.remember(title, body, opts)
   local res = bog.store.mem_put(title, body, where, opts)
   -- Consolidation rides on writes: a store that is written to is a store in
   -- use, and the sweep is two indexed deletes.
-  pcall(function() require("recall").sweep() end)
+  pcall(function() require("recall").sweep(nil, require("consolidate").spare()) end)
   return res
 end
 

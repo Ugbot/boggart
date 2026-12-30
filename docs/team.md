@@ -32,6 +32,7 @@ carries all of it between machines over HTTP. Team artifacts and the
 | signed skill packs | `lua/skillpack.lua`, `lua/packcli.lua` | `tests/skillpack.lua` | BTEAM-18 done |
 | pack trust tiers, blessings | `lua/packtrust.lua`, [extensions.md](extensions.md#trust-what-a-pack-may-do) | `tests/packtrust.lua` | BTEAM-19 |
 | domain-packs shared through moot | `lua/domainpack.lua`, [moot.md](moot.md#domain-packs) | `tests/domainpack_share.lua` | BCALL-4 |
+| expired working memories summarised on a serve's timer | `lua/consolidate.lua`, [memory.md](memory.md#consolidation) | `tests/memory_consolidate.lua` | BTEAM-29 done |
 | memories shared with a team, over git or a hub | `lua/memory.lua`, [memory.md](memory.md#shared-memories) | `tests/team_memory.lua` | BTEAM-30 done |
 | recall scoring by tier, recency and importance | `lua/recall.lua`, [memory.md](memory.md) | `tests/recall_scoring.lua` | BTEAM-28 in progress |
 | Slack | `lua/slack.lua`, [slack.md](slack.md) | `tests/slack.lua` | BTEAM-33 done, BTEAM-85 open (Telegram, DingTalk) |
@@ -49,8 +50,6 @@ Still open, each with its own ticket:
 - **Sync and the hub**: the station sync-engine port (BTEAM-23), the hosted
   hub on Postgres (BTEAM-26), and team folders beyond one repository
   (BTEAM-73).
-- **Memory**: the consolidation job (BTEAM-29). Crew and org scopes and
-  [shared memories](memory.md#shared-memories) are built.
 - **Presence**: a live, token-by-token shared transcript (BTEAM-32) and chat
   surfaces beyond Slack (BTEAM-85).
 - **Studio**: roles and teams in the Library view (BTEAM-76).

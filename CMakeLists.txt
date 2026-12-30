@@ -1978,6 +1978,10 @@ list(APPEND BOGGART_LUA_SUITES memory)
 # recall_scoring: relevance + recency + importance, per-tier decay,
 # promotion by use and consolidation (BTEAM-28, BTEAM-29)
 list(APPEND BOGGART_LUA_SUITES recall_scoring)
+# memory_consolidate: expired working memories become an episodic one, with a
+# scripted model and a moved clock, and on a serve's own timer (BTEAM-29)
+add_test(NAME memory_consolidate COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/memory_consolidate BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/memory_consolidate.lua)
+set_tests_properties(memory_consolidate PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 300)
 list(APPEND BOGGART_LUA_SUITES mining_ast)
 list(APPEND BOGGART_LUA_SUITES mining_recognition)
 list(APPEND BOGGART_LUA_SUITES mining_compile)

@@ -1096,13 +1096,56 @@ end
 
 -- mem_sweep(tier, older_than, keep_importance) -> rows removed: forget the
 -- memories of a tier last written or used before `older_than`, unless their
--- importance is at least keep_importance.
-function M.mem_sweep(tier, older_than, keep_importance)
+-- importance is at least keep_importance. id: only that one, if it qualifies.
+function M.mem_sweep(tier, older_than, keep_importance, id)
   -- a team's shared memories are the team folder's to withdraw
   local r = bog.db:run("DELETE FROM memory WHERE tier=? AND COALESCE(project,'') NOT GLOB 'moot:*' "
     .. "AND MAX(COALESCE(updated,0), COALESCE(accessed,0)) < ? "
-    .. "AND COALESCE(importance,0.5) < ?", { tier, older_than, keep_importance })
+    .. "AND COALESCE(importance,0.5) < ? AND id=COALESCE(NULLIF(?,-1),id)",
+    { tier, older_than, keep_importance, id or -1 })
   return r.changes or 0
+end
+
+-- mem_expired(tier, older_than, keep_importance, limit) -> what mem_sweep would
+-- forget, oldest first; not a team's shared copies.
+function M.mem_expired(tier, older_than, keep_importance, limit)
+  return bog.db:query("SELECT id,title,body,project,principal,importance,updated,accessed FROM memory WHERE tier=? "
+    .. "AND COALESCE(project,'') NOT GLOB 'moot:*' AND MAX(COALESCE(updated,0), COALESCE(accessed,0)) < ? "
+    .. "AND COALESCE(importance,0.5) < ? ORDER BY id LIMIT ?", { tier, older_than, keep_importance, limit })
+end
+
+-- mem_fold(rows, title, body, at) -> title | nil, why: replace working memories
+-- of one project with one episodic memory of what they said. All or nothing:
+-- when any row has been edited, recalled, or forgotten since it was read,
+-- nothing changes, so a note someone deleted does not live on in a summary.
+function M.mem_fold(rows, title, body, at)
+  local db = bog.db
+  assert(db:exec("BEGIN IMMEDIATE"))
+  local ok, res, why = pcall(function()
+    local who, imp = rows[1].principal, 0
+    for _, r in ipairs(rows) do
+      local cur = db:query("SELECT tier,title,body,project,updated,accessed FROM memory WHERE id=?", { r.id })[1]
+      if not cur or cur.tier ~= "working" or cur.title ~= r.title or cur.body ~= r.body or cur.project ~= r.project
+        or cur.updated ~= r.updated or cur.accessed ~= r.accessed then return nil, "a memory changed meanwhile" end
+      if r.principal ~= who then who = nil end
+      imp = math.max(imp, tonumber(r.importance) or 0.5)
+    end
+    local project, base, n = rows[1].project or "", title, 1
+    while #db:query("SELECT 1 FROM memory WHERE title=? AND COALESCE(project,'')=?", { title, project }) > 0 do
+      n = n + 1
+      title = base .. " (" .. n .. ")"
+    end
+    assert(db:run("INSERT INTO memory(title,body,created,updated,project,principal,tier,importance,hits) "
+      .. "VALUES(?,?,?,?,NULLIF(?,''),NULLIF(?,''),'episodic',?,0)", { title, body, at, at, project, who or "", imp }))
+    for _, r in ipairs(rows) do assert(db:run("DELETE FROM memory WHERE id=?", { r.id })) end
+    return title
+  end)
+  if ok and res then
+    assert(db:exec("COMMIT"))
+    return res
+  end
+  db:exec("ROLLBACK")
+  return nil, ok and why or tostring(res)
 end
 
 function M.mem_get(title, project)

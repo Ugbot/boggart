@@ -29,12 +29,29 @@ Each memory has a tier, which sets its half-life:
 
 A recall that shows a memory in full counts a hit (a skill's own probe passes
 `peek` and counts none). Three hits in working move a memory to episodic,
-three in episodic to semantic. Consolidation runs on each `remember`: working
-and episodic memories whose recency has fallen under 0.01 (about 6.6
-half-lives) are forgotten unless their importance is 0.8 or more. Semantic and
-procedural memories are never swept. The own-project-first rule still holds:
+three in episodic to semantic. The own-project-first rule still holds:
 scores order rows within the project, within crews and within global, never
 global above the project's own.
+
+### Consolidation
+
+Working and episodic memories whose recency has fallen under 0.01 (about 6.6
+half-lives) are forgotten unless their importance is 0.8 or more. Semantic and
+procedural memories never are. This runs on each `remember`, and on a timer in
+`boggart serve`: ten minutes after it starts, then hourly.
+
+The serve first has the utility model condense a project's expired working
+memories into one episodic memory, "Working notes to DATE", and deletes them in
+the same transaction (`lua/consolidate.lua`). A run makes at most three calls,
+each of at most 20 memories from one project or crew, never a mix. If one of
+the notes was edited, recalled or forgotten while the model wrote, that summary
+is dropped and the notes wait for the next run.
+
+A `remember` leaves expired working memories a week longer when a utility model
+is set, so a serve can get to them. Past that, whether the model failed or no
+serve ran, they are forgotten without a summary. With no utility model (the
+`utility` role bound to `none`) they are forgotten at once and nothing is sent.
+Test: `tests/memory_consolidate.lua`.
 
 ## Scopes
 
