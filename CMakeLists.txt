@@ -1881,6 +1881,9 @@ list(APPEND BOGGART_LUA_SUITES moot)
 # team_readalong: a share's live stream and the reader over it: replay then
 # live, reconnect from the cursor, revocation, limits (BTEAM-32)
 list(APPEND BOGGART_LUA_SUITES team_readalong)
+# team_compacted: a share's followers go on across a compaction, and one made
+# from now on is shown nothing from before it.
+list(APPEND BOGGART_LUA_SUITES team_compacted)
 # team_memory: a memory shared as a team artifact reaches recall on another
 # machine over git and over a hub, and goes when it is withdrawn (BTEAM-30)
 add_test(NAME team_memory COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/team_memory BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/team_memory.lua)

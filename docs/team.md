@@ -526,9 +526,14 @@ boggart team follow sh_... --once --json                # later, from where it s
 boggart team shares | unshare sh_...
 ```
 
-A share is an invitation plus a **cursor**: the message index following
-starts at, `0` or (with `--from-now`) the session's current end. A follower
-never reads before it. Accepting the link (`POST /team/follow`) attaches a
+A share is an invitation plus a **cursor**: the number of the last message
+read, `0` or (with `--from-now`) the session's current end. A follower
+never reads before it. A message keeps its number when the session is
+compacted, so a follower goes on with the next one; a follower who was behind
+reads the summary in place of what it missed, and a share made `--from-now`
+never shows the summary, which tells of what came before it. When a session is
+cut back (a revert), its followers go on from the new end, and a share made
+`--from-now` once it is past its own start again. Accepting the link (`POST /team/follow`) attaches a
 follower: a token of scope `follow` that can read that share's events and
 nothing else. `GET /team/shares/<id>/events?cursor=N` answers the messages
 after `N` (`{seq, role, text, content}`), the next cursor, and the session's

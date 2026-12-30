@@ -88,7 +88,9 @@ eq(c, 403, "an invitation is not a key to the serve")
 c = http(inv.code, "GET", "/team/artifacts")
 eq(c, 403, "nor to the team routes")
 
-local out, code = member("bo", "human:bo", "hub join " .. shq(inv.url))
+-- a link may name its host: join, sync and follow look it up (terminal/transport.lua)
+local function by_name(link) return (link:gsub("127%.0%.0%.1", "localhost", 1)) end
+local out, code = member("bo", "human:bo", "hub join " .. shq(by_name(inv.url)))
 eq(code, 0, "bo joins with the link: " .. out)
 ck(out:find("joined", 1, true) and out:find("human:bo", 1, true), "as human:bo: " .. out)
 c = http(inv.code, "POST", "/team/join", {})
@@ -268,7 +270,7 @@ do
   c, res = http(owner, "POST", "/team/invites", { principal = "dee", teams = { "eng" } })
   eq(c, 201, "she is invited into eng")
   -- the invite is all `team join` needs
-  out, code = member("dee", "human:dee", "join " .. shq(type(res) == "table" and res.url or ""))
+  out, code = member("dee", "human:dee", "join " .. shq(type(res) == "table" and by_name(res.url) or ""))
   eq(code, 0, "team join takes the invite link: " .. out)
   ck(out:find("joined http", 1, true), "and joins the hub, not a team of that name: " .. out)
   out, code = member("dee", "human:dee", "sync --json")
@@ -311,7 +313,7 @@ ck(type(share.url) == "string" and share.url:find("#follow=", 1, true), "with a 
 c = http(share.code, "GET", "/team/shares/" .. share.share .. "/events")
 eq(c, 403, "the invitation itself reads nothing")
 
-out, code = member("cy", "human:cy", "follow " .. shq(share.url) .. " --once --json")
+out, code = member("cy", "human:cy", "follow " .. shq(by_name(share.url)) .. " --once --json")
 eq(code, 0, "cy follows with the link: " .. out)
 local lines = {}
 for l in out:gmatch("[^\n]+") do local okl, e = pcall(json.decode, l); if okl and type(e) == "table" then lines[#lines + 1] = e end end
@@ -372,6 +374,19 @@ out, code = member("cy", "human:cy", "follow " .. shq(share.share) .. " --timeou
 eq(code, 0, "cy follows for a while: " .. out)
 ck(out:find("grammar fixed", 1, true) and out:find("ship it", 1, true),
   "it prints what was there and what arrived while it waited: " .. out)
+
+-- the session is compacted: a summary in place of what cy has read, and the
+-- newest messages kept. What is said after it still arrives (tests/team_compacted.lua)
+msgs = { { role = "user", content = "[Earlier conversation compacted. Durable summary follows.]\nthe parser, fixed" },
+  msgs[4], msgs[5] }
+bog.store.sess_save(sid, "parser work", "m", msgs)
+out, code = member("cy", "human:cy", "follow " .. shq(share.share) .. " --once --json")
+ck(code == 0 and not out:find("parser", 1, true), "cy has read all there is: " .. out)
+msgs[4] = { role = "assistant", content = "shipped" }
+bog.store.sess_save(sid, "parser work", "m", msgs)
+out, code = member("cy", "human:cy", "follow " .. shq(share.share) .. " --once --json")
+ck(code == 0 and out:find("shipped", 1, true) and not out:find("ship it", 1, true),
+  "and gets what is said after a compaction, once: " .. out)
 
 c = http(owner, "DELETE", "/team/shares/" .. share.share)
 eq(c, 200, "the owner ends the share")

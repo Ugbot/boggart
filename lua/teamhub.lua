@@ -78,13 +78,18 @@ CREATE TABLE IF NOT EXISTS team_shares (
   session_id INTEGER NOT NULL,
   created_by TEXT NOT NULL,
   label TEXT,
-  cursor INTEGER NOT NULL,                -- a follower starts here, and no earlier
+  cursor INTEGER NOT NULL,                -- a follower starts after this message number, and no earlier
   created INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   revoked_at INTEGER,
   followers INTEGER NOT NULL DEFAULT 0
 );
 ]]))
+    -- how the share counts the session's messages (look, below)
+    local has = {}
+    for _, r in ipairs(c:query("PRAGMA table_info(team_shares)")) do has[r.name] = true end
+    if not has.base then assert(c:exec("ALTER TABLE team_shares ADD COLUMN base INTEGER NOT NULL DEFAULT 0")) end
+    if not has.marks then assert(c:exec("ALTER TABLE team_shares ADD COLUMN marks TEXT NOT NULL DEFAULT ''")) end
     ready[c] = true
   end
   return c
@@ -340,8 +345,9 @@ end
 
 -- ---- session shares (BTEAM-31) ---------------------------------------------------------
 
+local SHARE = "SELECT id,session_id,created_by,label,cursor,created,expires_at,revoked_at,followers FROM team_shares"
 local function share_row(id)
-  return db():query("SELECT * FROM team_shares WHERE id=?", { tostring(id or "") })[1]
+  return db():query(SHARE .. " WHERE id=?", { tostring(id or "") })[1]
 end
 
 local function share_live(row)
@@ -359,6 +365,90 @@ local function session_messages(sid)
   return s
 end
 
+-- A cursor is the number of the last message read, and a message keeps its
+-- number for a share while the transcript changes around it. An index would
+-- not do: a compaction puts a summary in place of the oldest messages, and one
+-- who had read 40 would be told nothing until the 6 left had grown to 41. The
+-- message at index i has the number base + i; `marks` are digests of the
+-- messages at the last look, from which the next one sees how far they moved.
+local MARK = 16
+local function text_of(m)
+  local c = type(m) == "table" and m.content
+  if type(c) == "table" then c = type(c[1]) == "table" and c[1].text end
+  return type(c) == "string" and c or ""
+end
+local function mark(m)
+  local parts = { type(m) == "table" and tostring(m.role) or "" }
+  if type(m) == "table" and type(m.content) == "table" then
+    for _, b in ipairs(m.content) do
+      if type(b) == "table" then parts[#parts + 1] = tostring(b.text or b.id or b.tool_use_id or b.name or b.type) end
+    end
+  else
+    parts[2] = text_of(m)
+  end
+  return require("hash_c").sha256(table.concat(parts, "\1")):sub(1, MARK)
+end
+
+-- how api.lua and ctxgraph/outline.lua open the summary a compaction leaves
+local COMPACTED = "[Earlier conversation compacted"
+local function is_summary(m) return text_of(m):sub(1, #COMPACTED) == COMPACTED end
+
+-- renumber(base, marks, floor, msgs) -> base, marks for the transcript msgs.
+-- Only a changed first message can move the numbers. A session that was cut
+-- back keeps them, so what is put back later is not taken for new, and in a
+-- transcript that is not recognised everything counts as old: a share made
+-- "from now" (its cursor is `floor`) must not show a message that was there
+-- when it was made.
+local function renumber(base, marks, floor, msgs)
+  if #msgs == 0 then return base, marks end
+  local n = #marks // MARK
+  local function was(i) return marks:sub((i - 1) * MARK + 1, i * MARK) end
+  local now, from = {}, 1
+  if n > 0 and #msgs >= n and mark(msgs[1]) == was(1) and mark(msgs[n]) == was(n) then
+    now[1], from = marks, n + 1   -- nothing but new messages
+  end
+  for i = from, #msgs do now[#now + 1] = mark(msgs[i]) end
+  if from == 1 and n > 0 and now[1] ~= was(1) then
+    -- The newest message of the last look that is still there says how far all
+    -- of them moved. Two can read the same, so those before it are compared
+    -- too, back to the first message (the summary) on either side.
+    local at, moved = {}, nil
+    for j = #now, 1, -1 do at[now[j]] = at[now[j]] or {}; table.insert(at[now[j]], j) end
+    for i = n, 1, -1 do
+      for _, j in ipairs(at[was(i)] or {}) do
+        local t = 1
+        while i - t > 1 and j - t > 1 and now[j - t] == was(i - t) do t = t + 1 end
+        if i - t <= 1 or j - t <= 1 then moved = i - j; break end
+      end
+      if moved then break end
+    end
+    if moved then base = base + moved
+    elseif is_summary(msgs[1]) then base = base + n   -- none is left: these all came after them
+    elseif floor > 0 then base = math.min(base, floor - #msgs) end
+  end
+  return base, table.concat(now)
+end
+
+-- look(row) -> session, base: the session a share is of, and how far its
+-- numbers are ahead of the indexes. The marks are read before the transcript,
+-- so it is never older than they are, and written only if no other look came
+-- between.
+local function look(row)
+  local s, base
+  for _ = 1, 3 do
+    local was = db():query("SELECT base, marks FROM team_shares WHERE id=?", { row.id })[1]
+    s = session_messages(row.session_id)
+    if not (was and s) then return nil end
+    local marks
+    base, marks = renumber(was.base, was.marks, row.cursor, s.messages)
+    if base == was.base and marks == was.marks then break end
+    local u = db():run("UPDATE team_shares SET base=?, marks=? WHERE id=? AND base=? AND marks=?",
+      { base, marks, row.id, was.base, was.marks })
+    if u and u.changes == 1 then break end
+  end
+  return s, base
+end
+
 -- share{session_id, from_now?, ttl_s?, label?, url?, by?} -> invitation. The
 -- invitation is a document a person can pass on: where the hub is, which
 -- share, the cursor following starts at, and the one-time code.
@@ -373,8 +463,10 @@ function M.share(o)
   local now = os.time()
   local cursor = o.from_now and #s.messages or 0
   local by = P.normalize(o.by) or P.local_id()
-  db():run("INSERT INTO team_shares(id,session_id,created_by,label,cursor,created,expires_at) VALUES(?,?,?,?,?,?,?)",
-    { id, sid, by, o.label or "", cursor, now, now + ttl })
+  local base, marks = renumber(0, "", cursor, s.messages)
+  db():run("INSERT INTO team_shares(id,session_id,created_by,label,cursor,created,expires_at,base,marks) "
+    .. "VALUES(?,?,?,?,?,?,?,?,?)",
+    { id, sid, by, o.label or "", cursor, now, now + ttl, base, marks })
   local code, rec = require("servetokens").invite({ share = id }, ttl, o.label or ("follow session " .. sid))
   if not code then return nil, rec end
   local base = tostring(o.url or ""):gsub("/+$", "")
@@ -386,7 +478,7 @@ end
 
 function M.shares()
   local out = {}
-  for _, r in ipairs(db():query("SELECT * FROM team_shares ORDER BY created DESC")) do
+  for _, r in ipairs(db():query(SHARE .. " ORDER BY created DESC")) do
     r.state = r.revoked_at and "revoked" or (r.expires_at <= os.time() and "expired" or "live")
     out[#out + 1] = r
   end
@@ -437,54 +529,60 @@ end
 M.flatten = flatten
 
 -- events(share_id, cursor, limit) -> { events, cursor, ... }. The cursor is a
--- message index: events after it, oldest first, and the cursor to ask from
--- next. A cursor before the share's own is raised to it: a share made "from
--- now" does not hand out what came before.
+-- message number (look): events after it, oldest first, and the cursor to ask
+-- from next. A cursor before the share's own is raised to it: a share made
+-- "from now" does not hand out what came before, nor a summary, which tells of
+-- it. One past the end (the session was cut back) is lowered to the end.
 function M.events(share_id, cursor, limit)
   local row, why, code = share_live(share_row(share_id))
   if not row then return nil, why, code end
-  local s = session_messages(row.session_id)
+  local s, base = look(row)
   if not s then return nil, "the shared session is gone", 410 end
-  cursor = math.max(row.cursor, math.tointeger(tonumber(cursor) or 0) or 0)
+  local total = base + #s.messages
+  cursor = math.max(row.cursor, math.min(total, math.tointeger(tonumber(cursor) or 0) or 0))
   limit = math.min(math.max(1, math.tointeger(tonumber(limit) or M.EVENTS_LIMIT) or M.EVENTS_LIMIT), M.EVENTS_LIMIT_MAX)
   local out = {}
-  local last = math.min(#s.messages, cursor + limit)
-  for i = cursor + 1, last do
+  local first = math.max(1, cursor - base + 1)
+  local last = math.min(#s.messages, first + limit - 1)
+  if first == 1 and row.cursor > 0 and is_summary(s.messages[1]) then first = 2 end
+  for i = first, last do
     local m = s.messages[i]
-    out[#out + 1] = { seq = i, role = type(m) == "table" and m.role or nil,
+    out[#out + 1] = { seq = base + i, role = type(m) == "table" and m.role or nil,
                       text = flatten(type(m) == "table" and m.content), content = type(m) == "table" and m.content or nil }
   end
   local st = db():query("SELECT status, updated FROM sessions WHERE id=?", { row.session_id })[1] or {}
   return { share = row.id, session_id = row.session_id, title = s.title, events = arr(out),
-           cursor = math.max(cursor, last), total = #s.messages, more = last < #s.messages,
+           cursor = math.max(cursor, base + last), total = total, more = last < #s.messages,
            status = st.status, updated = st.updated, expires_at = row.expires_at }
 end
 
--- How many messages a session has saved, or nil when it is gone. Counting reads
--- the whole transcript and every follower asks five times a second, so it is
--- done again only when the stored size, which is cheap to read, or the time of
--- the last save has moved.
-local counted = {} -- session id -> { bytes, updated, n }
-local function message_count(id)
-  local r = db():query("SELECT octet_length(messages) AS bytes, updated FROM sessions WHERE id=?", { id })[1]
-  if not r then counted[id] = nil; return nil end
-  local c = counted[id]
+-- The number of a share's last message and its base, or nil when the session is
+-- gone. That reads the whole transcript and every follower asks five times a
+-- second, so it is done again only when the stored size, which is cheap to
+-- read, or the time of the last save has moved.
+local counted = {} -- share id -> { bytes, updated, n, base }
+local function last_number(row)
+  local r = db():query("SELECT octet_length(messages) AS bytes, updated FROM sessions WHERE id=?", { row.session_id })[1]
+  if not r then counted[row.id] = nil; return nil end
+  local c = counted[row.id]
   if not c or c.bytes ~= r.bytes or c.updated ~= r.updated then
-    local a = db():query("SELECT json_array_length(messages) AS n FROM sessions WHERE id=?", { id })[1]
-    c = { bytes = r.bytes, updated = r.updated, n = tonumber(a and a.n) or 0 }
-    counted[id] = c
+    local s, base = look(row)
+    if not s then return nil end
+    c = { bytes = r.bytes, updated = r.updated, n = base + #s.messages, base = base }
+    counted[row.id] = c
   end
-  return c.n
+  return c.n, c.base
 end
 
 -- changed(share_id, cursor) -> bool: is there something a held follower
--- should be told: a message after cursor, or the share having ended. One
--- small query, so a held request costs little while it waits.
+-- should be told: a message after cursor, the session cut back to before it,
+-- or the share having ended. One small query, so a held request costs little
+-- while it waits.
 local function changed(share_id, cursor)
   local row = share_row(share_id)
-  if not share_live(row) then return true end
-  local n = message_count(row.session_id)
-  return n == nil or n > cursor
+  if not share_live(row) then counted[tostring(share_id)] = nil; return true end
+  local n = last_number(row)
+  return n == nil or n > math.max(row.cursor, cursor) or n < cursor and n >= row.cursor
 end
 M.changed = changed
 
@@ -552,14 +650,15 @@ local function stop_streams()
   stream_timer, stream_events, streams = nil, nil, {}
 end
 
--- why this stream must end now, or nil
+-- why this stream must end now, or nil and its share
 local function ended(s, now)
   local row, why = share_live(share_row(s.share))
-  if not row then return why end
+  if not row then counted[s.share] = nil; return why end
   if s.token_id and now - (s.checked or 0) >= M.TOKEN_CHECK_MS then
     s.checked = now
     if not require("servetokens").live(s.token_id) then return "this follower's token was revoked" end
   end
+  return nil, row
 end
 
 -- one look at one stream: what is saved after its cursor, as far as its
@@ -571,22 +670,22 @@ local function pump(server, channel, s, now)
     if pending == 0 or now >= s.ending then server:close_streams(channel); streams[channel] = nil end
     return
   end
-  local why = ended(s, now)
+  local why, row = ended(s, now)
   if why then
     frame(server, channel, "end", { reason = why })
     s.ending = now + 5000
     return
   end
   if pending > M.STREAM_BACKLOG then return end
-  local n = message_count(s.session_id)
+  local n, base = last_number(row)
   if not n then
     frame(server, channel, "end", { reason = "the shared session is gone" })
     s.ending = now + 5000
     return
   end
-  if n < s.cursor and n >= s.floor then
-    s.cursor = n
-    frame(server, channel, "reset", { cursor = n })
+  if base ~= s.base or n < s.cursor and n >= row.cursor then
+    s.cursor, s.base = math.max(row.cursor, math.min(n, s.cursor)), base
+    frame(server, channel, "reset", { cursor = s.cursor })
   end
   if n > s.cursor then
     local res = M.events(s.share, s.cursor, M.EVENTS_LIMIT_MAX)
@@ -604,6 +703,8 @@ local function pump(server, channel, s, now)
       s.cursor = e.seq
       if sent > M.STREAM_BACKLOG then break end
     end
+    -- a summary that is not for this share is passed over
+    if res and sent <= M.STREAM_BACKLOG then s.cursor = res.cursor end
   end
   if not s.live and s.cursor >= n then
     s.live = true
@@ -620,14 +721,14 @@ function M.stream(C, share_id, cursor, token_id)
   if all >= M.STREAMS_MAX or here >= M.STREAMS_PER_SHARE then
     return nil, "too many streams are open", 503
   end
-  local sess = bog.store.sess_load(row.session_id)
+  local sess, base = look(row)
   if not sess then return nil, "the shared session is gone", 410 end
   local uv = require("uv")
   stream_seq = stream_seq + 1
   local channel = "share:" .. stream_seq
   local from = math.max(row.cursor, math.tointeger(tonumber(cursor) or 0) or 0)
-  streams[channel] = { share = row.id, session_id = row.session_id, floor = row.cursor, cursor = from,
-    token_id = token_id, title = sess.title, total = #sess.messages, expires_at = row.expires_at }
+  streams[channel] = { share = row.id, session_id = row.session_id, base = base, cursor = from,
+    token_id = token_id, title = sess.title, total = base + #sess.messages, expires_at = row.expires_at }
   if not stream_events then
     stream_events = {}
     for name, view in pairs(LIVE) do

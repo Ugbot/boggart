@@ -11,7 +11,7 @@
 --      open stream, says why, and the reader does not come back;
 --   5. bounds: streams per share, the text of one message, what a view keeps;
 --      control bytes do not reach a screen;
---   6. a session that got shorter goes on.
+--   6. a session that got shorter goes on, compacted or cut back.
 if package.config:sub(1, 1) == "\\" then return 0 end
 local json, uv, transport = require("json"), require("uv"), require("terminal.transport")
 local fails, count = 0, 0
@@ -180,8 +180,15 @@ for _, w in ipairs({ 8, 20 }) do
 end
 
 -- ---- 6. shorter
+-- a compaction and what is said right after it can be one look for the hub
+local n = #r.entries
+say(sid, { { role = "user", content = "[Earlier conversation compacted. Durable summary follows.]\nthe parser" },
+  msgs[6], msgs[7], { role = "assistant", content = "eight" }, { role = "user", content = "nine" } })
+await(function() return r.cursor == 9 end, "a compacted session goes on")
+eq(said(r):sub(-8), "note,8,9", "with what is new, and a note")
+eq(#r.entries, n + 3, "and nothing twice")
 say(sid, { { role = "user", content = "summary" } })
-await(function() return r.cursor == 1 end, "a compacted session resets the cursor")
+await(function() return r.cursor < 9 end, "a session that was cut back resets the cursor")
 say(sid, { { role = "user", content = "summary" }, { role = "assistant", content = "and on" } })
 await(function() return screen(r):find("and on", 1, true) end, "and goes on")
 
