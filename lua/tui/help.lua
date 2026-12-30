@@ -30,6 +30,7 @@ M.KEYS = {
   { "/compact",     "summarise context" },
   { "/cost",        "token spend" },
   { "/usage",       "tokens and est. cost, 24h/7d/30d" },
+  { "/test",        "the test run, suite by suite" },
   { "/copy",        "copy last reply" },
   { "/mode",        "approval mode" },
   { "/toolpolicy",  "standing per-tool allow/ask/block" },

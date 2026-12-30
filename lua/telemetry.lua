@@ -55,6 +55,9 @@ function M.ladder(ctx, d) emit("ladder", ctx, d) end
 -- skill_sources = { [name] = { source, version, hash, ... } } for skills from a
 -- pack or a team }.
 function M.agent_exit(ctx, d) emit("agent:exit", ctx, d) end
+-- One run of a project's declared tests (testrun.test): { run_id, status, counts,
+-- ms, sandbox, trust, mode, profile }; run_id is the test run's, ctx has the agent's.
+function M.testrun(ctx, d) emit("span:testrun", ctx, d) end
 -- Graph memory (lua/ctxgraph.lua): { event = compacted|expand|recall|note, ... }.
 -- compacted: compaction, steps, spans, records, outline_bytes, outline_lines,
 -- dropped; expand: id, by = model|harness, bytes; recall: query_bytes, hits;

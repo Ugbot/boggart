@@ -25,7 +25,8 @@ Built so far:
 - inferred manifests (`lua/testrun/infer.lua`): a manifest guessed for a project that declares none, and
   `boggart test --init` and `test_run{init=true}`, which write it out as a draft;
 - the `test_run` permission class, the runner's verdict in a spawned child's exit contract
-  (`lua/testrun/contract.lua`) and the `testrun.remote` backend registry (`lua/testrun/remote.lua`).
+  (`lua/testrun/contract.lua`) and the `testrun.remote` backend registry (`lua/testrun/remote.lua`);
+- events, a telemetry span and `/test` for a run that is going on (`lua/testrun/live.lua`).
 
 ## Spawn: `proc.start`
 
@@ -1019,6 +1020,29 @@ a child in the checkout would start the same run again, without end.
 The completion record carries the run: `rec.testrun = { status, kind, profile, mode, run_id, digest, failing }` on
 the child, in its `agent:exit` telemetry record and in the result message its parent receives. `digest` is the
 sha256 of the run's `verdict.json` (`testrun.digest`), as `tracker prove` records it.
+
+### Following a run
+
+`testrun.test` tells what it does as it goes, as events (`lua/events.lua`; the fabric bus carries the same ones as JSON):
+
+| Event | When, and with what |
+|---|---|
+| `testrun:plan` | the run begins: `project`, `profile`, `mode`, `cell`, `plan_digest`, how many `builds` and `suites` |
+| `testrun:suite_start` | a build or a suite starts (`kind`), with its `attempt` |
+| `testrun:test_end` | a test of a suite that has ended, from its report: `test`, `status`, `ms`; the first 2,000 of a suite |
+| `testrun:suite_end` | the step ended, or did not run: `status`, `counts`, `ms`, `flaky`, `trust`. It comes again after a retry, and the last one counts |
+| `testrun:done` | the verdict: `status`, `exit_code`, `counts`, `ms`, each suite's `suites` status, `sandbox`, `trust`, how many `tamper` flags, and the path of verdict.json |
+
+All of them carry `run_id`. No event has a test's message: those are redacted in the verdict and read from there. A
+handler gets copies, so it can watch a run and not change it.
+
+- **Telemetry.** Each run leaves one `span:testrun` record: `run_id`, `status`, `counts`, `ms`, `sandbox`, `trust`,
+  `mode`, `profile`, under the agent it ran for.
+- **The watchdog** reports a wait with no progress as stalled. Output of a suite, and its end, are progress, so a long
+  suite that prints is not reported however long it runs; one that says nothing for fifteen minutes is.
+- **`/test`** in the REPL and the terminal interface prints the run that is going on, or the last one, a line a suite,
+  with `[flaky]`, `[tamper: N]` and `[sandbox ...]` where they apply. In the terminal interface each suite also gets a
+  line in the activity strip as it starts and ends. Both read the events, not a log.
 
 ### Baseline proof
 

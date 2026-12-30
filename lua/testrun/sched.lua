@@ -606,6 +606,29 @@ function M.shuffled(list, seed)
   return out
 end
 
+-- Most tests of one suite told one by one; suite_end has the counts of all.
+M.TELL_TESTS = 2000
+
+-- What a step did, to whoever follows the run. The same names and numbers the
+-- verdict has, and no message: a test's own text is redacted there, not here.
+local function tell(ctx, what, d)
+  if not ctx.on_event or ctx.rerun then return end
+  d.run_id = ctx.run_id
+  ctx.on_event(what, d)
+end
+-- A copy of the counts: a handler is any Lua in this process, and the verdict
+-- is made from r.
+local function tell_end(ctx, r, tests)
+  local counts = {}
+  for k, n in pairs(r.counts or {}) do counts[k] = n end
+  for i = 1, tests and math.min(#(r.tests or {}), M.TELL_TESTS) or 0 do
+    local t = r.tests[i]
+    tell(ctx, "test_end", { suite = r.name, test = tostring(t.id):gsub("%c", " "):sub(1, 200), status = t.status, ms = t.ms })
+  end
+  tell(ctx, "suite_end", { suite = r.name, kind = r.kind, status = r.status, attempt = r.attempt or 1, ms = r.ms or 0,
+                           flaky = r.flaky or false, counts = counts, trust = r.trust })
+end
+
 local function run_steps(ctx, kind, steps, parent, jobs, can_start)
   local pending = {}
   for _, s in ipairs(steps) do pending[#pending + 1] = s end
@@ -626,13 +649,17 @@ local function run_steps(ctx, kind, steps, parent, jobs, can_start)
         local r = ctx.results[kind][s.name]
         r.status, r.reason = "not_run", why
         table.remove(pending, i)
+        tell_end(ctx, r)
       elseif locks_free(s) then
         table.remove(pending, i)
+        tell(ctx, "suite_start", { suite = s.name, kind = kind, attempt = ctx.results[kind][s.name].attempt or 1 })
         local h = start_step(ctx, kind, s, parent)
         if h then
           for _, l in ipairs(s.locks or {}) do held[l] = true end
-          running[#running + 1] = { step = s, h = h }
+          running[#running + 1] = { step = s, h = h, seen = 0 }
           ctx.live[h] = true
+        else
+          tell_end(ctx, ctx.results[kind][s.name])
         end
       else
         i = i + 1
@@ -645,12 +672,23 @@ local function run_steps(ctx, kind, steps, parent, jobs, can_start)
       local j = 1
       while j <= #running do
         local e = running[j]
+        -- For the watchdog: a suite that prints is not a stalled wait, however
+        -- long it runs; one silent for the whole of its limit is.
+        if (e.h.nbytes or 0) > e.seen then
+          e.seen = e.h.nbytes
+          require("sched").progress()
+        end
         if e.h:poll() == "done" then
           ctx.live[e.h] = nil
           finish_step(ctx, kind, e.step, e.h)
+          require("sched").progress()
           for _, l in ipairs(e.step.locks or {}) do held[l] = nil end
           table.remove(running, j)
           local r = ctx.results[kind][e.step.name]
+          -- Failed, then passed with nothing changed: a flake, which the
+          -- verdict judges by the profile's `flaky`, never a plain pass.
+          if r.attempts and r.status == "pass" then mark_suite_flaky(r) end
+          tell_end(ctx, r, true)
           if kind == "suite" then
             if ctx.rerun then
               -- one test of a failed suite, run alone: rerun_tests counts
@@ -665,10 +703,6 @@ local function run_steps(ctx, kind, steps, parent, jobs, can_start)
                 -- Next in line, so a retry runs while its failure is fresh.
                 table.insert(pending, 1, e.step)
               end
-            elseif r.attempts and r.status == "pass" then
-              -- Failed, then passed with nothing changed: a flake, which the
-              -- verdict judges by the profile's `flaky`, never a plain pass.
-              mark_suite_flaky(r)
             end
           end
         else
@@ -722,6 +756,7 @@ local function rerun_tests(ctx, step, parent)
     -- Every failure passed when run alone: a flake, judged like one.
     r.status, r.reason, r.flaky, r.flaky_level = "pass", nil, true, "test"
   end
+  tell_end(ctx, r)
 end
 
 -- run(plan, opts) -> result
@@ -738,6 +773,8 @@ end
 --   opts.source_date_epoch  SOURCE_DATE_EPOCH (default 315532800)
 --   opts.keep_dirs   keep each step's home, tmp and xdg
 --   opts.parent_env  name -> value read instead of the real environment
+--   opts.on_event    function(what, data) told as the run goes (docs/testrun.md,
+--                    "Following a run"): plan, suite_start, test_end, suite_end
 -- result = { schema, run_id, dir, cell, mode, jobs, seed, disk_floor, status
 --            ("ok" | "infra"), reason, builds = {...}, suites = {...}, ms }
 -- Each step: name, kind, status, reason, dir, log, argv, trust, timeout_s, code,
@@ -770,7 +807,7 @@ function M.run(plan, opts)
     mult = multiplier(plan, opts),
     out_cap = opts.out_cap or M.OUT_CAP,
     source_date_epoch = opts.source_date_epoch or M.SOURCE_DATE_EPOCH,
-    keep_dirs = opts.keep_dirs, parent_env = opts.parent_env,
+    keep_dirs = opts.keep_dirs, parent_env = opts.parent_env, on_event = opts.on_event,
     results = { build = {}, suite = {} }, live = {}, probes = {},
   }
   local res = {
@@ -785,6 +822,8 @@ function M.run(plan, opts)
   for _, s in ipairs(plan.suites) do
     ctx.results.suite[s.name] = blank_result("suite", s); res.suites[#res.suites + 1] = ctx.results.suite[s.name]
   end
+  tell(ctx, "plan", { project = plan.project and plan.project.name, profile = plan.profile and plan.profile.name, mode = mode,
+                      cell = ctx.cell, plan_digest = plan.plan_digest, builds = #plan.builds, suites = #plan.suites })
   local function infra(reason)
     res.status, res.reason = "infra", reason
     res.ms = math.floor(now_ms() - t0 + 0.5)

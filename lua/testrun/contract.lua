@@ -101,7 +101,7 @@ local function reason_of(kind, status, failing, reasons)
 end
 
 -- run(want, opts) -> verdict, info | raises
-local function run(w, opts)
+local function run(w, opts, agent)
   local testrun = require("testrun")
   if not w.root then error("no " .. testrun.MANIFEST .. " here or in any parent directory", 0) end
   local m, lerr, lkind = testrun.load(w.root)
@@ -117,7 +117,7 @@ local function run(w, opts)
     p, perr = testrun.plan(m, {})
   end
   if not p then return nil, tostring(perr) end
-  local ro = { mode = mode }
+  local ro = { mode = mode, agent = agent }
   -- Closing a task: its criteria's tests must have failed where the work began
   -- (testrun.baseline), and a judge, not the child, looks at a weakened test.
   if mode == "gate" and w.task then
@@ -143,7 +143,8 @@ end
 function M.check(rec, w)
   w = w or M.want(rec)
   if not w then return nil end
-  local ok, v, info, profile, mode = pcall(run, w, rec.testrun_opts)
+  local ok, v, info, profile, mode = pcall(run, w, rec.testrun_opts,
+    { run_id = rec.run_id or rec.id, agent_id = rec.id, parent_id = rec.parent_id })
   if not ok then
     return { ok = false, status = "infra", kind = w.kind, failing = {},
              reason = string.format("testrun %s: infra; the runner crashed: %s", w.kind, tostring(v)) }

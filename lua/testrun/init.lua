@@ -78,11 +78,37 @@ M.EXIT = verdict.EXIT
 --   opts.clear_tamper  a person's reason for clearing those flags
 --   opts.accept_drop  true: fewer tests than the last green run is intended;
 --                   what this run collects becomes the new mark
+--   opts.agent      { run_id, agent_id, parent_id } of the agent it runs for
+--                   (default: the one whose turn this is), for its telemetry
 -- info = { res, paths = {verdict, junit, jsonl} | nil, write_error, summary,
 --          evidence_id, evidence_error, history_error }
 -- A gate run is golden (testrun.golden): self-modifying tools are refused
 -- until its verdict is made, and an overlay makes a pass inconclusive.
+-- The run emits testrun:plan, :suite_start, :test_end, :suite_end and :done
+-- (lua/events.lua) and leaves one span:testrun telemetry record.
 local test
+
+-- The end of a run: the event, then the record.
+local function finished(v, info, agent)
+  local trust, suites = nil, {}
+  for _, s in ipairs(v.suites) do
+    suites[s.name] = s.status
+    if type(s.trust) == "string" then trust = trust and adapters.weakest(trust, s.trust) or s.trust end
+  end
+  local events, json = require("events"), require("json")
+  local counts = json.decode(json.encode(v.counts))       -- a handler gets its own
+  events.emit("testrun:done", { run_id = v.run_id, status = v.status, exit_code = v.exit_code, counts = counts, ms = v.ms,
+    suites = suites, sandbox = v.sandbox, trust = trust, tamper = type(v.tamper) == "table" and #v.tamper or 0,
+    verdict = info.paths and info.paths.verdict })
+  if not agent then
+    local id = events.session_id()
+    local rec = id and bog.thread and bog.thread.live_recs and bog.thread.live_recs[id]
+    agent = { run_id = rec and rec.run_id or id, agent_id = id, parent_id = rec and rec.parent_id }
+  end
+  require("telemetry").testrun(agent, { run_id = v.run_id, status = v.status, counts = v.counts, ms = v.ms,
+    sandbox = v.sandbox, trust = trust, mode = v.mode, profile = v.profile })
+end
+
 function M.test(p, opts)
   opts = opts or {}
   if opts.mode == "gate" then
@@ -104,7 +130,9 @@ function test(p, opts)
   local rbase = opts.base or (bog and type(bog.userdir) == "string" and bog.userdir ~= "" and bog.userdir .. "/testrun")
   -- a runner that was killed left its baseline worktree in the repository
   if rbase and p.root then pcall(require("testrun.baseline").prune, p.root, rbase) end
-  local res = sched.run(p, opts)
+  local ropts = { on_event = function(what, d) require("events").emit("testrun:" .. what, d) end }
+  for k, x in pairs(opts) do ropts[k] = x end
+  local res = sched.run(p, ropts)
   local vopts, past = {}, nil
   for k, x in pairs(opts) do vopts[k] = x end
   if opts.history ~= false and res.status == "ok" then
@@ -168,6 +196,7 @@ function test(p, opts)
     else info.evidence_error = tostring(id) end
   end
   info.summary = report.summary(v, info.paths)
+  finished(v, info, opts.agent)
   return v, info
 end
 

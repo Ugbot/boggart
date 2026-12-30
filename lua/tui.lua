@@ -1225,6 +1225,11 @@ function M.run(opts)
   bog.log = function(msg, from)
     if is_coord(from) then activity("\u{00B7} " .. (tostring(msg):gsub("[%s%c]+", " "))) end
   end
+  -- a line a suite as the tests it runs go along; /test has them all
+  local tests_sub = bog.events and bog.events.on and bog.events.on("testrun:suite_*", function(_, d)
+    local line = is_coord() and require("testrun.live").line(d.run_id, d.suite, d.kind)
+    if line then activity("\u{00BB} " .. line) end
+  end)
 
   -- The between-turns prompt is the same event loop as a turn, just with no
   -- actors running: drain every buffered key, act on it, then sleep in a single
@@ -1383,6 +1388,7 @@ function M.run(opts)
   bog.log_tool, bog.log = saved_log_tool, saved_log -- restore before leaving the alt screen
   bog.clear_ui, bog.copy_text, bog.approve = nil, nil, nil
   if crash_sub and bog.events and bog.events.off then pcall(bog.events.off, crash_sub) end
+  if tests_sub then pcall(bog.events.off, tests_sub) end
   if st.wake then pcall(function() st.wake:stop(); st.wake:close() end) end
   if st.frame then pcall(st.frame.close, st.frame); st.frame = nil end
   M.remove_signals(st.signals)

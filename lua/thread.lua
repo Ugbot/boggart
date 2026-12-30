@@ -1022,7 +1022,8 @@ local function actor_turn(rec, task, sink)
       -- still bounded by their memory and time limits.
       local d = reg[n]
       local code = n == "lua" or (type(d) == "table" and (d.body or d.pack))
-      if gate_main or swarm or code or n:sub(1, 5) == "mcp__" then main[#main + 1] = n end
+      -- test_run is not in a worker state, and its events belong here
+      if gate_main or swarm or code or n == "test_run" or n:sub(1, 5) == "mcp__" then main[#main + 1] = n end
     end
   end
   local inbox = rec.session.inbox or {}

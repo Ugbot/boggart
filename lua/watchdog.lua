@@ -25,7 +25,8 @@ M.min_output  = 2000   -- ... and only once it has actually burned this many tok
 -- so neither is a stall. An io wait that streams calls sched.progress on each
 -- chunk, so only a silent request ages; proc is long because a child process
 -- (a build, a test run) is legitimately quiet for minutes and has its own
--- timeout in the tool that started it.
+-- timeout in the tool that started it. The test runner calls sched.progress too:
+-- output of a suite and its end are news (lua/testrun/sched.lua).
 M.wait_ms = { latch = 120000, worker = 120000, io = 300000, proc = 900000 }
 M.spin_ms = 2000       -- one resume holding the loop this long is a spin
 M.spin_kill_ms = nil   -- unwind a spinning agent past this; nil = report only

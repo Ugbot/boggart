@@ -1425,6 +1425,8 @@ local function handle_command(line)
     local range = rest:match("^(%S+)")
     local s, why = U.summary({ range = range })
     io.write(s and U.render(s) or ("usage: " .. tostring(why)), "\n")
+  elseif cmd == "test" then
+    io.write(require("testrun.live").text(), "\n")
   elseif cmd == "ledger" then
     -- model calls per task shape and the shapes ready to compile (BCALL-3)
     local CL = require("costledger")
@@ -2378,6 +2380,7 @@ function bog.activate_agents()
   pcall(bog.judge.register) -- the `judge` tool; routes per /judge
   pcall(bog.tracker.register) -- the `tracker` tool; native or station per /tracker backend
   pcall(function() require("testrun.tool").register() end) -- the `test_run` tool
+  pcall(function() require("testrun.live").start() end) -- its runs, for /test
   pcall(function() require("looplag").start() end) -- loop-lag metrics for /perf
   if bog.story then pcall(bog.story.register) end -- the `story` tool
   bog.thread.max_agents = tonumber(os.getenv("BOGGART_MAX_AGENTS")) or 16

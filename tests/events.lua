@@ -933,6 +933,26 @@ do
 end
 
 -- ==========================================================================
+-- testrun:*: a run of declared tests
+-- ==========================================================================
+do
+  reset()
+  local testrun = require("testrun")
+  local got = {}
+  events.on("testrun:*", function(name, d) got[name] = d end)
+  local base = sys.tmpdir() .. "/bog_evtests_" .. tostring(os.time()) .. "_" .. tostring(math.random(1, 1e9))
+  local m = assert(testrun.load_source('suite "s" { adapter = "exit", cmd = { ' .. string.format("%q", require("uv").exepath())
+    .. ', "--version" } }', { root = sys.cwd() }))
+  local v = testrun.test(assert(testrun.plan(m)), { base = base, disk_floor = 0, evidence = false, history = false })
+  eq(v.status, "pass", "the suite ran")
+  for _, name in ipairs({ "plan", "suite_start", "suite_end", "done" }) do
+    ok(got["testrun:" .. name] and got["testrun:" .. name].run_id == v.run_id, "testrun:" .. name .. " names its run")
+  end
+  eq(got["testrun:test_end"] and got["testrun:test_end"].status, "pass", "testrun:test_end says how the test ended")
+  require("testrun.env").rmrun(base)
+end
+
+-- ==========================================================================
 -- Coverage: everything events.EVENTS documents was emitted for real above
 -- ==========================================================================
 do
@@ -945,7 +965,7 @@ do
   end
   ok(#missing == 0, "every documented event is emitted by a real code path"
     .. (#missing > 0 and (" -- never saw: " .. table.concat(missing, ", ")) or ""))
-  eq(#names, 48, "the documented event list is the one this suite drove")
+  eq(#names, 53, "the documented event list is the one this suite drove")
 end
 
 -- ---- the fabric bridge (events -> src/lbus.c `bus`) ------------------------
