@@ -2027,6 +2027,8 @@ list(APPEND BOGGART_LUA_SUITES evidence_retention)
 list(APPEND BOGGART_LUA_SUITES session_delete)
 # BSWARM-40: the event-sourced session log written at every turn checkpoint
 list(APPEND BOGGART_LUA_SUITES sessionlog)
+# sessionlog_turns: a turn on a worker adds only its own messages to the log; a kill at each checkpoint
+list(APPEND BOGGART_LUA_SUITES sessionlog_turns)
 # BBONE-114: per-invocation args/results log, 30-day retention, training export
 list(APPEND BOGGART_LUA_SUITES invocation_log)
 # BBONE-156: code-mode exec tasks record goal, outcome and feedback

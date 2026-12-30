@@ -108,7 +108,9 @@ Capture happens directly at the emitter before asynchronous observer delivery:
   Entries are appended at every turn checkpoint (`sessionlog.sync`): only the
   messages past the log's high-water mark, holding back a tool-results message
   until its results are final; a rewritten transcript (compaction) writes an
-  `entry_reset` record and the settled transcript after it.
+  `entry_reset` record and the settled transcript after it. The transcript a turn
+  on a worker thread sends back is laid over the one here (`workers.lay_tail`),
+  so an unchanged message is not taken for a rewritten one.
   Historical entries are unchanged. Live trace output is redacted before its
   bounded preview, which remains a preview rather than source evidence.
 

@@ -1884,7 +1884,7 @@ function M.session_turn(S, text, on_text, opts, wopts)
   -- actor's copy is the transcript from before the checkpoint ran.
   if c.stop_err ~= nil then error(c.stop_err, 0) end
   -- a failed turn keeps what it got to as well, as run_on's does on main
-  if type(c.messages) == "table" then S.messages = c.messages end
+  if type(c.messages) == "table" then S.messages = M.lay_tail(S.messages or {}, 1, c.messages) end
   if opts.checkpoint then pcall(opts.checkpoint) end
   if c.err then error(c.err, 0) end
   -- run_on's own result: the turn's last assistant message and stop reason
