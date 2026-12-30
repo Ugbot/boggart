@@ -161,7 +161,8 @@ provider's published capabilities:
 | Enter | Focus the agent's existing pane, or reopen its terminal reference |
 | `p` | Compose a structured prompt |
 | `i` | Interrupt the current turn |
-| `a` / `r` | Approve / reject the exact observed request |
+| `a` / `r` | Approve / reject the exact observed request; the change or command it asks to run is drawn under the list |
+| `v` | Read the whole request (j/k scroll, `q` back) |
 | `x`, then `y` | Stop the process or cancel the selected worker |
 | `e` | Resume a saved agent under its id after a server restart (BMUX-335) |
 | `d` | Diff the agent's uncommitted work in its cwd (j/k scroll, `q` back) |

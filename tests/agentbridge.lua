@@ -74,5 +74,30 @@ assert(not busy.accepted and busy.error=='commands run between turns')
 local inbox=#(st.coord.session.inbox or {})
 assert(command('prompt',{text='/model y'}).accepted and st.coord.session.inbox[inbox+1]=='/model y')
 st.running=false;bridge:poll()
+-- BMUX-157: a pending write publishes the hunk it would make, capped, so the
+-- person approving from Fleet reads the change and not only 'B.txt +1 -0'
+do
+  local perm=require 'perm';local dir=assert(require('uv').fs_mkdtemp('/tmp/agentbridge-XXXXXX'))
+  local raw={};channel.send=function(_,s)raw[#raw+1]=s;sent[#sent+1]=json.decode(s);return true end
+  st.pending=perm.request('write',{path=dir..'/B.txt',content='hello from \27[31mmock\n'});bridge:poll()
+  local request=sent[#sent].request
+  assert(request and request.diff,'a pending write publishes request.diff')
+  assert(request.diff.hunk[1][1]=='+'and request.diff.hunk[1][2]=='hello from ?[31mmock',json.encode(request.diff))
+  assert(request.diff.path==dir..'/B.txt'and request.diff.added==1 and request.diff.removed==0 and request.diff.truncated==false)
+  local frames=#raw;bridge:poll();assert(#raw==frames,'an unchanged request is not sent again')
+  -- 200 KB: truncated, inside the frame, the counts still the whole change's
+  for _,line in ipairs{string.rep('x',99),string.rep('"',99),string.rep('é',2000)}do
+    local rows={};for i=1,200000//#line+1 do rows[i]=line end
+    st.pending=perm.request('write',{path=dir..'/B.txt',content=table.concat(rows,'\n')..'\n'});bridge:poll()
+    request=sent[#sent].request
+    assert(request.diff.truncated==true and request.diff.added==#rows and #request.diff.hunk<#rows)
+    assert(#json.encode(request.diff)<=16384 and #raw[#raw]<65536,#raw[#raw])
+  end
+  st.pending=perm.request('bash',{command='make \\\n  test\27[2J'..string.rep(' x',2000)});bridge:poll()
+  request=sent[#sent].request
+  assert(request.diff==nil and request.input_preview:sub(1,16)=='make \\\n  test?[2'and #request.input_preview==2048)
+  assert(request.input_preview:find('\n... cut short: this is not the whole command',1,true),'a cut command says so')
+  st.pending=nil;bridge:poll();sys.rmtree(dir)
+end
 print('TUI bridge: draft/conversation revision guards, prompt/steer, generation/replay checks, interrupt and exact approval identity pass')
 return 0

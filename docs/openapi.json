@@ -301,6 +301,40 @@
         ]
       }
     },
+    "/fleet/agents/{agent_id}/request": {
+      "get": {
+        "operationId": "get_fleet_agents_agent_id_request",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the approval a Fleet agent is waiting on, in full: {agent_id, generation, request={id, name, summary, diff?, input_preview?}}",
+        "tags": [
+          "fleet"
+        ]
+      }
+    },
     "/fleet/attach": {
       "post": {
         "operationId": "post_fleet_attach",

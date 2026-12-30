@@ -1,5 +1,5 @@
 -- Copy a complete bounded Fleet publication before changing presentation.
-local json=require 'json';local M={};local MAX=9007199254740991
+local json=require 'json';local Ask=require 'askdiff';local M={};local MAX=9007199254740991
 local function need(ok,why)if not ok then error(why,0)end end
 local function int(n,min)return type(n)=='number'and n%1==0 and n>=(min or 1)and n<=MAX end
 local function object(t)need(type(t)=='table'and getmetatable(t)==nil,'plain object required');return t end
@@ -78,6 +78,9 @@ local function record(r)
   if r.request~=nil then
     local v=object(r.request);need(v.kind=='approval','unsupported Fleet request')
     out.request={id=text(v.id,128),kind=v.kind,name=text(v.name,256,true),summary=text(v.summary,2048,true)}
+    -- the hunk or command it asks about, a bounded preview (BMUX-157)
+    if v.diff~=nil then need(Ask.valid(v.diff,Ask.PREVIEW),'invalid Fleet approval diff');out.request.diff=v.diff end
+    if v.input_preview~=nil then need(Ask.valid_input(v.input_preview),'invalid Fleet approval input');out.request.input_preview=v.input_preview end
   end
   if r.control_result~=nil then
     local v=object(r.control_result);need(type(v.accepted)=='boolean','invalid control result')

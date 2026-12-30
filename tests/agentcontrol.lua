@@ -51,5 +51,26 @@ do
   add{v=1,type='worker',id='runtime',generation=2,sequence=1,worker=worker}
   assert(x:poll().error=='invalid worker state','worker sequence replay fails closed')
 end
+-- BMUX-157: the hunk and shell preview of an approval are checked like the rest
+do
+  local function ask(fields)
+    local x,_,send_state=fixture();local request={id='approval:1',kind='approval',name='write',summary='B.txt +1 -0'}
+    for k,v in pairs(fields)do request[k]=v end
+    send_state(1,{state='waiting_for_approval',request=request});return x:poll()
+  end
+  local function diff(fields)
+    local d={path='B.txt',added=1,removed=0,truncated=false,hunk={{'+','hello\tthere'}}}
+    for k,v in pairs(fields or {})do d[k]=v end;return d
+  end
+  local good=ask{diff=diff(),input_preview='make \\\n\ttest'}
+  assert(good.request.diff.hunk[1][2]=='hello\tthere'and good.request.input_preview=='make \\\n\ttest',good.error)
+  local big={};for i=1,60 do big[i]={'+',string.rep('x',390)}end
+  for name,bad in pairs{text={diff='+hello'},null={diff=json.null},empty={diff=diff{hunk=json.array}},kind={diff=diff{hunk={{'?','x'}}}},
+    row={diff=diff{hunk={{'+'}}}},extra={diff=diff{hunk={{'+','x','y'}}}},control={diff=diff{hunk={{'+','\27[2J'}}}},
+    newline={diff=diff{hunk={{'+','a\nb'}}}},utf8={diff=diff{path='\255'}},count={diff=diff{added=-1}},flag={diff=diff{truncated=1}},
+    unknown={diff=diff{more=1}},big={diff=diff{hunk=big}},input={input_preview=string.rep('x',2049)},input_control={input_preview='\27[2J'}}do
+    assert(ask(bad).error=='invalid approval request',name..': '..tostring(ask(bad).error))
+  end
+end
 print('Agent host: bind/metadata, command identity/revision, bounded pending requests, malformed/stale frames and channel-loss capabilities pass')
 return 0

@@ -80,7 +80,11 @@ function Bridge:publish()
   end
   local signature=json.encode(value)
   if signature~=self.signature then
-    self.signature=signature;self.state_serial=self.state_serial+1;value.sequence=self.state_serial;self:send(value)
+    self.signature=signature;self.state_serial=self.state_serial+1;value.sequence=self.state_serial
+    -- the hunk or command being asked about (BMUX-157); the request id stands
+    -- for it in the signature, so it is only built for a state that is sent
+    if value.request then require('askdiff').attach(value.request,self.pending)end
+    self:send(value)
   end
 end
 

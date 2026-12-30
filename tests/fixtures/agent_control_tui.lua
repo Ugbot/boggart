@@ -35,6 +35,9 @@ bog.api.run_on=function(session,text,sink,opts)
     sink(result:find('permission_error',1,true) and 'FIXTURE_REJECTED' or 'FIXTURE_APPROVED')
   elseif text:find('^write ')then
     opts.run_tool('write',{path=text:sub(7),content='fixture'});sink('FIXTURE_WRITE_ENDED')
+  elseif text=='approval write' then
+    local result=opts.run_tool('write',{path=os.getenv('HOME')..'/B.txt',content='hello from mock agent\n'})
+    sink(result:find('permission_error',1,true) and 'FIXTURE_NOT-WRITTEN' or 'FIXTURE_WROTE')
   elseif text=='wait' then
     sink('FIXTURE_WAITING')
     while not session.inbox or #session.inbox==0 do coroutine.yield('approve')end

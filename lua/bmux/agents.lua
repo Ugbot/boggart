@@ -1,5 +1,6 @@
 -- Server agent owners. Native terminals/channels and the common Fleet execute.
 local uv=require 'uv';local json=require 'json';local Shape=require 'bmux.agentcommands'
+local Ask=require 'askdiff'
 local M={};local Host={};Host.__index=Host
 local ended={exited=true,failed=true,stopped=true}
 local function fail(status,message)return nil,{status=status,message=message}end
@@ -9,6 +10,8 @@ M.LEASE_TTL=30
 -- git state of the agents' directories (BMUX-44) is watched only while
 -- somebody reads the roster: dropped this long after the last ask
 M.GIT_IDLE_MS=60000
+-- bytes of approval diffs one snapshot carries in all (BMUX-157)
+M.PREVIEW_BUDGET=1024*1024
 local thread_status={bad_request=400,not_found=404,conflict=409,forbidden=403}
 local function directory(path)local info=path and uv.fs_stat(path);return info and info.type=='directory'end
 -- argv(b, thread) -> the arguments a launch runs with. Literal args win; a
@@ -113,6 +116,22 @@ function Host:_by_thread(tid)
   end
   return found
 end
+-- An approval as a client reads it, its diff at most `limit` encoded bytes
+-- (BMUX-157). A structured agent's request comes straight from its provider,
+-- so it is cleaned and capped here like the ones the agent channel checked.
+function Host:_ask(q,limit)
+  return {id=safe(q.id,128),kind='approval',name=safe(q.name,256),summary=safe(q.summary,2048),
+    diff=Ask.cap(q.diff,limit),input_preview=type(q.input_preview)=='string'and Ask.input(q.input_preview)or nil}
+end
+-- request(id) -> the whole approval request a row is waiting on (GET
+-- /fleet/agents/:id/request); /fleet itself carries only a preview.
+function Host:request(id)
+  if self.closed then return fail(503,'Fleet host is closed')end
+  local rec=self.registry.agents[id]or self.registry:source_row(id)
+  if not rec or rec.fleet_remote then return fail(404,'unknown Fleet agent')end
+  if type(rec.request)~='table'then return fail(404,'the agent has no pending approval')end
+  return {agent_id=rec.id,generation=rec.generation or 1,request=self:_ask(rec.request,Ask.FULL)}
+end
 function Host:_record(rec)
   local out={id=rec.id,generation=rec.generation or 1,provider=safe(rec.provider,128)or 'boggart',
     name=safe(rec.name or rec.kind,256)or 'agent',state=safe(rec.state,128)or 'unknown',
@@ -193,7 +212,7 @@ function Host:_record(rec)
   -- a saved agent a restart brought back (BMUX-335) can be resumed under its id
   if owner and owner.recipe and owner.rec==rec and(ended[rec.state]or rec.retired)then out.capabilities.resume=true end
   if type(rec.request)=='table'then
-    out.request={id=safe(rec.request.id,128),kind='approval',name=safe(rec.request.name,256),summary=safe(rec.request.summary,2048)}
+    out.request=self:_ask(rec.request,Ask.PREVIEW)
   end
   if type(rec.control_result)=='table'then
     local r=rec.control_result;out.control_result={id=safe(r.id,128),accepted=r.accepted==true,error=safe(r.error,1024)}
@@ -207,7 +226,7 @@ function Host:encoded()
   if next(self.registry.sources)then self.dirty=true end
   self.asked=uv.now()
   if self.dirty then
-    local agents={};self.git_cwds={}
+    local agents={};local previews=0;self.git_cwds={}
     -- the server's own agents first, then the roster sources' rows (serve,
     -- swarm, registered: BMUX-161), so a row's place in the list does not
     -- move when a sub-agent starts or ends
@@ -221,7 +240,14 @@ function Host:encoded()
       -- server-owned agent (especially when a client joins its own host).
       if not rec.fleet_remote then
       if #agents>=1024 then self.error={status=413,message='Fleet snapshot record limit exceeded'};self.dirty=false;return nil,self.error end
-      agents[#agents+1]=self:_record(rec)
+      local row=self:_record(rec);agents[#agents+1]=row
+      -- a roster full of waiting agents must not push the snapshot over its
+      -- byte limit: past the budget a row keeps its summary, and its hunk is
+      -- read from /fleet/agents/:id/request
+      if row.request and row.request.diff then
+        local size=#json.encode(row.request.diff)
+        if previews+size>M.PREVIEW_BUDGET then row.request.diff=nil else previews=previews+size end
+      end
       end
     end
     if self.git then for _,cwd in ipairs(self.git:tracked())do if not self.git_cwds[cwd]then self.git:forget(cwd)end end end

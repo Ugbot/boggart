@@ -70,6 +70,16 @@ local ok,err=xpcall(function()
   -- Click real Fleet approval widgets, which capture the current request ID.
   shell.switch('fleet');fleet.selected=rec.id;frame(3)
   click('Reject');await(function()return rec.state=='idle' and screen(view):find('FIXTURE_REJECTED',1,true)end)
+  -- the Fleet draws the hunk a write would make (BMUX-157)
+  command('prompt',{text='approval write'},true)
+  await(function()return rec.state=='waiting_for_approval' and rec.request and rec.request.diff end)
+  do
+    local drawn,draw_text={},renderer.draw_text
+    renderer.draw_text=function(font,t,...)drawn[#drawn+1]=tostring(t);return draw_text(font,t,...)end
+    local okd,errd=pcall(frame,3);renderer.draw_text=draw_text;assert(okd,errd)
+    assert(table.concat(drawn,'\n'):find('+ hello from mock agent',1,true),'Fleet shows the written line')
+  end
+  click('Reject');await(function()return rec.state=='idle' and not rec.request end)
   command('prompt',{text='approval'},true)
   await(function()return rec.state=='waiting_for_approval' and rec.request end)
   assert(rec.request.id~=first)

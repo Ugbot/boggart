@@ -18,7 +18,7 @@ end
 local sections={};local open_uis=setmetatable({},{__mode='k'})
 -- keys the modal already answers in Fleet mode; a section taking one would
 -- either never fire or shadow a built-in action
-local reserved={j=1,k=1,q=1,y=1,u=1,['!']=1,n=1,R=1,t=1,Enter=1,p=1,i=1,a=1,r=1,x=1,e=1,d=1,c=1,P=1,Y=1}
+local reserved={j=1,k=1,q=1,y=1,u=1,['!']=1,n=1,R=1,t=1,Enter=1,p=1,i=1,a=1,r=1,x=1,e=1,d=1,c=1,P=1,Y=1,v=1}
 local function ordered()
   local out={};for _,s in pairs(sections)do out[#out+1]=s end
   table.sort(out,function(a,b)if a.order~=b.order then return a.order<b.order end;return a.name<b.name end)
@@ -57,6 +57,8 @@ end
 function M.invalidate()
   for ui in pairs(open_uis)do if not ui.closed then ui.app.dirty=true end end
 end
+-- lines of an approval's hunk drawn under the agent list
+M.ASK_ROWS=10
 function M.new(app)local ui=setmetatable({app=app,index=1},UI);open_uis[ui]=true;return ui end
 function UI:section_ctx(row)
   return {ui=self,app=self.app,client=self.client,row=row,note=function(text)self:note(text)end}
@@ -449,6 +451,7 @@ function UI:actions(row)
       end}
     end
   end
+  if row.request then out[#out+1]={key='v',text='View request',run=function()if valid()and row.request then self:view_request(row)end end}end
   -- diff, commit, push and pull request in the agent's own cwd, run by the server
   -- (BMUX-158): only for the server's own agents (not a roster row from the
   -- serve session, the scheduler or another host)
@@ -470,6 +473,43 @@ local function maybe_busy(row)
 end
 local function op_problem(why)
   return (why and why.message or 'request failed')..(why and why.code and (' ('..why.code..')')or '')
+end
+-- The change or command an approval asks about (BMUX-157), as lines to paint.
+local function request_lines(request)
+  local out={};local d=request.diff
+  if d then
+    out[1]={text=clean((d.path or request.name or '')..(d.target and d.target~=d.path and ' -> '..d.target or ''))
+      ..'  +'..tostring(d.added)..' -'..tostring(d.removed),color='ffd43b'}
+    for _,row in ipairs(d.hunk)do
+      out[#out+1]={text=row[1]..' '..clean((row[2]:gsub('\t','  '))),color=row[1]=='+'and '8ce99a'or row[1]=='-'and 'ff8787'or 'c8c8d0'}
+    end
+    if d.truncated then out[#out+1]={text='... cut short: this is not the whole change',color='ffd43b'}end
+  elseif request.input_preview then
+    for line in (request.input_preview..'\n'):gmatch('(.-)\n')do out[#out+1]={text='$ '..clean((line:gsub('\t','  '))),color='c8c8d0'}end
+  end
+  return out
+end
+-- lines folded at the screen's width: a long line's end is part of what is
+-- being approved
+local function fold(lines,w)
+  local out={}
+  for _,l in ipairs(lines)do
+    for _,part in ipairs(require('swarmfeed').wrap(l.text,w))do out[#out+1]={text=part,color=l.color}end
+  end
+  return out
+end
+-- v: the whole request, read from the server; a row carries only a preview
+function UI:view_request(row)
+  local id=row.request.id
+  self.client:request_detail(row.remote_id,row.generation,function(why,request)
+    if self.closed or self.mode~='fleet'then return end
+    if why then self:note('Request: '..clean(tostring(why.message)));return end
+    if request.id~=id then self:note('Approval request changed; view it again');return end
+    local lines=request_lines(request)
+    if #lines==0 then lines[1]={text=clean(tostring(request.summary or '')),color='c8c8d0'}end
+    self.diff={heading='Fleet request',title=clean(row.name..' asks to run '..tostring(request.name)),lines=lines,whole=lines,top=1}
+    self.mode='diff';self.message=nil;self.app.message=nil;self.app.dirty=true
+  end)
 end
 function UI:git_diff(row)
   self:note('Diff of '..row.name..'...')
@@ -597,7 +637,7 @@ end
 function UI:draw(tc,w,h)
   self.hits={};tc.clear()
   if w<1 or h<1 then return end
-  label(tc,0,0,' Bmux | '..(self.mode=='launch'and 'New server agent'or self.mode=='resume'and 'Resume a Boggart session'or self.mode=='diff'and 'Fleet diff'or 'Fleet')..' | '..(self.client and self.client.status or 'connecting'),w,true)
+  label(tc,0,0,' Bmux | '..(self.mode=='launch'and 'New server agent'or self.mode=='resume'and 'Resume a Boggart session'or self.mode=='diff'and (self.diff and self.diff.heading or 'Fleet diff')or 'Fleet')..' | '..(self.client and self.client.status or 'connecting'),w,true)
   if h<4 then label(tc,0,h-1,'Escape closes',w);return end
   label(tc,0,h-1,self.confirm and self.confirm.text or self.message
     or self.client and self.client.pending and 'u Retry pending command | Escape close'
@@ -620,6 +660,8 @@ function UI:draw(tc,w,h)
   end
   if self.mode=='diff'and self.diff then
     self.height=h
+    local d=self.diff
+    if d.whole and d.width~=w then d.lines=fold(d.whole,w);d.width=w;d.top=math.max(1,math.min(d.top,#d.lines))end
     label(tc,0,1,self.diff.title,w,true)
     local y=2
     for i=self.diff.top,#self.diff.lines do
@@ -651,8 +693,15 @@ function UI:draw(tc,w,h)
   local action_count=y+1;local capacity=math.max(1,h-5-action_count)
   -- Sections share the list area with the agents: the agents keep at least
   -- half of it (one line when empty), the sections take what is left.
-  local extra=self:section_lines(row);local agent_lines=math.max(1,#self:rows())
+  local extra=self:section_lines(row)
+  -- first the hunk the selected row asks to make: what Approve would allow
+  local ask=row and row.request and fold(request_lines(row.request),w)or {}
+  local shown=math.min(#ask,M.ASK_ROWS)
+  for i=1,shown do table.insert(extra,i,ask[i])end
+  local agent_lines=math.max(1,#self:rows())
   local room=math.min(#extra,math.max(0,capacity-math.min(agent_lines,math.max(1,math.ceil(capacity/2)))))
+  shown=math.min(shown,room)
+  if shown>0 and shown<#ask then extra[shown]={text='... '..(#ask-shown+1)..' more lines: v shows them',color='ffd43b'}end
   capacity=capacity-room
   local sy=1+math.min(agent_lines,capacity)
   for i=1,room do

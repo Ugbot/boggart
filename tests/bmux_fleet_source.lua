@@ -64,6 +64,58 @@ local ok,why=xpcall(function()
   for _,id in ipairs{inside,outside}do assert(registry:control(source:find(id).id,1,'stop'))
     await(function()return source:find(id).state=='stopped'and not client.pending and not client.busy end)end
   assert(git_of(inside)==nil,'an ended agent is no longer watched')
+  -- an approval carries its hunk (BMUX-157): at most 4 KiB of it in the
+  -- snapshot, all of it from GET /fleet/agents/<id>/request
+  do
+    local writer=registry:register{provider='claude',name='Writer'}
+    registry:bind(writer.id,1,{approve=function()return true end})
+    local hunk={};for i=1,150 do hunk[i]={'+',('hello from mock agent %03d'):format(i)}end
+    hunk[2][2]='esc \27[2J'
+    registry:update(writer.id,1,{state='waiting_for_approval',capabilities={approve=true},
+      request={id='ask-1',name='Write',summary='B.txt',diff={path='B.txt',hunk=hunk,added=150,removed=0}}})
+    good(function(cb)client:refresh(cb)end)
+    local seen;for _,r in ipairs(control.fleet:snapshot().agents)do if r.id==writer.id then seen=r.request end end
+    assert(seen.diff and seen.diff.truncated and seen.diff.added==150 and #json.encode(seen.diff)<=4096,json.encode(seen))
+    assert(seen.diff.hunk[1][2]=='hello from mock agent 001'and seen.diff.hunk[2][2]=='esc ?[2J')
+    source:update()
+    assert(source:find(writer.id).request.diff.hunk[1][2]=='hello from mock agent 001','the client row has the preview')
+    local full=good(function(cb)client:request_detail(writer.id,1,cb)end)
+    assert(full.id=='ask-1'and #full.diff.hunk==150 and full.diff.truncated==false and full.diff.hunk[150][2]=='hello from mock agent 150')
+    local function refused(id,generation)
+      local done,problem=false;client:request_detail(id,generation,function(e)done=true;problem=e end)
+      await(function()return done end);return problem and problem.message
+    end
+    assert(refused(writer.id,2)=='Agent runtime expired'and refused('no such/agent',1))
+    registry:update(writer.id,1,{state='idle',request=false})
+    assert(refused(writer.id,1),'an answered ask has no request to read')
+    -- on a narrow screen the terminal UI folds a long line and counts what does
+    -- not fit; nothing that would be approved is dropped without a word
+    do
+      local tail='&& publish-it'
+      local row={id='w',remote_id='w',generation=1,short_id='w',name='Writer',provider='claude',state='waiting_for_approval',capabilities={},
+        request={id='ask-3',name='bash',summary='s',input_preview=('make '):rep(40)..tail}}
+      local ui=require('bmux.tuifleet').new{}
+      ui.mode='fleet';ui.source={rows={row}}
+      ui.client={status='live',find=function()end,request_detail=function(_,_,_,cb)cb(nil,row.request)end}
+      local function screen(w,h)
+        local out={};ui:draw({clear=function()end,puts=function(_,_,text)assert(sys.cell_width(text)<=w,text);out[#out+1]=text end},w,h)
+        return table.concat(out,'\n')
+      end
+      local small=screen(40,12);assert(small:find('more lines: v shows them',1,true),small)
+      assert(not small:find('publish',1,true))
+      ui:view_request(row)
+      local whole=screen(40,30):gsub('\n','');assert(whole:find(tail,1,true),whole)
+      whole=screen(24,30):gsub('\n','');assert(whole:find(tail,1,true),'folded again at a new width: '..whole)
+      ui.source=nil;ui.client=nil;ui:close()
+    end
+    -- many waiting agents cannot push the snapshot past its byte limit
+    local Agents=require 'bmux.agents';local budget=Agents.PREVIEW_BUDGET;Agents.PREVIEW_BUDGET=100
+    registry:update(writer.id,1,{state='waiting_for_approval',request={id='ask-2',name='Write',summary='B.txt',diff={path='B.txt',hunk=hunk}}})
+    for _,r in ipairs(control.fleet:snapshot().agents)do if r.id==writer.id then
+      assert(r.request.summary=='B.txt'and r.request.diff==nil,'past the budget the summary stays') end end
+    Agents.PREVIEW_BUDGET=budget;registry:retire(writer.id,1);registry:remove(writer.id,1)
+    good(function(cb)client:refresh(cb)end)
+  end
   local replacement=json.decode(json.encode(client:view()));replacement.revision=replacement.revision+1
   for _,r in ipairs(replacement.agents)do if r.id==launched.agent_id then
     r.generation=2;r.state='alive';r.capabilities={stop=true};r.terminal_id='term-new-runtime'

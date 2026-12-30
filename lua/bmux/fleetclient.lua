@@ -170,6 +170,24 @@ function Client:git_op(id,generation,action,fields,callback)
     poll(op.id)
   end)
 end
+-- request_detail(id, generation, callback): the approval the agent waits on
+-- with its whole hunk (BMUX-157); a snapshot row carries only a preview.
+-- callback(problem|nil, request)
+function Client:request_detail(id,generation,callback)
+  if self.closed then callback(problem('Fleet client closed'));return end
+  local path=tostring(id):gsub('[^%w_.:-]',function(c)return('%%%02X'):format(c:byte())end)
+  return self.transport:request('GET','/fleet/agents/'..path..'/request',nil,function(why,value)
+    if self.closed then return end
+    if why then callback(why);return end
+    local r=type(value)=='table'and value.request;local Ask=require 'askdiff'
+    if type(r)~='table'or value.agent_id~=id or type(r.id)~='string'
+      or r.diff~=nil and not Ask.valid(r.diff,Ask.FULL)or r.input_preview~=nil and not Ask.valid_input(r.input_preview)then
+      callback(problem('Invalid Fleet approval request','protocol'));return
+    end
+    if value.generation~=generation then callback(problem('Agent runtime expired'));return end
+    callback(nil,r)
+  end)
+end
 -- Mark agents read on the server (BMUX-42, POST /fleet/seen): ids is a list
 -- of agent ids, or nil for every agent. Idempotent, so not sequence-checked.
 -- callback(problem|nil, seen_ids).

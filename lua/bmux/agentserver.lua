@@ -19,6 +19,10 @@ function M.install(control)
     local body,why=host:encoded();if not body then return response(nil,why)end
     return 'stream',host.channel,body
   end,'observe server Fleet snapshots on a dedicated native channel')
+  route('GET','/fleet/agents/([^/]+)/request',function(host,req,id)
+    id=id:gsub('%%(%x%x)',function(h)return string.char(tonumber(h,16))end)
+    return response(host:request(id))
+  end,'the approval a Fleet agent is waiting on, in full: {agent_id, generation, request={id, name, summary, diff?, input_preview?}}')
   for _,name in ipairs{'launch','commands'}do
     route('POST','/fleet/'..name,function(host,req)
       local text=req.body or ''

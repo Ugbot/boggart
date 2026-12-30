@@ -1,5 +1,5 @@
 -- Host side of the private v1 TUI channel; transport/lifetime stays in C.
-local json=require 'json'
+local json=require 'json';local Ask=require 'askdiff'
 local M={};local Control={};Control.__index=Control
 local phases={idle=true,running=true,waiting_for_approval=true,waiting_for_answer=true}
 local worker_states={running=true,paused=true,waiting_for_approval=true,exited=true,failed=true,stopped=true}
@@ -62,7 +62,9 @@ function Control:poll()
       if value.request and (type(value.request)~='table' or type(value.request.id)~='string'
         or #value.request.id>128 or value.request.kind~='approval' or type(value.request.name)~='string'
         or #value.request.name>256 or type(value.request.summary)~='string'
-        or #value.request.summary>2048) then return self:fail('invalid approval request')end
+        or #value.request.summary>2048
+        or value.request.diff~=nil and not Ask.valid(value.request.diff,Ask.FULL)
+        or value.request.input_preview~=nil and not Ask.valid_input(value.request.input_preview)) then return self:fail('invalid approval request')end
       self.sequence=value.sequence;self.status=value
       fields=fields or {};for _,key in ipairs{'state','session_id','model','input_revision','draft_bytes','capabilities','cost_usd'}do fields[key]=value[key]end
       fields.request=value.request or false;fields.activity=value.state;fields.error=false

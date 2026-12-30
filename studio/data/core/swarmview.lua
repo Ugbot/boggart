@@ -98,6 +98,28 @@ function SwarmView:new()
   self.t0 = nil
 end
 
+-- request_lines(request) -> { {kind, text} }: the change an external agent's
+-- approval would allow, with its +/- marks, or the shell command's lines.
+-- kind: file, add, del, ctx. Texts are cleaned again: a row may come from a
+-- joined server.
+function SwarmView.request_lines(request)
+  local out = {}
+  if type(request) ~= "table" then return out end
+  local clean = require("bmux.threadview").clean_text
+  local function add(kind, text) out[#out + 1] = { kind, clean((text:gsub("\t", "  "))) } end
+  local d = type(request.diff) == "table" and request.diff or nil
+  if d and type(d.hunk) == "table" then
+    add("file", string.format("%s  +%d -%d", tostring(d.target or d.path or ""), d.added or 0, d.removed or 0))
+    for _, row in ipairs(d.hunk) do
+      add(row[1] == "+" and "add" or row[1] == "-" and "del" or "ctx", row[1] .. " " .. tostring(row[2]))
+    end
+    if d.truncated then add("file", "... cut short: this is not the whole change") end
+  elseif type(request.input_preview) == "string" then
+    for line in (request.input_preview .. "\n"):gmatch("(.-)\n") do add("ctx", "$ " .. line) end
+  end
+  return out
+end
+
 function SwarmView:get_name()
   return self:live() and "Fleet *" or "Fleet"
 end
@@ -754,6 +776,19 @@ function SwarmView:draw_detail(font, charw, x, y, lh, voff, cols, rows)
       rec.error or "" } do
       if y + lh > self.position.y + self.size.y - style.padding.y then break end
       cell(font,charw,x,y+voff,0,text,style.text,cols);y=y+lh
+    end
+    -- the hunk or command the approval is about (BMUX-157)
+    -- a long line is folded, and what does not fit is counted: the buttons
+    -- above must not stand over a change that only looks whole
+    local asked={}
+    for _,line in ipairs(SwarmView.request_lines(rec.request)) do
+      for _,piece in ipairs(feed.wrap(line[2],cols)) do asked[#asked+1]={line[1],piece} end
+    end
+    local fit=math.floor((self.position.y+self.size.y-style.padding.y-y)/lh)
+    for i=1,math.min(#asked,fit) do
+      local line=asked[i]
+      if i==fit and fit<#asked then line={'file','... '..(#asked-i+1)..' more lines: make this pane taller to read them'} end
+      cell(font,charw,x,y+voff,0,line[2],line[1]=='add' and style.good or line[1]=='del' and style.error or style.dim,cols);y=y+lh
     end
     return
   end

@@ -20,6 +20,7 @@ and runtime control are separate grants:
 | --- | --- | --- |
 | `GET /fleet` | `control:GET:/fleet` | Copied bounded metadata snapshot |
 | `GET /fleet/stream` | `control:GET:/fleet/stream` | Initial and changed snapshots on a dedicated native channel |
+| `GET /fleet/agents/:id/request` | `control:GET:/fleet/agents/([^/]+)/request` | The approval the agent waits on, with its whole hunk |
 | `POST /fleet/launch` | `control:POST:/fleet/launch` | One native process registration/launch receipt |
 | `POST /fleet/commands` | `control:POST:/fleet/commands` | Generation-checked action receipt |
 | `POST /fleet/ops` | `control:POST:/fleet/ops` | 202 `{accepted, op}`: diff, commit, push or pr (a pull request) in the agent's cwd |
@@ -34,6 +35,15 @@ input revision/draft byte count, current approval, worker parent/incarnation and
 latest control result. Server-owned rows and their workers include
 `terminal_id`/`terminal_generation` for attached views. Local window focus is a
 client presentation action, so the server advertises no Focus capability.
+
+A waiting row's `request` carries what is asked, not only its summary: `diff`
+(`{path, target?, added, removed, hunk: [[kind, text], ...], truncated}`) for a
+write, edit or patch, `input_preview` (2 KiB) for a shell command. In the
+snapshot and stream `diff` is a preview of at most 4 KiB, and at most 1 MiB of
+previews go into one snapshot; `GET /fleet/agents/:id/request` answers
+`{agent_id, generation, request}` with up to 16 KiB, the cap an agent publishes
+under. `truncated` says rows are missing, while `added` and `removed` always
+count the whole change. Control bytes in the text are replaced with `?`.
 
 Draft contents, transcripts, argv/env, execution objects, IPC and attachment
 secrets are excluded, except a worker's bounded transcript `tail` (its last

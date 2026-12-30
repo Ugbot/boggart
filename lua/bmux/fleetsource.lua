@@ -37,7 +37,8 @@ function Source:update()
     for _,action in ipairs{'prompt','interrupt','approve','stop','resume'}do
       row.capabilities[action]=self.client:can_command()and wire.capabilities[action]or false
     end
-    if wire.request then row.request={id=wire.request.id,kind=wire.request.kind,name=wire.request.name,summary=wire.request.summary}end
+    if wire.request then row.request={id=wire.request.id,kind=wire.request.kind,name=wire.request.name,summary=wire.request.summary,
+      diff=wire.request.diff,input_preview=wire.request.input_preview}end
     if wire.control_result then
       row.control_result={id=wire.control_result.id,accepted=wire.control_result.accepted,error=wire.control_result.error}
     end
