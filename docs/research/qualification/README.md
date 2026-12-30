@@ -72,7 +72,7 @@ docker build -t boggart-qualify-systemd - < scripts/qualify/systemd.Dockerfile
 docker run -d --rm --name boggart-systemd --tmpfs /run --tmpfs /run/lock \
   --security-opt writable-cgroups=true \
   -v /tmp/boggart.bundle:/boggart.bundle:ro boggart-qualify-systemd
-docker exec boggart-systemd loginctl enable-linger q
+docker exec boggart-systemd sh -c 'until loginctl enable-linger q; do sleep 1; done'  # systemd takes a moment
 docker exec -u q boggart-systemd sh -c 'cd && git clone -q /boggart.bundle src && cd src &&
   cmake -B build -G Ninja && cmake --build build && scripts/qualify/service.sh ./boggart'
 docker stop boggart-systemd
@@ -96,6 +96,8 @@ directory is skipped as well: the jail leaves those writable.
 
 ## Records
 
+- [2026-12-30, Linux arm64 container](2026-12-30-linux-7-0-14-linuxkit-869b3ff932.md):
+  partial, no failures. Virtual display, not a physical host.
 - [2026-12-24, Linux arm64 container](2026-12-24-linux-7-0-14-linuxkit-44df2f7970.md):
   partial, no failures. Virtual display, not a physical host.
 - [2026-12-23, Linux arm64 container](2026-12-23-linux-7-0-14-linuxkit-9be1ce30a4.md):
