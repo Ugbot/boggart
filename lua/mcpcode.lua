@@ -90,8 +90,7 @@ M.NAMES = { "exec", "wait", "cancel", "end_task", "show_required_actions" }
 M.POOL = nil -- true/false overrides the environment (tests)
 function M.use_pool()
   if M.POOL ~= nil then return M.POOL end
-  local v = os.getenv("BOGGART_EXEC_POOL")
-  return not (v == "0" or v == "off" or v == "false")
+  return require("execpool").enabled()
 end
 -- Start the pool's warm worker now, when the pool is in use.
 function M.prewarm()

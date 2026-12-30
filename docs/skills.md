@@ -62,7 +62,9 @@ The REPL, the cTUI and Studio all build the session's agent through
   write a function, so a `run` entry can only exist in a hand-written baked file.
 - **`body = "…lua source…"`** — a Lua source string, compiled through the **same sandbox as
   `define_tool`** (`build_def` → `tool_env` + an instruction/memory budget). This is what the
-  model writes, so **everything model-authored is sandboxed by construction.**
+  model writes, so **everything model-authored is sandboxed by construction.** With
+  `cpu = true` beside it, the body
+  [runs off the shared loop](skills-and-tools.md#cpu--true-a-tool-that-computes-for-long).
 
 ```lua
 provides = {

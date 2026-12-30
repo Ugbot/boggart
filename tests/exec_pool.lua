@@ -15,6 +15,7 @@
 --             the pool replaces it and the next run works
 --   reuse     a worker that finished cleanly serves the next run
 --   nested    tools.call('lua') from a pooled program runs pooled too
+--   at once   two runs started together on an empty pool each get a worker
 --   parent    a worker whose parent goes away (stdin EOF) exits
 local json = require("json")
 local uv = require("uv")
@@ -253,6 +254,17 @@ do
   local busy = 0
   for _, w in ipairs(seen.workers or {}) do if w.state == "busy" then busy = busy + 1 end end
   eq(busy, 2, "nested: the nested program had a worker of its own")
+end
+
+-- at once ----------------------------------------------------------------------
+do
+  pool.shutdown()
+  local a = call("exec", { program = "return 'a'", intent = "a", wait_ms = 0 })
+  local b = call("exec", { program = "return 'b'", intent = "b", wait_ms = 0 })
+  for id, want in pairs({ [a.run_id] = "a", [b.run_id] = "b" }) do
+    local v = call("wait", { run_id = id, wait_ms = 20000 })
+    eq(v.output, want, "at once: run " .. want .. " on an empty pool: " .. json.encode(v.error or {}))
+  end
 end
 
 -- parent ----------------------------------------------------------------------

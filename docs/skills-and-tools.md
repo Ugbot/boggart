@@ -40,6 +40,7 @@ The three patterns that make a skill trustworthy, in one line each:
     if not text then return "Tool error: [not_found] " .. args.path end
     return "…result…"
   ]=],
+  cpu = true,                   -- only when it computes for long; leave it out otherwise
 }
 ```
 
@@ -53,6 +54,34 @@ through the sandbox inherit that hook. The instruction counter measures Lua
 execution only: native or blocking host calls need their own timeout. Trusted
 built-ins and code enabled by `/trust full` execute at the host boundary without
 the generated-body budget.
+
+### `cpu = true`: a tool that computes for long
+
+Every agent in a process shares one Lua thread. A body that parses, scores or
+searches for 200 ms holds all of them, the interface and the open streams for
+that long, and eight at once hold them for 1.6 seconds. A body marked `cpu`
+runs in a worker process instead, while the agent that called it waits.
+
+- The sandbox, the budgets, the result and the error text are the same. Calls
+  it makes (`tools.call`, `sys.*`) are admitted under the caller's permissions
+  as before, one at a time, and `events.notify` reaches the person as before
+  (the first 1,000 of a call).
+- At most `BOGGART_CPU_WORKERS` (default 4) compute at once, and never on every
+  core: the limit is that number or the cores less one, whichever is lower.
+  Further calls wait their turn. The first call waits for its worker to start
+  (about 150 ms); the workers then stay.
+- An agent that is stopped takes its worker with it. A body that passes its
+  30 second limit without looking up is stopped from outside.
+- Mark a tool that spends its time in its own Lua. One that mostly waits on
+  files, commands or other tools gains nothing: each of those calls goes back
+  and forth between two processes.
+- The body runs in place, as without the mark, when `BOGGART_EXEC_POOL=0` or
+  when the caller has no coroutine to wait in (a script at its top level).
+
+`cpu` works in `define_tool`, `tools.save`, a saved tool's file, a skill's
+`provides` (without `saves`) and a pack's tool. It means nothing on a built-in registered with a `run` function,
+which cannot leave its process. The pool is `lua/execpool.lua`; the test is
+`tests/cpu_tools.lua`, and `boggart --eval tools/looplag_bench.lua` measures it.
 
 ---
 

@@ -180,7 +180,9 @@ worker warm and holds at most 16 (`BOGGART_EXEC_POOL_MAX`).
 before the pool, for a host that cannot start children. If the pool cannot
 start a worker, the run fails; it does not fall back to the server process.
 Still in the server process: the body of a saved (model-authored) tool that
-a program calls, and the tools themselves. A pooled program's calls run one
+a program calls, unless it is marked `cpu`
+([tools](skills-and-tools.md#cpu--true-a-tool-that-computes-for-long)), and the
+tools themselves. A pooled program's calls run one
 at a time, because the worker waits for each answer.
 
 | tool | what |

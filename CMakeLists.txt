@@ -1927,6 +1927,9 @@ list(APPEND BOGGART_LUA_SUITES mcp_code_mode)
 # exec_pool: code-mode programs run in pooled `boggart exec-worker` children;
 # crossings admitted in the parent, deadline kills, crash and parent-loss (BBONE-120)
 list(APPEND BOGGART_LUA_SUITES exec_pool)
+# cpu_tools: a tool marked `cpu` computes on that pool, a bounded number at once,
+# with the results it has in-process; the loop turns meanwhile (BSWARM-104)
+list(APPEND BOGGART_LUA_SUITES cpu_tools)
 list(APPEND BOGGART_LUA_SUITES llmstation)
 list(APPEND BOGGART_LUA_SUITES zplugin)
 list(APPEND BOGGART_LUA_SUITES dispatch)

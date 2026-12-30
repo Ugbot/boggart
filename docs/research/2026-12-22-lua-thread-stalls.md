@@ -96,7 +96,32 @@ Revisit whole-agent threads when the mailbox, MCP and approval paths are bus
 messages rather than main-state Lua values. BSWARM-54 moved the mailboxes onto
 the bus, which is one step of that.
 
-## Follow-up
+## Follow-up: built (BSWARM-104, 2026-12-30)
 
-BSWARM-104: a pool of pre-booted workers for CPU-bound tools, bounded by
-cores − 1, with the tool contract carrying a `cpu` flag.
+A tool kept as source can say `cpu = true`
+([the contract](../skills-and-tools.md#cpu--true-a-tool-that-computes-for-long)).
+Its body then runs in the pool of `boggart exec-worker` processes that code mode
+already had (`lua/execpool.lua`), at most min(`BOGGART_CPU_WORKERS`, cores − 1)
+at once, 4 unless set. The calling agent is parked on the worker. The test is
+`tests/cpu_tools.lua`.
+
+Processes, not `lworker` threads as proposed above: a sandboxed body needs the
+restricted allocator, which a thread's state does not have. The process pool
+also had the rest: calls the body makes are admitted by the parent, a stopped
+agent's worker is killed, a dead one is replaced. A process costs under 1 ms of
+the main thread to start and about 150 ms to boot, paid by the first call.
+
+The same benchmark with a `cpu` row, on a 12-core Intel Mac Pro (24 threads)
+with other work running (load average 7), two runs:
+
+| children | tool   | p99 lag, run 1 | p99 lag, run 2 | max lag, run 2 | wall, run 2 |
+|---------:|--------|---------------:|---------------:|---------------:|------------:|
+| 8        | none   | 1.4 ms         | 0.5 ms         | 0.5 ms         | 81 ms       |
+| 8        | inline | 1598.5 ms      | 1595.7 ms      | 1595.7 ms      | 1661 ms     |
+| 8        | cpu    | 1.3 ms         | 1.4 ms         | 13.0 ms        | 575 ms      |
+| 32       | inline | 6401.1 ms      | 6397.9 ms      | 6397.9 ms      | 6457 ms     |
+| 32       | cpu    | 1.5 ms         | 1.6 ms         | 70.9 ms        | 1713 ms     |
+
+The largest lag at 32 is not the pool. It is 32 tool calls admitted in one
+scheduler sweep: 32 calls of an unflagged tool that only returns a string take
+about 100 ms, some 3 ms each in the invocation gate.

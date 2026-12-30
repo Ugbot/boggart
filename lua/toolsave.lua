@@ -235,7 +235,8 @@ function M.save(spec, sources, call)
   if type(schema) ~= "table" then schema = nil end
   local args = { name = spec.name, lua = body, input_schema = schema,
     description = (type(spec.description) == "string" and spec.description ~= "") and spec.description or spec.name,
-    scope = spec.scope or "project", expected_revision = spec.expected_revision }
+    scope = spec.scope or "project", expected_revision = spec.expected_revision,
+    cpu = spec.cpu == true or nil }
   local text = call("define_tool", args)
   text = type(text) == "string" and text or tostring(text)
   if text:match("^Tool error:") then return { ok = false, error = text, warnings = warnings } end

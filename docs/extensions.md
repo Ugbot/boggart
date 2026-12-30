@@ -46,7 +46,7 @@ a tool or hook `body`, a workflow or the `entry`.
 | Entry | File format | How it runs |
 |---|---|---|
 | `skills` | a skill table, as in `lua/skills/*.lua` (data: no function anywhere in it, no `provides`, no `components`) | resolved like any skill |
-| `tools` | the `define_tool` file: `return { description, input_schema, body }` | the tool sandbox, the same as `define_tool` |
+| `tools` | the `define_tool` file: `return { description, input_schema, body, cpu? }` | the tool sandbox, the same as `define_tool` |
 | `workflows` | ordinary workflow source (`lua/workflow.lua`) | the workflow sandbox; registered at the pack's version |
 | `hooks` | `return { body = "..." }` | the tool sandbox, bounded, with `args = { event, data }`; an error is logged, never raised into the emitter |
 | `profile` | data | applied to agents run under the pack (below) |

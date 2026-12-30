@@ -89,7 +89,7 @@ function M.private_source(name, scope)
     -- the pack it came from (lua/packtrust.lua).
     if d.subject then return nil, name .. " belongs to the shared pack " .. d.subject.id .. "; share the pack" end
     local text = tools.render_tool_file(name, d.description or name,
-      d.input_schema or { type = "object", properties = {} }, d.body)
+      d.input_schema or { type = "object", properties = {} }, d.body, d.cpu)
     return { text = text, revision = tools.revision_of(text), body = d.body,
       description = d.description, input_schema = d.input_schema }
   end

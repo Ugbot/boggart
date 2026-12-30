@@ -83,7 +83,7 @@ end
 -- directory (or ~/.boggart/lua/tools) and loads through the one sandboxed path.
 function M.export_text(name, def)
   return bog.tools.render_tool_file(name, def.description or name,
-    def.input_schema or { type = "object", properties = {} }, def.body)
+    def.input_schema or { type = "object", properties = {} }, def.body, def.cpu)
 end
 
 function M.export(name, def, dir)

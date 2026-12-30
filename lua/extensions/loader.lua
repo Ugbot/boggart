@@ -685,6 +685,7 @@ local function build(id, version, pack)
     -- call ran rather than a constant.
     built.version = id .. "@" .. version
     built.subject = subject
+    built.cpu = def.cpu == true or nil
     art.tools[name] = built
   end
   local skills = require("skills")

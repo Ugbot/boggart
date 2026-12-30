@@ -1,9 +1,10 @@
 -- execworker.lua -- `boggart exec-worker`: one child of the executor pool
 -- (lua/execpool.lua, BBONE-120).
 --
--- It runs code-mode programs, one at a time, in the same sandbox and under
--- the same instruction, memory and running-time budgets as the in-process
--- `lua` tool (it calls that tool's own body). What it does not have is
+-- It runs code-mode programs, and single calls of tools marked CPU-bound, one
+-- at a time, in the same sandbox and under the same instruction, memory and
+-- running-time budgets as in-process: a program goes to the `lua` tool's own
+-- body, a tool's body to tools.build_def and run_def. What it does not have is
 -- authority: while a program runs, invoke.forward sends every crossing the
 -- program makes -- tools.call, sys.*, tools.search/describe/names -- to the
 -- parent as a frame and blocks for the answer. The parent admits it under the
@@ -11,10 +12,13 @@
 -- file, socket or child on the program's behalf.
 --
 -- stdin/stdout carry u32-framed values (lua/execwire.lua); stderr is for
--- diagnostics. Frames from the parent: {t="run", code, timeout_ms, live} and, while
--- a call is out, {t="reply", result|err|raise}. Frames to it: {t="ready"}
--- once, {t="call", name, args, string} per crossing, {t="done", text, retire}
--- per run, and between them, for a live run, {t="out", text}: what it printed. EOF on stdin means the parent is gone: the worker exits.
+-- diagnostics. Frames from the parent: {t="run", code, timeout_ms, live} or
+-- {t="tool", name, body, args} and, while a call is out, {t="reply",
+-- result|err|raise}. Frames to it: {t="ready"} once, {t="call", name, args,
+-- string} per crossing, {t="note", text, level} per events.notify, {t="done",
+-- text|value, retire} per run, and between them, for a live run, {t="out",
+-- text}: what it printed. EOF on stdin means the parent is gone: the worker
+-- exits.
 local wire = require("execwire")
 local M = {}
 
@@ -32,7 +36,10 @@ function M.main()
   out:setvbuf("full")
   local function send(msg)
     local f, why = wire.frame(msg)
-    if not f then f = assert(wire.frame({ t = "done", text = "Tool error: [runtime_error] " .. tostring(why) })) end
+    if not f then
+      local said = "Tool error: [runtime_error] " .. tostring(why)
+      f = assert(wire.frame({ t = "done", text = said, value = said }))
+    end
     if not out:write(f) or not out:flush() then os.exit(0) end -- parent gone
   end
   local function read()
@@ -100,10 +107,41 @@ function M.main()
     return 1
   end
 
+  -- Run fn to its end with its crossings forwarded. -> what it returned
+  local function drive(fn)
+    invoke.forward = forward
+    local co = coroutine.create(fn)
+    local value
+    while true do
+      local ok, r = coroutine.resume(co)
+      if not ok then value = "Tool error: [runtime_error] " .. tostring(r); break end
+      if coroutine.status(co) == "dead" then value = r; break end
+      -- a bare yield from the program: nothing here waits on a loop, so
+      -- it goes straight on (its budgets keep counting)
+    end
+    invoke.forward = nil
+    return value
+  end
+  local function spent(text)
+    return type(text) == "string" and (text:find("^Tool error: %[timeout%]") ~= nil
+      or text:find("^Tool error: %[resource_limit%]") ~= nil
+      or text:find("^Tool error: lua instruction budget", 1) ~= nil)
+  end
+
   send({ t = "ready", pid = uv.os_getpid and uv.os_getpid() or nil })
+  -- what a body tells a person is for the parent's bus; this one has no reader.
+  -- The first NOTES_MAX of a run: nothing slows a loop of them on this side.
+  local NOTES_MAX, notes = 1000, 0
+  require("events").notify = function(msg, level)
+    notes = notes + 1
+    if notes > NOTES_MAX then return end
+    flush_live()
+    send({ t = "note", text = tostring(msg):sub(1, LIVE_MAX), level = level ~= nil and tostring(level) or nil })
+  end
   local seq = 0
   while true do
     local msg = read()
+    notes = 0
     if msg.t == "run" and type(msg.code) == "string" then
       seq = seq + 1
       -- a report of our own, not raising: the parent's report decides what
@@ -112,27 +150,19 @@ function M.main()
       local token = "exec-worker:" .. seq
       live = msg.live and { parts = {}, held = 0, sent = 0, at = 0 } or nil
       tools.open_report(token, { declared_only = false, on_print = live and on_print or nil })
-      invoke.forward = forward
-      local co = coroutine.create(function()
+      local text = drive(function()
         return lua_tool({ code = msg.code, timeout_ms = msg.timeout_ms, _report = token })
       end)
-      local text
-      while true do
-        local ok, r = coroutine.resume(co)
-        if not ok then text = "Tool error: [runtime_error] " .. tostring(r); break end
-        if coroutine.status(co) == "dead" then text = r; break end
-        -- a bare yield from the program: nothing here waits on a loop, so
-        -- it goes straight on (its budgets keep counting)
-      end
-      invoke.forward = nil
       flush_live()
       live = nil
       tools.close_report(token)
       text = type(text) == "string" and text or tostring(text)
-      local retire = text:find("^Tool error: %[timeout%]") ~= nil
-        or text:find("^Tool error: %[resource_limit%]") ~= nil
-        or text:find("^Tool error: lua instruction budget", 1) ~= nil
-      send({ t = "done", text = text, retire = retire })
+      send({ t = "done", text = text, retire = spent(text) })
+    elseif msg.t == "tool" and type(msg.name) == "string" and type(msg.body) == "string" then
+      local value = drive(function()
+        return tools.run_def(tools.build_def(msg.name, "", nil, msg.body), msg.args)
+      end)
+      send({ t = "done", value = value, retire = spent(value) })
     elseif msg.t == "exit" then
       return 0
     else

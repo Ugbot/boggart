@@ -401,7 +401,7 @@ local function install(m, opts, origin)
   for _, kind in ipairs({ "actions", "verifiers" }) do
     for tname, d in pairs(m[kind] or {}) do
       provides[tname] = { description = (kind == "verifiers" and "[verifier] " or "") .. (d.description or tname),
-        input_schema = d.input_schema, body = d.body }
+        input_schema = d.input_schema, body = d.body, cpu = d.cpu }
       rec.tools[#rec.tools + 1] = M.tool_name(m.name, tname)
     end
   end

@@ -244,6 +244,7 @@ function M.export(name, opts)
       description = p.description or tname,
       input_schema = p.input_schema or { type = "object", properties = {} },
       body = p.body,
+      cpu = p.cpu == true or nil,
     }) .. "\n"
   end
   local data = {}

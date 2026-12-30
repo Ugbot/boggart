@@ -218,6 +218,9 @@ function M.validate(s)
       if p.saves ~= nil and (type(p.saves) ~= "string" or p.saves == "") then
         return "provides['" .. tname .. "'].saves must be the name of the path argument"
       end
+      if p.cpu ~= nil and type(p.cpu) ~= "boolean" then
+        return "provides['" .. tname .. "'].cpu must be true or false"
+      end
     end
   end
 
@@ -776,6 +779,7 @@ function M.to_lua(name, skill, origin)
       parts[#parts + 1] = "      input_schema = " ..
         util.serialize(p.input_schema or { type = "object", properties = {} }) .. ","
       parts[#parts + 1] = "      body = " .. string.format("%q", p.body) .. ","
+      if p.cpu == true then parts[#parts + 1] = "      cpu = true," end
       parts[#parts + 1] = "    },"
     end
     parts[#parts + 1] = "  },"
