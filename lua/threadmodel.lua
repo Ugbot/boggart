@@ -85,14 +85,9 @@ function M.route(row)
   return require("route").resolve(M.effective(row))
 end
 
--- known_provider(name) -> true when `name` is a preset or a catalog provider
-function M.known_provider(name)
-  if type(name) ~= "string" or name == "" then return false end
-  local okp, t = pcall(function() return require("presets").load() end)
-  if okp and type(t) == "table" and t[name] then return true end
-  local okc, p = pcall(function() return require("catalog").provider(name) end)
-  return okc and p ~= nil
-end
+-- known_provider(name) -> true when `name` is a preset or a catalog provider,
+-- by the rule the turn's own route is resolved with
+function M.known_provider(name) return require("route").known_provider(name) end
 
 -- ---- the handoff summary ----------------------------------------------------------
 local function clip(s, n)

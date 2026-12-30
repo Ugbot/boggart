@@ -49,13 +49,15 @@ end
 -- this model"? The guard matters because OpenRouter's own model ids contain
 -- slashes -- "anthropic/claude-opus-5" is a model, not a provider and a model --
 -- so splitting unconditionally would send it to the wrong place.
+-- It is also what a thread's `provider` may be (threadmodel.lua).
 local function known_prefix(name)
-  if not name or name == "" then return false end
+  if type(name) ~= "string" or name == "" then return false end
   local presets_t = presets.load() or {}
   if presets_t[name] then return true end
   local catalog = require "catalog"
   return catalog.provider(name) ~= nil
 end
+M.known_provider = known_prefix
 
 -- The endpoint the user named, if any: ANTHROPIC_BASE_URL or a stored base_url
 -- (auth.base_url() applies the environment-wins rule). nil means "no endpoint

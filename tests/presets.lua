@@ -58,6 +58,23 @@ bog.store.kv_del("config.presets.catalog")
 os.remove(file)
 eq(presets.load().up, nil, "an unregistered provider's entries are gone")
 
+-- ---- which names are providers ------------------------------------------------------
+-- A thread's `provider` is checked by the rule its turn is routed with: one
+-- rule, so a name the thread takes is one the turn can use.
+do
+  local route, tm = require("route"), require("threadmodel")
+  for name, want in pairs{ mine = true, second = true, anthropic = true, deepseek = true, nobody = false, [""] = false } do
+    eq(route.known_provider and route.known_provider(name), want, "the route's answer for '" .. name .. "'")
+    eq(tm.known_provider(name), want, "and the thread's")
+  end
+  for _, odd in ipairs{ 7, true, {} } do eq(tm.known_provider(odd), false, "a name is a string") end
+  eq(tm.known_provider(nil), false, "no name is no provider")
+  local rule = route.known_provider
+  route.known_provider = function(name) return name == "only-the-route-knows" end
+  eq(tm.known_provider("only-the-route-knows"), true, "the thread asks the route, it has no list of its own")
+  route.known_provider = rule
+end
+
 -- ---- /model says where the model it names goes ---------------------------------------
 -- It printed the configured endpoint, whichever provider the request went to.
 local function switch(name)
