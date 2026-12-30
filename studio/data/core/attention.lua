@@ -86,6 +86,15 @@ function M.seen(view)
   if looking(view) and mark_read(view) > 0 then core.redraw = true end
 end
 
+-- server_state(view, row): what the server says of the agent a pane shows (its
+-- Fleet row, or nil). When it stops asking for the person, someone has read it
+-- in another client: the ring here goes too. Nothing is reported back.
+function M.server_state(view, row)
+  local flagged = row ~= nil and (row.attention == true or row.attention_state == 'needs_you' or row.attention_state == 'unread')
+  if view.server_flagged and not flagged and M.state:mark_read(view) > 0 then core.redraw = true end
+  view.server_flagged = flagged
+end
+
 function M.unread(view) return M.state:unread(view) > 0 end
 
 -- The ring: drawn inside the pane's edge so it never paints a neighbour.

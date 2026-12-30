@@ -17,7 +17,7 @@ local function clean(s, n)
   return s
 end
 local function fresh()
-  return { seq = 0, bells = 0, notifications = 0, clipboards = 0, cwds = 0, dropped = 0 }
+  return { seq = 0, bells = 0, notifications = 0, clipboards = 0, cwds = 0, commands = 0, dropped = 0 }
 end
 -- drain(entry) -> signals: folds whatever the terminal queued since the last
 -- drain into entry.signals and publishes each event on terminal.<type>.
@@ -40,6 +40,11 @@ function M.drain(entry)
         s.notifications = s.notifications + 1
         s.notification = { title = clean(event.title, TEXT), body = clean(event.body, TEXT),
           urgency = math.type(event.urgency) == 'integer' and event.urgency or nil }
+      elseif kind == 'shell' then
+        -- a finished command (OSC 133 D). A shell also sends D before its
+        -- first prompt, when nothing has run: only one after a C counts.
+        if event.mark == 'C' then s.command_open = true
+        elseif event.mark == 'D' and s.command_open then s.command_open = nil; s.commands = s.commands + 1 end
       elseif kind == 'clipboard' and not event.query then
         -- Queries are not answered for a server pane: the clipboard that
         -- matters is the viewer's, on another machine, and no reply path

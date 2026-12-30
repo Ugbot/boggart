@@ -45,6 +45,7 @@ function M.install(control)
     if body.all==true then
       if ids~=nil then return response(nil,{status=400,message='seen takes agent_ids or all, not both'})end
       ids={};for i,id in ipairs(host.registry.order)do ids[i]=id end
+      for id in pairs(host.registry.source_turns)do if type(id)=='string'and #id<=256 then ids[#ids+1]=id end end
     elseif type(ids)~='table'or #ids==0 or #ids>1024 then
       return response(nil,{status=400,message='seen needs agent_ids (1..1024) or all=true'})
     end

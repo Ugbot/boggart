@@ -1,6 +1,6 @@
 -- Server agent owners. Native terminals/channels and the common Fleet execute.
 local uv=require 'uv';local json=require 'json';local Shape=require 'bmux.agentcommands'
-local Ask=require 'askdiff'
+local Ask=require 'askdiff';local Fleet=require 'fleet'
 local M={};local Host={};Host.__index=Host
 local ended={exited=true,failed=true,stopped=true}
 local function fail(status,message)return nil,{status=status,message=message}end
@@ -148,6 +148,12 @@ function Host:_record(rec)
     out.notification={title=safe(rec.notification.title,256),body=safe(rec.notification.body,1024)}
   end
   if rec.attention==true then out.attention=true end
+  local okt,tid=pcall(require('roster').record_thread,rec)
+  -- the row's one attention state (BMUX-41): an inbox item for its thread
+  -- counts, and one for no thread is the serve row's
+  local waits=self.asking or {}
+  out.attention_state=Fleet.attention_state(rec,okt and tid~=nil and waits[tid]
+    or rec.source=='serve'and rec.state=='running'and waits[false]or false)
   -- a worker's transcript tail (BMUX-57), for its team pane
   if type(rec.tail)=='table'and #rec.tail>0 and require('agentcontrol').tail(rec.tail)then
     out.tail={};for i,line in ipairs(rec.tail)do out.tail[i]=line end
@@ -162,7 +168,6 @@ function Host:_record(rec)
   -- the thread it works in (stable across a relaunch of the same session) and
   -- its parent's thread
   out.source=safe(rec.source,64)or 'fleet'
-  local okt,tid=pcall(require('roster').record_thread,rec)
   if okt and type(tid)=='string'then out.thread_id=safe(tid,256)end
   if type(rec.parent_id)=='string'then out.parent_id=safe(rec.parent_id,256)end
   local owner=self:_session(rec)
@@ -226,7 +231,7 @@ function Host:encoded()
   if next(self.registry.sources)then self.dirty=true end
   self.asked=uv.now()
   if self.dirty then
-    local agents={};local previews=0;self.git_cwds={}
+    local agents={};local previews=0;self.asking=require('approvals').asking();self.git_cwds={}
     -- the server's own agents first, then the roster sources' rows (serve,
     -- swarm, registered: BMUX-161), so a row's place in the list does not
     -- move when a sub-agent starts or ends
@@ -322,6 +327,9 @@ function Host:_refresh(s)
       local n=signals.notification;fields.notification={title=n.title,body=n.body,urgency=n.urgency}
     end
     local rec=s.rec
+    -- a finished command (OSC 133) is something to look at, not a reason to
+    -- interrupt: the row turns unread and no OS notification goes out
+    if signals.commands>(rec.commands or 0)then fields.commands=signals.commands;fields.unread=true end
     if signals.bells>(rec.bells or 0)or signals.notifications>(rec.notifications or 0)then
       fields.attention=true;fields.reported_event=signals.notifications>(rec.notifications or 0)and 'notification'or 'bell'
       fields.reported_at='signal:'..signals.seq

@@ -411,6 +411,23 @@ refresh_orphans = function()
   return fresh
 end
 
+-- asking() -> the set of thread ids with an undecided ask in this process (a
+-- child's ask counts for its parent too), and [false] when one belongs to no
+-- thread: what the Fleet roster marks as needing you (BMUX-41).
+function M.asking()
+  local out = {}
+  for _, rec in pairs(perm().pending) do
+    if rec.decision == nil then
+      local tid = ask_thread(rec)
+      if tid then out[tid] = true end
+      if rec.child_thread then out[rec.child_thread] = true end
+      if rec.session ~= nil then out["session:" .. tostring(rec.session)] = true end
+      if not tid and rec.serve_job then out[false] = true end
+    end
+  end
+  return out
+end
+
 -- list(filter?) -> items, oldest first. filter.thread_id narrows.
 function M.list(filter)
   filter = filter or {}

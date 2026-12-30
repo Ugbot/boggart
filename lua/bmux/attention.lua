@@ -71,7 +71,7 @@ function A:clear_focused()
   local any = false
   for _, id in ipairs(self.registry.order) do
     local rec = self.registry.agents[id]
-    if rec and rec.attention == true then any = true; break end
+    if rec and (rec.attention == true or rec.unread == true) then any = true; break end
   end
   if not any then return end
   local view = self:focused_view()
@@ -81,7 +81,7 @@ function A:clear_focused()
   local ok, why = pcall(function()
     for _, id in ipairs(self.registry.order) do
       local rec = self.registry.agents[id]
-      if rec and rec.attention == true and self:is_focused(rec, view) then self.registry:seen(id) end
+      if rec and (rec.attention == true or rec.unread == true) and self:is_focused(rec, view) then self.registry:seen(id) end
     end
   end)
   self.clearing = false

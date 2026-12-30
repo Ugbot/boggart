@@ -16,6 +16,10 @@ function Agents:_changed()
   if self.closed then return end
   if self.source then self.source:update()end
   local s=self.session;local content=s.active and s:content()
+  if self.client then
+    local Attention=require('core.attention')
+    for _,view in pairs(s.pool or {})do if view.bmux_agent_id then Attention.server_state(view,self.client:find(view.bmux_agent_id))end end
+  end
   if content then for _,view in pairs(s.pool)do
     if view.bmux_agent_id and content:get_node_for_view(view)then
       local _,signature=self:resolve(view.bmux_agent_id)

@@ -171,6 +171,7 @@ provider's published capabilities:
 | `o` | Open a pull request from the agent's branch: a title (empty: from its commits), then `y`. It pushes first and is linked to the thread the cwd belongs to, if any |
 | `t` | Open the agent team: a pane per live worker beside its Boggart TUI |
 | `!` | Select the next agent that needs you (rows marked `!`), wrapping |
+| `m` | Mark the row read (unread `•`, failed `x`) |
 | `n` | Open the server launcher |
 | `R` | Refresh/reconnect Fleet observation |
 | `u` | Explicitly retry the exact pending agent command |
@@ -203,6 +204,25 @@ id, and `parent_id`, that TUI's thread id, the same field a swarm row in the
 roster carries, and `tail`, the transcript lines above (at most 8 lines of 256
 bytes, display-safe; the TUI sends 6 of 160). `tests/bmux_agent_team.lua`
 covers the whole path; `tests/fleetworkers.lua` the tail's shape and bounds.
+
+### One attention state per agent (BMUX-41)
+
+The server gives every Fleet row one `attention_state` (`lua/fleet.lua`
+`attention_state`), in `GET /fleet` and on `/fleet/stream`:
+
+| State | When | Fleet mark |
+| --- | --- | --- |
+| `needs_you` | its approval or question, its provider's notification, or an undecided inbox item for its thread | `!`, listed first |
+| `error` | its process failed (a non-zero exit) | `x` |
+| `unread` | a turn ended, a command finished in its pane (OSC 133 D after C), a bell or an OSC 9/777 notification, not seen yet | `•` |
+| `running` | a turn is under way | |
+| `idle` | nothing to look at | |
+
+`POST /fleet/seen` turns `unread` and `error` into `idle`, as does focusing the
+pane for `unread`; a new turn clears `unread` by itself. A finished turn or
+command alone sends no OS notification. The older boolean `attention` is still
+sent and still drives notifications. Scheduler actors (`source: "swarm"`) are
+idle between any two messages, so they never turn `unread`.
 
 ### Needs you: rings, jump and OS notifications (BMUX-42)
 
@@ -238,7 +258,9 @@ its pane, click its dot (or Space) to toggle read/unread.
 `attention:jump-to-unread` (Cmd-Shift-U) focuses the newest unread pane and
 `attention:mark-all-read` clears them all; looking at a pane marks it read
 (`studio/data/core/attention.lua` over `lua/terminal/attention.lua`). This is
-Studio-local state: the server-side per-pane state machine is BMUX-41. When the
+Studio-local state for plain panes. For a joined server's agent view the
+server's state above is the truth: once it no longer asks for you, because
+somebody read it in another client, the ring goes out here too. When the
 pane read is a joined server's agent view (by looking, jumping, the panel's
 toggle or mark-all-read), Studio also sends `POST /fleet/seen` for that agent,
 so the cTUI and other clients stop flagging it.

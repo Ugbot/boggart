@@ -8,6 +8,8 @@ local profiles={{text='Boggart TUI',provider='boggart',name='Boggart TUI'},
   {text='Resume Boggart TUI',resume=true},{text='Codex',provider='codex',cmd='codex',name='Codex'},
   {text='Claude Code',provider='claude',cmd='claude',name='Claude Code'},
   {text='Custom agent command',custom=true}}
+-- text from a repository or the server (a path, a patch line, a branch): no control bytes
+local clean=require('bmux.threadview').clean_text
 local function label(tc,x,y,text,width,selected)
   if width>0 then tc.puts(x,y,sys.cell_take(text,width),selected and '93ddfa'or 'e1e1e6',nil,selected and {bold=true}or nil)end
 end
@@ -18,7 +20,7 @@ end
 local sections={};local open_uis=setmetatable({},{__mode='k'})
 -- keys the modal already answers in Fleet mode; a section taking one would
 -- either never fire or shadow a built-in action
-local reserved={j=1,k=1,q=1,y=1,u=1,['!']=1,n=1,R=1,t=1,Enter=1,p=1,i=1,a=1,r=1,x=1,e=1,d=1,c=1,P=1,Y=1,v=1}
+local reserved={j=1,k=1,q=1,y=1,u=1,['!']=1,n=1,R=1,t=1,Enter=1,p=1,i=1,a=1,r=1,x=1,e=1,d=1,c=1,P=1,Y=1,v=1,m=1}
 local function ordered()
   local out={};for _,s in pairs(sections)do out[#out+1]=s end
   table.sort(out,function(a,b)if a.order~=b.order then return a.order<b.order end;return a.name<b.name end)
@@ -128,7 +130,19 @@ function UI:open(mode)
   self.app.prefix=false;self.app.help=false;self.app.dirty=true
   if self.mode=='launch'then self.index=1 end
 end
-function UI:rows()return self.source and self.source.rows or {}end
+-- what a row asks of you, from the server's attention state (BMUX-41); an older
+-- server sends only the flag
+local function needs_you(row)return row.attention_state=='needs_you'or row.attention==true end
+local MARK={error='x ',unread='• '}
+-- the rows in roster order, those that need you first
+function UI:rows()
+  local first,rest={},{}
+  for _,row in ipairs(self.source and self.source.rows or {})do
+    if row.attention_state=='needs_you'then first[#first+1]=row else rest[#rest+1]=row end
+  end
+  for _,row in ipairs(rest)do first[#first+1]=row end
+  return first
+end
 function UI:selected()
   local rows=self:rows()
   for i,row in ipairs(rows)do if row.remote_id==self.selected_id then self.index=i;return row end end
@@ -382,7 +396,7 @@ function UI:next_attention()
   for i,row in ipairs(rows)do if row.remote_id==self.selected_id then from=i end end
   for step=1,count do
     local i=(from-1+step)%count+1
-    if rows[i].attention then return i,rows[i]end
+    if needs_you(rows[i])then return i,rows[i]end
   end
 end
 -- select it; with focus, also show its pane, which marks it read on the
@@ -451,6 +465,11 @@ function UI:actions(row)
       end}
     end
   end
+  if self.client and self.client.live and (row.attention or row.attention_state=='unread'or row.attention_state=='error')then
+    out[#out+1]={key='m',text='Mark read',run=function()
+      if valid()then self.client:mark_seen({id},function(why)if why then self:note('Mark read: '..clean(tostring(why.message)))end end)end
+    end}
+  end
   if row.request then out[#out+1]={key='v',text='View request',run=function()if valid()and row.request then self:view_request(row)end end}end
   -- diff, commit, push and pull request in the agent's own cwd, run by the server
   -- (BMUX-158): only for the server's own agents (not a roster row from the
@@ -463,8 +482,6 @@ function UI:actions(row)
   end
   return out
 end
--- text from a repository (a path, a patch line, a branch): no control bytes
-local clean=require('bmux.threadview').clean_text
 -- A wrapped terminal reports only that its process is alive, mid-turn or not,
 -- so the server's busy check cannot refuse for it: the person is told instead,
 -- on a line of its own, so the question and its keys are never pushed off.
@@ -716,10 +733,12 @@ function UI:draw(tc,w,h)
     end
   end
   local first=math.max(1,self.index-capacity+1)
-  for i=first,math.min(#self:rows(),first+capacity-1)do
-    local rec=self:rows()[i];local row_y=i-first+1;local index=i
-    -- '!' marks an unseen bell or notification; the pane's OSC title follows
-    label(tc,0,row_y,(rec==row and '> 'or '  ')..(rec.attention and '! 'or '')..rec.short_id..' '..rec.name..' | '..rec.state
+  local rows=self:rows()
+  for i=first,math.min(#rows,first+capacity-1)do
+    local rec=rows[i];local row_y=i-first+1;local index=i
+    -- '!' marks a row that needs you, '•' one with something unread, 'x' a
+    -- failed one; the pane's OSC title follows
+    label(tc,0,row_y,(rec==row and '> 'or '  ')..(needs_you(rec)and '! 'or MARK[rec.attention_state]or '')..rec.short_id..' '..rec.name..' | '..rec.state
       ..(type(rec.cost_usd)=='number'and string.format(' | ~$%.2f',rec.cost_usd)or '')
       ..(type(rec.sandbox)=='table'and rec.sandbox.mode~='off'and ' | jail '..rec.sandbox.mode..', network '..tostring(rec.sandbox.network)or '')
       ..(rec.git and rec.git.branch and ' | '..WorkspaceView.git_text(rec.git)or '')

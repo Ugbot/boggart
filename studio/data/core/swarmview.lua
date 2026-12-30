@@ -98,6 +98,15 @@ function SwarmView:new()
   self.t0 = nil
 end
 
+-- attention(rec) -> an external agent's attention state (BMUX-41): the joined
+-- server's own word for its rows, computed the same way for local ones.
+SwarmView.MARK = { needs_you = '! ', unread = '• ', error = 'x ' }
+function SwarmView.attention(rec)
+  if rec.fleet_origin ~= 'external' then return nil end
+  if rec.fleet_remote then return rec.attention_state or rec.attention and 'needs_you' or nil end
+  return require('fleet').attention_state(rec)
+end
+
 -- request_lines(request) -> { {kind, text} }: the change an external agent's
 -- approval would allow, with its +/- marks, or the shell command's lines.
 -- kind: file, add, del, ctx. Texts are cleaned again: a row may come from a
@@ -603,7 +612,7 @@ function SwarmView:draw_roster(font, charw, x, y, lh, voff, cols, rows)
         style.warn, cols - C.act)
     else
       local activity=rec.activity==rec.state and word or rec.activity or feed.activity(rec)
-      cell(font, charw, x, y + voff, C.act, spent..(rec.attention and '! ' or '')..activity, rec.attention and style.warn or style.text, cols - C.act)
+      cell(font, charw, x, y + voff, C.act, spent..(SwarmView.MARK[SwarmView.attention(rec)] or '')..activity, rec.attention and style.warn or style.text, cols - C.act)
     end
     local id = rec.id
     self.hits[#self.hits + 1] = {
@@ -770,7 +779,7 @@ function SwarmView:draw_detail(font, charw, x, y, lh, voff, cols, rows)
       rec.worker and ("parent session: "..tostring(rec.parent_session_id or '?')) or ("process: " .. tostring(rec.pid or "?") .. (rec.exit_status and rec.exit_status>=0 and ("  exit: " .. rec.exit_status) or "")),
       rec.activity==rec.state and phase or rec.activity or "agent activity unknown",
       rec.reported_event and ('Last provider event: '..rec.reported_event) or '',
-      rec.attention and 'Attention: focus the pane to respond' or '',
+      SwarmView.attention(rec)=='needs_you' and 'Needs you: focus the pane to respond' or rec.attention and 'Attention: focus the pane to respond' or '',
       rec.request and ('Approval: '..rec.request.summary) or '',
       rec.control_result and (rec.control_result.accepted and 'Action accepted' or 'Action rejected: '..(rec.control_result.error or 'unknown reason')) or '',
       rec.error or "" } do

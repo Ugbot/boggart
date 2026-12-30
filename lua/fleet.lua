@@ -4,6 +4,26 @@ local ended = { exited = true, failed = true, stopped = true }
 local states = { starting=true, alive=true, unknown=true, running=true, idle=true,
   waiting_for_approval=true, waiting_for_answer=true, paused=true, unreachable=true,
   exited=true, failed=true, stopped=true }
+-- One attention state per row (BMUX-41), the same for every surface:
+--   error      the process failed (a non-zero exit)
+--   needs_you  something waits for an answer: the row's own approval or
+--              question, its provider's notification, or an inbox item for its
+--              thread (asked)
+--   unread     something happened nobody has looked at: a finished turn or
+--              command, a bell, an OSC 9/777 notification
+--   running    a turn is under way
+--   idle       nothing to look at
+M.ATTENTION = { idle=true, running=true, needs_you=true, unread=true, error=true }
+local asking = { waiting_for_approval=true, waiting_for_answer=true }
+local working = { running=true, paused=true, waiting_for_approval=true, waiting_for_answer=true }
+function M.attention_state(rec, asked)
+  if rec.state=='failed' and not rec.failure_seen then return 'error' end
+  if ended[rec.state] then return 'idle' end
+  if asked or asking[rec.state] or type(rec.request)=='table' then return 'needs_you' end
+  if rec.attention==true then return rec.reported_event=='Notification' and 'needs_you' or 'unread' end
+  if rec.state=='running' or rec.state=='paused' or rec.state=='starting' then return 'running' end
+  return rec.unread==true and 'unread' or 'idle'
+end
 local function label(value, fallback)
   value = value or fallback
   assert(type(value) == "string" and #value > 0 and #value <= 1024 and not value:find("\0", 1, true), "invalid fleet metadata")
@@ -14,7 +34,7 @@ function M.new(opts)
   local limit=opts.max_records or 512
   assert(type(limit)=='number' and limit%1==0 and limit>=1 and limit<=4096,'invalid Fleet capacity')
   return setmetatable({ prefix=opts.prefix or serve.token(8), serial=0,
-    max_records=limit, order={}, agents={}, owners={}, sources={},source_owners={}, evictions=0,listeners={},listener_errors={} }, Registry)
+    max_records=limit, order={}, agents={}, owners={}, sources={},source_owners={},source_turns={}, evictions=0,listeners={},listener_errors={} }, Registry)
 end
 function Registry:watch(key,callback)
   assert(type(key)=='string'and #key>0 and #key<=128,'invalid Fleet observer key')
@@ -162,16 +182,21 @@ function Registry:update(id, generation, fields)
   local rec=self.agents[id]
   if not rec or rec.generation~=generation then return nil,"stale agent runtime" end
   if fields.state then assert(states[fields.state], "invalid agent state") end
-  for _,key in ipairs{"state","pid","exit_status","term_signal","bytes","activity","error","session_id","model","input_revision","draft_bytes","request","control_result","parent_session_id","attention","reported_event","reported_at","provider_session","title","bells","notifications","notification","cost_usd","tail"} do
+  local was=rec.state
+  for _,key in ipairs{"state","pid","exit_status","term_signal","bytes","activity","error","session_id","model","input_revision","draft_bytes","request","control_result","parent_session_id","attention","reported_event","reported_at","provider_session","title","bells","notifications","notification","cost_usd","tail","unread","commands"} do
     if fields[key]~=nil then rec[key]=fields[key] end
   end
+  -- a turn that ends leaves the row unread; the next one starts it afresh
+  if working[rec.state] then rec.unread=false
+  elseif working[was] and rec.state=='idle' then rec.unread=true end
+  if rec.state~='failed' then rec.failure_seen=nil end
   if fields.attention==true and fields.reported_at and fields.reported_at==rec.attention_seen then rec.attention=false end
   if fields.capabilities then
     local owner=self.owners[id] or {}
     for _,action in ipairs{'prompt','interrupt','approve'}do rec.capabilities[action]=fields.capabilities[action]==true and type(owner[action])=='function' end
   end
   if ended[rec.state] then
-    rec.attention=false
+    rec.attention=false;rec.unread=false
     rec.t_end=rec.t_end or os.time()
     for _,action in ipairs{'stop','prompt','interrupt','approve'}do rec.capabilities[action]=false end
     rec.request=false
@@ -207,7 +232,7 @@ function Registry:control(id, generation, action, payload)
     return nil,"agent does not support "..tostring(action)
   end
   local result,why=fn(rec,payload)
-  if action=='focus' and result then rec.attention=false;rec.attention_seen=rec.reported_at end
+  if action=='focus' and result then rec.attention=false;rec.unread=false;rec.attention_seen=rec.reported_at end
   return result,why
 end
 -- The person has looked at this agent (BMUX-42): clear its attention without
@@ -215,8 +240,31 @@ end
 -- reported event cannot raise it again (see update above).
 function Registry:seen(id)
   local rec=self.agents[id]
-  if not rec or rec.attention~=true then return false end
-  rec.attention=false;rec.attention_seen=rec.reported_at;self:_changed();return true
+  if not rec then
+    local turn=self.source_turns[id]
+    if not turn or not (turn.unread or turn.failed and not turn.failure_seen) then return false end
+    turn.unread=false;turn.failure_seen=turn.failed;self:_changed();return true
+  end
+  local failure=rec.state=='failed' and not rec.failure_seen
+  if rec.attention~=true and rec.unread~=true and not failure then return false end
+  if rec.attention==true then rec.attention_seen=rec.reported_at end
+  rec.attention=false;rec.unread=false;rec.failure_seen=failure or rec.failure_seen
+  self:_changed();return true
+end
+-- The turns of rows a source lists, which are made afresh on every ask: the
+-- same busy-then-idle rule as update(). A client's view of another host
+-- (fleet_remote) carries that host's own state, and a scheduler actor is idle
+-- between any two messages, so neither is followed.
+function Registry:_source_turn(rec)
+  if rec.fleet_remote or rec.source=='swarm' then return end
+  local turn=self.source_turns[rec.id]
+  if not turn then turn={};self.source_turns[rec.id]=turn end
+  if working[rec.state] then turn.unread=false
+  elseif turn.working and rec.state=='idle' then turn.unread=true end
+  turn.working=working[rec.state]==true;rec.unread=turn.unread==true or nil
+  turn.failed=rec.state=='failed'
+  if not turn.failed then turn.failure_seen=nil end
+  rec.failure_seen=turn.failure_seen
 end
 function Registry:poll(id)
   local function refresh(id)
@@ -239,10 +287,11 @@ function Registry:records()
     for _,rec in ipairs(self.sources[name]()) do
       assert(rec.id~=nil and not seen[rec.id], "duplicate fleet identity")
       out[#out+1]=rec;seen[rec.id]=true
-      if type(rec)=='table'then owners[rec]=self.source_owners[name]or false end
+      if type(rec)=='table'then owners[rec]=self.source_owners[name]or false;self:_source_turn(rec)end
     end
   end
   self.listed_owners=owners
+  for id in pairs(self.source_turns)do if not seen[id]then self.source_turns[id]=nil end end
   for _,id in ipairs(self.order) do
     assert(not seen[id],"duplicate fleet identity");out[#out+1]=self.agents[id]
   end

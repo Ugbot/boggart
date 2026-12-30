@@ -189,7 +189,7 @@ function M.install(control, registry)
   registry:set_source("swarm", function() return swarm_rows(control) end)
   local events = bog and bog.events
   if events then
-    for _, pat in ipairs({ "swarm:actor_*", "serve:*", "thread:turn_*" }) do
+    for _, pat in ipairs({ "swarm:actor_*", "serve:*", "thread:turn_*", "permission:*" }) do
       local okh, h = pcall(events.on, pat, function() registry:_changed() end,
         { desc = "roster: refresh the Fleet roster", source = "roster.lua" })
       if okh then inst.handles[#inst.handles + 1] = h end

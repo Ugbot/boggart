@@ -36,13 +36,19 @@ end
 -- the selection has moved. Pressing on a 50 ms clock overshot under load: a
 -- press still in flight when the target row appeared moved the cursor past
 -- it, and the next key acted on the wrong runtime.
-local function selected_row()return ('\n'..screen()):match('\n> (R%d+) ')end
+-- the screen without the rows' attention marks (needs you, unread, failed)
+local function unmarked()
+  local s='\n'..screen()
+  for _,mark in ipairs{'! ','• ','x '}do s=s:gsub('\n([> ] )'..mark..'(R%d)','\n%1%2')end
+  return s
+end
+local function selected_row()return unmarked():match('\n> (R%d+) ')end
 local function select_agent(id)
   local pressed_at
   await(function()
     local marker
     for i,r in ipairs(fleet:view().agents)do if r.id==id then marker='> R'..i..' '..r.name..' |';break end end
-    if marker and screen():find(marker,1,true)then return true end
+    if marker and unmarked():find(marker,1,true)then return true end
     local now=selected_row()
     if now and now~=pressed_at then pressed_at=now;write('\27[B')end
   end,'select Fleet runtime '..id)
@@ -278,6 +284,23 @@ local ok,why=xpcall(function()
   prefix('A');await(function()return screen():find('RINGER',1,true)and screen():find('Ringer [read-only]',1,true)end,'Ctrl-B A shows the pane')
   await(function()return not fleet:find(ringer.agent_id).attention end,'the pane in front of you is read')
   open_fleet();write('!');await(function()return screen():find('No agent needs you',1,true)end)
+  esc();detach()
+
+  -- a row that needs you comes first, whatever its place in the roster; an
+  -- unread one is marked, and m marks it read (BMUX-41)
+  local asker=good(function(cb)fleet:launch({provider='boggart',name='Asker',cmd=uv.exepath(),
+    args={'--eval',uv.cwd()..'/tests/fixtures/agent_control_tui.lua'},cols=80,rows=24,history=0},cb)end).agent_id
+  await(function()local r=fleet:find(asker);return r and r.capabilities.prompt end)
+  start();open_fleet()
+  local function first_row()return screen():match('live[^\n]*\n([^\n]*)')or ''end
+  assert(not first_row():find('Asker',1,true),'the newest agent starts at the end')
+  good(function(cb)fleet:command(asker,1,'prompt',{text='approval'},cb)end)
+  await(function()return first_row():find('! R%d+ Asker | waiting_for_approval')end,'the agent that needs you is first')
+  good(function(cb)fleet:command(asker,1,'approve',{request_id=fleet:find(asker).request.id,decision='reject'},cb)end)
+  await(function()return fleet:find(asker).attention_state=='unread'and screen():find('• R%d+ Asker | idle')and not first_row():find('Asker',1,true)end,
+    'its turn over, it is unread in its own place')
+  select_agent(asker);write('m')
+  await(function()return fleet:find(asker).attention_state=='idle'and not screen():find('• R%d+ Asker')end,'m marks it read')
   esc();detach()
 
   -- Fleet diff and commit run by the server in the agent's cwd (BMUX-158):

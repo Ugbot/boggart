@@ -1,5 +1,5 @@
 -- Copy a complete bounded Fleet publication before changing presentation.
-local json=require 'json';local Ask=require 'askdiff';local M={};local MAX=9007199254740991
+local json=require 'json';local States=require('fleet').ATTENTION;local Ask=require 'askdiff';local M={};local MAX=9007199254740991
 local function need(ok,why)if not ok then error(why,0)end end
 local function int(n,min)return type(n)=='number'and n%1==0 and n>=(min or 1)and n<=MAX end
 local function object(t)need(type(t)=='table'and getmetatable(t)==nil,'plain object required');return t end
@@ -32,6 +32,8 @@ local function record(r)
     if n.body~=nil then out.notification.body=text(n.body,1024,true)end
   end
   if r.attention~=nil then need(type(r.attention)=='boolean','invalid Fleet attention');out.attention=r.attention end
+  -- idle, running, needs_you, unread or error (BMUX-41)
+  if r.attention_state~=nil then need(States[r.attention_state],'invalid Fleet attention state');out.attention_state=r.attention_state end
   -- a worker's transcript tail (BMUX-57)
   if r.tail~=nil then
     local t=array(r.tail);need(#t<=8,'Fleet tail limit exceeded');out.tail={}

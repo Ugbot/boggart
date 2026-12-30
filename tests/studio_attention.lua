@@ -99,6 +99,17 @@ local ok,err=xpcall(function()
   assert(command.perform('attention:mark-all-read'))
   assert(#calls==3 and calls[3]=='agent-7','mark all read reports the agent once: '..tostring(calls[3]))
   assert(command.perform('attention:mark-all-read')and #calls==3,'nothing unread: no call')
+  -- the server's state is the truth for an agent pane (BMUX-41): read in
+  -- another client, its ring goes out here, and nothing is reported back
+  background();tc:feed('\27]9;Look\7');c:sync(true)
+  local fleet_row={id='agent-7',attention=true,attention_state='unread'}
+  local agents={session={pool={v1=c}},client={find=function(_,id)return id=='agent-7'and fleet_row end}}
+  local changed=getmetatable(require('core.bmuxagents').new(agents.session)).__index._changed
+  changed(agents);frame();assert(c:needs_attention(),'flagged on the server too')
+  fleet_row={id='agent-7',attention_state='needs_you'};changed(agents);frame()
+  assert(c:needs_attention(),'still asking')
+  fleet_row={id='agent-7',attention_state='idle'};changed(agents);frame()
+  assert(not c:needs_attention()and #calls==3,'seen elsewhere clears the ring here')
   -- a joined layout is told whether this window is in front, once per change
   local reports={}
   local joined={closed=false,apply=function()end,
