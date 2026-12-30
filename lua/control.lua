@@ -510,12 +510,7 @@ end, "make a stored session the active one; 409 while a turn runs")
 -- A model someone here has named: in the catalog, a preset, one of a known
 -- provider's, or what the serve already runs on.
 local function known_model(m)
-  local TM = require("threadmodel")
-  if require("catalog").model(m) or m == TM.process_model() then return true end
-  local okp, presets = pcall(function() return require("presets").load() end)
-  if okp and type(presets) == "table" and presets[m] then return true end
-  local provider = m:match("^([^/]+)/.")
-  return provider ~= nil and TM.known_provider(provider)
+  return m == require("threadmodel").process_model() or require("route").known(m)
 end
 
 local function named_model(req)

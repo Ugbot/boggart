@@ -202,6 +202,62 @@ function M.resolve_chain(spec)
   return { { model = spec, url = cur.url, wire = cur.wire, name = "model" } }
 end
 
+-- known(spec): whether a spec names something here: a catalogued model, a
+-- preset, a bound role, or a model of a provider or preset we know. resolve()
+-- sends anything else to the configured endpoint as a bare model id.
+function M.known(spec)
+  if type(spec) ~= "string" or spec == "" then return false end
+  local catalog = require "catalog"
+  if catalog.model(spec) or (presets.load() or {})[spec] then return true end
+  local role = spec:match("^role:(.+)$") or spec:match("^@(.+)$")
+  if role then return catalog.role(role) ~= nil end
+  return known_prefix(spec:match("^([^/]+)/."))
+end
+
+-- How many single-character edits apart two short strings are.
+local function edits(a, b)
+  local row = {}
+  for j = 0, #b do row[j] = j end
+  for i = 1, #a do
+    local diag; diag, row[0] = row[0], i
+    for j = 1, #b do
+      local cost = a:byte(i) == b:byte(j) and 0 or 1
+      diag, row[j] = row[j], math.min(row[j] + 1, row[j - 1] + 1, diag + cost)
+    end
+  end
+  return row[#b]
+end
+
+-- nearest(spec, n) -> up to n known ids closest to one nobody knows: those
+-- that contain it (or that it contains) first, then those a few typing
+-- mistakes away. Empty when nothing is close.
+function M.nearest(spec, n)
+  local want = tostring(spec or ""):lower():sub(1, 100)
+  if want == "" then return {} end
+  local found, seen = {}, {}
+  local function consider(id)
+    if type(id) ~= "string" or id == "" or seen[id] then return end
+    seen[id] = true
+    local low = id:lower():sub(1, 100)
+    -- a hosted id's vendor prefix is not what was mistyped
+    local short = want:find("/", 1, true) and low or low:match("([^/]+)$") or low
+    local d
+    if short:find(want, 1, true) or (#short > 3 and want:find(short, 1, true)) then
+      d = math.abs(#short - #want) / 1000
+    else
+      d = edits(want, short)
+      if d > math.max(2, #want // 3) then return end
+    end
+    found[#found + 1] = { id = id, d = d }
+  end
+  for _, m in ipairs(require("catalog").models{}) do consider(m.id) end
+  for name in pairs(presets.load() or {}) do consider(name) end
+  table.sort(found, function(a, b) if a.d ~= b.d then return a.d < b.d end; return a.id < b.id end)
+  local out = {}
+  for i = 1, math.min(n or 3, #found) do out[i] = found[i].id end
+  return out
+end
+
 -- Every destination that can be named, for a picker or `/model`.
 function M.list()
   local names, t = presets.list()

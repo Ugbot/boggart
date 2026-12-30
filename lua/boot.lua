@@ -801,7 +801,15 @@ local function handle_command(line)
           return
         end
         presets.apply(rest); io.write("switched to preset '", rest, "'\n", why and why .. "\n" or "")
-      else bog.set_model(rest) end
+      else
+        local route = require("route")
+        if not route.known(rest) then
+          local near = route.nearest(rest, 3)
+          io.write("no provider or preset here has a model called ", rest, "; it is sent as it is",
+            #near > 0 and ". Closest: " .. table.concat(near, ", ") or "", "\n")
+        end
+        bog.set_model(rest)
+      end
       local s = bog.api.status()
       local where = s.is_local and ("local  " .. s.host) or (s.provider .. "  (remote)")
       io.write(string.format("model     %s\nrunning   %s\nendpoint  %s\n", s.model, where, s.endpoint))

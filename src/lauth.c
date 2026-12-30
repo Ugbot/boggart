@@ -1486,8 +1486,16 @@ static int l_masked(lua_State *L) {
 }
 
 /* auth.provider() -> the provider name the current endpoint resolves to. */
+/* auth.provider([url]) -> the provider that url belongs to; without one, the
+ * configured endpoint's. */
 static int l_provider(lua_State *L) {
   char p[AUTH_NAME_MAX];
+  const char *url = luaL_optstring(L, 1, NULL);
+  if (url) {
+    provider_of(url, p, sizeof(p));
+    lua_pushstring(L, p);
+    return 1;
+  }
   AUTH_LOCK();
   auth_load();
   snprintf(p, sizeof(p), "%s", boggart_auth_provider());

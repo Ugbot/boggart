@@ -87,22 +87,27 @@ M.endpoint = endpoint
 --   * the model is sess.model -- the field the request body carries (see
 --     stream() below); auth.model() is only the persisted default that seeds a
 --     new session, so it is the fallback, not the answer.
---   * the provider and local/remote verdict come from the endpoint, which is
---     environment-wins: auth.provider() derives "local" (an address or a port,
---     i.e. your own server) from a named vendor ("deepseek", "anthropic").
+--   * the endpoint is the one run_on resolves for that session: a catalogued
+--     model goes to its own provider, a preset to its url, anything else to the
+--     configured endpoint (route.resolve).
+--   * the provider and local/remote verdict come from that endpoint:
+--     auth.provider(url) derives "local" (an address or a port, i.e. your own
+--     server) from a named vendor ("deepseek", "anthropic").
 -- One source of truth for the status bar, the /model command and doctor.
-function M.status()
-  local ep = endpoint()
+-- sess: the session asked about; the current one by default.
+function M.status(sess)
+  sess = sess or (bog and bog.session)
+  local r = require("route").resolve(sess and (sess.route or sess.model))
+  local ep = endpoint(r.url, r.wire)
   local host = ep:match("^%a[%w+.-]*://([^/]+)") or ep
-  local provider = (auth.provider and auth.provider()) or "anthropic"
-  local sess = bog and bog.session
+  local at = auth.provider(r.url)
   return {
     model    = (sess and sess.model) or auth.model() or "?",
-    provider = provider,
-    is_local = (provider == "local"),
+    provider = (at ~= "local" and r.provider) or at,
+    is_local = (at == "local"),
     endpoint = ep,
     host     = host,
-    has_key  = auth.has_key(),
+    has_key  = auth.has_key(r.key_slot or at),
   }
 end
 
@@ -1553,15 +1558,15 @@ function M.request_timeouts()
 end
 
 -- The provider a call went to, for usage grouping (BMUX-212): the route's own
--- provider, "local" for a loopback endpoint, else the configured provider.
+-- provider, "local" for a loopback endpoint, else the one its url belongs to
+-- (the configured endpoint's when it has none).
 local function call_provider(route)
   if type(route) == "table" then
     if type(route.provider) == "string" and route.provider ~= "" then return route.provider end
     local host = type(route.url) == "string" and route.url:match("^%a[%w+.-]*://%[?([^/:%]]+)")
     if host == "127.0.0.1" or host == "localhost" or host == "::1" then return "local" end
   end
-  local ok, p = pcall(function() return auth.provider and auth.provider() end)
-  return (ok and type(p) == "string" and p ~= "") and p or "anthropic"
+  return auth.provider(type(route) == "table" and type(route.url) == "string" and route.url or nil)
 end
 M._call_provider = call_provider
 
@@ -2651,9 +2656,8 @@ end
 -- shares this file, so it can print the same figure.
 function M.cost(sess)
   sess = sess or bog.session
-  -- is_local is a property of the endpoint/provider, not the session, so
-  -- status() (which reads the live config) is the right source of truth.
-  local ok, st = pcall(M.status)
+  -- is_local is a property of the endpoint this session's requests go to
+  local ok, st = pcall(M.status, sess)
   if ok and st and st.is_local then return nil end
   local u = sess and sess.usage
   if not u then return 0 end

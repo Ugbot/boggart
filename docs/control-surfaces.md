@@ -429,12 +429,13 @@ chain. Precedence, most specific first: **this call** (`spawn{model=}`,
 default**. An explicit model id works at every level, so roles are sugar, never
 a cage.
 
-**One behaviour change worth knowing:** naming a *catalogued* model now
-redirects to that model's provider. `/model grok-4.6` goes to xAI — that is the
-feature — which means `/model claude-opus-5` while pointed at a local
-Anthropic-shaped server now goes to Anthropic rather than staying local. The
-escape hatch is a preset, which outranks the catalog by design, and
-`tests/route.lua` pins both halves.
+**One behaviour change worth knowing:** naming a *catalogued* model
+redirects to that model's provider while no endpoint is configured. `/model
+grok-4.6` goes to xAI, and `/model` prints the provider and endpoint the next
+turn will use. With an endpoint configured (`ANTHROPIC_BASE_URL` or `/auth
+url`) every model id goes there; a preset keeps its own url either way.
+`tests/route.lua` and `tests/route_override.lua` pin both halves. An id that no
+provider or preset here has is still set, with a note and the closest known ids.
 
 ### 3.10 Forked children — Lua (`lua/fork.lua`)
 

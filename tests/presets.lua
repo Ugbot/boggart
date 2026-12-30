@@ -58,6 +58,53 @@ bog.store.kv_del("config.presets.catalog")
 os.remove(file)
 eq(presets.load().up, nil, "an unregistered provider's entries are gone")
 
+-- ---- /model says where the model it names goes ---------------------------------------
+-- It printed the configured endpoint, whichever provider the request went to.
+local function switch(name)
+  local out, write = {}, io.write
+  io.write = function(...) for _, s in ipairs({ ... }) do out[#out + 1] = tostring(s) end return io.stdout end
+  local ok, err = pcall(bog.handle_command, "/model " .. name)
+  io.write = write
+  ck(ok, "/model " .. name .. " runs: " .. tostring(err))
+  return table.concat(out)
+end
+local function place(id)
+  local said = switch(id)
+  return said:match("running%s+(%S+)"), said:match("endpoint%s+(%S+)"), said
+end
+if (os.getenv("ANTHROPIC_BASE_URL") or "") == "" then
+  auth.clear("base_url"); auth.clear("wire")   -- an earlier run's, in the same home
+  local route = require("route")
+  local running, endpoint, said = place("deepseek-v4-pro")
+  eq(running, "deepseek", "a catalogued model runs at its own provider")
+  eq(endpoint, "https://api.deepseek.com/anthropic/v1/messages", "and /model prints the endpoint it goes to")
+  eq(endpoint, bog.api.endpoint(route.resolve("deepseek-v4-pro").url, route.resolve("deepseek-v4-pro").wire),
+    "which is the one a turn resolves")
+  ck(not said:find("no provider", 1, true), "a known model has no warning: " .. said)
+  eq(bog.api._call_provider(route.resolve("deepseek-v4-pro")), "deepseek", "its usage is the provider's")
+  eq(place("claude-opus-5"), "anthropic", "and back")
+  -- a preset's url says whose it is, for the usage it is charged to
+  eq(bog.api._call_provider({ url = "https://api.deepseek.com/anthropic" }), "deepseek", "a url names its provider")
+
+  running, endpoint, said = place("deepseek")
+  eq(running, "anthropic", "an id nobody knows goes to the configured endpoint")
+  ck(said:find("no provider or preset here has a model called deepseek", 1, true), "and is reported: " .. said)
+  ck(said:find("deepseek-chat", 1, true), "with the ids near it: " .. said)
+  ck(switch("deepseek-v4-por"):find("Closest: deepseek-v4-pro", 1, true), "a typing mistake finds the id")
+  eq(auth.model(), "deepseek-v4-por", "it is still set")
+  ck(not switch("zzzzqqqqxxxx"):find("Closest", 1, true), "nothing close, nothing offered")
+  eq(#route.nearest("claude", 2), 2, "no more than were asked for")
+  ck(route.known("deepseek/anything") and route.known("mine") and not route.known("deepseek"),
+    "a provider's model, a preset and a stray name are told apart")
+
+  -- a configured endpoint wins over the catalog, and /model says that too
+  auth.set("base_url", "http://127.0.0.1:9")
+  running, endpoint = place("deepseek-v4-pro")
+  eq(running, "local", "with an endpoint configured the model runs there")
+  eq(endpoint, "http://127.0.0.1:9/v1/messages", "and that is what is printed")
+  auth.clear("base_url")
+end
+
 -- ---- /model <preset> asks first ------------------------------------------------------
 local function python()
   if package.config:sub(1, 1) ~= "/" then return false end
@@ -79,14 +126,6 @@ if python() then
     bare   = { url = at .. "/bare", wire = "openai", model = "served-model" },
     alias  = { url = at .. "/dated", wire = "openai", model = "served-model" },
   }
-  local function switch(name)
-    local out, write = {}, io.write
-    io.write = function(...) for _, s in ipairs({ ... }) do out[#out + 1] = tostring(s) end return io.stdout end
-    local ok, err = pcall(bog.handle_command, "/model " .. name)
-    io.write = write
-    ck(ok, "/model " .. name .. " runs: " .. tostring(err))
-    return table.concat(out)
-  end
   for name, want in pairs({
     closed = "no answer from http://127.0.0.1:1",
     page = "not an LLM endpoint", other = "not an LLM endpoint",
