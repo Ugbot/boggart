@@ -28,6 +28,7 @@ function M.new(opts)
   self.tracker=require('bmux.tuitracker').new(self)
   self.goals=require('bmux.tuigoals').new(self)
   self.follow=require('bmux.tuifollow').new(self)
+  self.runs=require('bmux.tuiruns').new(self)
   self.workspaces=require('bmux.tuiworkspaces').new(self)
   self.browsers=require('bmux.tuibrowser').new(self)
   self.sidebar=opts.sidebar==true
@@ -83,6 +84,7 @@ function App:_rejoined()
   if open then self.threads:open()end
   self.tracker:close();self.tracker=require('bmux.tuitracker').new(self)
   self.goals:close();self.goals=require('bmux.tuigoals').new(self)
+  self.runs:close();self.runs=require('bmux.tuiruns').new(self)
   self.browsers:close();self.browsers=require('bmux.tuibrowser').new(self)
 end
 function App:start()self.client:start(function(why)
@@ -234,6 +236,7 @@ function App:_default_action(key)
   if key=='K'then self.tracker:open();return end
   if key=='G'then self.goals:open();return end
   if key=='F'then self.follow:open();return end
+  if key=='R'then self.runs:open();return end
   if key=='/'then self:find_start();return end
   if key=='{'or key=='}'then self:prompt_jump(key=='{'and -1 or 1);return end
   if key=='f'or key=='a'then self.fleet:open(key=='a'and 'launch'or 'fleet');return end
@@ -460,6 +463,7 @@ function App:_input(e)
   if self.tracker.mode then self.tracker:input(e);return end
   if self.goals.mode then self.goals:input(e);return end
   if self.follow.mode then self.follow:input(e);return end
+  if self.runs.mode then self.runs:input(e);return end
   if self.fleet.mode then self.fleet:input(e);return end
   if self.finder then self:find_input(e);return end
   local remote,v=self:active();local web=self.browsers:of(v)
@@ -562,7 +566,7 @@ function App:draw(canvas)
     tabs=' '..tabs
   end
   Canvas.draw(canvas,self.scene,self.remotes,{sidebar=sidebar,tabs=tabs,status=self.status,message=self.message or message,prefix=self.prefix,
-    help=self.help,scroll=self.scroll,find=self.finder,copy=self.copy,detached=self.detached,browser=function(v)return self.browsers:of(v)end,worker=function(id)return self.fleet:worker(id)end,overlay=self.palette and self.palette.mode and self.palette or self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.tracker.mode and self.tracker or self.goals.mode and self.goals or self.follow.mode and self.follow or self.fleet.mode and self.fleet or nil})
+    help=self.help,scroll=self.scroll,find=self.finder,copy=self.copy,detached=self.detached,browser=function(v)return self.browsers:of(v)end,worker=function(id)return self.fleet:worker(id)end,overlay=self.palette and self.palette.mode and self.palette or self.sessions.mode and self.sessions or self.threads.mode and self.threads or self.tracker.mode and self.tracker or self.goals.mode and self.goals or self.follow.mode and self.follow or self.runs.mode and self.runs or self.fleet.mode and self.fleet or nil})
   self.dirty=false
 end
 -- ---- pane and session actions by name (BMUX-323, BMUX-325) --------------------
@@ -716,6 +720,7 @@ function App:close()
   self.tracker:close()
   self.goals:close()
   self.follow:close()
+  self.runs:close()
   self.workspaces:close()
   self.browsers:close()
   for _,remote in pairs(self.remotes)do remote:close()end;self.remotes={};self.client:close()

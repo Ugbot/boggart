@@ -21,6 +21,7 @@ Press **Ctrl-B**, release it, then a command:
 | `A` | Jump to the next agent that needs you: opens Fleet on it and brings its pane forward |
 | `K` | Open the tracker pane (read-only): projects, tickets, one ticket with its criteria |
 | `F` | Read along with a [shared session](team.md#session-shares): paste a `#follow=` link, or pick a share this machine follows |
+| `R` | Open the Runs view: the server's code-mode runs ([be-driven.md](be-driven.md#watching-runs-runs-bbone-175)), live ones and those it still remembers, with status, elapsed time against the budget, caller and intent. Enter shows one with the head of its program and its output so far, following the end as it grows; `x` asks and then cancels it; `o` leaves only the running ones. The view reads the server once a second while it is open |
 | `a` | Launch a server agent |
 | `e` | Sessions: status, checkpoint files, saved-session inspection |
 | `t` | New server terminal; initializes an empty host |

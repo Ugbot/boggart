@@ -2921,6 +2921,8 @@ list(APPEND BOGGART_BMUX_SUITES bmux_ctui_tracker)
 # bmux_ctui_follow: Ctrl-B F, a session shared by another serve read along
 # with, live (BTEAM-32)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_follow)
+# bmux_ctui_runs: Ctrl-B R, the live code-mode runs over GET /runs, and cancel (BBONE-174)
+list(APPEND BOGGART_BMUX_SUITES bmux_ctui_runs)
 # bmux_thread_followups: child threads nested under their parent and child-labelled
 # asks in the inbox (BMUX-206); the queue/steer composer, Q, send now and remove (BMUX-196)
 list(APPEND BOGGART_BMUX_SUITES bmux_thread_followups)
@@ -3040,6 +3042,7 @@ set_tests_properties(bmux_ctui_fleet PROPERTIES TIMEOUT 120)
 # the same for the sidebar's and the agent team's waits (BTEST-40)
 set_tests_properties(bmux_ctui_sidebar bmux_agent_team PROPERTIES TIMEOUT 120)
 set_tests_properties(bmux_browser_pane PROPERTIES TIMEOUT 300) # above its 60 s hang bounds
+set_tests_properties(bmux_ctui_runs PROPERTIES TIMEOUT 300) # the same
 set_tests_properties(bmux_server_agents PROPERTIES TIMEOUT 60)
 set_tests_properties(fleet_attach_tui PROPERTIES TIMEOUT 90)
 set_tests_properties(studio_fleet_attach PROPERTIES TIMEOUT 60)

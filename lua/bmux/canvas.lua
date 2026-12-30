@@ -170,6 +170,7 @@ function M.draw(tc,scene,remotes,state)
       'f Fleet: focus/prompt/interrupt/approval/Stop/diff/commit/push, t open team   a new server agent',
       'K Tracker: projects, tickets, a ticket with its criteria (read-only)',
       'G Goals: workers, input needed (a), back to review evidence (b); selection shared with Studio and /goal nav',
+      'R Runs: code-mode programs on this server, live and finished: caller, budget, output, x cancels',
       'e Sessions: status, export/import checkpoint files, inspect saved sessions',
       'U browser pane: o address, b/f/r back forward reload, Tab/Enter controls, / find, d devtools',
       't new terminal   % split right   " split down   x close tab reference',

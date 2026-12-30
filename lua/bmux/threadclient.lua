@@ -88,6 +88,22 @@ function Client:goal_nav_op(id, op, callback)
   if type(op) ~= 'table' or type(op.op) ~= 'string' then callback({ kind = 'request', message = 'invalid nav op' }); return end
   return self:request('POST', '/goals/' .. id .. '/nav', op, callback)
 end
+-- code-mode runs (BBONE-174): the list, one with a page of its output, cancel
+local function need_run(id, callback)
+  if type(id) == 'string' and #id <= 64 and id:match('^[%w%-]+$') then return true end
+  callback({ kind = 'request', message = 'invalid run id' }); return false
+end
+function Client:runs(status, callback)
+  return self:request('GET', '/runs' .. (status and '?status=' .. qesc(status) or ''), nil, callback)
+end
+function Client:run(id, cursor, page_bytes, callback)
+  if not need_run(id, callback) then return end
+  return self:request('GET', '/runs/' .. id .. '?page_bytes=' .. math.tointeger(page_bytes)
+    .. (cursor and '&cursor=' .. qesc(cursor) or ''), nil, callback)
+end
+function Client:run_cancel(id, callback)
+  if need_run(id, callback) then return self:request('POST', '/runs/' .. id .. '/cancel', {}, callback) end
+end
 function Client:open_op(op, callback)
   if type(op) ~= 'string' or not op:match('^[%w_]+$') then callback({ kind = 'request', message = 'invalid op id' }); return end
   return self:request('GET', '/threads/open/' .. op, nil, callback)
