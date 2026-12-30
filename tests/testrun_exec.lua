@@ -106,7 +106,7 @@ suite "probe" {
   ok(val("TMPDIR") == dir .. "/tmp", "TMPDIR is the suite's tmp: " .. tostring(val("TMPDIR")))
   ok(val("TEST_TMPDIR") == dir .. "/tmp", "TEST_TMPDIR is the suite's tmp")
   ok(val("TZ") == "UTC", "TZ is UTC: " .. tostring(val("TZ")))
-  ok(val("LANG") == "C.UTF-8", "LANG is C.UTF-8")
+  ok(val("LANG") == require("testrun.env").lang(sys.caps()), "LANG is a UTF-8 locale this system has")
   ok(val("XDG") == dir .. "/xdg/config", "XDG_CONFIG_HOME is private")
   ok(val("REPORT") == dir .. "/report/junit.xml" and val("XML") == val("REPORT"),
     "TEST_REPORT = XML_OUTPUT_FILE under report/: " .. tostring(val("REPORT")))
