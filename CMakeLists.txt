@@ -2998,6 +2998,8 @@ list(APPEND BOGGART_BMUX_SUITES bmux_fleet_client)
 list(APPEND BOGGART_BMUX_SUITES bmux_fleet_source)
 # BMUX-337: a provider CLI started in a pane without the wrapper is listed
 list(APPEND BOGGART_BMUX_SUITES bmux_fleet_discover)
+# mcp_pane: an MCP client in a server pane, its code-mode token and its end (BBONE-176)
+list(APPEND BOGGART_BMUX_SUITES mcp_pane)
 list(APPEND BOGGART_BMUX_SUITES agent_channel_watch)
 list(APPEND BOGGART_BMUX_SUITES control_unix)
 list(APPEND BOGGART_BMUX_SUITES control_perm_mode)
@@ -3091,6 +3093,7 @@ set_tests_properties(bmux_ctui_sidebar bmux_agent_team PROPERTIES TIMEOUT 120)
 set_tests_properties(bmux_browser_pane PROPERTIES TIMEOUT 300) # above its 60 s hang bounds
 set_tests_properties(bmux_ctui_runs PROPERTIES TIMEOUT 300) # the same
 set_tests_properties(bmux_ctui_saved PROPERTIES TIMEOUT 300) # and here
+set_tests_properties(mcp_pane PROPERTIES TIMEOUT 300)
 set_tests_properties(bmux_server_agents PROPERTIES TIMEOUT 60)
 set_tests_properties(fleet_attach_tui PROPERTIES TIMEOUT 90)
 set_tests_properties(studio_fleet_attach PROPERTIES TIMEOUT 60)

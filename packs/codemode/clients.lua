@@ -10,7 +10,11 @@ local json = require("json")
 local M = {}
 
 M.SERVER = "boggart-code"
-M.ARGS = { "mcp", "--code-mode" }
+-- --pane: in a pane of `boggart serve`, that server runs the programs
+-- (lua/mcppane.lua); anywhere else it changes nothing
+M.ARGS = { "mcp", "--code-mode", "--pane" }
+-- what --pane reads. Codex hands an MCP server only the variables named here.
+M.PANE_ENV = { "BOGGART_SOCKET", "BOGGART_PANE_ID", "BOGGART_PANE_TOKEN", "BOGGART_SERVE_SOCKET", "BOGGART_SERVE_URL" }
 M.CLIENTS = { "claude", "codex", "json" }
 
 -- A TOML basic string. Codex reads ~/.codex/config.toml; a path with a quote
@@ -48,17 +52,18 @@ local builders = {
     }, "\n")
   end,
   codex = function(bin, name)
-    local args = {}
+    local args, vars = {}, {}
     for _, a in ipairs(M.ARGS) do args[#args + 1] = toml_str(a) end
+    for _, v in ipairs(M.PANE_ENV) do vars[#vars + 1] = toml_str(v) end
     return table.concat({
-      "# Codex: run this, or add the table to ~/.codex/config.toml",
-      "codex mcp add " .. sh_word(name) .. " -- " .. cmdline(bin, name),
-      "",
+      "# Codex: add this table to ~/.codex/config.toml",
+      "# (`codex mcp add` cannot set env_vars, which a pane of boggart serve needs)",
       -- A key with a dash is a bare key in TOML; the name is checked below to
       -- stay one.
       "[mcp_servers." .. name .. "]",
       "command = " .. toml_str(bin),
       "args = [" .. table.concat(args, ", ") .. "]",
+      "env_vars = [" .. table.concat(vars, ", ") .. "]",
       -- exec holds a reply up to 30 s (wait_ms); the client's own per-call
       -- limit has to be longer or it gives up on a run that is still fine.
       "tool_timeout_sec = 60",

@@ -16,16 +16,38 @@ local thread_status={bad_request=400,not_found=404,conflict=409,forbidden=403}
 local function directory(path)local info=path and uv.fs_stat(path);return info and info.type=='directory'end
 -- argv(b, thread) -> the arguments a launch runs with. Literal args win; a
 -- Boggart default profile gets --tui, the model and effort asked for, and
--- the session to resume: the one asked for, else the thread's.
-function M.argv(b,thread)
+-- the session to resume: the one asked for, else the thread's. A Claude Code or
+-- Codex default profile starts with this server's code mode registered
+-- (M.code_mode_args), when `executable` is a boggart it can name.
+function M.argv(b,thread,executable)
   if b.args~=nil then return b.args end
-  if b.provider~='boggart'then return {}end
+  if b.provider~='boggart'then return M.code_mode_args(b,executable)or {}end
   local args={'--tui'}
   if b.model then args[#args+1]='--model';args[#args+1]=b.model end
   if b.effort then args[#args+1]='--effort';args[#args+1]=b.effort end
   local resume=b.resume_id or thread and thread.session_id
   if resume then args[#args+1]='--resume';args[#args+1]=tostring(resume)end
   return args
+end
+-- The options that give claude or codex the `boggart-code` MCP server for one
+-- session, leaving their own configuration alone (BBONE-176). They name a
+-- program and no secret: it finds its pane and gets its token itself
+-- (lua/mcppane.lua). nil for another program, and for one in the OS jail,
+-- which this server's tools are outside of.
+M.PANE_ENV={'BOGGART_SOCKET','BOGGART_PANE_ID','BOGGART_PANE_TOKEN','BOGGART_SERVE_SOCKET','BOGGART_SERVE_URL'}
+function M.code_mode_args(b,executable)
+  local name=executable and executable:match('([^/\\]+)$')
+  if name~='boggart'or b.sandbox or b.structured or type(b.cmd)~='string'or b.cmd:match('([^/]+)$')~=b.provider then return nil end
+  local args={'mcp','--code-mode','--pane'}
+  if b.provider=='claude'then
+    return {'--mcp-config',json.encode{mcpServers={['boggart-code']={command=executable,args=args}}}}
+  elseif b.provider=='codex'then
+    -- Codex gives an MCP server only the variables its config names, and gives
+    -- up on a call before exec's longest hold (30 s) unless told otherwise
+    local key='mcp_servers.boggart-code.'
+    return {'-c',key..'command='..json.encode(executable),'-c',key..'args='..json.encode(args),
+      '-c',key..'env_vars='..json.encode(M.PANE_ENV),'-c',key..'tool_timeout_sec=60'}
+  end
 end
 local function safe(value,limit)
   if type(value)~='string'then return nil end
@@ -414,7 +436,7 @@ function Host:_launch(b)
   -- a launch that made its worktree takes it back when nothing ran in it
   local function undo()if created then pcall(require('threadstore').discard,thread.id)end end
   local cwd=thread and thread.cwd or b.cwd
-  local args=M.argv(b,thread)
+  local args=M.argv(b,thread,self.executable)
   -- An agent in the OS jail (BSWARM-36): its terminal's program is started
   -- through `boggart jail`, so it and everything it runs write only to its
   -- own working tree (and, for a Boggart agent, its data dir), never into

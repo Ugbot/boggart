@@ -98,7 +98,7 @@ function M.with_correlation(correlation,fn,...)
   if not result[1] then error(result[2],0) end
   return table.unpack(result,2,result.n)
 end
-local PERM_KEYS = {'mode','approve_all','tool_policy','rules','guards','agent_rules','headless'}
+local PERM_KEYS = {'mode','approve_all','tool_policy','rules','guards','agent_rules','headless','workspace'}
 -- Context handles are opaque; children retain every ancestor restriction.
 --
 -- options.follow (trusted host callback): a function returning the CURRENT
@@ -113,7 +113,7 @@ function M.context(options, parent)
   local handle = {}
   local st = options.state or require('perm').state()
   local legacy = {}
-  for _,k in ipairs({'mode','approve_all','tool_policy','rules','guards','agent_rules','headless'}) do
+  for _,k in ipairs(PERM_KEYS) do
     legacy[k] = copy(st[k])
   end
   local policy = options.policy or st.policy
@@ -157,6 +157,20 @@ function M.turn(handle)
     return c.turn or find(c.parent) or find(c.extra)
   end
   return find(handle or M.current())
+end
+-- The arguments of a call made in a turn that is anchored to a directory which
+-- is not the process's (a code-mode client in a server pane, lua/mcpcode.lua):
+-- its relative paths become absolute there, before anything judges or opens
+-- them, so what is asked about is what is touched.
+local SYS_PATHS = {read=true,write=true,listdir=true,stat=true,mkdir_p=true,rmtree=true,chmod=true,glob=true}
+local function anchored(dir, name, args)
+  local prim=type(name)=='string' and name:match('^sys%.([%w_]+)$')
+  if not prim then return require('perm').in_workdir(dir,name,args) end
+  local p=SYS_PATHS[prim] and type(args.values)=='table' and args.values[1]
+  if type(p)=='string' and p:sub(1,1)~='/' and p:sub(1,1)~='~' then
+    args.values[1]=(p=='' or p=='.') and dir or dir..'/'..p:gsub('^%./','')
+  end
+  return args
 end
 -- A code-mode floor (BBONE-119): a context that admits nothing a code-mode
 -- program may not reach (tools.code_mode_refusal: shells, agent starters,
@@ -556,6 +570,8 @@ function M.call(context, name, args, options)
   if args==nil then args={} end
   args=copy(args)
   if context == nil then context = M.current() or M.context() end
+  local place = M.turn(context)
+  if place and place.anchor and type(args) == 'table' then args = anchored(place.workdir, name, args) end
   serial = serial + 1
   local id = evidence.id('invocation')
   local events, perm = require('events'), require('perm')

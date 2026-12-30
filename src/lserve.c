@@ -982,8 +982,12 @@ static void handle_request(Conn *c, Req *r) {
   }
 
   /* AUTH, in C. When a token is configured every request must carry it; this
-   * is checked before the handler is reached, so no Lua route can forget to. */
-  if (s->token) {
+   * is checked before the handler is reached, so no Lua route can forget to.
+   *
+   * A unix socket has no token: whoever can open it is its owner. One shown
+   * there anyway is a scoped token, and is held to its scope: a revoked one
+   * is refused, not taken for the owner. */
+  if (s->token || (r->auth && strncasecmp(r->auth, "bearer ", 7) == 0 && s->verify_ref != LUA_NOREF)) {
     const char *got = r->auth;
     const char *bearer = NULL;
     if (got) {
@@ -1002,7 +1006,7 @@ static void handle_request(Conn *c, Req *r) {
       }
       bearer=query_token;
     }
-    if (!bearer || !ct_equal(bearer, strlen(bearer), s->token, s->token_len)) {
+    if (!bearer || !s->token || !ct_equal(bearer, strlen(bearer), s->token, s->token_len)) {
       /* Not the listener's own token: a scoped, revocable token (BMUX-217)
        * is checked by the Lua verifier, which holds only their hashes and
        * compares those in constant time. The bearer goes to that one function

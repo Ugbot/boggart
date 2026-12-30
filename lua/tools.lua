@@ -379,7 +379,9 @@ function M.agent_workdir()
   local aid = sched and sched.current and sched.current()
   local rec = aid ~= nil and bog.thread and bog.thread.live_recs and bog.thread.live_recs[aid]
   if rec and type(rec.workdir) == "string" and rec.workdir ~= "" then return rec.workdir end
-  return nil
+  -- a code-mode run started from a server pane (lua/mcpcode.lua)
+  local turn = require("invoke").turn()
+  return turn and turn.anchor and turn.workdir or nil
 end
 
 -- Where a bash call starts: the calling agent's directory, the bound thread's
@@ -773,6 +775,11 @@ local primitive_runners = {
   ["sys.stat"]=function(p) return toolfs.stat(p) end,
   ["sys.mkdir_p"]=function(p) return toolfs.mkdir_p(p) end,
   ["sys.glob"]=function(p) return toolfs.glob(p) end,
+  -- where a relative path is taken from (invoke.lua, anchored)
+  ["sys.cwd"]=function()
+    local turn=require("invoke").turn()
+    return turn and turn.anchor and turn.workdir or sys.cwd()
+  end,
 }
 -- Generated code's sys.exec is the model's shell too: it is marked as bash's
 -- is, and runs in the same OS jail (lua/jail.lua). The global sys.exec stays

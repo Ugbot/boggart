@@ -79,7 +79,8 @@ function Service:observe(rec,pane)
   self.entries[rec.id]=entry;return entry
 end
 function Service:revoke(id)
-  self.panes[id]=nil
+  local pane=self.panes[id];self.panes[id]=nil
+  if pane and pane.ended then pcall(pane.ended)end
   for _,entry in pairs(self.entries)do if entry.pane==id then
     local rec=entry.rec
     if entry.attached then self:_detach(entry)
@@ -140,6 +141,17 @@ function Service:handle(req)
     return answer(201,{agent_id=rec.id,lease=entry.lease,event_token=entry.event_token})
   end
   if req.path=='/bmux/agents/attach' then return self:_attach(pane,body)end
+  -- a token for this server's code mode (lua/bmux/codetokens.lua): only a
+  -- server's pane has one to give
+  if req.path=='/bmux/code-token' and pane.code_token then
+    if body.cwd~=nil and not label(body.cwd,4096)then return answer(400,{error='invalid cwd'})end
+    local granted,status,why=pane.code_token(body.cwd)
+    if not granted then return answer(status,{error=why})end
+    return answer(200,granted)
+  end
+  if req.path=='/bmux/code-token/end' and pane.end_code_token then
+    return answer(200,{ended=label(body.id,128)and pane.end_code_token(body.id)or false})
+  end
   local entry=type(body.agent_id)=='string' and self.entries[body.agent_id]
   if req.path=='/bmux/agents/sync' or req.path=='/bmux/agents/detach' then
     if not entry or not entry.attached or entry.finished or entry.pane~=pane.id or not label(body.lease,128)

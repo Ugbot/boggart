@@ -26,6 +26,11 @@ and runtime control are separate grants:
 | `POST /fleet/ops` | `control:POST:/fleet/ops` | 202 `{accepted, op}`: diff, commit, push or pr (a pull request) in the agent's cwd |
 | `GET /fleet/ops/:id` | `control:GET:/fleet/ops/([%w_]+)` | The operation's state and result |
 
+A launch of `claude` or `codex` with no `args` and no `sandbox` starts with this
+server's code mode registered for that session
+([code-mode-clients.md](code-mode-clients.md#in-a-pane-of-boggart-serve)).
+`args`, an empty list included, is passed as it is.
+
 Query parameters are rejected. The existing scheduler `/agents` route remains
 compatible. Snapshots carry `v=1`, the layout host's `host_id`, a monotonic
 revision and ordered `agents`. Each row includes identity/generation,

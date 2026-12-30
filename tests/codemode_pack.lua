@@ -52,13 +52,16 @@ do
   local s = assert(C.snippet("codex", odd))
   ck(s:find("[mcp_servers.boggart-code]", 1, true), "codex: a server table")
   ck(s:find('command = "/opt/my tools/it\'s \\"here\\"/boggart"', 1, true), "codex: the path is one escaped TOML string [" .. s .. "]")
-  ck(s:find('args = ["mcp", "--code-mode"]', 1, true), "codex: args are mcp --code-mode")
-  ck(s:find("codex mcp add boggart-code -- '/opt/my tools/it'\\''s \"here\"/boggart' mcp --code-mode", 1, true),
-     "codex: the add command quotes the path as one shell word [" .. s .. "]")
+  ck(s:find('args = ["mcp", "--code-mode", "--pane"]', 1, true), "codex: args are mcp --code-mode --pane")
+  ck(s:find('env_vars = ["BOGGART_SOCKET", "BOGGART_PANE_ID", "BOGGART_PANE_TOKEN"', 1, true),
+     "codex: the pane's variables are passed on [" .. s .. "]")
   ck(s:find("tool_timeout_sec = 60", 1, true), "codex: a per-call limit longer than exec's 30 s hold")
 end
 do
-  local s = assert(C.snippet("claude", "/usr/local/bin/boggart", "bc"))
+  local s = assert(C.snippet("claude", odd))
+  ck(s:find("-- '/opt/my tools/it'\\''s \"here\"/boggart' mcp --code-mode", 1, true),
+     "claude: the add command quotes the path as one shell word [" .. s .. "]")
+  s = assert(C.snippet("claude", "/usr/local/bin/boggart", "bc"))
   ck(s:find("claude mcp add -s user bc -- /usr/local/bin/boggart mcp --code-mode", 1, true), "claude: the add command [" .. s .. "]")
   local j = json.decode(s:match("\n(%{.*%})%s*$"))
   eq(j.mcpServers.bc.command, "/usr/local/bin/boggart", "claude: the .mcp.json form names the binary")
@@ -66,7 +69,7 @@ end
 do
   local j = json.decode(assert(C.snippet("json", odd)))
   eq(j.mcpServers["boggart-code"].command, odd, "json: the path round-trips")
-  eq(table.concat(j.mcpServers["boggart-code"].args, " "), "mcp --code-mode", "json: args")
+  eq(table.concat(j.mcpServers["boggart-code"].args, " "), "mcp --code-mode --pane", "json: args")
 end
 local s, err = C.snippet("vim", "/b")
 ck(s == nil and tostring(err):find("unknown client 'vim'", 1, true), "an unknown client is refused: " .. tostring(err))
@@ -132,6 +135,20 @@ else
   table.sort(names)
   eq(table.concat(names, ","), "cancel,end_task,exec,show_required_actions,wait", "the plugin launcher serves the code-mode tools")
   os.remove(req)
+
+  -- In a pane of a serve it asks for that serve's code mode, of a boggart
+  -- that has it.
+  for _, c in ipairs({ { "[--code-mode] [--pane]", "mcp --code-mode --pane" }, { "[--code-mode]", "mcp --code-mode" } }) do
+    local stub = os.tmpname()
+    f = assert(io.open(stub, "wb"))
+    f:write("#!/bin/sh\n[ \"$2\" = --help ] && { echo '", c[1], "' >&2; exit 0; }\necho \"$*\"\n"); f:close()
+    sh(string.format("chmod 700 %q", stub))
+    out = sh(string.format("BOGGART_PANE_TOKEN=x BOGGART_BIN=%q /bin/sh %q --code-mode < /dev/null", stub, plugin .. "/bin/boggart-mcp"))
+    eq(out:match("^([^\n]*)"), c[2], "the launcher in a pane, for a boggart whose help says " .. c[1])
+    out = sh(string.format("env -u BOGGART_PANE_TOKEN BOGGART_BIN=%q /bin/sh %q --code-mode < /dev/null", stub, plugin .. "/bin/boggart-mcp"))
+    eq(out:match("^([^\n]*)"), "mcp --code-mode", "and outside one")
+    os.remove(stub)
+  end
 
   -- No boggart anywhere it looks: a clear reason and 127, not a hang.
   local empty = os.tmpname(); os.remove(empty); sys.mkdir_p(empty)

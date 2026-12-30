@@ -9,6 +9,10 @@
 #
 # BOGGART_BIN names the binary outright (set it in the plugin's env, or in the
 # shell that starts the client).
+#
+# In a pane of `boggart serve` it adds --pane: the programs then run on that
+# server, listed there and with their approvals in its inbox. A boggart too old
+# to know --pane runs them itself, as it does outside a pane.
 
 find_boggart() {
   if [ -n "${BOGGART_BIN:-}" ]; then
@@ -39,4 +43,7 @@ find_boggart() {
 }
 
 bin=$(find_boggart) || exit 127
+if [ -n "${BOGGART_PANE_TOKEN:-}" ] && "$bin" mcp --help 2>&1 | grep -q -e '--pane'; then
+  set -- "$@" --pane
+fi
 exec "$bin" mcp "$@"

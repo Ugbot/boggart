@@ -83,7 +83,7 @@ claude mcp add boggart -- boggart mcp
 claude mcp add boggart-agent -- boggart mcp --allow boggart_run
 ```
 
-`boggart mcp [--protocol auto|legacy|modern] [--allow name[,name]] [--timeout S] [--profile default|code] [--code-mode]`
+`boggart mcp [--protocol auto|legacy|modern] [--allow name[,name]] [--timeout S] [--profile default|code] [--code-mode] [--pane]`
 serves newline-delimited JSON-RPC on stdin/stdout until stdin closes. Before
 this, `boggart mcp` was a one-shot prompt with the text "mcp".
 
@@ -241,6 +241,10 @@ serve's bearer token like every other route (401 without it). `GET /mcp` is
 405: the server sends no stream of its own. The allow-list is the default plus
 `BOGGART_MCP_ALLOW` and `config.mcp_serve.allow`. `BOGGART_MCP_PROFILE=code`
 makes `POST /mcp` serve code mode instead.
+
+A client in one of the serve's own panes reaches it with `boggart mcp
+--code-mode --pane`, which has a token of its own for as long as the pane lives
+([code-mode-clients.md](code-mode-clients.md#in-a-pane-of-boggart-serve)).
 
 `POST /mcp/code` always serves the code profile, so one serve offers both
 surfaces. A run is an actor on the serve's loop and goes on between requests.

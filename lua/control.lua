@@ -327,6 +327,11 @@ local function dispatch(req)
                 or req.path:match("^/team/shares/[^/]+/stream$"))) then
               return err(403, "a follower's token can only read its share's events and stream")
             end
+          elseif scope == "code" then
+            -- an MCP client in a server pane (lua/bmux/codetokens.lua)
+            if not (req.method == "POST" and req.path == "/mcp/code") then
+              return err(403, "a pane's code-mode token reaches only POST /mcp/code")
+            end
           elseif scope == "read" then
             if req.method ~= "GET" and req.method ~= "HEAD" then
               return err(403, "this token is read-only")
@@ -1294,6 +1299,9 @@ end
 -- One code-mode POST: answered at once, or held while its run goes on.
 local function mcp_code_post(req, ctx)
   ctx.caller = require("approvals").decider(req)   -- whose run an exec starts (lua/mcpcode.lua)
+  -- a client in a server pane works where it was started, not where we were
+  local pane = M.panes and M.panes.code:of(req.token_id)
+  ctx.workspace = pane and pane.cwd or nil
   local r = require("mcpserve").handle_line(req.body or "", ctx, nil)
   if r == nil then return 202, "", { content_type = "application/json" } end
   if type(req.reply) == "userdata" then
@@ -1590,10 +1598,10 @@ function M.start(opts)
   M.starting=true
   local srv, why = serve.listen{
     host = host, port = port, socket=opts.socket, token = token, profile=opts.profile,
-    -- scoped, revocable tokens and pairing codes (BMUX-217): only on a
-    -- listener that has a token of its own; their hashes live in
-    -- $BOGGART_HOME/serve/tokens.json
-    verify = token and opts.scoped_tokens ~= false and function(bearer)
+    -- scoped, revocable tokens and pairing codes (BMUX-217); their hashes live
+    -- in $BOGGART_HOME/serve/tokens.json. A socket needs no token, but one
+    -- that is shown there still says whose request it is and what it may do.
+    verify = (token or opts.socket) and opts.scoped_tokens ~= false and function(bearer)
       local okv, id, scope = pcall(require("servetokens").verify, bearer)
       if okv and id then return id, scope end
       return nil
@@ -1688,7 +1696,14 @@ function M.start(opts)
         if not fleet then return false end
         for _, s in pairs(fleet.sessions) do if s.entry == entry then return true end end
         return false
-      end}
+      end,
+      jailed=function(entry)
+        for _, s in pairs(M.fleet and M.fleet.sessions or {}) do
+          if s.entry == entry then return s.sandbox ~= nil and s.sandbox.mode ~= "off" end
+        end
+        return false
+      end,
+      code_ended=function(id) if M.stop_caller_runs then M.stop_caller_runs(id) end end}
     M.panes = panes
     if not panes then bog.events.emit("serve:panes_unavailable", { error = tostring(perr) }) end
   end

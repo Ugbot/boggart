@@ -20,6 +20,8 @@
 -- put on the terminal entry, in a route response, an event or a log line.
 local uv=require 'uv'
 local M={};local Host={};Host.__index=Host
+-- The pane token also gets an MCP client in the pane a token of the serve for
+-- its code mode (lua/bmux/codetokens.lua), which ends with the pane too.
 local NAMES={'BOGGART_SOCKET','BOGGART_PANE_ID','BOGGART_PANE_TOKEN','BOGGART_AGENT_ID',
   'BOGGART_AGENT_EVENT_TOKEN','BOGGART_AGENT_PROVIDER','BOGGART_SERVE_SOCKET','BOGGART_SERVE_URL','BOGGART_TERMINAL_ID'}
 M.names=NAMES
@@ -32,8 +34,10 @@ local function directory()
   return uv.fs_mkdtemp(template)
 end
 
--- new{terminals=, registry=, serve_socket=, serve_url=, owned=} -> host | nil, why
--- owned(entry) says a terminal belongs to a Fleet launch, which discovery skips
+-- new{terminals=, registry=, serve_socket=, serve_url=, owned=, jailed=, code_ended=} -> host | nil, why
+-- owned(entry) says a terminal belongs to a Fleet launch, which discovery skips;
+-- jailed(entry) that its program runs in the OS jail; code_ended(token_id) runs
+-- when a code-mode token of a pane ends
 function M.new(opts)
   local terminals=assert(opts.terminals,'pane host needs a terminal registry')
   local dir,why=directory();if not dir then return nil,why end
@@ -42,6 +46,7 @@ function M.new(opts)
     serve_socket=opts.serve_socket,serve_url=opts.serve_url},Host)
   self.service=require('manualfleet').new{registry=opts.registry or require('fleet').default,
     clock=function()return uv.hrtime()/1e9 end,changed=opts.changed}
+  self.code=require('bmux.codetokens').new{jailed=opts.jailed,ended=opts.code_ended}
   local server,failure=serve.listen{socket=self.socket,body_limit=32768,
     handler=function(req)return self.service:handle(req)end}
   if not server then uv.fs_rmdir(dir);return nil,failure end
@@ -67,6 +72,9 @@ function Host:_open(entry)
     return not terminals:status(entry).process_exited
   end}
   self.by_entry[entry]=pane.id
+  pane.code_token=function(cwd)return self.code:grant(entry,cwd)end
+  pane.end_code_token=function(id)return self.code:drop(entry,id)end
+  pane.ended=function()self.code:retire(entry)end
   local env={'BOGGART_SOCKET='..self.socket,'BOGGART_PANE_ID='..pane.id,'BOGGART_PANE_TOKEN='..pane.token,
     'BOGGART_TERMINAL_ID='..entry.id,
     -- An outer pane's agent identity must not leak into this one; empty is "unset" to bctl.

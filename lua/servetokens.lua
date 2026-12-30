@@ -37,8 +37,9 @@ M.SCOPES = { read = true, write = true }
 -- Scopes a token can hold but a pairing code cannot grant: they only make
 -- sense with a record that says whose they are (lua/teamhub.lua, BTEAM-22,
 -- BTEAM-31). "team" is a principal's own key, reaching /team/ routes only;
--- "follow" reads one shared session's events and nothing else.
-M.TOKEN_SCOPES = { read = true, write = true, team = true, follow = true }
+-- "follow" reads one shared session's events and nothing else; "code" is a
+-- server pane's, reaching POST /mcp/code only (lua/bmux/codetokens.lua).
+M.TOKEN_SCOPES = { read = true, write = true, team = true, follow = true, code = true }
 M.INVITE_TTL = 24 * 3600
 M.INVITE_TTL_MAX = 30 * 24 * 3600
 
@@ -160,13 +161,14 @@ end
 local function public(r)
   return { id = r.id, kind = r.kind or "token", scope = r.scope, label = r.label,
     created_at = r.created_at, expires_at = r.expires_at, grants = r.grants,
-    paired_from = r.paired_from, principal = r.principal, share = r.share, invite = r.invite }
+    paired_from = r.paired_from, principal = r.principal, share = r.share, invite = r.invite,
+    pane = r.pane, serve = r.serve, pid = r.pid }
 end
 M.public = public
 
 -- mint(scope, label) -> secret, record. The secret is returned once.
 function M.mint(scope, label, extra)
-  if not M.TOKEN_SCOPES[scope] then return nil, "scope must be read, write, team or follow" end
+  if not M.TOKEN_SCOPES[scope] then return nil, "scope must be read, write, team, follow or code" end
   local list = M.load()
   local s = secret(24)
   local r = { id = new_id(list), kind = "token", scope = scope, hash = sha256(s),
@@ -300,6 +302,8 @@ function M.verify(bearer)
     return hit.id, hit.kind
   end
   if not M.TOKEN_SCOPES[hit.scope] then return nil end
+  -- a pane's token ends with the serve that has the pane, cleanly or not
+  if hit.scope == "code" and hit.serve ~= require("perm").process_tag() then return nil end
   return hit.id, hit.scope
 end
 

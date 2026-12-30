@@ -487,6 +487,29 @@ local function answer(v)
   return r
 end
 
+-- A client in a server pane works in its own directory, `dir`, not in the
+-- serve's: the serve's rules and mode, read at each call as they always are,
+-- with that directory for a workspace, and relative paths taken from it.
+-- Changes `hooks`; -> the state the run's calls are asked under.
+local function elsewhere(dir, hooks)
+  local perm = require("perm")
+  local function now()
+    local st = {}
+    for k, v in pairs(perm.state()) do st[k] = v end
+    st.workspace = dir
+    return st
+  end
+  hooks.owns_mode, hooks.anchor, hooks.follow = true, true, now
+  local track = hooks.before_track
+  if track then
+    hooks.before_track = function(rec)
+      rec.perm_state = nil -- "always" is for the serve, not for one run's copy
+      return track(rec)
+    end
+  end
+  return now()
+end
+
 local function start(ctx, st, a)
   local perm = require("perm")
   st.seq = st.seq + 1
@@ -529,7 +552,8 @@ local function start(ctx, st, a)
   -- the headless rules are asked.
   local hooks = parks(ctx) and park_hooks(run, a.program) or {}
   hooks.context = require("invoke").code_mode_context()
-  local runner = perm.wrap_run(bog.tools.run, perm.state(), hooks)
+  local gate = ctx.workspace and elsewhere(ctx.workspace, hooks) or perm.state()
+  local runner = perm.wrap_run(bog.tools.run, gate, hooks)
   local co = coroutine.create(function()
     if run.span then otlp.push(run.span) end
     -- The lua tool's own running-time deadline is the shorter of its host cap
@@ -914,6 +938,17 @@ function M.install(C, contexts)
   -- left going would keep the process up until its deadline.
   function C.stop_runs()
     for _, ctx in ipairs(contexts()) do M.shutdown(ctx) end
+  end
+  -- A client's token has ended (its pane closed): nobody is left to read what
+  -- its runs answer, or to go on from an ask one waits on.
+  function C.stop_caller_runs(token)
+    for _, ctx in ipairs(contexts()) do
+      for _, run in pairs(ctx.code and ctx.code.runs or {}) do
+        if run.caller.token == token then
+          stop(run, "cancelled", { kind = "cancelled", status = 499, message = "the client's pane closed" })
+        end
+      end
+    end
   end
 
   C.route("GET", "/runs", function(req)

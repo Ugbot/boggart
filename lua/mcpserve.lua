@@ -398,7 +398,7 @@ function M.handle_line(line, ctx, notify)
 end
 
 local USAGE = [==[usage: boggart mcp [--protocol auto|legacy|modern] [--allow name[,name...]] [--timeout SECONDS]
-                   [--profile default|code] [--code-mode]
+                   [--profile default|code] [--code-mode] [--pane]
 
 Serve boggart's tools over MCP on stdin/stdout (newline-delimited JSON-RPC).
 Read-only tools are offered by default; --allow (repeatable, `*` wildcards) or
@@ -413,6 +413,10 @@ show_required_actions instead: the client sends a Lua program that calls
 boggart's tools (tools.call) and follows the run by its run_id. Runs keep
 going between calls; notifications/cancelled on an exec cancels its run.
 `boggart serve` offers the same surface on POST /mcp/code.
+
+--pane, with code mode, uses the boggart serve whose terminal pane this runs
+in: its runs, its approval inbox, in this directory. Outside a pane it changes
+nothing.
 
   claude mcp add boggart -- boggart mcp
 ]==]
@@ -441,6 +445,8 @@ function M.parse_args(args)
       o.allow[#o.allow + 1] = args[i + 1]; i = i + 1
     elseif a:match("^%-%-allow=") then
       o.allow[#o.allow + 1] = a:match("=(.*)$")
+    elseif a == "--pane" then
+      o.pane = true
     elseif a == "--code-mode" then
       M.apply_profile(o, "code")
     elseif a == "--profile" or a:match("^%-%-profile=") then
@@ -457,6 +463,7 @@ function M.parse_args(args)
     end
     i = i + 1
   end
+  if o.pane and not o.code_mode then return nil, "--pane goes with --code-mode" end
   return o
 end
 
@@ -469,6 +476,18 @@ function M.stdio_main(args)
   local function send(obj)
     out:write(json.encode(obj), "\n")
     out:flush()
+  end
+  if o.pane then
+    local P = require("mcppane")
+    local conn, why = P.open()
+    if conn then
+      return require("turnevents").with_protocol_stdout(function()
+        P.relay(conn, function(line) out:write(line, "\n"); out:flush() end)
+        P.close(conn)
+        return 0
+      end)
+    end
+    if P.env() then io.stderr:write("boggart mcp: running programs here, not on this pane's server: ", why, "\n") end
   end
   local ctx = M.context(o)
   -- a worker booting while the client says hello, so the first exec does not

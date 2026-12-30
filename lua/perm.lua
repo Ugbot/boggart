@@ -3073,7 +3073,9 @@ function M.wrap_run(run, st, hooks)
   if not follow and hooks.owns_mode==true then follow=function() return st end end
   local context=invoke.context({state=st,approve=hooks.on_ask and approve or nil,
     owns_mode=hooks.owns_mode==true,follow=follow,
-    turn=invoke.turn(hooks.context) or {workdir=st.workspace}},hooks.context)
+    -- anchor: the calls' relative paths are the workspace's, not the
+    -- process's (invoke.lua); a thread's turn has the process there already
+    turn=invoke.turn(hooks.context) or {workdir=st.workspace,anchor=hooks.anchor==true or nil}},hooks.context)
   return function(name,input)
     local options
     if run and run~=require("tools").run then options={runner=run} end
