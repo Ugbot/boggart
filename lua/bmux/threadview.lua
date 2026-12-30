@@ -212,8 +212,10 @@ function M.rows(threads)
         queued = math.tointeger(num(t.queued) or 0) or 0,
         -- a multi-repo thread's repository names, primary first (BMUX-221)
         repos = M.repo_names(t.repos),
-        -- a live owner lease (BSTUD-87): some process drives its session
-        leased = type(t.leased) == "table" and (math.tointeger(num(t.leased.pid)) or true) or nil,
+        -- a live owner lease (BSTUD-87): some process drives its session. A
+        -- JSON null is an empty table (json.null): nobody does (BSTUD-84)
+        leased = type(t.leased) == "table" and next(t.leased) ~= nil
+          and (math.tointeger(num(t.leased.pid)) or true) or nil,
       }
       local state = row.turn == "running" and "running" or row.turn == "queued" and "queued" or row.state
       row.glyph = M.GLYPH[state] or (state == "queued" and "~") or " "

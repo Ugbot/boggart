@@ -27,6 +27,12 @@ eq(b.badges[1], 'running', 'a running turn leads the badges')
 eq(b.glyph, '*', 'running glyph')
 eq(b.dirty_known, false, 'dirty null is unknown, not clean')
 ck(not c.title:find('\27', 1, true), 'control bytes are stripped from titles')
+-- who drives its session: a null lease is nobody (BSTUD-84)
+do
+  local held = View.rows({ { id = 't_f', leased = json.null }, { id = 't_g', leased = { pid = 7, host = 'h' } }, { id = 't_h' } })
+  eq(held[1].leased, nil, 'a thread with a null lease is free')
+  eq(held[2].leased, 7, 'a leased one names the process'); eq(held[3].leased, nil, 'none named: free')
+end
 
 -- a PR's URL is painted: no control bytes, from the status or the link (BTEAM-61);
 -- a merge GitHub queued says so (BMUX-277)

@@ -3098,11 +3098,12 @@ set(_pane_suites_tail studio_bmux_sidebar studio_chooser studio_present_probe st
 # studio_thread_asks: the Asks tab, a thread's and its children's approvals (BMUX-206)
 # studio_inbox: the cross-agent approval Inbox, two structured Claude Code
 # stand-ins' asks and a local one (BMUX-164, BMUX-334)
+# studio_bmux_resume: Resume on a joined server lists its sessions (BSTUD-84);
 # studio_goals: the Goals tab moves a goal's shared selection by key and click,
 # and follows a move made in bmux (BSWARM-15)
 # studio_readalong: the Read along tab over another serve's share (BTEAM-32)
 set(_thread_suites studio_threads studio_review studio_timeline studio_thread_from_ticket studio_thread_followups
-  studio_thread_asks studio_inbox studio_goals studio_readalong)
+  studio_thread_asks studio_inbox studio_goals studio_readalong studio_bmux_resume)
 boggart_declare_lua_suites(${_pane_suites} ${_pane_suites_tail} studio_terminal_vim
   terminal_process_studio studio_default_extensions studio_terminal_apps studio_bmux_autostart ${_thread_suites})
 if(TARGET boggart-studio)
