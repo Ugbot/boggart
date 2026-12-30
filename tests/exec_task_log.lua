@@ -176,6 +176,21 @@ do
   ok(r1.run_id ~= a.run_id and call(again, "wait", { run_id = a.run_id }).kind == "not_found",
     "caller: an earlier serve's run id names nothing here")
   call(again, "cancel", { run_id = r1.run_id })
+
+  -- a run nobody asks about ends at its deadline, also when the loop's clock
+  -- was behind when the run began, so that its timer fires early
+  local uv = require("uv")
+  local late = call(again, "exec", { program = "while true do tools.search('x') end", intent = "warm", wait_ms = 0 })
+  call(again, "cancel", { run_id = late.run_id })
+  uv.update_time()
+  local t0 = uv.hrtime()
+  while uv.hrtime() - t0 < 300e6 do end -- 300 ms in which the loop did not turn
+  late = call(again, "exec", { program = "while true do tools.search('x') end", intent = "late", run_timeout_ms = 200, wait_ms = 0 })
+  local ended
+  bog.events.on("run:end", function(_, d) if d.run_id == late.run_id then ended = d.status end end, { source = "exec_task_log" })
+  t0 = uv.hrtime()
+  while not ended and uv.hrtime() - t0 < 5e9 do uv.run("nowait"); uv.sleep(5) end
+  eq(ended, "timeout", "deadline: the run ended with nobody asking")
 end
 
 if failed == 0 then

@@ -566,7 +566,12 @@ local function start(ctx, st, a)
     -- set again when an ask is answered: the wait moved the deadline
     function run.arm_deadline()
       if not run.timer then return end
-      run.timer:start(math.max(1, math.ceil(run.deadline_ms - now_ms()) + 1), 0, function() reap(st) end)
+      run.timer:start(math.max(1, math.ceil(run.deadline_ms - now_ms()) + 1), 0, function()
+        reap(st)
+        -- a timer counts from the loop's cached time, which is behind hrtime
+        -- after a slow callback, so it can fire before the deadline: go again
+        if not terminal(run) and #(run.asks or {}) == 0 then run.arm_deadline() end
+      end)
     end
     run.arm_deadline()
   end
