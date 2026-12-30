@@ -73,7 +73,8 @@ function M.take(st, text)
   local A = require("threadattach")
   local items = {}
   for _, a in ipairs(list) do items[#items + 1] = { name = A.safe_name(a.name), data = a.data } end
-  local home = (bog and bog.userdir) or "."
+  local home = bog and bog.userdir
+  if not home then return nil, "there is no data directory to keep the paste in" end
   -- these belong to no thread, so no archive purges them: age them out here
   pcall(A.prune, home .. "/attachments/tui", A.UNOWNED_KEEP_S)
   local stored, why = A.store_at(home .. "/attachments/tui", items, home .. "/attachments")

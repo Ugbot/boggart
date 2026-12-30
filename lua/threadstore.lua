@@ -1016,6 +1016,14 @@ function M.remove(id, opts)
   -- its branch or refs (a removed thread whose branch landed later)
   if row.state == "removed" and not (opts.delete_branch or opts.collapse_refs) then return row end
   if type(_G.git) ~= "table" then return nil, "internal", "git capability unavailable" end
+  -- the last turn's checkpoints in the other repositories may still be being
+  -- taken by this process: not while their worktrees are pulled from under
+  -- them, nor after the refs were dropped (BMUX-314)
+  local TO = package.loaded.threadops
+  if TO and not opts.dry_run then
+    local okw, wwhy = TO.wait_extras(row.id)
+    if not okw then return nil, "busy", wwhy end
+  end
   local me = math.tointeger(opts.pid) or uv.os_getpid()
   local lrow = db():query("SELECT " .. OWNER .. " FROM threads WHERE id=?", { row.id })[1]
   if live(lrow) and not (lrow.owner_pid == me and here(lrow)) then

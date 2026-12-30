@@ -735,7 +735,7 @@ end
 -- repositories does not hold the serve loop for each one. Outside a running
 -- loop (a CLI, a test's main chunk) or already off the loop, they run inline.
 -- A revert waits for a thread's pending extras, up to EXTRA_WAIT_S, before it
--- reads their refs. thread:checkpoint_repos reports each repository.
+-- reads their refs, and a removal before it drops them. thread:checkpoint_repos reports each repository.
 M.EXTRA_WAIT_S = 120
 local extra_pending = {}   -- thread id -> extra checkpoint runs in flight
 local extra_seq = 0
@@ -2719,7 +2719,7 @@ local function repo_report(row, repos, done, failed, what)
   if #done == 0 then
     local parts = {}
     for _, f in ipairs(failed) do parts[#parts + 1] = f.name .. ": " .. f.error end
-    return nil, "internal", what .. " failed in every repository: " .. table.concat(parts, "; ")
+    return nil, "internal", (what == "pushed" and "push" or what) .. " failed in every repository: " .. table.concat(parts, "; ")
   end
   local res = { repos = repos, done = done }
   if #failed > 0 then
@@ -2737,8 +2737,16 @@ function M.push_repos(row, remote, opts)
   if not targets then return nil, tcode, twhy end
   local idle = tcode
   local branch = targets[1].branch
-  local okg, gcode, gwhy = gate({ "git push -u " .. remote .. " " .. branch,
-                                  "git push " .. remote .. " " .. branch }, opts.confirmed)
+  -- every branch that will be pushed: repositories may be on different ones
+  local commands, named = {}, {}
+  for _, t in ipairs(targets) do
+    if not named[t.branch] then
+      named[t.branch] = true
+      commands[#commands + 1] = "git push -u " .. remote .. " " .. t.branch
+      commands[#commands + 1] = "git push " .. remote .. " " .. t.branch
+    end
+  end
+  local okg, gcode, gwhy = gate(commands, opts.confirmed)
   if not okg then return nil, gcode, gwhy end
   return run_verb(row.id, "push", opts, function()
     local repos, done, failed = {}, {}, {}
@@ -2784,6 +2792,23 @@ function M.pr_repos(row, remote, opts)
         "git push " .. remote .. " " .. t.branch }, opts.confirmed)
       if not okg then return nil, gcode, gwhy end
       works[#works + 1] = { t = t, work = function()
+        -- its state is read again first, as for one repository (M.pr)
+        local TP = require("threadpr")
+        local st, scode, swhy = TP.status(t.row, { target = l.url })
+        if scode == "not_found" then
+          return nil, "conflict", "gh does not find the linked pull request #" .. tostring(l.number) .. " (" .. l.url
+            .. "): nothing was pushed or opened. If it is gone, unlink it from the thread and try again"
+        end
+        if not st then
+          return nil, scode, "could not read pull request #" .. tostring(l.number) .. " before pushing: " .. tostring(swhy)
+        end
+        if st.state ~= "open" or (st.head ~= nil and st.head ~= t.branch) then
+          TP.save(row.id, st)
+          local work, wcode, wwhy = M._pr_create(t.row, t.branch, remote, { title = opts.title, body = opts.body,
+            base = opts.repo and opts.base or nil, confirmed = opts.confirmed, repo_name = t.e.name })
+          if not work then return nil, wcode, wwhy end
+          return work()
+        end
         local p, perr = require("ship").push{ cwd = t.e.cwd, remote = remote, branch = t.branch,
           thread_id = row.id, timeout_s = M.PUSH_TIMEOUT, tag = "threadops:push:" .. row.id }
         if not p then return nil, push_code(tostring(perr)), "git push: " .. tostring(perr) end

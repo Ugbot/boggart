@@ -374,7 +374,9 @@ checkpoint (`no_checkpoint`), without a worktree (`no_worktree`), or whose
 steps failed (put back as it was, `internal`) is skipped and named, with a
 `warning`. Unpushed commits or edits no turn made in any repository refuse
 the revert as they do in the first. Removal (DELETE, gc, cleanup) judges
-every repository: uncommitted changes, or commits on no remote in another
+every repository, and first waits for the last turn's checkpoints in the
+other repositories (409 `busy` if they do not finish in 120 s):
+uncommitted changes, or commits on no remote in another
 repository, keep the thread unless discarded or forced; each worktree gets a
 `final` checkpoint and goes. Another repository's branch goes when the
 thread never committed there (its tip is still `base_sha`; compare-and-delete)
@@ -392,8 +394,9 @@ existing?} | {name, nothing} | {name, error}]` and `done`, and one that fails
 after another succeeded is `partial: true` with `failed` and a `warning`
 ("pushed in lib; NOT in app (...)", also `thread:warning`). When every
 repository fails the op fails with each repository's reason. A pull request
-is linked on the thread with its `repo`; an open one linked for a repository
-is updated by the push rather than opened again. `boggart thread new --repos
+is linked on the thread with its `repo`; one linked for a repository has its
+state read again through gh, and is updated by the push when still open; one
+merged or closed meanwhile is followed by a new one. `boggart thread new --repos
 PATH[,PATH]|project` opens one from the CLI, and `boggart thread commit|push|pr
 [--repo NAME]` prints one line per repository and exits 1 when one failed.
 Forks act on the first repository.
@@ -635,7 +638,10 @@ last. Asks from a trigger's thread turn park in the inbox like any other.
 In a serve a targeted firing is delivered by a background actor with its git
 off the loop (BMUX-237): the fire route and the trigger clock answer at once,
 and the outcome is `trigger:delivered {name, thread_id, created}` or
-`trigger:error` with `last_error` on the trigger.
+`trigger:error` with `last_error` on the trigger. One trigger's firings are
+delivered one at a time, in order: up to 20 wait, and a firing past that is
+dropped with `trigger:error` (`busy`). One still waiting when the trigger is
+removed or disabled is not delivered.
 
 ### Follow-ups: queue or steer (BMUX-196)
 

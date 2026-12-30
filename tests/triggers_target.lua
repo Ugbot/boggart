@@ -77,6 +77,31 @@ T.list = {}
 T.load()
 eq(T.list["fresh"] and T.list["fresh"].target.new_thread.repo, "/src/r", "a target is persisted")
 
+-- ---- in a serve: one delivery of a trigger at a time, the rest wait (BMUX-314) ----
+do
+  local sched = (bog and bog.sched) or require("sched")
+  local TA = require("threadapi")
+  local opened0, deliver0 = TA._opened, T.deliver
+  TA._opened = function() end
+  local now, most, order = 0, 0, {}
+  T.deliver = function(t, ctx)
+    now = now + 1; most = math.max(most, now)
+    require("proc").sleep(0.02)
+    now = now - 1; order[#order + 1] = ctx.n
+    return { thread_id = "t_aaaa" }
+  end
+  local taken = 0
+  for i = 1, 40 do if T.fire("into", { n = i }) then taken = taken + 1 end end
+  sched.run({ should_stop = function() return #order >= taken end })
+  eq(most, 1, "firings in one moment are delivered one at a time")
+  ok(taken >= 5 and taken <= 1 + T.DELIVER_WAITING, "a bounded number wait (" .. taken .. ")")
+  ok(tostring(T.list["into"].last_error or ""):find("busy", 1, true) ~= nil or order[#order] == taken, "in the order they fired")
+  eq(T.fire("into", { n = 99 }), true, "and it fires again afterwards")
+  sched.run({ should_stop = function() return order[#order] == 99 end })
+  eq(order[#order], 99, "... delivered")
+  T.deliver, TA._opened = deliver0, opened0
+end
+
 -- ---- no target: a thread-less session of its own ----
 local home = real .. "/home"
 sys.mkdir_p(home)

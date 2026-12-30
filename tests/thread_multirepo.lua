@@ -226,6 +226,40 @@ local result_ok, result_err = xpcall(function()
   eq(op and op.state, "failed", "a push failing everywhere fails")
   ok(tostring(op and op.error):find("app:", 1, true) and tostring(op and op.error):find("lib:", 1, true),
     "... naming each repository (" .. tostring(op and op.error) .. ")")
+  ok(tostring(op and op.error):find("^push failed in every repository") ~= nil, "... in words that read")
+  -- the hook's text on a terminal is the CLI's to clean (BMUX-314)
+  write(phooks .. "/pre-push", "#!/bin/sh\nprintf 'no \\033]0;owned\\007\\033[2Jway\\n' >&2\nexit 1\n")
+  sh(GB .. "config --unset core.hooksPath")
+  do
+    local so, se, rc = cli({ "push", id, "--yes" }, A)
+    eq(rc, 1, "thread push that fails in app exits 1 (" .. se .. ")")
+    ok(so:find("app%s+FAILED") ~= nil and so:find("no way", 1, true) ~= nil and not so:find("[\27\7]"),
+      "... its line carries no escapes: " .. string.format("%q", so))
+    ok(se:find("warning: ", 1, true) ~= nil and not se:find("[\27\7]"), "... nor the warning: " .. string.format("%q", se))
+  end
+  -- every branch that would be pushed is asked for, not the first one's only
+  do
+    local row = ts.get(id)
+    local meta = row.meta
+    sh("git -C " .. q(rb.cwd) .. " checkout -q -b lib-own")
+    meta.repos[1].branch = "lib-own"
+    row = assert(ts.set(id, { meta = meta }))
+    F.commit_in({ cwd = rb.cwd }, "b2d.txt", "own\n", "lib own branch")
+    local perm = require("perm")
+    local decide0 = perm.decide
+    perm.decide = function(_, i) return i.command:find("git push", 1, true) and "ask" or "allow" end
+    local pr, pcode, pwhy = T.push_repos(row, "origin", {})
+    perm.decide = function(_, i) return i.command:find("lib-own", 1, true) and "deny" or "allow" end
+    local dr, dcode = T.push_repos(row, "origin", { confirmed = true })
+    perm.decide = decide0
+    ok(pr == nil and pcode == "confirm_required" and tostring(pwhy):find(th.branch, 1, true) ~= nil
+      and tostring(pwhy):find("lib-own", 1, true) ~= nil, "the question names both branches: " .. tostring(pwhy))
+    ok(dr == nil and dcode == "forbidden", "a rule against the second branch refuses the push (" .. tostring(dcode) .. ")")
+    sh("git -C " .. q(rb.cwd) .. " checkout -q " .. q(th.branch) .. "; git -C " .. q(rb.cwd) .. " merge -q --ff-only lib-own; "
+      .. "git -C " .. q(rb.cwd) .. " branch -q -D lib-own")
+    meta.repos[1].branch = th.branch
+    assert(ts.set(id, { meta = meta }))
+  end
   sh(GA .. "config --unset core.hooksPath"); sh(GB .. "config --unset core.hooksPath")
   -- pull requests: one per repository; gh fails for lib, app's opens: reported
   local gh = F.real .. "/gh"
@@ -251,6 +285,31 @@ local result_ok, result_err = xpcall(function()
   eq(prs[1] and prs[1].repo, "app", "... recorded for app")
   eq(select(2, sh("git -C " .. q(F.real .. "/app.git") .. " rev-parse --verify -q refs/heads/" .. q(th.branch))), 0,
     "app's branch was pushed for its PR")
+  -- app's pull request was merged elsewhere: its state is read again before
+  -- the push, and a new one is opened instead of "updating" it (BMUX-314)
+  write(gh, "#!/bin/sh\n"
+    .. "case \"$(pwd)\" in *lib*) echo https://github.com/o/lib/pull/3; exit 0;; esac\n"
+    .. "if [ \"$1 $2\" = 'pr view' ]; then echo '{\"number\":7,\"url\":\"https://github.com/o/app/pull/7\",\"state\":\"MERGED\","
+    .. "\"headRefName\":\"" .. th.branch .. "\"}'; exit 0; fi\n"
+    .. "echo https://github.com/o/app/pull/8\n")
+  T.gh_bin = function() return gh end
+  F.commit_in({ cwd = th.cwd }, "a2b.txt", "after the merge\n", "app again")
+  s, b = request("POST", "/threads/" .. id .. "/pr", { repo = "app", confirm = true, title = "app again" })
+  op = type(b) == "table" and b.op and wait_op(id, b.op.id)
+  res = op and op.result or {}
+  eq(op and op.state, "done", "a second PR from app (" .. tostring(op and op.error) .. ")")
+  eq(res.url, "https://github.com/o/app/pull/8", "... is a new pull request: the first is merged")
+  local by = {}
+  for _, p in ipairs(T.prs(ts.get(id))) do by[p.url] = p.state end
+  eq(by["https://github.com/o/app/pull/7"], "merged", "... and the thread knows that")
+  -- one gh cannot read is not pushed to
+  write(gh, "#!/bin/sh\necho 'could not connect' >&2; exit 1\n")
+  F.commit_in({ cwd = th.cwd }, "a2c.txt", "third\n", "app third")
+  s, b = request("POST", "/threads/" .. id .. "/pr", { repo = "app", confirm = true })
+  op = type(b) == "table" and b.op and wait_op(id, b.op.id)
+  eq(op and op.state, "failed", "a linked PR that cannot be read fails the verb")
+  ok(sh("git -C " .. q(F.real .. "/app.git") .. " log -1 --format=%s " .. q(th.branch)) ~= "app third", "... with nothing pushed")
+  T.gh_bin = saved_gh
 
   -- one repository's commit fails after the other's succeeded: said, not hidden
   local hooks = F.real .. "/failhooks"
@@ -346,6 +405,39 @@ local result_ok, result_err = xpcall(function()
   s, b = request("POST", "/threads", { project = "mr", repos = "project", title = "again", base = "main" })
   local pt2 = type(b) == "table" and b.thread or {}
   eq(type(pt2.repos) == "table" and #pt2.repos, 2, "... and thread worktrees among the roots are left out")
+  -- a removal right after a turn waits for the other repositories' checkpoints
+  do
+    s, b = request("POST", "/threads", { project = "mr", repos = "project", title = "removed at once", base = "main" })
+    local pq = type(b) == "table" and b.thread or {}
+    write(pq.repos[2].cwd .. "/late.txt", "late\n")
+    local ship = require("ship")
+    local real_cp, gone, held, late = ship.checkpoint_any, false, false, nil
+    ship.checkpoint_any = function(dir, ref)
+      if dir == pq.repos[2].cwd and ref:find("/turn-1", 1, true) and not held then
+        held = true
+        -- the removal below answers only once this is done: a bound, not a wait
+        local t0 = uv.hrtime()
+        while not gone and (uv.hrtime() - t0) / 1e9 < 3 do require("proc").sleep(0.05) end
+        late = { real_cp(dir, ref) }
+        return table.unpack(late)
+      end
+      return real_cp(dir, ref)
+    end
+    local cp
+    local tm = uv.new_timer()
+    uv.timer_start(tm, 0, 0, function() cp = T.checkpoint_turn(ts.get(pq.id)) end)
+    drive(30000, function() return cp ~= nil and held end)
+    uv.close(tm)
+    eq(T.extra_checkpoints_pending(pq.id), 1, "lib's checkpoint is still being taken")
+    s, b = request("DELETE", "/threads/" .. pq.id .. "?discard=1&force=1")
+    gone = true
+    eq(s, 200, "DELETE meanwhile (" .. (type(b) == "table" and tostring(b.error) or tostring(b)) .. ")")
+    drive(30000, function() return T.extra_checkpoints_pending(pq.id) == 0 end)
+    ship.checkpoint_any = real_cp
+    ok(late and late[1] ~= nil, "... waited: the checkpoint was taken in a worktree still there ("
+      .. tostring(late and late[2]) .. ")")
+    eq((sh(GB .. "for-each-ref --format='%(refname)' refs/boggart/" .. pq.id .. "/turn-1")), "", "leaves no turn ref in lib")
+  end
   F.commit_in({ cwd = pt.repos[2].cwd }, "p.txt", "p\n", "unpushed in lib")
   s, b = request("DELETE", "/threads/" .. pt.id .. "?discard=1")
   eq(s, 409, "DELETE refuses while the second repository has unpushed commits")

@@ -42,6 +42,18 @@ do
   bog.userdir = saved
 end
 
+-- with no data directory a paste is refused, never written into the project
+do
+  local saved = bog.userdir
+  bog.userdir = nil
+  local st = { entries = {} }
+  P.paste(st, string.rep('e', 32769))
+  local full, why = P.take(st, 'hi')
+  bog.userdir = saved
+  assert(full == nil and tostring(why):find('data directory', 1, true), 'no data directory: refused, with the reason')
+  assert(P.chip_text(st) ~= nil, 'and the chip is kept')
+end
+
 local dir = assert(uv.fs_mkdtemp('/tmp/t15-ctui-paste-XXXXXX'))
 assert(uv.fs_mkdir(dir .. '/home', 448)); assert(uv.fs_mkdir(dir .. '/work', 448))
 local function q(s) return "'" .. s:gsub("'", "'\\''") .. "'" end

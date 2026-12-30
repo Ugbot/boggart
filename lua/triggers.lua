@@ -37,6 +37,8 @@ M.list = {}          -- name -> trigger
 M.KV_KEY = "triggers"
 local timer = nil
 local bound = {}     -- name -> events handle, for `on` triggers
+M.DELIVER_WAITING = 20
+local delivering = {} -- trigger -> the firings waiting behind its running delivery
 
 -- ---------------------------------------------------------------------------
 -- persistence: the kv table, so a schedule survives a restart
@@ -222,9 +224,28 @@ function M.fire(name, ctx)
       local sched = (bog and bog.sched) or package.loaded.sched
       local TA = package.loaded.threadapi
       if M.deliver_offloop and TA and TA._opened and sched and sched.add then
-        sched.add("triggers:deliver:" .. name .. ":" .. tostring(t.fired), coroutine.create(function()
-          settle(pcall(require("ship").offloop, M.deliver, t, ctx, decorate))
-        end), { background = true })
+        -- One delivery of a trigger at a time (BMUX-314): a firing meanwhile
+        -- waits its turn, at most DELIVER_WAITING of them, so an event that
+        -- fires fast cannot open worktrees all at once or queue for ever.
+        local line = delivering[t]
+        if line and #line >= M.DELIVER_WAITING then
+          t.last_error = "busy: " .. #line .. " deliveries of this trigger are waiting; this firing was dropped"
+          bog.events.emit("trigger:error", { name = name, error = t.last_error })
+          return false
+        end
+        local n = t.fired
+        local function start()
+          sched.add("triggers:deliver:" .. name .. ":" .. tostring(n), coroutine.create(function()
+            -- removed, replaced or disabled while it waited: not delivered
+            if M.list[name] == t and t.enabled then
+              pcall(settle, pcall(require("ship").offloop, M.deliver, t, ctx, decorate))
+            end
+            local nxt = table.remove(delivering[t], 1)
+            if nxt then nxt() else delivering[t] = nil end
+          end), { background = true })
+        end
+        if line then line[#line + 1] = start
+        else delivering[t] = {}; start() end
         return true
       end
       return settle(pcall(M.deliver, t, ctx, decorate))

@@ -2046,7 +2046,7 @@ local function routes(C)
           new, code, why = TS().remove(row.id, opts)
         end
         if not new then
-          local status = ({ dirty = 409, unpushed = 409, in_use = 409, outside = 403, not_found = 404 })[code] or 500
+          local status = ({ dirty = 409, unpushed = 409, in_use = 409, busy = 409, outside = 403, not_found = 404 })[code] or 500
           return err(status, code == "outside" and "forbidden" or code, tostring(why), code == "outside" and { reason = "outside" } or nil)
         end
         local report = type(code) == "table" and code or {}
