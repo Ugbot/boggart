@@ -13,10 +13,11 @@
 -- An entry:
 --   scope    "global" (every project) or a project name (lua/project.lua)
 --   provider who serves the tool: "builtin", "mcp:<server>", "skill:<skill>",
---            or "*" for any provider
+--            "plugin" (lua/zplugin.lua), or "*" for any provider
 --   tool     the tool's name within its provider (for mcp__github__create_issue
---            that is create_issue), a glob over it, or "*" for every tool the
---            provider serves
+--            that is create_issue; a plugin's tool has its whole name,
+--            plugin__<plugin>__<tool>), a glob over it, or "*" for every tool
+--            the provider serves
 --   verdict  "allow" | "ask" | "block"
 --
 -- Resolution for one tool name: the current project's entries are read first,
@@ -56,6 +57,8 @@ function M.provider_of(name)
   if server and server ~= "" then return "mcp:" .. server, rest end
   local skill, srest = name:match("^skill__(.-)__(.+)$")
   if skill and skill ~= "" then return "skill:" .. skill, srest end
+  -- not Boggart's own: a yes to every builtin tool is none to a plugin's
+  if name:find("^plugin__") then return "plugin", name end
   return "builtin", name
 end
 
@@ -67,8 +70,11 @@ function M.normalize(e)
   local tool, verdict = e.tool, e.verdict
   if type(scope) ~= "string" or scope == "" then return nil, "scope must be 'global' or a project name" end
   if type(provider) ~= "string" or provider == "" then return nil, "provider must be a string" end
-  if provider ~= "*" and provider ~= "builtin" and not provider:match("^mcp:.+") and not provider:match("^skill:.+") then
-    return nil, "provider must be builtin, mcp:<server>, skill:<skill> or *"
+  -- an entry for a plugin's tool from when those counted as builtin
+  if provider == "builtin" and type(tool) == "string" and tool:find("^plugin__") then provider = "plugin" end
+  if provider ~= "*" and provider ~= "builtin" and provider ~= "plugin"
+     and not provider:match("^mcp:.+") and not provider:match("^skill:.+") then
+    return nil, "provider must be builtin, plugin, mcp:<server>, skill:<skill> or *"
   end
   if type(tool) ~= "string" or tool == "" then return nil, "tool must be a name or a glob" end
   verdict = type(verdict) == "string" and verdict:lower() or verdict
@@ -331,10 +337,17 @@ local function score(e, short)
   return (e.provider ~= "*" and 1 or 0) * 1e6 + (e.tool == short and 1 or 0) * 1e5 + literal_len(e.tool)
 end
 
+-- (an ask or a block for builtin tools closes a plugin's as well, as it did
+-- when they counted as builtin; an allow does not open them)
+local function covers(e, provider)
+  return e.provider == "*" or e.provider == provider
+    or (provider == "plugin" and e.provider == "builtin" and e.verdict ~= "allow")
+end
+
 local function best_in(entries, scope, provider, short)
   local best, best_score
   for _, e in ipairs(entries) do
-    if e.scope == scope and (e.provider == "*" or e.provider == provider) and tool_matches(e.tool, short) then
+    if e.scope == scope and covers(e, provider) and tool_matches(e.tool, short) then
       local s = score(e, short)
       if not best or s > best_score
         or (s == best_score and RANK[M.VERDICTS[e.verdict]] > RANK[M.VERDICTS[best.verdict]]) then
@@ -387,7 +400,7 @@ M.USAGE = table.concat({
   "       /toolpolicy [project] allow|ask|block <[provider/]tool>",
   "       /toolpolicy [project] clear <[provider/]tool>",
   "       /toolpolicy check <tool name>               what the table says for a tool",
-  "  provider: builtin | mcp:<server> | skill:<skill> | * (default *)",
+  "  provider: builtin | plugin | mcp:<server> | skill:<skill> | * (default *)",
   "  tool: a name, a glob (delete_*) or * ; 'project' scopes the entry to the current project",
 }, "\n")
 

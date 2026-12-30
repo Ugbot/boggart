@@ -14,7 +14,8 @@ local spec = {
 }
 
 spec.tools = {
-  -- read-only: the host may admit it without approval
+  -- says it only reads. The host does not take its word: the tool asks until
+  -- the person allows it (/toolpolicy allow plugin__echo__echo)
   echo = {
     description = "Return the text it was given",
     effect = "read",
@@ -36,7 +37,7 @@ spec.tools = {
       return n
     end,
   },
-  -- declares a write: the host must require approval for it
+  -- declares a write
   note = {
     description = "Remember a note",
     effect = "write",

@@ -289,9 +289,11 @@ yes. Each entry is keyed `(scope, provider, tool)`:
 
 - `scope`: `global`, or a project name (applies only while that project is
   current).
-- `provider`: `builtin`, `mcp:<server>`, `skill:<skill>`, or `*`.
+- `provider`: `builtin`, `mcp:<server>`, `skill:<skill>`, `plugin` (a
+  [ZeroMQ plugin](zmq-plugins.md)'s tools), or `*`.
 - `tool`: the name within the provider (`create_issue` for
-  `mcp__github__create_issue`), a glob over it, or `*`.
+  `mcp__github__create_issue`; a plugin's tool has its whole name,
+  `plugin__<plugin>__<tool>`), a glob over it, or `*`.
 - `verdict`: `allow`, `ask` or `block` (perm's deny).
 
 The current project's entries are read first, and only when none matches are

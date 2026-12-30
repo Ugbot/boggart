@@ -26,9 +26,9 @@ address in use) is logged and shown in `boggart doctor`, and the other
 endpoints are still served.
 
 When a plugin says `hello`, each declared tool joins the live tool registry as
-`plugin__<plugin>__<tool>`, with the effect class the host derived from it.
-The tools leave the registry when the plugin says `bye`, misses its heartbeats
-or is replaced by a new `hello`. A model call parks its turn until the plugin
+`plugin__<plugin>__<tool>`, and asks before it runs until you say otherwise
+([Permissions](#permissions)). The tools leave the registry when the plugin
+says `bye`, misses its heartbeats or says `hello` again. A model call parks its turn until the plugin
 answers. If the turn is cancelled, the plugin is sent `cancel` for the call.
 A call that is still in flight when the plugin goes away comes back as
 `Tool error: [uncertain] ...`. `boggart doctor` lists each endpoint with the
@@ -60,7 +60,7 @@ sends a message type belonging to the other side gets `error{code="bad_type"}`.
 |---|---|---|---|
 | `hello` | plugin | `proto, name, version, tools[], subscribe[]` | open a session, declare capabilities |
 | `welcome` | host | `proto, name` | session accepted |
-| `reject` | host | `code, message` | session refused (`proto_mismatch`, `bad_hello`) |
+| `reject` | host | `code, message, retryable` | session refused (`proto_mismatch`, `bad_hello`, `name_taken`) |
 | `call` | host | `tool, args` (id) | invoke a declared tool |
 | `progress` | plugin | `data` (id) | streamed partial output, any number |
 | `result` | plugin | `data` (id) | the call succeeded |
@@ -73,21 +73,22 @@ sends a message type belonging to the other side gets `error{code="bad_type"}`.
 ## Discovery and declared capabilities
 
 `hello.tools` is a list of `{name, description, input_schema, effect}`. Names
-match `[A-Za-z0-9_-]+`. Duplicate names are rejected. `effect` is one of
-`pure | read | write | unknown`, and any other word is treated as `unknown`.
+match `[A-Za-z0-9_-]+`. Duplicate names are rejected, and so is a plugin name
+that holds `__` or ends in `_`: its tools' names could be read as another
+plugin's. `effect` is one of `pure | read | write | unknown`, and any other
+word is treated as `unknown`.
 
-The host takes `effect` as the plugin declares it and does not check it. A
-missing or unknown word counts as `unknown`, which asks. Load only plugins you
-trust to describe themselves: one that calls a writing tool `read` has it run
-without a question in smart mode.
+`effect` is what the plugin says about itself, and nothing checks it, so it
+never lets a tool run. A tool declared `write` is registered as `write`, every
+other one as `unknown`, and both ask. What was declared is kept as `claims`.
 
 `host:descriptors(name)` returns capability descriptors with these fields:
 
 - `id = "plugin.<name>.<tool>"`
 - `version` set to the plugin's version
 - `target = "plugin:<name>"`
-- `effect`
-- `requires_approval = true` for anything that is not `pure` or `read`
+- `effect` (`write` or `unknown`) and `claims`, the word the plugin used
+- `requires_approval = true`
 
 `hello.subscribe` lists host topics the plugin wants (`chat.*` matches every
 `chat.` topic).
@@ -119,18 +120,36 @@ see what actually happened.
 `hello` → `welcome` → calls and events → `bye`. Any message from the plugin
 counts as liveness. `host:tick()` (call it periodically) pings a plugin after
 `HEARTBEAT_S` (5s) of silence and drops it after `HEARTBEAT_S * MISSES` (15s).
-A plugin that says `hello` again under the same name replaces the old session,
-and the old session's in-flight calls become `uncertain`. `host:shutdown()`
-says `bye` to every plugin.
+Calls in flight when a session ends become `uncertain`. `host:shutdown()` says
+`bye` to every plugin.
+
+A name belongs to the live plugin that has it, on every endpoint. A `hello`
+from anyone else under that name gets `reject{code="name_taken"}` and changes
+nothing. A plugin that crashed and came back is refused in the same way until
+its old session is dropped (15s after its last message), so it should say
+`hello` again every few seconds; `zplugin.connect` does. The connection that
+has the session may say `hello` again at any time, to declare other tools or
+take another name: its old session ends first.
 
 ## Permissions
 
-A published tool carries the effect its plugin declared, and each call goes
-through the same permission gate as any other tool: `read` and `pure` tools run
-in smart mode, and `write` and `unknown` tools ask first. `/toolpolicy` sets a
-standing answer for one tool whatever the plugin says. Plugins only receive the
-events they subscribed to.
+Every call goes through the same permission gate as any other tool, and every
+plugin tool asks, whatever its plugin declared. What runs unasked is yours to
+say, with what you use for every other tool:
+
+```
+/toolpolicy allow plugin__echo__echo        one tool
+/toolpolicy allow plugin__echo__*           every tool of one plugin
+/toolpolicy block plugin__echo__note        never
+```
+
+or a rule in `permissions.lua` (`["plugin__echo__*"] = "allow"`), or "always"
+on an approval ([policy.md](policy.md#the-persisted-per-tool-table-allow--ask--block)).
+An allow for `builtin/*` does not cover plugins; `auto` mode runs everything,
+plugin tools included. Plugins only receive the events they subscribed to.
 
 The host does not ask a plugin to prove who it is. Anything that can reach the
-endpoint can say `hello`, and a `hello` under a name in use replaces that
-plugin, so keep the endpoint where only you can reach it.
+endpoint can say `hello` under a name that is free, and then runs under what
+you allowed for that name. Keep the endpoint where only you can reach it: an
+`ipc://` path in a directory of yours rather than a TCP port on a shared
+machine.

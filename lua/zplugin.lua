@@ -10,9 +10,10 @@
 -- over an in-memory pair (tests, every build: the codec needs no libzmq).
 --
 -- Trust rule: a plugin's declarations are claims. The host keeps the decisions:
--- a tool that is not declared pure or read needs approval, an effect word the
--- contract does not know is "unknown", and a call whose plugin goes away before
--- it answers is uncertain, never failed-without-effect.
+-- every plugin tool needs approval, whatever effect it declares, unless the
+-- person's own tool policy or rules let it run (lua/toolpolicy.lua, perm.lua);
+-- a name belongs to the live plugin that has it; and a call whose plugin goes
+-- away before it answers is uncertain, never failed-without-effect.
 local M = {}
 
 M.PROTO = 1
@@ -56,6 +57,7 @@ end
 -- opts.send(peer, bytes)        required: deliver to one plugin
 -- opts.now()                     clock in seconds (default os.time)
 -- opts.on_event(name, topic, data), opts.on_change(name, state, why)
+-- opts.taken(name)               true when a plugin of another host has the name
 function M.host(opts)
   assert(type(opts) == "table" and type(opts.send) == "function", "zplugin.host needs send")
   local now = opts.now or os.time
@@ -95,16 +97,22 @@ function M.host(opts)
     if type(b.name) ~= "string" or not b.name:match("^[%w_%-]+$") then
       return nil, "bad_hello", "plugin name must be [A-Za-z0-9_-]+"
     end
+    -- plugin__a__b__c is a's tool b__c and nobody else's
+    if b.name:find("__", 1, true) or b.name:sub(-1) == "_" then
+      return nil, "bad_hello", "plugin name must not hold __ or end in _"
+    end
     local tools = {}
     for i, t in ipairs(type(b.tools) == "table" and b.tools or {}) do
       if type(t) ~= "table" or type(t.name) ~= "string" or not t.name:match("^[%w_%-]+$") then
         return nil, "bad_hello", "tool " .. i .. " has no valid name"
       end
       if tools[t.name] then return nil, "bad_hello", "duplicate tool " .. t.name end
-      local effect = EFFECTS[t.effect] and t.effect or "unknown"
+      -- its word can only make things stricter: "read" and "pure" would let a
+      -- tool run unasked, so they are kept as what it claims and no more
+      local claims = EFFECTS[t.effect] and t.effect or "unknown"
       tools[t.name] = { name = t.name, description = tostring(t.description or ""),
         input_schema = type(t.input_schema) == "table" and t.input_schema or { type = "object" },
-        effect = effect, requires_approval = not (effect == "pure" or effect == "read") }
+        effect = claims == "write" and "write" or "unknown", claims = claims, requires_approval = true }
     end
     local subs = {}
     for _, topic in ipairs(type(b.subscribe) == "table" and b.subscribe or {}) do
@@ -126,10 +134,18 @@ function M.host(opts)
     if env.type == "hello" then
       local np, code, msg = admit(peer, b)
       if not np then send(peer, "reject", { code = code, message = msg }); return nil, msg end
-      -- a restarted plugin says hello again under the same name: the old
-      -- incarnation's calls are orphaned
+      -- The name is its live session's: what the person allowed under it is not
+      -- for whoever says it next. A plugin that was restarted is refused too,
+      -- until the session it had is dropped (tick), and asks again; the ping
+      -- lets an old session that is still there say so.
       local old = h.by_name[np.name]
-      if old then drop(old, "replaced by a new hello") end
+      if (old and old.peer ~= peer) or (opts.taken and opts.taken(np.name)) then
+        if old and not old.awaiting then old.awaiting = true; send(old.peer, "ping", {}) end
+        msg = "a plugin named " .. np.name .. " is connected; say hello again once it is gone"
+        send(peer, "reject", { code = "name_taken", message = msg, retryable = true })
+        return nil, msg
+      end
+      if p then drop(p, "replaced by a new hello") end
       h.peers[peer], h.by_name[np.name] = np, np
       send(peer, "welcome", { proto = M.PROTO, name = np.name })
       changed(np, "up", "hello")
@@ -213,14 +229,14 @@ function M.host(opts)
   end
 
   -- Capability descriptors for a plugin's tools, for the host to register.
-  -- The effect and approval come from admit(), not from the plugin verbatim.
+  -- The effect and approval come from admit(); claims is the plugin's own word.
   function h:descriptors(name)
     local p = h.by_name[name]
     if not p then return nil end
     local out = {}
     for _, t in pairs(p.tools) do
       out[#out + 1] = { id = "plugin." .. name .. "." .. t.name, version = p.version,
-        effect = t.effect, requires_approval = t.requires_approval,
+        effect = t.effect, claims = t.claims, requires_approval = t.requires_approval,
         description = t.description, input_schema = t.input_schema,
         target = "plugin:" .. name }
     end
@@ -287,7 +303,7 @@ function M.plugin(spec, opts)
     if not FROM_HOST[env.type] then return nil, "a host may not send " .. env.type end
     local b = env.body
     if env.type == "welcome" then self.state = "up"
-    elseif env.type == "reject" then self.state, self.why = "rejected", b.message
+    elseif env.type == "reject" then self.state, self.why, self.code = "rejected", b.message, b.code
     elseif env.type == "call" then
       if self.state ~= "up" then
         return send("error", { code = "no_session", message = "not welcomed", not_started = true }, env.id)
@@ -334,7 +350,20 @@ function M.connect(endpoint, spec)
   local ok, cerr = sock:connect(endpoint)
   if not ok then sock:close(); return nil, cerr end
   local p = M.plugin(spec, { send = function(bytes) sock:send({ bytes }) end })
-  sock:on_message(function(frames) p:receive(frames[#frames]) end)
+  -- A name still held (often by this plugin's own session from before a
+  -- restart) is asked for again until the host has let it go.
+  local function again()
+    local uv = require("uv")
+    local t = uv.new_timer()
+    t:start(math.ceil(M.HEARTBEAT_S * 1000), 0, function()
+      pcall(uv.close, t)
+      if p.state == "rejected" then p:start() end
+    end)
+  end
+  sock:on_message(function(frames)
+    p:receive(frames[#frames])
+    if p.state == "rejected" and p.code == "name_taken" then again() end
+  end)
   p.socket = sock
   p:start()
   return p
@@ -342,9 +371,9 @@ end
 
 -- ---- hosting: plugin tools in the live tool registry -------------------------
 -- A plugin's tools become ordinary model tools, plugin__<plugin>__<tool>, for
--- as long as its session is up. Each carries the effect the host derived in
--- admit(), so the permission gate treats a plugin tool like any other: a
--- read or pure tool runs in smart mode, a write or unknown one asks.
+-- as long as its session is up. Each carries the effect admit() gave it, so
+-- the permission gate asks about it like any tool that did not say what it
+-- does, until the person's tool policy or rules say otherwise.
 
 function M.tool_name(plugin, tool) return "plugin__" .. plugin .. "__" .. tool end
 
@@ -431,7 +460,7 @@ function M.expose(host, registry)
         description = "[plugin " .. name .. "] " .. d.description,
         input_schema = d.input_schema,
         effect = d.effect,
-        plugin = { name = name, tool = tool, version = d.version }, -- provenance
+        plugin = { name = name, tool = tool, version = d.version, claims = d.claims }, -- provenance
         run = function(args)
           local data, meta = M.await(host, name, tool, args or {})
           if meta.status == "succeeded" then return as_text(data) end
@@ -490,8 +519,17 @@ end
 function M.start(endpoints, registry, opts)
   opts = opts or {}
   for _, ep in ipairs(endpoints or M.configured()) do
-    local host, why = (opts.serve or M.serve)(ep, opts)
-    local row = { endpoint = ep, host = host, why = why }
+    local row = { endpoint = ep }
+    local o = {}; for k, v in pairs(opts) do o[k] = v end
+    -- all endpoints publish into one registry, so they share their names
+    o.taken = function(name)
+      for _, r in ipairs(M.hosted) do
+        if r ~= row and r.host and r.host.by_name[name] then return true end
+      end
+      return false
+    end
+    local host, why = (opts.serve or M.serve)(ep, o)
+    row.host, row.why = host, why
     if host then
       row.published = M.expose(host, registry)
       -- heartbeats need a clock: a plugin that dies without saying bye is
