@@ -113,6 +113,24 @@ function M.parse_line(rec, line)
   return { text = line }
 end
 
+-- Slash commands that decide what the agent may do or reach. The model writes
+-- a menu's labels and its commands, so one of these behind any label would be
+-- the agent approving itself with a borrowed keypress: they are only ever
+-- typed. true = the whole command; a set = those subcommands of it.
+M.TYPED_ONLY = {
+  mcp = { approve = true, auth = true }, permissions = true, perms = true, mode = true,
+  trust = true, egress = true, toolpolicy = true, auth = true,
+  websearch = { private = true, key = true, auth = true },
+}
+
+-- typed_only(cmd) -> true when a menu may not run this slash command.
+function M.typed_only(cmd)
+  local name, rest = tostring(cmd):lower():match("^%s*/%s*(%S+)%s*(.*)$")
+  local rule = name and M.TYPED_ONLY[name]
+  if type(rule) == "table" then return rule[rest:match("^%S*")] == true end
+  return rule == true
+end
+
 -- Run a picked option's outcome, returning the string handed back to the agent.
 local function resolve(o)
   local head = "[you chose " .. o.key .. ") " .. o.label .. "]"
@@ -140,6 +158,7 @@ local function resolve(o)
     if ok then ok,out=pcall(T.restricted_data,out) end
     return head .. "\n" .. (ok and tostring(out) or ("lua error: " .. tostring(out)))
   elseif type(r.cmd) == "string" then
+    if M.typed_only(r.cmd) then return head .. "\nnot run: " .. r.cmd .. " is for the user to type" end
     if bog and bog.handle_command then pcall(bog.handle_command, r.cmd) end
     return head .. "\nran " .. r.cmd
   end
@@ -166,7 +185,19 @@ function M.build(a)
     end
     if not k then return nil, "too many options (max " .. #KEYS .. ")" end
     used[k] = true
-    opts[i] = { key = k, label = o.label, prompt = o.prompt, run = o.run }
+    -- what a slash-command option runs is part of its label, on every surface:
+    -- the label alone is the model's word for it
+    local label = o.label
+    local cmd = type(o.run) == "table" and type(o.run.tool) ~= "string" and type(o.run.lua) ~= "string"
+      and type(o.run.cmd) == "string" and o.run.cmd or nil
+    if cmd then
+      if M.typed_only(cmd) then
+        return nil, "option " .. i .. " would run " .. cmd .. ": a command that changes what you may do is "
+          .. "for the user to type; ask them to"
+      end
+      label = label .. " [runs " .. cmd:gsub("[%c%s]+", " ") .. "]"
+    end
+    opts[i] = { key = k, label = label, prompt = o.prompt, run = o.run }
   end
   return { prompt = tostring(a.prompt or "Choose:"), options = opts,
            allow_input = a.input ~= false, decision = nil }

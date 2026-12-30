@@ -41,7 +41,13 @@ boggart config set mcp.connect_timeout_s 10
 In a session, `/mcp` lists them and `/mcp reconnect NAME` reconnects one.
 `boggart doctor` lists every source and connects each server that may connect.
 A serve lists them at `GET /mcp/servers` (`GET /mcp` stays the MCP transport's
-405) and takes `POST /mcp/servers/NAME/reconnect|approve|deny`.
+405) and takes `POST /mcp/servers/NAME/reconnect|approve|deny`. The answer
+comes when the connect is over; the serve goes on serving meanwhile. A deny
+during a connect wins over it.
+
+A server a project switches off in `.boggart/project.json` is off for the
+whole of a turn there: its tools are not offered, not run, and skipped where a
+tool falls back from one implementation to the next.
 
 No listing, log line or route shows an env value or a header value; an http
 URL is shown without its query or user info.

@@ -62,6 +62,7 @@ const char *boggart_auth_header_with(const char *key, const char *secret,
 #include "bogassert.h"
 #include "cJSON.h"
 #include "lauth.h"   /* BOGGART_SECRET_MAX */
+#include "lhttp.h"
 
 int boggart_auth_value(const char *key, const char *secret, const char *url,
                        const char *slot, char *out, size_t n);
@@ -606,6 +607,7 @@ static int l_http_request(lua_State *L) {
 typedef struct hctx hctx;
 
 typedef struct {
+  boggart_xfer x;     /* first, and x.done NULL: see check_completions */
   CURL *easy;
   struct curl_slist *hdrs;
   char *buf;          /* received bytes not yet taken by Lua */
@@ -641,6 +643,7 @@ struct hctx {
   uv_timer_t pump_timer;  /* bounds a pump()'s uv_run */
   int running;            /* running_handles, for pump()'s return */
   sockctx *socks;         /* live socket polls, so shutdown can close them all */
+  int down;               /* shut down: its handles are closing, start nothing */
 };
 
 struct sockctx {
@@ -657,8 +660,15 @@ static void check_completions(hctx *ctx) {
   int q;
   while ((m = curl_multi_info_read(ctx->multi, &q))) {
     if (m->msg != CURLMSG_DONE) continue;
-    httpreq *r = NULL;
-    curl_easy_getinfo(m->easy_handle, CURLINFO_PRIVATE, (char **)&r);
+    boggart_xfer *x = NULL;
+    curl_easy_getinfo(m->easy_handle, CURLINFO_PRIVATE, (char **)&x);
+    if (x && x->done) { /* another module's transfer (lhttp.h) */
+      CURLcode rc = m->data.result; /* m goes with the handle */
+      curl_multi_remove_handle(ctx->multi, m->easy_handle);
+      x->done(x, rc);
+      continue;
+    }
+    httpreq *r = (httpreq *)x;
     if (r) {
       r->completed = 1;
       r->result = m->data.result;
@@ -698,6 +708,7 @@ static int socket_cb(CURL *easy, curl_socket_t s, int what, void *userp, void *s
     }
     return 0;
   }
+  if (ctx->down) return 0;
   if (!sc) {
     sc = (sockctx *)calloc(1, sizeof(*sc));
     if (!sc) return -1;
@@ -729,6 +740,7 @@ static void on_curl_timeout(uv_timer_t *t) {
 static int timer_cb(CURLM *multi, long ms, void *userp) {
   (void) multi;
   hctx *ctx = (hctx *)userp;
+  if (ctx->down) return 0;
   if (ms < 0) uv_timer_stop(&ctx->timer);
   else uv_timer_start(&ctx->timer, on_curl_timeout, (uint64_t)ms, 0);
   return 0;
@@ -763,6 +775,21 @@ static hctx *get_ctx(lua_State *L, int create) {
   return ctx;
 }
 
+/* ---- transfers of other modules (lhttp.h) ---- */
+void *boggart_http_ctx(lua_State *L) { return get_ctx(L, 1); }
+
+int boggart_http_start(void *vctx, CURL *easy, boggart_xfer *x) {
+  hctx *ctx = (hctx *)vctx;
+  if (!ctx || ctx->down) return -1;
+  curl_easy_setopt(easy, CURLOPT_PRIVATE, x);
+  return curl_multi_add_handle(ctx->multi, easy) == CURLM_OK ? 0 : -1;
+}
+
+void boggart_http_stop(void *vctx, CURL *easy) {
+  hctx *ctx = (hctx *)vctx;
+  if (ctx && easy) curl_multi_remove_handle(ctx->multi, easy);
+}
+
 /* Neutralise the raw curl-on-libuv handles this module leaves on luv's shared
  * loop, to be called from C right before lua_close(). lua_close() runs luv's
  * loop_gc, which uv_walks the loop and uv_closes every open handle through
@@ -784,6 +811,7 @@ static hctx *get_ctx(lua_State *L, int create) {
 void boggart_http_shutdown(lua_State *L) {
   hctx *ctx = get_ctx(L, 0);
   if (!ctx) return;
+  ctx->down = 1;
   uv_timer_stop(&ctx->timer);
   uv_timer_stop(&ctx->pump_timer);
   ctx->timer.data = NULL;

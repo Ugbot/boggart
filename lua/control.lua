@@ -1184,18 +1184,24 @@ end, "MCP servers boggart is a client of: name, source, state, tools, reason (no
 
 M.route("POST", "/mcp/servers/([%w_%-]+)/(%a+)", function(req, name, verb)
   if not bog.mcphost then return err(503, "the MCP host is not loaded") end
+  -- A connect waits on the server and dropping one waits on its process, so
+  -- these run off the loop: the answer is the same, held until it is known.
   if verb == "reconnect" then
-    local names, why = bog.mcphost.reconnect(name)
-    if not names then return err(502, tostring(why)) end
-    return 200, json.encode({ name = name, state = "connected", tools = #names }),
-      { content_type = "application/json" }
+    return require("threadapi").offloop_route(req, "mcp:reconnect", function()
+      local names, why = bog.mcphost.reconnect(name)
+      if not names then return err(502, tostring(why)) end
+      return 200, json.encode({ name = name, state = "connected", tools = #names }),
+        { content_type = "application/json" }
+    end)
   elseif verb == "approve" or verb == "deny" then
-    local ok, names, why = bog.mcphost.decide(name, verb)
-    if not ok then return err(404, tostring(names)) end
-    local st = verb == "deny" and "denied" or (names and "connected" or "down")
-    return 200, json.encode({ name = name, state = st, tools = names and #names or nil,
-      reason = (not names and verb == "approve") and tostring(why) or nil }),
-      { content_type = "application/json" }
+    return require("threadapi").offloop_route(req, "mcp:" .. verb, function()
+      local ok, names, why = bog.mcphost.decide(name, verb)
+      if not ok then return err(404, tostring(names)) end
+      local st = verb == "deny" and "denied" or (names and "connected" or "down")
+      return 200, json.encode({ name = name, state = st, tools = names and #names or nil,
+        reason = (not names and verb == "approve") and tostring(why) or nil }),
+        { content_type = "application/json" }
+    end)
   elseif verb == "auth" then
     -- OAuth sign-in (BBONE-151), answered at once: the URL to open, or with
     -- {"device": true} the code to enter. The loopback redirect reaches only a

@@ -2815,7 +2815,8 @@ function M.wrap_run(run, st, hooks)
   local follow=hooks.follow
   if not follow and hooks.owns_mode==true then follow=function() return st end end
   local context=invoke.context({state=st,approve=hooks.on_ask and approve or nil,
-    owns_mode=hooks.owns_mode==true,follow=follow},hooks.context)
+    owns_mode=hooks.owns_mode==true,follow=follow,
+    turn=invoke.turn(hooks.context) or {workdir=st.workspace}},hooks.context)
   return function(name,input)
     local options
     if run and run~=require("tools").run then options={runner=run} end

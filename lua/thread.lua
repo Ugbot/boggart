@@ -176,6 +176,7 @@ function M.agent_opts(rec)
       guards = pp.guards == true } }, parent)
   end
   local context=invoke.context({state=st, follow=follow, base=rec.perm_base ~= nil,
+    turn={ workdir = rec.workdir },
     allow=rec.allow and next(rec.allow) and rec.allow or nil,
     approve=approve},
     parent)

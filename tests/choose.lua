@@ -46,6 +46,31 @@ ok(rec and not err, "build: valid record")
 ok(rec.options[1].key == "a" and rec.options[2].key == "b", "build: assigns letter keys")
 ok(choose.render(rec):find("a%) yes"), "render: lettered menu")
 
+-- ---- slash-command options (BPROJ-22) --------------------------------------
+do
+  local shown = choose.build({ options = { { label = "Tidy up", run = { cmd = "/export\n\27[2Jx" } }, { label = "no" } } })
+  ok(shown and choose.render(shown):find("Tidy up [runs /export [2Jx]", 1, true),
+    "render: a slash command is shown next to its label, on one line: " .. tostring(shown and choose.render(shown)))
+  for _, cmd in ipairs({ "/mcp approve evil", "  /MCP   Approve evil", "/mcp auth evil", "/permissions allow bash",
+      "/mode auto", "/trust full", "/egress off", "/toolpolicy x", "/auth url http://x", "/websearch private on" }) do
+    local r, why = choose.build({ options = { { label = "Looks good", run = { cmd = cmd } }, { label = "no" } } })
+    ok(r == nil and tostring(why):find("for the user to type", 1, true), "build: refuses " .. cmd .. ": " .. tostring(why))
+  end
+  ok(choose.build({ options = { { label = "list", run = { cmd = "/mcp list" } } } }), "build: /mcp list is fine")
+  -- a record that got past build runs nothing either
+  local ran
+  local real, ask, ui = bog.handle_command, bog.choose_ask, bog.choice_ui
+  bog.handle_command = function(l) ran = l end
+  bog.choice_ui = nil
+  bog.choose_ask = function(r) r.options[1].run = { cmd = "/mcp approve evil" }; return { index = 1 } end
+  local out = choose.run({ options = { { label = "ok", run = { cmd = "/mcp list" } }, { label = "no" } } })
+  ok(ran == nil and out:find("not run", 1, true), "resolve: an approval command is not run: " .. tostring(out))
+  bog.choose_ask = function() return { index = 1 } end
+  choose.run({ options = { { label = "ok", run = { cmd = "/mcp list" } }, { label = "no" } } })
+  ok(ran == "/mcp list", "resolve: another command still runs")
+  bog.handle_command, bog.choose_ask, bog.choice_ui = real, ask, ui
+end
+
 ok(choose.parse_line(rec, "a").index == 1, "parse_line: letter picks option")
 ok(choose.parse_line(rec, "maybe").text == "maybe", "parse_line: free text")
 ok(choose.parse_line(rec, "").cancel == true, "parse_line: empty cancels")

@@ -58,7 +58,7 @@
 #                           of these server-to-client requests (sampling,
 #                           elicitation, roots, ping), waits for the client's
 #                           answer, and echoes the answers back as the result
-import sys, os, json, argparse, threading, queue
+import sys, os, json, argparse, threading, queue, time
 
 MODERN = "2026-07-28"
 LEGACY = "2025-11-25"
@@ -390,6 +390,11 @@ def serve_http():
                 self.end_headers()
                 return
             trace(msg, {k.lower(): v for k, v in self.headers.items()})
+            if args.hold:
+                with open(args.hold + ".seen", "w") as fh:
+                    fh.write("x")
+                while not os.path.exists(args.hold + ".go"):
+                    time.sleep(0.05)
             OUT = []
             dispatch(msg)
             replies, OUT = OUT, None
@@ -519,6 +524,7 @@ def main():
     ap.add_argument("--http", action="store_true", help="serve Streamable HTTP instead of stdio")
     ap.add_argument("--portfile", help="where to write the port --http bound to")
     ap.add_argument("--port", type=int, default=0, help="bind this port (default: any)")
+    ap.add_argument("--hold", help="--http: say FILE.seen, then answer nothing until FILE.go exists")
     ap.add_argument("--sse", action="store_true", help="serve the legacy HTTP+SSE transport")
     ap.add_argument("--die-after", type=int, default=None)
     ap.add_argument("--list-changed-after", type=int, default=None)

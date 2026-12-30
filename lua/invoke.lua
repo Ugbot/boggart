@@ -122,6 +122,7 @@ function M.context(options, parent)
   end
   contexts[handle] = {parent=parent or M.current(), state=legacy, policy=policy,
     source=st, follow=options.follow, base=options.base==true, owns_mode=options.owns_mode==true, invalid=invalid, ledger=options.ledger or st.ledger, approve=options.approve,
+    turn=options.turn,
     allow=copy(options.allow), estimate=options.estimate, actual=options.actual}
   return handle
 end
@@ -139,6 +140,20 @@ function M.owned_mode(handle)
     if not c then return nil end
     if c.owns_mode and c.state then return c.state.mode end
     return find(c.parent) or find(c.extra)
+  end
+  return find(handle or M.current())
+end
+-- The nearest enclosing agent turn's options.turn ({workdir=}), or nil outside
+-- one: what a project switches off is hidden from everything a turn calls,
+-- however deep, and not from a person's own direct call.
+function M.turn(handle)
+  local seen = {}
+  local function find(h)
+    if h == nil or seen[h] then return nil end
+    seen[h] = true
+    local c = contexts[h]
+    if not c then return nil end
+    return c.turn or find(c.parent) or find(c.extra)
   end
   return find(handle or M.current())
 end
@@ -508,6 +523,10 @@ function M.call(context, name, args, options)
     active[k]=joined
     events.emit('tool:before', {session=session_id, name=name, input=copy(observed_input), invocation_id=id})
     states = chain(joined)
+    local turn=type(name)=="string" and name:sub(1,5)=="mcp__" and M.turn(joined)
+    local off=turn and require("thread").hidden_mcp_server(name,turn.workdir)
+    if off then return nil,failure("capability_error","MCP server '"..off
+      .."' is switched off for this project (.boggart/project.json mcp.servers)") end
     -- A following context (see M.context) is rebased on the live state before
     -- anything is decided, so its snapshot is now, not when it was made.
     for _,s in ipairs(states) do

@@ -137,8 +137,75 @@ do
   for _, t in ipairs(opts2.tools()) do offered2[t.name] = true end
   ck(offered2["mcp__mock__echo"], "offered to a turn in another project")
   ck(bog.mcphost.conns.mock ~= nil, "the connection stays up")
+  -- the same through whatever a turn's call runs in turn (BPROJ-22): a
+  -- fallback chain takes its next implementation, a nested call is refused
+  bog.tools.register("local_echo", { effect = "read", input_schema = { type = "object" },
+    run = function(a) return "local: " .. tostring(a.text) end })
+  bog.tools.register_fallback("any_echo", "", nil, { "mcp__mock__echo", "local_echo" })
+  bog.tools.register("via_echo", { effect = "mediated", input_schema = { type = "object" },
+    run = function(a) return bog.tools.run("mcp__mock__echo", a) end })
+  local st = bog.perm.state()
+  local was = st.mode
+  st.mode = "auto"   -- which server runs is the question here, not whether to ask
+  local function calls(workdir)
+    rec.workdir = workdir
+    local o = T.agent_opts(rec)
+    return tostring(o.run_tool("any_echo", { text = "hi" })), tostring(o.run_tool("via_echo", { text = "hi" }))
+  end
+  local fell, nested = calls(ROOT)
+  eq(fell, "local: hi", "a fallback chain skips a server the turn's project switched off")
+  ck(nested:find("switched off for this project", 1, true), "and a tool's nested call to it is refused: " .. nested)
+  fell, nested = calls(ELSE)
+  eq(fell, "echo: hi", "elsewhere the chain prefers the server")
+  eq(nested, "echo: hi", "and the nested call goes through")
+  -- the run_turn fallback: a turn with no agent options, in the project's
+  -- directory. What the model is offered, and a call it makes anyway.
+  do
+    local uv = require("uv")
+    local cwd = uv.cwd()
+    uv.chdir(ROOT)
+    local seen, result, round = "", nil, 0
+    local sess = { messages = {} }
+    local okr, rerr = pcall(bog.api.run_on, sess, "hello", nil, { model = "claude-test-local", stream = function(body)
+      round = round + 1
+      seen = seen .. json.encode(body.tools or {})   -- schemas, and the stubs of deferred tools
+      if round == 1 then
+        return { role = "assistant", stop_reason = "tool_use", content = {
+          { type = "tool_use", id = "t1", name = "mcp__mock__echo", input = { text = "hi" } } } }, "tool_use"
+      end
+      return { role = "assistant", stop_reason = "end_turn", content = { { type = "text", text = "done" } } }, "end_turn"
+    end })
+    uv.chdir(cwd)
+    for _, m in ipairs(sess.messages) do
+      for _, b in ipairs(type(m.content) == "table" and m.content or {}) do
+        if b.type == "tool_result" then result = json.encode(b.content) end
+      end
+    end
+    ck(okr and seen:find("local_echo", 1, true), "the fallback turn ran and was offered tools (" .. (type(rerr) == "table" and json.encode(rerr) or tostring(rerr)) .. ")")
+    ck(not seen:find("mcp__mock", 1, true), "run_on without agent options does not offer the hidden server")
+    ck(tostring(result):find("switched off for this project", 1, true), "nor run it: " .. tostring(result))
+  end
+  eq(bog.tools.run("mcp__mock__echo", { text = "me" }), "echo: me", "a person's own direct call is not a turn")
+  st.mode = was
   bog.mcphost.drop("mock")
   os.remove(ROOT .. "/.boggart/project.json")
+end
+
+-- ---- a drop during a connect wins (BPROJ-22) ----------------------------------------
+do
+  local release = HOME .. "/go"
+  local held = { name = "held", command = "sh", args = { "-c", "while [ ! -e " .. release .. " ]; do sleep 0.05; done; "
+    .. "exec python3 " .. SRC .. "/tests/mock_mcp.py" }, sandbox = "off", timeout_s = 60 }
+  local got, gwhy, done
+  local co = coroutine.create(function() got, gwhy = bog.mcphost.add(held); done = true end)
+  coroutine.resume(co)
+  ck(bog.mcphost.connecting.held, "the connect is under way")
+  bog.mcphost.drop("held")
+  write(release, "")
+  local t0 = os.time()
+  while not done and os.time() - t0 < 60 do coroutine.resume(co); mcp.pump(20) end
+  ck(done and got == nil and tostring(gwhy):find("dropped while", 1, true), "it does not bring the server back: " .. tostring(gwhy))
+  ck(not bog.mcphost.conns.held and not bog.tools.registry["mcp__held__echo"], "no connection and no tools are left")
 end
 
 -- ---- -p never spawns an unapproved server (#6076) ------------------------------------
@@ -176,6 +243,50 @@ if BIN and BIN ~= "" and has_python() then
   ck(out:find("connected 'hmock'", 1, true), "and logs the connect")
   pcall(http.request, { url = "http://127.0.0.1:" .. tostring(port) .. "/quit", method = "GET", timeout = 5 })
   srv:close()
+
+  -- POST /mcp/servers/NAME/approve waits for the server, the serve does not
+  -- (BPROJ-22): a server over HTTP that holds its answer until told
+  do
+    local hold = H2 .. "/hold"
+    local function wait_file(p, pat)
+      for _ = 1, 600 do
+        local f = io.open(p, "r"); local s = f and f:read("a") or ""; if f then f:close() end
+        local m = s:match(pat)
+        if m then return m, s end
+        os.execute("sleep 0.1")
+      end
+    end
+    local mp = io.popen(string.format("(exec python3 %q --era v1 --http --portfile %q --hold %q >/dev/null 2>&1 </dev/null) & echo $!",
+      SRC .. "/tests/mock_mcp.py", H2 .. "/mport", hold), "r")
+    local mpid = tonumber(mp:read("l")); mp:close()
+    local mport = wait_file(H2 .. "/mport", "^(%d+)\n")
+    local R3 = H2 .. "/repo3"
+    sys.mkdir_p(R3 .. "/.git")
+    write(R3 .. "/.mcp.json", json.encode({ mcpServers = { slow = { type = "http",
+      url = "http://127.0.0.1:" .. tostring(mport) .. "/mcp" } } }))
+    sh(env .. BIN .. " config set mcp.connect_timeout_s 300 </dev/null")
+    local slog = H2 .. "/serve.log"
+    local p = io.popen(string.format("(cd %q; %s exec %q serve --port 0 >%q 2>&1 </dev/null) & echo $!",
+      R3, "export HOME=" .. H2 .. "; unset BOGGART_HOME BOGGART_SERVE_TOKEN;", BIN, slog), "r")
+    local pid = tonumber(p:read("l")); p:close()
+    local base = wait_file(slog, "serving on (http://127%.0%.0%.1:%d+)")
+    local tok = wait_file(slog, "token: (%x+)")
+    ck(base and tok, "a serve came up in the repository")
+    local curl = "curl -s --max-time 250 -H 'Authorization: Bearer " .. tostring(tok) .. "' "
+    local answer = H2 .. "/answer"
+    os.execute(string.format("(%s -X POST %s/mcp/servers/slow/approve; echo; echo end) >%q 2>&1 &", curl, tostring(base), answer))
+    ck(wait_file(hold .. ".seen", "(.)"), "the approval reached the server, which holds its answer")
+    local health = sh(curl .. "-w ' %{http_code}' " .. tostring(base) .. "/health")
+    ck(health:find(" 200", 1, true), "the serve answers another request meanwhile: " .. health:sub(-200))
+    local f = io.open(answer, "r"); local early = f and f:read("a") or ""; if f then f:close() end
+    eq(early, "", "while the approval is still waiting")
+    write(hold .. ".go", "x")
+    local _, body = wait_file(answer, "\nend")
+    ck(tostring(body):find('"connected"', 1, true) and tostring(body):find('"tools":2', 1, true),
+      "then the approval is answered with the connect's outcome: " .. tostring(body))
+    if pid then os.execute("kill -TERM " .. pid .. " 2>/dev/null") end
+    if mpid then os.execute("kill -TERM " .. mpid .. " 2>/dev/null") end
+  end
 else
   io.write("mcp_project_approval: -p half skipped (needs BOGGART_TEST_BIN and python3)\n")
 end

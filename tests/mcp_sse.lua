@@ -93,8 +93,8 @@ if port then
   eq(run("mcp__old__add", { a = 40, b = 2 }), "42", "a second call too (its answer triggers list_changed)")
 
   -- the list_changed rides the stream after the second answer
-  for _ = 1, 5 do mcp.pump(20) end
-  H.poll()
+  local by = os.time() + 20
+  repeat mcp.pump(20); H.poll() until bog.tools.registry["mcp__old__extra"] or os.time() > by
   ok(bog.tools.registry["mcp__old__extra"] ~= nil, "list_changed over sse registers the new tool")
   ok(bog.tools.registry["mcp__old__add"] == nil, "and drops the removed one")
 

@@ -40,7 +40,11 @@ function M.register_fallback(name, description, input_schema, chain)
       local tried, last = {}, nil
       for _, c in ipairs(chain) do
         local target = type(c) == "table" and c.tool or c
-        if target ~= name and M.registry[target] then
+        -- a server the project switched off is not available to its turns:
+        -- the next implementation is, as when the server is down
+        local turn = require("invoke").turn()
+        local off = turn and require("thread").hidden_mcp_server(target, turn.workdir)
+        if target ~= name and M.registry[target] and not off then
           tried[#tried + 1] = target
           local a = (type(c) == "table" and c.adapt) and c.adapt(args) or args
           local res,err,receipt = require("invoke").call(nil,target,a,{registry=M,legacy_string=true})

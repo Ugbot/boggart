@@ -5,7 +5,7 @@
 -- or individual tools). The client lives in C; this is only registration.
 local json = require("json")
 local M = { conns = {}, tools = {}, info = {}, connecting = {}, status = {}, sandbox = {},
-  specs = {}, down = {}, instructions = {} }
+  specs = {}, down = {}, instructions = {}, drops = {} }
 
 -- Bus events, through the autocommand layer (lua/events.lua) so a handler or
 -- a fabric subscriber sees them like any other. Never fatal to the caller.
@@ -93,6 +93,13 @@ function M.add(spec)
   if M.conns[spec.name] then
     return M.tools[spec.name] or {}
   end
+  -- Every wait below yields. A drop meanwhile (a deny, a sign-out) is the
+  -- later word: the connect it overtook must not bring the server back.
+  local drops = M.drops[spec.name]
+  local function dropped()
+    if M.drops[spec.name] == drops then return nil end
+    return "mcp server '" .. spec.name .. "' was dropped while it was connecting"
+  end
   if M.connecting[spec.name] then
     while M.connecting[spec.name] do
       if not coroutine.isyieldable() then
@@ -101,6 +108,7 @@ function M.add(spec)
       coroutine.yield("io")
     end
     if M.conns[spec.name] then return M.tools[spec.name] or {} end
+    if dropped() then return nil, dropped() end
   end
   -- headers as a map ({Authorization = "Bearer ..."}, the shape people write)
   -- become "Name: value" lines; lmcp reads only the list form, and a map used
@@ -176,6 +184,10 @@ function M.add(spec)
   M.connecting[spec.name] = nil
   if not okc then return nil, conn end
   if not conn then return nil, err end
+  if dropped() then
+    pcall(function() conn:close() end)
+    return nil, dropped()
+  end
   M.conns[spec.name] = conn
   M.sandbox[spec.name] = label
   if conn.on_request then
@@ -198,6 +210,7 @@ function M.add(spec)
   M.instructions[spec.name] = type(ins) == "string" and ins ~= "" and ins or nil
 
   local tools, terr = list_all_tools(conn)
+  if dropped() then return nil, dropped() end
   if not tools then return nil, terr end
 
   local names = M.register_tools(spec.name, tools)
@@ -927,6 +940,7 @@ end
 
 -- Drop a server: close the connection and unregister its tools.
 function M.drop(name)
+  M.drops[name] = (M.drops[name] or 0) + 1
   local c = M.conns[name]
   if c then pcall(function() c:close() end) end
   M.conns[name] = nil
@@ -1105,6 +1119,8 @@ function M.ensure(name, opts)
 end
 
 function M.reconnect(name, opts)
+  -- one is on its way already: its outcome is this one's
+  if M.connecting[name] then return M.ensure(name, opts) end
   -- a server added by hand is reconnected from its own spec: no configuration
   -- names it, so ensure() would not find it
   local spec = not (M.status[name] and M.status[name].source) and M.specs[name] or nil
