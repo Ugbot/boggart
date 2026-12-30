@@ -1113,7 +1113,7 @@ add_test(NAME headless COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURR
 # each add more, so 120 and then 180 s left no room.
 set_tests_properties(headless PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 240)
 # swarm_resume: kill a real `boggart swarm` in a worker's turn and resume it
-# (BSWARM-112).
+# (BSWARM-112), and the exit code of a coordinator that fails (BSWARM-113).
 add_test(NAME swarm_resume COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/swarm_resume BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/swarm_resume.lua)
 set_tests_properties(swarm_resume PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 240)
 # `boggart update` / `uninstall` against a file:// feed (lua/update.lua,

@@ -28,12 +28,19 @@ flags, 3 a gated call was refused.
 ## A task for several agents: `boggart swarm`
 
 `boggart swarm -p "TASK"` gives the task to a coordinator, which may start other
-agents; the run ends when all of them have. It exits 1 when any agent failed.
+agents; the run ends when all of them have. It exits 1 when any agent failed,
+or when the coordinator itself did: it crashed (an endpoint nobody answers on),
+ran out of its rounds or its budget, or was stopped. With `--output-format json`
+the result object is the one above, with `fleet` (`{total, ok, failed}`) added,
+the tokens of the whole swarm in `usage`, and in `diff.files` only what
+`git status` shows. Calls the coordinator was refused are in `refused`; on their
+own they do not fail the run.
 
 ### A swarm that was cut off
 
-`boggart swarm --resume` goes on with the newest swarm of this project that was
-cut off, because its process was killed; `--resume ID` names one. The coordinator and every worker that had not
+`boggart swarm --resume` goes on with the newest swarm of this project that did
+not finish, because its process was killed or its coordinator failed;
+`--resume ID` names one. The coordinator and every worker that had not
 finished go on under the same ids, from their stored transcripts, with the
 limits they were started with (tools, permissions, sandbox, what they must
 deliver).

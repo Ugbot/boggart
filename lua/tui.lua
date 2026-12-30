@@ -1012,6 +1012,7 @@ local function run_turn(st, text, shown)
   elseif turn_err then
     st.entries[#st.entries + 1] = { role = "error", text = tostring(turn_err) }
   end
+  st.coord.failure = turn_err and tostring(turn_err) or nil -- what `boggart swarm --tui` exits with
   st.paused = false
   st.think = nil -- no thinking card is live between turns (BMUX-324)
   -- On cancel, make only the IN-FLIGHT tool safe (finalize_pending: a tool that

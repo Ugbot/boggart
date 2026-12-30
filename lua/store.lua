@@ -1809,12 +1809,12 @@ function M.thread_claim(id, status)
   return r ~= nil and r.changes == 1
 end
 
--- The newest coordinator of this project whose swarm was cut off (reap_orphans
--- marks it). -> id | nil
+-- The newest coordinator of this project whose swarm did not finish: it was cut
+-- off (reap_orphans marks it) or its own turn failed (swarmmode does). -> id | nil
 function M.swarm_unfinished(project)
   local p = proj_or_global(project or require("project").current())
   local r = bog.db:query("SELECT id FROM sessions WHERE parent_id IS NULL "
-    .. "AND status='interrupted' AND messages<>'[]' "
+    .. "AND status IN ('interrupted','error') AND messages<>'[]' "
     .. "AND CASE WHEN json_valid(spec) THEN json_extract(spec,'$.agent')='coordinator' END "
     .. "AND COALESCE(project,'')=? "
     .. "ORDER BY updated DESC, id DESC LIMIT 1", { p or "" })[1]

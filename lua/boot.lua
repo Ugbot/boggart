@@ -1956,7 +1956,7 @@ local output_format = "text"
 -- `boggart mcp` (lua/mcpserve.lua): stdout is JSON-RPC from the first byte.
 -- Anything start-up prints goes to stderr; the server writes on io.stdout.
 if bog.mode == "mcp" then io.output(io.stderr) end
-if bog.mode == "headless" or bog.mode == "oneshot" then
+if bog.mode == "headless" or bog.mode == "oneshot" or bog.mode == "swarm" then
   local fmt, ferr = require("turnevents").check_format(boggart.output_format, os.getenv)
   if not fmt then
     io.stderr:write("boggart: ", ferr, "\n")
@@ -1967,7 +1967,7 @@ end
 -- The structured run's wall clock (BTEAM-65), checked with the format so a
 -- bad value is a usage error before any request.
 local headless_deadline
-if (bog.mode == "headless" or bog.mode == "oneshot") and output_format ~= "text" then
+if (bog.mode == "headless" or bog.mode == "oneshot" or bog.mode == "swarm") and output_format ~= "text" then
   local d, derr = require("turnevents").check_deadline(boggart.deadline, os.getenv)
   if not d then
     io.stderr:write("boggart: ", derr, "\n")
@@ -2430,7 +2430,7 @@ elseif bog.mode == "swarm" then
   -- Same activation as every other mode; swarm mode differs only in its front
   -- end (a coordinator + the optional --tui dashboard), not its runtime.
   bog.activate_agents()
-  return require("swarmmode").run() -- "swarm" is the C bus global; the mode lives in swarmmode.lua
+  return require("swarmmode").run(output_format, headless_deadline) -- "swarm" is the C bus global; the mode lives in swarmmode.lua
 
 elseif bog.mode == "bmux" then
   -- the named-session verbs need no server and no terminal (BMUX-325)

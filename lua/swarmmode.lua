@@ -25,6 +25,7 @@ end
 -- Run one coordinator turn (and drain all agents it spawns) to completion.
 -- text nil goes on with the turn a resume took up. opts.workers_only: the
 -- coordinator has nothing to go on with, only its workers have.
+-- -> nil | why the coordinator failed (also on coord.failure)
 function M.run_turn(coord, text, opts)
   local first = text ~= nil and not coord._titled
   if first then
@@ -32,22 +33,48 @@ function M.run_turn(coord, text, opts)
     bog.store.thread_save(coord.id, { title = text:gsub("%s+", " "):sub(1, 60) })
   end
   if text ~= nil then store_prompt(coord, text) end
-  local sink = function(s) io.write(s); io.flush() end
-  local co = coroutine.create(function()
+  local out = opts and opts.collector
+  local sink = function(s)
+    io.write(s); io.flush()
+    if out then out.text(s) end
+  end
+  coord.failure = nil
+  local finished, failure, stop = opts ~= nil and opts.workers_only == true, nil, nil
+  local function turn()
     -- Off main when children are (thread.child_actors, api.agent_free_main):
     -- the coordinator's model loop runs on a worker actor through
     -- workers.coordinator, as a spawned child's does. Its spawn, await and
     -- MCP calls come back to this scheduler actor, so the fleet is still
     -- parented under coord.id and the fleet verdict below counts it.
     if bog.thread.on_actor and bog.thread.on_actor(coord) then
-      local ran, why = bog.thread.actor_turn(coord, text, sink)
+      local ran, why, st = bog.thread.actor_turn(coord, text, sink)
       if not ran then error(why, 0) end
-    else
-      bog.api.run_on(coord.session, text, sink, coord.opts)
+      return st
     end
-  end)
-  if not (opts and opts.workers_only) then bog.sched.add(coord.id, co) end
-  local ok, err = pcall(bog.sched.run)
+    local _, st = bog.api.run_on(coord.session, text, sink, coord.opts)
+    return st
+  end
+  if not finished then
+    bog.sched.add(coord.id, coroutine.create(function()
+      local okt, r = pcall(turn)
+      finished = true
+      if not okt then failure = r; error(r, 0) end -- the scheduler logs it
+      stop = r
+      failure = bog.thread.stop_failure(r)
+    end))
+  end
+  -- a structured run's wall clock: it also bounds every worker (lua/limits.lua),
+  -- and past it the fleet is stopped, as turnevents.run stops a turn
+  local deadline, late, timer = opts and opts.deadline_s or 0, false, nil
+  local uv = require("uv")
+  if deadline > 0 then
+    coord.session.deadline_at = require("limits").deadline_for(deadline)
+    timer = uv.new_timer()
+    timer:start(math.ceil(deadline * 1000), 0, function() late = true end)
+  end
+  local ok, err = pcall(bog.sched.run, timer and { should_stop = function() uv.run("nowait"); return late end } or nil)
+  if timer then timer:stop(); timer:close() end
+  if late and #bog.sched.actors > 0 then bog.supervisor.kill_all() else late = false end
   io.write("\n")
   if not ok then
     if type(err) == "table" and err.boggart_error then
@@ -61,9 +88,30 @@ function M.run_turn(coord, text, opts)
     -- explanation once, here, where the user is looking.
     io.write(COL.err, tostring(bog.sched.fatal), COL.reset, "\n")
   end
+  -- The coordinator's own end counts as much as its children's (BSWARM-113): a
+  -- run whose coordinator crashed, ran out of what it was allowed, or never got
+  -- to its end did not do what was asked, whatever the fleet did.
+  if late then failure = string.format("timed out after %gs", deadline)
+  elseif not ok then failure = err
+  elseif bog.sched.fatal then failure = bog.sched.fatal
+  elseif not finished then failure = "it was stopped before it finished" end
+  coord.stop = stop
   M.report_fleet(coord)
-  bog.store.thread_save(coord.id, { messages = coord.session.messages, status = "idle" })
+  bog.store.thread_save(coord.id, { messages = coord.session.messages, status = failure and "error" or "idle" })
   if bog.sessionlog then pcall(bog.sessionlog.sync, coord.id, coord.id, coord.session.messages) end
+  if failure ~= nil then
+    coord.failure = tostring(failure)
+    io.stderr:write(string.format("boggart: the coordinator failed: %s\nboggart: boggart swarm --resume %d goes on from here\n",
+      coord.failure, coord.id))
+  end
+  return coord.failure
+end
+
+-- What the run exits with: 1 when the coordinator or any child failed.
+function M.exit_code(coord)
+  if coord.failure then return 1 end
+  local v = coord._fleet or M.fleet_verdict(coord)
+  return v.failed > 0 and 1 or 0
 end
 
 -- Computed fleet verdict: count the coordinator's children by recorded status,
@@ -194,11 +242,14 @@ function M.repl(coord)
       M.run_turn(coord, line)
     end
   end
+  if coord.failure then return 1 end -- its row says error, so --resume finds it
   bog.store.thread_set_status(coord.id, "done")
   return 0
 end
 
-function M.run()
+-- The run itself. c: the collector of a structured run, nil for text.
+-- -> exit code, coord | nil, why it could not start
+local function run(c, deadline_s)
   -- The runtime is stood up by bog.activate_agents() (the boot dispatch calls it
   -- before us) -- the same activation the REPL and cTUI use.
   --
@@ -206,10 +257,10 @@ function M.run()
   if task == "" then task = nil end
   local coord, resumed
   if boggart.resume then
-    coord, resumed = require("swarmresume").open(boggart.resume_id, { talk = task ~= nil or term.istty() })
+    coord, resumed = require("swarmresume").open(boggart.resume_id, { talk = task ~= nil or (not c and term.istty()) })
     if not coord then
       io.stderr:write("boggart: ", resumed, "\n")
-      return 2
+      return 2, nil, resumed
     end
   else
     coord = bog.thread.new_agent{ agent = "coordinator", title = "coordinator", model = bog.session.model }
@@ -217,28 +268,71 @@ function M.run()
   bog.swarm_root = coord
   -- a coordinator that was stopped before it was asked anything has no turn
   if resumed and not (resumed.cut or resumed.answer or resumed.running > 0) then resumed = nil end
+
+  if c then
+    if not (task or resumed) then return 2, coord, "no prompt (pass -p <text>)" end
+    coord.opts.on_tool = function(name, input) c.tool_call(name, input); bog.log_tool(name, input) end
+    coord.opts.report_refused = true
+    require("events").on("tool:refused", function(_, d)
+      if d.session == coord.id then c.refuse(d.name, d.reason) end
+    end, { desc = "swarm: calls refused, for the result object" })
+    c.system({ session_id = coord.id, cwd = sys.cwd(), model = coord.session.model, version = bog.version })
+  end
   -- --tui only: everything else (REPL, oneshot, --headless) stays plain linear
   -- streaming to stdout. The exit code is the same computed fleet verdict.
-  if M.wants_tui() and M.open_tui(coord, task, resumed) then
-    local v = M.fleet_verdict(coord)
-    bog.store.thread_set_status(coord.id, "done")
+  if not c and M.wants_tui() and M.open_tui(coord, task, resumed) then
+    M.fleet_verdict(coord)
+    if not coord.failure then bog.store.thread_set_status(coord.id, "done") end
     if require("tui").exit_code() ~= 0 then return require("tui").exit_code() end
-    return v.failed > 0 and 1 or 0
+    return M.exit_code(coord)
   end
   if task or resumed then
     -- With a text, that is a new message to the resumed coordinator. Without
     -- one its cut-off turn goes on, or, when it had already answered, its
     -- workers finish and the answer is given (again: it may never have shown).
     local idle = not task and not resumed.cut
-    if idle and resumed.answer then io.write(resumed.answer) end
-    M.run_turn(coord, task, { workers_only = idle })
-    -- One-shot exit code reflects the computed fleet verdict: a fan-out where a
-    -- child failed is a non-zero exit, so a script/CI can trust the result
-    -- without parsing the coordinator's prose.
-    local v = coord._fleet
-    if task or not term.istty() then return (v and v.failed and v.failed > 0) and 1 or 0 end
+    if idle and resumed.answer then
+      io.write(resumed.answer)
+      if c then c.text(resumed.answer) end
+    end
+    M.run_turn(coord, task, { collector = c, workers_only = idle, deadline_s = deadline_s })
+    -- One-shot exit code reflects the coordinator's own end and the computed
+    -- fleet verdict: a fan-out where a child failed is a non-zero exit, so a
+    -- script/CI can trust the result without parsing the coordinator's prose.
+    if task or c or not term.istty() then return M.exit_code(coord), coord end
   end
-  return M.repl(coord)
+  return M.repl(coord), coord
+end
+
+-- run(fmt, deadline_s): "text" (the default) for people; "json" and
+-- "stream-json" put one result object on stdout (lua/turnevents.lua) and
+-- everything else on stderr. Its tokens are the whole fleet's.
+function M.run(fmt, deadline_s)
+  -- BOGGART_OUTPUT_FORMAT is for runs with something to do; it does not close
+  -- the interactive coordinator to somebody who has it set
+  local asked = boggart.output_format or boggart.prompt or boggart.resume
+  if fmt == nil or fmt == "text" or not asked then return (run()) end
+  local T = require("turnevents")
+  return T.with_protocol_stdout(function(out)
+    local c = T.collector({ on_line = function(obj)
+      if fmt == "stream-json" then T.write_line(out, obj) end
+    end })
+    local used = { input = 0, output = 0, cached = 0 }
+    require("events").on("model:usage", function(_, d)
+      used.input = used.input + (tonumber(d.input_tokens) or 0)
+      used.output = used.output + (tonumber(d.output_tokens) or 0)
+      used.cached = used.cached + (tonumber(d.cache_read_input_tokens) or 0)
+    end, { desc = "swarm: tokens, for the result object" })
+    c.git_before, c.git_capped = T.git_status(sys.cwd())
+    local code, coord, why = run(c, deadline_s)
+    why = why or (coord and coord.failure)
+    local fleet = coord and coord._fleet or nil
+    if not why and code ~= 0 and fleet then why = string.format("%d of %d agents failed", fleet.failed, fleet.total) end
+    local res = c.finish({ ok = code == 0, error = why, stop = coord and coord.stop,
+      session_id = coord and coord.id, cwd = sys.cwd(), exit_code = code, fleet = fleet, usage = used })
+    if fmt == "json" then T.write_line(out, res) end
+    return code
+  end)
 end
 
 return M

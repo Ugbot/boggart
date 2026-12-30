@@ -805,15 +805,19 @@ local function check_command(rec, v)
   return true, nil
 end
 
+-- stop_failure(stop) -> why | nil: a turn that ended for this reason did not
+-- finish its work. The coordinator's own turn is judged by it too (swarmmode).
+function M.stop_failure(stop)
+  if stop == "max_rounds" or stop == "token_budget" or stop == "budget_usd" then
+    return "stopped by budget: " .. stop
+  end
+  if stop == "timeout" or stop == "deadline" then return "stopped at its deadline: " .. stop end
+  if stop == "error" then return "the agent reported an error" end
+end
+
 local function check_exit_contract(rec, stop)
-  if stop == "max_rounds" or stop == "token_budget" then
-    return false, false, "stopped by budget: " .. stop
-  end
-  if stop == "timeout" or stop == "deadline" then
-    return false, false, "stopped at its deadline: " .. stop
-  end
-  if stop == "budget_usd" then return false, false, "stopped by budget: budget_usd" end
-  if stop == "error" then return false, false, "the agent reported an error" end
+  local stopped = M.stop_failure(stop)
+  if stopped then return false, false, stopped end
   if rec.schema then
     local value = extract_json(rec.answer_text or "")
     local miss = schema_miss(rec.schema, value)
@@ -1028,7 +1032,8 @@ local function actor_turn(rec, task, sink)
     tool_input = o.on_tool ~= nil or nil,
     -- a meter or a cap on this thread sees the child's model calls as its
     -- own: asked and counted under the child's session, as on main
-    relay = { "model:usage" }, gate_session = s.id,
+    -- report_refused: so are its refused calls, for a caller that reports them
+    relay = { "model:usage", o.report_refused and "tool:refused" or nil }, gate_session = s.id,
     on_log = function(t) bog.log(t, rec.id) end,
     -- The transcript is stored as the turn goes, as run_on stores it on main:
     -- a call's intent is on its row before the call runs, so a process that
@@ -1044,6 +1049,9 @@ local function actor_turn(rec, task, sink)
         local data = type(ev.data) == "table" and ev.data or {}
         if s.id ~= nil then data.session = s.id end
         require("events").emit("model:usage", data)
+      elseif ev.kind == "event" and ev.name == "tool:refused" and type(ev.data) == "table" then
+        ev.data.session = s.id
+        require("events").emit("tool:refused", ev.data)
       elseif ev.kind == "tool" and o.on_tool and type(ev.name) == "string" then
         local okh, herr = pcall(o.on_tool, ev.name, type(ev.input) == "table" and ev.input or {})
         if not okh then io.stderr:write("boggart: agent tool hook failed: ", tostring(herr), "\n") end

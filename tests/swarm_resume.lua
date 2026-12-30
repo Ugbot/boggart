@@ -13,6 +13,7 @@
 --     cut-off await had already taken off the bus, still reaches the coordinator
 --   * a worker keeps the limits it was started with
 --   * with nothing to resume it says so, exits 2 and starts no run
+--   * a coordinator that fails makes the run exit non-zero, as text and as JSON
 --
 -- Needs BOGGART_TEST_BIN (set by CMake), python3 and a POSIX shell, and says
 -- so when it skips.
@@ -354,6 +355,58 @@ do
   local got = #c > 0 and tool_result(c[#c], "toolu_a2") or ""
   ck(got:find("could not go on", 1, true) and got:find("mid finished", 1, true),
     "the coordinator is told it failed, and has the other's answer: " .. oneline(got))
+  sc.stop()
+end
+
+-- ---- a coordinator that fails is a failed run -------------------------------
+do
+  local sc = scenario{ default = {}, routes = { { match = "COORD-FAIL", ["repeat"] = true, replies = {
+    { status = 400, message = "scripted refusal" } } } } }
+  local out, code, err = sc.run("-p 'COORD-FAIL: go'")
+  eq(code, 1, "a coordinator that fails exits 1 [" .. oneline(out) .. " // " .. oneline(err) .. "]")
+  out, code, err = sc.run("--output-format json -p 'COORD-FAIL: go'")
+  eq(code, 1, "and with JSON output")
+  local okj, res = pcall(json.decode, (out:gsub("EXIT=%d+%s*$", "")))
+  if ck(okj and type(res) == "table", "stdout is one JSON object: " .. oneline(out)) then
+    eq(res.ok, false, "which says it failed")
+    eq(res.exit_code, 1, "with the exit code")
+    ck(tostring(res.error):find("scripted refusal", 1, true), "and why: " .. tostring(res.error))
+  end
+  sc.stop()
+
+  -- an endpoint nobody answers on
+  sc.port = 9
+  out, code = sc.run("-p 'COORD-FAIL: go'", "BOGGART_CONNECT_TIMEOUT=2")
+  eq(code, 1, "an endpoint that cannot be reached exits 1 [" .. oneline(out) .. "]")
+end
+
+do
+  local sc = scenario{ routes = {
+    { match = "WORKER-J", replies = { { text = "j finished" } } },
+    { match = "COORD-JSON", replies = { use("toolu_s1", "spawn", { task = "WORKER-J: go" }),
+      { await_spawned = { id = "toolu_a1" } }, { text = "json answer" } } } } }
+  local out, code, err = sc.run("--output-format json -p 'COORD-JSON: go'")
+  eq(code, 0, "a swarm that works exits 0 with JSON output [" .. oneline(err) .. "]")
+  local okj, res = pcall(json.decode, (out:gsub("EXIT=%d+%s*$", "")))
+  if ck(okj and type(res) == "table", "stdout is one JSON object: " .. oneline(out)) then
+    eq(res.ok, true, "ok")
+    ck(tostring(res.answer):find("json answer", 1, true), "with the answer")
+    eq(res.fleet and res.fleet.total, 1, "and the count of agents")
+    ck(type(res.usage) == "table" and res.usage.output > 0, "and the tokens it used")
+  end
+  sc.stop()
+end
+
+-- a caller waiting on the result is not left waiting for a model that hangs
+do
+  local sc = scenario{ routes = { { match = "COORD-HANG", replies = { { hang = true } } } } }
+  local out, code, err = sc.run("--output-format json --deadline 2 -p 'COORD-HANG: go'")
+  eq(code, 1, "a structured run stops at its deadline [" .. oneline(err) .. "]")
+  local okj, res = pcall(json.decode, (out:gsub("EXIT=%d+%s*$", "")))
+  ck(okj and type(res) == "table" and (tostring(res.error):find("timed out", 1, true) or res.stop == "deadline"),
+    "and says so: " .. oneline(out))
+  out, code, err = sc.run("--output-format yaml -p x")
+  eq(code, 2, "a format nobody knows is refused")
   sc.stop()
 end
 

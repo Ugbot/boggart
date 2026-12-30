@@ -33,6 +33,7 @@
 --               same detector Studio makes clickable), [] when it offers none: a
 --               caller can answer with a label instead of parsing prose
 --   error       the error message, or null
+--   fleet       `boggart swarm` only: { total, ok, failed } agents it spawned
 --   exit_code   what the process exits with: 0 ok, 1 failed, 2 bad flags, 3 a
 --               gated call was refused (the same as text -p/--headless, BSWARM-30)
 --
@@ -161,7 +162,7 @@ function M.collector(o)
     c.files[#c.files + 1] = path
   end
   -- The result object. f: { ok, stop, error, usage, session_id, thread_id, cwd,
-  -- role, cancelled, exit_code }.
+  -- role, cancelled, exit_code, fleet }.
   function c.finish(f)
     f = f or {}
     local json = require("json")
@@ -214,6 +215,7 @@ function M.collector(o)
       diff = { files = arr(files), truncated = truncated },
       refused = arr(refused),
       tool_calls = c.calls,
+      fleet = f.fleet,
       error = f.error ~= nil and tostring(f.error) or json.null,
       duration_ms = now_ms() - c.t0,
       exit_code = f.exit_code or ((f.ok and f.error == nil and not f.cancelled) and 0 or 1),
