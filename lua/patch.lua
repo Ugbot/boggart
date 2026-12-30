@@ -188,11 +188,39 @@ local function parse_codex(text)
   return files
 end
 
+-- git writes a name with bytes outside ASCII, a quote or a control character
+-- as a C string: "a/caf\303\251.txt". -> the name itself
+local ESC = { a = "\a", b = "\b", f = "\f", n = "\n", r = "\r", t = "\t", v = "\v", ['"'] = '"', ["\\"] = "\\" }
+local function unquote(p)
+  if #p < 2 or p:sub(1, 1) ~= '"' or p:sub(-1) ~= '"' then return p end
+  return (p:sub(2, -2):gsub("\\(.)([0-7]?[0-7]?)", function(c, oct)
+    if c:find("[0-7]") and #oct == 2 then return string.char(tonumber(c .. oct, 8) & 255) end
+    return (ESC[c] or "\\" .. c) .. oct
+  end))
+end
+
 local function strip_prefix(p)
   p = trim(p:gsub("\t.*$", ""))
   if p == "/dev/null" then return nil end
-  if p:sub(1, 1) == '"' and p:sub(-1) == '"' then p = p:sub(2, -2) end
-  return (p:gsub("^[ab]/", ""))
+  return (unquote(p):gsub("^[ab]/", ""))
+end
+
+-- A "diff --git" block that brings no hunks, and may: a pure rename, an empty
+-- file added, a deletion, a change of mode (which this tool leaves out).
+-- Anything else lost them on the way here. -> true | nil, why
+local EMPTY = { "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",   -- git's id of an empty file, SHA-1 and SHA-256
+                "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813" }
+local function empty_blob(id)
+  for _, e in ipairs(EMPTY) do if id and #id >= 4 and e:sub(1, #id) == id then return true end end
+  return false
+end
+local function whole_without_hunks(x)
+  if x.kind == "add" then
+    if not x.saw_header and empty_blob(x.new_id) then return true end
+  elseif not x.saw_header and (not x.index or (x.kind == "delete" and empty_blob(x.old_id))) then
+    if x.kind == "delete" or x.new_mode or (x.move_to and (x.similarity or 100) == 100) then return true end
+  end
+  return nil, "the change to " .. x.path .. " has no hunks (truncated?)"
 end
 
 -- A git / GNU unified diff: optional "diff --git" headers, ---/+++ pairs,
@@ -201,6 +229,7 @@ end
 local function parse_unified(text)
   local L = patch_lines(text)
   local files, f, i = {}, nil, 1
+  local tail = false         -- just past a hunk, where a line it did not count would be
   local function new_file()
     f = { kind = "update", chunks = {} }
     files[#files + 1] = f
@@ -210,7 +239,12 @@ local function parse_unified(text)
     if line:match("^diff %-%-git ") then
       new_file()
       local a, b = line:match("^diff %-%-git a/(.-) b/(.+)$")
+      if not a then
+        a, b = line:match('^diff %-%-git ("a/.-") ("b/.+")$')
+        if a then a, b = strip_prefix(a), strip_prefix(b) end
+      end
       if a then f.path, f.git_b = a, b end
+      tail = false
       i = i + 1
     elseif line:match("^%-%-%- ") and (L[i + 1] or ""):match("^%+%+%+ ") then
       if not f or #f.chunks > 0 or f.saw_header then new_file() end
@@ -223,12 +257,34 @@ local function parse_unified(text)
         f.path = old
         if new ~= old then f.move_to = new end
       end
+      tail = false
       i = i + 2
-    elseif f and line:match("^rename from ") then f.path = trim(line:sub(13)); i = i + 1
-    elseif f and line:match("^rename to ") then f.move_to = trim(line:sub(11)); i = i + 1
+    elseif tail and line:match("^[+-]") and not line:match("^%-%-%s*$") then   -- "-- " starts a mail's signature
+      return nil, string.format("patch line %d: the hunk before it has more lines than its header says, "
+        .. "or the patch is truncated", i)
+    elseif tail and i == #L and text:sub(-1) ~= "\n" and ("diff --git "):sub(1, #line) == line then
+      return nil, string.format("patch line %d is cut off: %q", i, line)
+    elseif line:match("^Binary files .* differ$") or line == "GIT binary patch" then
+      return nil, "the patch changes a binary file" .. (f and f.path and " (" .. f.path .. ")" or "")
+        .. ", which this tool cannot apply"
+    elseif f and line:match("^copy from ") then
+      return nil, "the patch copies " .. unquote(trim(line:sub(11))) .. ", which this tool cannot do: add the new file instead"
+    elseif f and line:match("^rename from ") then f.path = unquote(trim(line:sub(13))); i = i + 1
+    elseif f and line:match("^rename to ") then
+      f.move_to = unquote(trim(line:sub(11)))
+      if f.git_b and f.move_to ~= f.git_b and f.move_to ~= (f.git_b:match(" b/(.+)$")) then
+        return nil, string.format("patch line %d: renames to %q, not to %q as its header says (truncated?)", i, f.move_to, f.git_b)
+      end
+      i = i + 1
+    elseif f and line:match("^similarity index ") then f.similarity = tonumber(line:match("(%d+)%%$")) or 0; i = i + 1
+    elseif f and line:match("^index ") then
+      f.index = true
+      f.old_id, f.new_id = line:match("^index (%x+)%.%.(%x+)")
+      i = i + 1
+    elseif f and line:match("^new mode %d%d%d%d%d%d$") then f.new_mode = true; i = i + 1
     elseif f and line:match("^new file mode") then f.kind = "add"; i = i + 1
     elseif f and line:match("^deleted file mode") then f.kind = "delete"; i = i + 1
-    elseif line:match("^@@ ") then
+    elseif line:match("^@@") then
       if not f then return nil, "patch line " .. i .. ": hunk before any file header" end
       local a, b, c, d = line:match("^@@ %-(%d+),?(%d*) %+(%d+),?(%d*) @@")
       if not a then return nil, string.format("patch line %d: malformed hunk header %q", i, line) end
@@ -259,16 +315,21 @@ local function parse_unified(text)
         return nil, string.format("hunk at line %d of %s is truncated", ch.hint, tostring(f.path))
       end
       f.chunks[#f.chunks + 1] = ch
+      tail = true
     else
-      i = i + 1   -- preamble, "index ..." and other git metadata
+      if line:match("^%-%-%s*$") then tail = false end
+      i = i + 1   -- preamble and other git metadata
     end
   end
   local out = {}
   for _, x in ipairs(files) do
     if not x.path and x.git_b then x.path = x.git_b end
     if not x.path then return nil, "a file in the patch has no path" end
-    -- a "diff --git" block with no hunks and no rename (a mode change, a
-    -- binary file) changes nothing this tool can apply
+    if #x.chunks == 0 then
+      local whole, why = whole_without_hunks(x)
+      if not whole then return nil, why end
+    end
+    -- a change of mode alone changes nothing this tool can apply
     if x.kind == "add" then
       x.add_lines, x.add_eol = {}, true
       for _, ch in ipairs(x.chunks) do
@@ -286,8 +347,12 @@ end
 
 function M.parse(text)
   if type(text) ~= "string" or text == "" then return nil, "`patch` must be a non-empty string" end
-  if text:match("^%s*%*%*%* Begin Patch") then return parse_codex(text) end
-  return parse_unified(text)
+  local files, err = (text:match("^%s*%*%*%* Begin Patch") and parse_codex or parse_unified)(text)
+  for _, f in ipairs(files or {}) do
+    -- the file system would stop at the NUL, and open another file than was judged
+    if (f.path .. (f.move_to or "")):find("\0", 1, true) then return nil, "a path in the patch holds a NUL byte" end
+  end
+  return files, err
 end
 
 local function resolve(cwd, p)
@@ -365,9 +430,13 @@ local function apply_chunks(text, chunks, path)
     else
       at = locate(lines, ch.old, from, ch.hint, ch.eof)
       if not at then
+        local why = ""
+        if not utf8.len(text) and table.concat(ch.old, "\n"):find("\xEF\xBF\xBD", 1, true) then
+          why = "; the file is not UTF-8, and the patch has U+FFFD where its other bytes are: they were lost on the way"
+        end
         return nil, string.format("hunk %d of %s does not apply: its %d line(s) of context and removals "
-          .. "were not found%s (first: %q)", n, path, #ch.old,
-          ch.hint and (" at or after line " .. ch.hint) or "", ch.old[1])
+          .. "were not found%s (first: %q)%s", n, path, #ch.old,
+          ch.hint and (" at or after line " .. ch.hint) or "", ch.old[1], why)
       end
     end
     repl[#repl + 1] = { at = at, len = #ch.old, new = ch.new }

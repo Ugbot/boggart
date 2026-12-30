@@ -9,6 +9,8 @@
 --     workspace asks, credentials deny, an edit rule's deny covers it, and a
 --     `path` argument cannot stand in for the patch's own paths
 --   * smart mode asks once, and that ask holds every file's hunks
+--   * a patch that was cut, or brings a change this tool cannot make, is
+--     refused whole; bytes that are not UTF-8 land as they are
 --
 -- Fully offline. Run: boggart --eval tests/apply_patch.lua
 local fails, passes = 0, 0
@@ -224,6 +226,92 @@ do
   end
   ck(tostring(recs[1] and recs[1].summary):find("2 file", 1, true) ~= nil,
     "the ask's summary names both files (" .. tostring(recs[1] and recs[1].summary) .. ")")
+end
+
+-- ---- a cut unified diff is refused, wherever it was cut ---------------------
+-- Every cut that leaves a mark: one exactly between two hunks or two files, or
+-- inside the last line of the last hunk, reads like a shorter patch.
+do
+  local head = "diff --git a/src/a.txt b/src/a.txt\nindex 1111111..2222222 100644\n--- a/src/a.txt\n+++ b/src/a.txt\n"
+    .. "@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n"
+  local rest = "diff --git a/src/b.txt b/src/b.txt\nindex 3333333..4444444 100644\n--- a/src/b.txt\n+++ b/src/b.txt\n"
+    .. "@@ -1,3 +1,3 @@\n alpha\n-beta\n+BETA\n gamma\n"
+  local whole = head .. rest
+  local applied, applied_whole = {}, 0
+  for n = 1, #whole do
+    util.write_file("src/a.txt", A); util.write_file("src/b.txt", B)
+    local out = tostring(bog.tools.run("apply_patch", { patch = whole:sub(1, n) }))
+    local a, b = util.read_file("src/a.txt") ~= A, util.read_file("src/b.txt") ~= B
+    if a and b then applied_whole = applied_whole + 1
+    elseif a or b then applied[#applied + 1] = n
+    elseif not out:find("nothing was applied", 1, true) then ck(false, "cut at " .. n .. " does not say so: " .. out) end
+  end
+  local first = {}
+  for _, n in ipairs(applied) do if n < #head - 4 or n > #head then first[#first + 1] = n .. ": " .. string.format("%q", whole:sub(1, n):sub(-20)) end end
+  eq(table.concat(first, ", "), "", "no cut lands one file without the other")
+  ck(applied_whole >= 1 and applied_whole <= 7, "only the whole one, or one cut in its last line, lands both: " .. applied_whole)
+
+  local function refused(patch, want, msg)
+    util.write_file("src/a.txt", A); util.write_file("src/b.txt", B)
+    local out = tostring(bog.tools.run("apply_patch", { patch = patch }))
+    ck(out:find("^Tool error") and out:find(want, 1, true) and out:find("nothing was applied", 1, true), msg .. ": " .. out)
+    eq(util.read_file("src/a.txt"), A, "...and a.txt is as it was")
+    ck(not exists("src/new.txt"), "...and nothing was made")
+  end
+  refused(head .. "+THREE\n", "more lines than its header says", "a line past a hunk's count is not dropped")
+  refused(head .. " three\n-four\n", "more lines than its header says", "nor one after more context")
+  refused(head .. "@@\n-four\n+FOUR\n", "malformed hunk header", "a hunk without its numbers is not dropped")
+  refused(head .. "diff --git a/src/new.txt b/src/new.txt\nnew file mode 100644\n", "src/new.txt has no hunks",
+    "a new file whose text was cut off is not made empty")
+  refused(head .. "diff --git a/src/new.txt b/src/new.txt\nnew file mode 100644\nindex 0000000..1234567\n", "has no hunks", "nor with its index line")
+  refused(head .. "diff --git a/src/b.txt b/src/c.txt\nsimilarity index 90%\nrename from src/b.txt\nrename to src/c.txt\n",
+    "has no hunks", "a rename whose edit was cut off is refused")
+  refused(head .. "diff --git a/src/b.txt b/src/better.txt\nsimilarity index 100%\nrename from src/b.txt\nrename to src/bet",
+    "truncated", "a rename to half a name is refused")
+  refused(head .. "diff --git a/i.png b/i.png\nindex 1111111..2222222 100644\nBinary files a/i.png and b/i.png differ\n",
+    "binary file (i.png)", "a binary change is not left out in silence")
+  refused(head .. "diff --git a/i.png b/i.png\nindex 1111111..2222222 100644\nGIT binary patch\nliteral 3\nKc$zz\n",
+    "binary file (i.png)", "nor one with its data")
+  refused(head .. "diff --git a/src/a.txt b/src/new.txt\nsimilarity index 100%\ncopy from src/a.txt\ncopy to src/new.txt\n",
+    "copies src/a.txt", "a copy is not a change to the file it was copied from")
+  refused("--- a/src/b.txt\0/x\n+++ b/src/b.txt\0/x\n@@ -1 +1 @@\n-alpha\n+ALPHA\n", "NUL", "a path is not cut at a NUL")
+end
+
+-- ---- and what git writes whole still applies ---------------------------------
+do
+  util.write_file("src/a.txt", A); util.write_file("src/b.txt", B); util.write_file("src/gone.txt", "")
+  local out = tostring(bog.tools.run("apply_patch", { patch = table.concat({
+    "From 1234567 Mon Sep 17 00:00:00 2001", "Subject: [PATCH] three things", "", "- a list", "+ in the message", "---",
+    " src/a.txt | 2 +-", "",
+    "diff --git a/src/a.txt b/src/a.txt", "old mode 100644", "new mode 100755", "index 1111111..2222222",
+    "--- a/src/a.txt", "+++ b/src/a.txt", "@@ -1,2 +1,2 @@", " one", "-two", "+TWO",
+    "diff --git a/src/b.txt b/src/moved.txt", "similarity index 100%", "rename from src/b.txt", "rename to src/moved.txt",
+    "diff --git a/src/empty.txt b/src/empty.txt", "new file mode 100644", "index 0000000..e69de29",
+    "diff --git a/src/gone.txt b/src/gone.txt", "deleted file mode 100644", "index e69de29..0000000",
+    "diff --git a/run.sh b/run.sh", "old mode 100644", "new mode 100755",
+    'diff --git "a/src/caf\\303\\251 \\"x\\".txt" "b/src/caf\\303\\251 \\"x\\".txt"', "new file mode 100644", "index 0000000..1234567",
+    "--- /dev/null", '+++ "b/src/caf\\303\\251 \\"x\\".txt"', "@@ -0,0 +1 @@", "+cr\195\168me",
+    "-- ", "2.39.5", "" }, "\n") }))
+  ck(out:find("^Applied patch to 5 file"), "a whole mail from git applies: " .. out)
+  eq(util.read_file("src/a.txt"), (A:gsub("two", "TWO")), "its edit")
+  eq(util.read_file("src/moved.txt"), B, "its rename"); eq(util.read_file("src/empty.txt"), "", "its empty file")
+  ck(not exists("src/gone.txt"), "its deletion")
+  eq(util.read_file('src/caf\195\169 "x".txt'), "cr\195\168me\n", "and a name git had to quote is the name")
+end
+
+-- ---- text that is not UTF-8 ---------------------------------------------------
+do
+  local latin = "caf\233\nun\nd\233j\224\nfin\n"
+  util.write_file("src/latin.txt", latin)
+  local d = "--- a/src/latin.txt\n+++ b/src/latin.txt\n@@ -1,4 +1,4 @@\n caf\233\n-un\n+\234tre\n d\233j\224\n fin\n"
+  local out = tostring(bog.tools.run("apply_patch", { patch = d }))
+  ck(out:find("^Applied"), "a patch in Latin-1 applies: " .. out)
+  eq(util.read_file("src/latin.txt"), (latin:gsub("un", "\234tre")), "byte for byte")
+  util.write_file("src/latin.txt", latin); util.write_file("src/a.txt", A)
+  out = tostring(bog.tools.run("apply_patch", { patch = "--- a/src/a.txt\n+++ b/src/a.txt\n@@ -1 +1 @@\n-one\n+ONE\n"
+    .. bog.util.to_valid_utf8(d) }))
+  ck(out:find("nothing was applied", 1, true) and out:find("not UTF-8", 1, true), "one whose bytes were replaced says why it does not: " .. out)
+  eq(util.read_file("src/a.txt"), A, "...with nothing written"); eq(util.read_file("src/latin.txt"), latin, "...to either file")
 end
 
 uv.chdir(home_cwd)
