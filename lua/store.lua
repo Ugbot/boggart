@@ -713,6 +713,8 @@ function M.open(path_override)
   ensure_column(bog.db, "memory", "importance", "REAL")
   ensure_column(bog.db, "memory", "hits", "INTEGER")
   ensure_column(bog.db, "memory", "accessed", "INTEGER")
+  -- the moot version a team memory was read from (M.moot_put)
+  ensure_column(bog.db, "memory", "origin", "TEXT")
   bog.db:run("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)",
     { tostring(M.SCHEMA_VERSION) })
   require('evidence_retention').ensure(bog.db)
@@ -994,7 +996,8 @@ end
 local MEM_COLS = "m.id AS id, m.title AS title, m.body AS body, m.project AS project, "
   .. "m.tier AS tier, m.importance AS importance, m.hits AS hits, m.accessed AS accessed, "
   .. "m.updated AS updated, CASE WHEN m.project IS NULL THEN 'org' "
-  .. "WHEN m.project GLOB 'crew:*' THEN 'crew' ELSE 'project' END AS scope"
+  .. "WHEN m.project GLOB 'crew:*' OR m.project GLOB 'moot:*' THEN 'crew' ELSE 'project' END AS scope, "
+  .. "m.principal AS principal, m.origin AS origin"
 M.MEM_COLS = MEM_COLS
 
 -- A crew memory belongs to a team instead of a project (BTEAM-27): its project
@@ -1003,20 +1006,77 @@ M.MEM_COLS = MEM_COLS
 local CREW = "crew:"
 function M.crew_project(team) return CREW .. team end
 
+-- A memory a team shared as an artifact (BTEAM-30, lua/memory.lua's
+-- import_team) is filed under "moot:<team folder>:<team>": a copy of what
+-- that folder holds, apart from this store's own memories, so neither can
+-- overwrite the other, and read only while that folder is the current one.
+local function moot_prefix(root) return "moot:" .. tostring(root) .. ":" end
+
+-- moot_put(root, wanted): make the copies of root's shared memories match.
+-- wanted = { [team] = { [title] = { body, principal, origin, tier, importance, updated } } }.
+-- An unchanged one is left alone, with the hits recall counted on it.
+function M.moot_put(root, wanted)
+  local prefix = moot_prefix(root)
+  local have = {}
+  for _, r in ipairs(bog.db:query("SELECT id,title,project,origin FROM memory "
+    .. "WHERE substr(project,1,length(?))=?", { prefix, prefix })) do
+    local w = (wanted[r.project:sub(#prefix + 1)] or {})[r.title]
+    if not w then bog.db:run("DELETE FROM memory WHERE id=?", { r.id })
+    else
+      have[r.project .. "\0" .. r.title] = true
+      if r.origin ~= w.origin then
+        bog.db:run("UPDATE memory SET body=?, principal=?, origin=?, tier=NULLIF(?,''), "
+          .. "importance=NULLIF(?,-1), updated=?, hits=0 WHERE id=?",
+          { w.body, w.principal, w.origin, w.tier or "", w.importance or -1, w.updated, r.id })
+      end
+    end
+  end
+  for team, titles in pairs(wanted) do
+    for title, w in pairs(titles) do
+      if not have[prefix .. team .. "\0" .. title] then
+        -- another process may have read the same folder: its row is the same
+        bog.db:run("INSERT OR IGNORE INTO memory(title,body,created,updated,project,principal,origin,tier,importance,hits) "
+          .. "VALUES(?,?,?,?,?,?,?,NULLIF(?,''),NULLIF(?,-1),0)", { title, w.body, now(), w.updated, prefix .. team,
+            w.principal, w.origin, w.tier or "", w.importance or -1 })
+      end
+    end
+  end
+end
+
 -- The one scoped read. A row is in scope when it is the project's own, a
 -- crew's, or global, in that order: the ranking rule expressed once, in SQL,
 -- rather than in every caller. Which crews' rows the acting principal may see
 -- is the access rule's to say (lua/access.lua). '' matches no project.
 local function mem_rows(cols, from, where, args, project, order)
   args[#args + 1] = proj_or_global(project) or ""
+  local okr, root = pcall(function() return require("moot").root() end)
+  local prefix = moot_prefix(okr and root or "")
+  args[#args + 1], args[#args + 2] = prefix, prefix
   local rows = bog.db:query("SELECT " .. cols .. " FROM " .. from .. " WHERE " .. where
-    .. " AND (m.project=? OR m.project IS NULL OR m.project GLOB 'crew:*') "
-    .. "ORDER BY (m.project IS NULL), (m.project GLOB 'crew:*'), " .. order, args)
-  return require("access").filter(nil, rows, function(row)
-    if row.scope ~= "crew" then return {} end
-    row.team = row.project:sub(#CREW + 1)
-    return { teams = { row.team } }
-  end)
+    .. " AND (m.project=? OR m.project IS NULL OR m.project GLOB 'crew:*' OR substr(m.project,1,length(?))=?) "
+    .. "ORDER BY (m.project IS NULL), (m.project GLOB 'crew:*' OR m.project GLOB 'moot:*'), " .. order, args)
+  local A = require("access")
+  local seen, shared, out = {}, {}, {}
+  for _, row in ipairs(rows) do
+    if row.scope ~= "crew" then seen[row.title .. "\0" .. row.body] = true end
+  end
+  for _, row in ipairs(rows) do
+    local keep = row.scope ~= "crew"
+    if not keep then
+      row.shared = row.project:sub(1, #CREW) ~= CREW
+      row.team = row.project:sub((row.shared and #prefix or #CREW) + 1)
+      -- a folder whose path starts like this one's leaves no team name here
+      keep = A.valid_team(row.team) and A.visible(nil, { teams = { row.team } })
+    end
+    -- One line for one memory: shared with two of the reader's teams, or
+    -- shared by the reader, who has the original.
+    if keep and row.shared then
+      keep = not shared[row.title] and not seen[row.title .. "\0" .. row.body]
+      if keep then shared[row.title] = true end
+    end
+    if keep then out[#out + 1] = row end
+  end
+  return out
 end
 
 -- mem_touch(ids, at, promote) -- a recall used these memories: count the hit,
@@ -1038,7 +1098,8 @@ end
 -- memories of a tier last written or used before `older_than`, unless their
 -- importance is at least keep_importance.
 function M.mem_sweep(tier, older_than, keep_importance)
-  local r = bog.db:run("DELETE FROM memory WHERE tier=? "
+  -- a team's shared memories are the team folder's to withdraw
+  local r = bog.db:run("DELETE FROM memory WHERE tier=? AND COALESCE(project,'') NOT GLOB 'moot:*' "
     .. "AND MAX(COALESCE(updated,0), COALESCE(accessed,0)) < ? "
     .. "AND COALESCE(importance,0.5) < ?", { tier, older_than, keep_importance })
   return r.changes or 0

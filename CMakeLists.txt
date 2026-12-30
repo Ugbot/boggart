@@ -1837,6 +1837,10 @@ list(APPEND BOGGART_LUA_SUITES slack)
 # moot: team artifacts and the .boggart/team file/git binding; two clones
 # exchange skills through git (BTEAM-9, BTEAM-17, BTEAM-73)
 list(APPEND BOGGART_LUA_SUITES moot)
+# team_memory: a memory shared as a team artifact reaches recall on another
+# machine over git and over a hub, and goes when it is withdrawn (BTEAM-30)
+add_test(NAME team_memory COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/team_memory BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/team_memory.lua)
+set_tests_properties(team_memory PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 300 SKIP_RETURN_CODE 77)
 # access: teams and visible-iff-teams-intersect at load, offer and dispatch
 # (BTEAM-70)
 list(APPEND BOGGART_LUA_SUITES access)

@@ -33,7 +33,100 @@ local function filed(scope, team)
   return bog.store.crew_project(team)
 end
 
+-- ---- memories shared with a team (BTEAM-30) ----------------------------------------
+--
+-- `boggart team share memory TITLE --team TEAM` writes the memory as a moot
+-- artifact (lua/moot.lua): body { title, body, tier?, importance? }, id made
+-- from the title, so two people sharing one title edit one memory. Git or a
+-- hub carries it like any artifact. Here every memory in the current team
+-- folder is copied into the store, filed by team and author, where recall
+-- finds it for the team's members. A new version replaces the copy; a
+-- withdrawn one (`boggart team withdraw memory TITLE`) goes.
+--
+-- The text is somebody else's and reaches every member's prompt index, so it
+-- is held to limits: a title on one line, no control bytes, and at most
+-- SHARED_MAX memories a team (the newest) with SHARED_INDEX in the index.
+M.TITLE_MAX = 200
+M.SHARED_BODY_MAX = 64 * 1024
+M.SHARED_MAX = 500
+M.SHARED_INDEX = 40
+
+local function clean(s) return (s:gsub("[%z\1-\8\11-\31\127]", ""):gsub("\194[\128-\159]", "")) end
+
+function M.artifact_id(title)
+  local slug = title:lower():gsub("[^%w]+", "-"):gsub("^%-+", ""):gsub("%-+$", ""):sub(1, 40)
+  return (slug ~= "" and slug or "memory") .. "-" .. require("hash_c").sha256(title):sub(1, 12)
+end
+
+-- memory_of(body) -> { title, body, tier, importance } | nil, why
+function M.memory_of(b)
+  if type(b) ~= "table" then return nil, "no body" end
+  if type(b.title) ~= "string" or not b.title:find("%S") or #b.title > M.TITLE_MAX or b.title:find("%c") or clean(b.title) ~= b.title then
+    return nil, "a title is one line of at most " .. M.TITLE_MAX .. " bytes"
+  end
+  if type(b.body) ~= "string" or #b.body > M.SHARED_BODY_MAX then
+    return nil, "a body is text of at most " .. M.SHARED_BODY_MAX .. " bytes"
+  end
+  if b.tier ~= nil and not require("recall").valid_tier(b.tier) then return nil, "unknown tier" end
+  local imp = tonumber(b.importance)
+  if b.importance ~= nil and not (imp and imp >= 0 and imp <= 1) then return nil, "importance is 0 to 1" end
+  return { title = b.title, body = clean(b.body), tier = b.tier, importance = imp }
+end
+
+-- The body to share a memory as: this project's, else the team's own, else
+-- global. -> body | nil, why
+function M.share_body(title, team)
+  local places = { here() or false, team and bog.store.crew_project(team) or false, false }
+  for i, p in ipairs(places) do
+    if p or i == 3 then
+      local r = bog.db:query("SELECT title,body,tier,importance FROM memory WHERE title=? AND COALESCE(project,'')=?",
+        { title, p or "" })[1]
+      if r then
+        local b, why = M.memory_of(r)
+        if not b then return nil, why end
+        return b
+      end
+    end
+  end
+  return nil, "no memory titled '" .. tostring(title) .. "'"
+end
+
+local imported = setmetatable({}, { __mode = "k" })
+-- import_team(): the current team folder's memories into the store, unless
+-- this is the read of it that was imported last (moot caches one for a
+-- moment). Never raises: a broken folder must not take recall down.
+function M.import_team()
+  if not (bog.store and bog.db) then return end
+  pcall(function()
+    local moot = require("moot")
+    local merged = moot.all()
+    if imported[merged] == bog.db then return end
+    local list = {}
+    for _, m in pairs(merged) do if m.kind == "memory" then list[#list + 1] = m end end
+    table.sort(list, function(a, b) return a.version > b.version end)
+    local wanted, n = {}, {}
+    for _, m in ipairs(list) do
+      local b = M.memory_of(m.body)
+      if b and M.artifact_id(b.title) == m.id then
+        for _, team in ipairs(m.teams) do
+          n[team] = (n[team] or 0) + 1
+          if n[team] <= M.SHARED_MAX then
+            wanted[team] = wanted[team] or {}
+            local ms = require("moot").hlc_parse(m.version:match("^[%d.]+"))
+            -- a clock ahead of this one must not keep a memory fresh for good
+            wanted[team][b.title] = { body = b.body, principal = m.from, origin = m.version, tier = b.tier,
+              importance = b.importance, updated = math.min(math.floor((ms or 0) / 1000), os.time()) }
+          end
+        end
+      end
+    end
+    bog.store.moot_put(moot.root(), wanted)
+    imported[merged] = bog.db
+  end)
+end
+
 function M.list()
+  M.import_team()
   local out = {}
   for _, row in ipairs(bog.store.mem_list(here())) do
     local preview = (row.body or ""):gsub("%s+", " "):sub(1, 100)
@@ -43,7 +136,8 @@ function M.list()
     -- be a bare key in a table constructor.
     out[#out + 1] = { title = row.title, preview = preview, body = row.body,
                       project = row.project, is_global = (row.project == nil),
-                      scope = row.scope, team = row.team }
+                      scope = row.scope, team = row.team,
+                      from = row.shared and row.principal or nil }
   end
   return out
 end
@@ -53,9 +147,16 @@ function M.index_text()
   if #items == 0 then
     return "(no stored memories yet -- use the remember tool to save durable facts)"
   end
-  local parts = {}
+  local parts, shared = {}, 0
   for _, it in ipairs(items) do
-    parts[#parts + 1] = string.format("- %s: %s", it.title, it.preview)
+    if it.from then shared = shared + 1 end
+    if not it.from then parts[#parts + 1] = string.format("- %s: %s", it.title, it.preview)
+    elseif shared <= M.SHARED_INDEX then
+      parts[#parts + 1] = string.format("- %s (shared by %s): %s", it.title, it.from, it.preview)
+    end
+  end
+  if shared > M.SHARED_INDEX then
+    parts[#parts + 1] = string.format("(%d more shared by your teams; recall finds them)", shared - M.SHARED_INDEX)
   end
   return table.concat(parts, "\n")
 end
@@ -85,6 +186,7 @@ M.RECALL_BYTES = 12000
 -- opts.scope: only memories of that scope.
 function M.recall(query, opts)
   opts = opts or {}
+  M.import_team()
   local R = require("recall")
   local rows = R.rank(R.candidates(query, here()), opts.now)
   -- The memory.recall ladder site (opt-in) reranks the best matches by
@@ -103,7 +205,7 @@ function M.recall(query, opts)
     if r.project == nil and not (require("project").is_global()) then
       head = head .. "   (global)"
     elseif r.team then
-      head = head .. "   (crew " .. r.team .. ")"
+      head = head .. "   (crew " .. r.team .. (r.shared and (", from " .. tostring(r.principal)) or "") .. ")"
     end
     local text = head .. "\n" .. (r.body or "")
     if #parts == 0 or used + #text <= M.RECALL_BYTES then
@@ -198,6 +300,12 @@ M.tools = {
       local gone, why = M.forget(a.title or "", a.team)
       if gone then return "Forgot: " .. tostring(a.title) end
       if why then return "Tool error: " .. why end
+      for _, m in ipairs(M.list()) do
+        if m.from and m.title == a.title then
+          return "Tool error: that memory is shared by team " .. m.team .. ", not kept here; a member withdraws it with "
+            .. "`boggart team withdraw memory`"
+        end
+      end
       return "Tool error: no memory titled " .. tostring(a.title)
     end,
   },

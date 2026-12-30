@@ -165,7 +165,9 @@ boggart team join eng                       # the local principal joins eng
 boggart team share skill review_notes --team eng
 boggart team share role reviewer --team eng     # a stored role's members, model and agent
 boggart team share note runbook --team ops --file runbook.json
+boggart team share memory "deploy steps" --team eng   # by title (docs/memory.md)
 boggart team move skill review_notes --private
+boggart team withdraw note runbook          # out of your teams; its versions stay in the history
 boggart team artifacts [--json]             # what you may see, with conflicts and ignored files
 boggart team list | mine | leave TEAM
 ```
@@ -199,7 +201,7 @@ and agent specs.
 
 ## Not yet
 
-- MCP servers and memory are in the format but have no loader from the
+- MCP servers are in the format but have no loader from the
   binding. An MCP server body would be a command to run, so it waits for
   signed artifacts. Handoffs do load: a handoff created with a team is
   written here and read back into each machine's handoff table

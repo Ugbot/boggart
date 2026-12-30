@@ -256,6 +256,7 @@ usage: boggart team list [--json]
        boggart team artifacts [--json] [--principal P]
        boggart team share KIND ID [--team TEAM] [--file PATH] [--project P]
        boggart team move KIND ID --team TEAM | --private
+       boggart team withdraw KIND ID [--team TEAM]   (ID of a memory: its title)
        boggart team handoff [inbox | list | show ID | to P TITLE --team T | accept ID | decline ID REASON]
 
   PRINCIPAL defaults to the local principal. A team artifact lives in the

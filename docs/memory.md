@@ -51,8 +51,35 @@ Only a member can write, recall or forget a crew memory; a principal in one
 team need not name it. A crew has its own titles, so its memory never
 overwrites a project's. Results come in the order project, crew, org. Scope is
 read from where a memory is filed (a crew's under the project `crew:<team>`),
-so no old row changes. Crew memories stay in this store: they do not travel
-with the team's artifacts. Test: `tests/recall_scoring.lua` (section 9).
+so no old row changes. A crew memory stays in this store until it is shared.
+Test: `tests/recall_scoring.lua` (section 9).
+
+### Shared memories
+
+A memory reaches a team's other machines when someone shares it:
+
+```sh
+boggart team share memory "deploy steps" --team eng     # this project's, else the crew's, else global
+boggart team withdraw memory "deploy steps"             # from every team of yours that has it
+```
+
+`share` writes it as a [team artifact](moot.md) (kind `memory`, the id made
+from the title, so everyone who shares one title edits one memory). It travels
+as the others do, in a git commit or by `boggart team sync`. On the next recall
+or prompt, each machine copies what the current repository's team folder holds
+into its store, where only the team's members recall it, headed
+`(crew eng, from human:ana)`.
+
+- A new version replaces the copy and names its author; a withdrawn one goes.
+  Your own memory of the same title is a separate row: neither overwrites the
+  other, and an identical one is shown once.
+- The copies belong to the team folder. `forget` and consolidation leave them
+  alone, and work in another repository does not recall them.
+- Limits: a title is one line of at most 200 bytes, a body at most 64 KiB,
+  control bytes are dropped. A machine keeps the newest 500 per team, and the
+  prompt's index lists 40 of them with a count of the rest.
+
+Test: `tests/team_memory.lua`, over git and over a hub.
 
 **The vector arm.** Full text finds a memory only by the words it shares
 with the query. An extension can register a vector arm,
@@ -66,7 +93,6 @@ that errors or answers nothing leaves recall as full text alone. Test:
 Not built yet: an arm that ships with boggart. LLM Station's
 `semantic_search` indexes a workspace's code, not memory rows, so it cannot
 score memories until it can embed arbitrary text or index the memory table.
-Also open: shared memories as team artifacts.
 
 ## Host integration
 

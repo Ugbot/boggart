@@ -454,6 +454,31 @@ function M.move(kind, id, scope, opts)
   return art
 end
 
+-- withdraw(kind, id, team?) -> teams | nil, err: take the artifact out of a
+-- team (or every team of the acting principal's that has it) with a
+-- tombstone. Its versions stay in the folder's history.
+function M.withdraw(kind, id, team, opts)
+  local cur = M.get(kind, id, opts)
+  if not cur then return nil, "no " .. tostring(kind) .. " '" .. tostring(id) .. "' you can see" end
+  -- A tombstone names its own team's last version. Naming cur's would
+  -- supersede it in every other team that still has the artifact.
+  local last, out = {}, {}
+  for _, v in ipairs((M.scan(M.root(opts)))) do
+    if v.art.kind == kind and v.art.id == id and (not last[v.scope] or newer(v.art, last[v.scope])) then
+      last[v.scope] = v.art
+    end
+  end
+  for _, t in ipairs(cur.teams) do
+    if last[t] and (team == nil or t == team) and A.visible(opts and opts.principal, { teams = { t } }) then
+      local art, err = M.write({ kind = kind, id = id, deleted = true, scope = t, prev = M.ref(last[t]) }, opts)
+      if not art then return nil, err end
+      out[#out + 1] = t
+    end
+  end
+  if #out == 0 then return nil, "it is not in " .. (team and ("team " .. team) or "a team of yours") end
+  return out
+end
+
 -- ---- skills from the binding ------------------------------------------------------
 
 -- A skill body -> a skill table, or nil and why. Only data crosses: the
@@ -574,7 +599,14 @@ function M.cli(verb, rest, flags)
     local kind, id = rest[1], rest[2]
     if not (kind and id) then return A.USAGE, 2 end
     local body, err
-    if flags.file then
+    if kind == "memory" then
+      -- the id comes from the title, and a memory of one's own needs no folder
+      local MEM = require("memory")
+      if not flags.team then return "team: a memory is shared with a team: --team TEAM", 2 end
+      if not A.visible(nil, { teams = { flags.team } }) then return "team: not a member of team " .. flags.team, 1 end
+      body, err = MEM.share_body(id, flags.team)
+      id = MEM.artifact_id(id)
+    elseif flags.file then
       local raw = require("util").read_file(flags.file)
       local ok, b = pcall(json.decode, raw or "")
       if ok and type(b) == "table" then body = b else err = "--file is not a JSON object" end
@@ -591,6 +623,13 @@ function M.cli(verb, rest, flags)
     local art, werr = M.write({ kind = kind, id = id, body = body, scope = flags.team or M.PRIVATE })
     if not art then return "team: " .. tostring(werr), 1 end
     return string.format("%s %s -> %s (%s)", kind, id, flags.team or M.PRIVATE, M.ref(art)), 0
+  elseif verb == "withdraw" then
+    local kind, id = rest[1], rest[2]
+    if not (kind and id) then return A.USAGE, 2 end
+    if kind == "memory" and not M.get(kind, id) then id = require("memory").artifact_id(id) end
+    local gone, err = M.withdraw(kind, id, flags.team)
+    if not gone then return "team: " .. tostring(err), 1 end
+    return string.format("%s %s withdrawn from %s", kind, id, table.concat(gone, ", ")), 0
   elseif verb == "move" then
     local kind, id = rest[1], rest[2]
     local scope = flags.private and M.PRIVATE or flags.team
