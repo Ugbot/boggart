@@ -113,7 +113,8 @@ function InboxView.offers(item, decision)
   return false
 end
 
--- detail_lines(item) -> { {kind, text} }: why, the path, then the hunk with
+-- detail_lines(item) -> { {kind, text} }: why, what the call is (its server
+-- account, project, run, arguments and program), the path, then the hunk with
 -- its +/- marks, cleaned of control bytes. kind: meta, file, add, del, ctx.
 function InboxView.detail_lines(item)
   local out = {}
@@ -123,6 +124,7 @@ function InboxView.detail_lines(item)
   if type(item.summary) == "string" and item.summary ~= "" then add("meta", item.summary) end
   if type(item.why) == "string" and item.why ~= "" then add("meta", "why: " .. item.why) end
   if item.orphaned == true then add("meta", "parked before a restart: approving runs it once in the thread's worktree") end
+  for _, text in ipairs(TV.call_lines(item)) do add("meta", text) end
   local diff = type(item.diff) == "table" and item.diff or nil
   if diff and type(diff.path) == "string" then add("file", diff.path) end
   for i, row in ipairs(diff and type(diff.hunk) == "table" and diff.hunk or {}) do

@@ -535,7 +535,12 @@ function UI:draw_inbox(tc, w, h)
   local y = 2 + listh
   label(tc, 0, y, string.rep('-', w), w, '3a3a44'); y = y + 1
   if type(item.why) == 'string' then label(tc, 0, y, 'why: ' .. item.why, w, COLORS.meta); y = y + 1 end
+  for _, text in ipairs(View.call_lines(item, w)) do
+    if y >= h - 1 then break end
+    label(tc, 0, y, text, w, COLORS.tool); y = y + 1
+  end
   local diff = type(item.diff) == 'table' and item.diff or nil
+  if y >= h - 1 then return end
   if diff and type(diff.path) == 'string' then label(tc, 0, y, diff.path, w, COLORS.file); y = y + 1 end
   for _, row in ipairs(diff and type(diff.hunk) == 'table' and diff.hunk or {}) do
     if y >= h - 1 then break end

@@ -65,6 +65,15 @@ application.add_thread(function()
     assert(who[agents[1]] and who[agents[2]], 'one item per agent')
     assert(IV.who(items[1]) == 'local agent w7', 'labelled: ' .. IV.who(items[1]))
 
+    -- what the call is: arguments, server account, project, run, program (BBONE-171)
+    local said = {}
+    for _, l in ipairs(IV.detail_lines({ source = 'serve', tool = 'mcp__acct__send', args = { to = 'bob' },
+      credential = 'acct (stdio acct)', scope = 'atlas', run_id = 'run-7', program = 'return 1' })) do said[#said + 1] = l[2] end
+    said = table.concat(said, '\n')
+    for _, want in ipairs({ 'as: acct (stdio acct)', 'project: atlas', 'run: run-7', 'to: bob', 'return 1' }) do
+      assert(said:find(want, 1, true), 'the detail shows ' .. want .. ': ' .. said)
+    end
+
     -- select the first agent's ask: the detail draws its hunk
     local target
     for _, it in ipairs(items) do if it.agent_id == agents[1] then target = it end end

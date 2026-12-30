@@ -168,6 +168,7 @@ function wp.encode(rec)
     -- a replay after a restart checks it is still there
     resolved = rec.resolved, targets = rec.targets,
     credential = rec.credential,   -- the server and account, checked the same way
+    scope = rec.scope, run_id = rec.run_id,
     thread_id = rec.thread_id, session = rec.session, job = rec.serve_job,
     agent_id = rec.agent_id, created = rec.created or os.time(),
     agent = rec.agent_name, child_thread_id = rec.child_thread,
@@ -292,6 +293,13 @@ local function args_view(input)
   end
   return next(out) ~= nil and out or nil
 end
+-- The code-mode program a call came from, the same way.
+M.PROGRAM_MAX = 4000
+local function program_view(s)
+  if type(s) ~= "string" then return nil end
+  local clean = require("threadsource").clean
+  return clean(require("secretscan").redact(clean(s, 8 * M.PROGRAM_MAX)), M.PROGRAM_MAX)
+end
 local function credential_label(c) return type(c) == "table" and type(c.label) == "string" and c.label or nil end
 
 local function fleet_registry()
@@ -321,7 +329,7 @@ local function fleet_items()
         thread_id = nn(thread_of_session(rec.session_id) or rec.thread_id),
         agent_id = rec.id, agent = rec.name, tool = rec.request.name, summary = rec.request.summary,
         diff = type(rec.request.diff) == "table" and rec.request.diff or json.null,
-        args = json.null, credential = json.null,
+        args = json.null, credential = json.null, scope = json.null, run_id = json.null, program = json.null,
         why = json.null, created = rec.request.created or rec.reported_at or json.null,
         deadline = json.null, state = "pending",
         decisions = (rec.capabilities and rec.capabilities.approve) and { "allow", "deny" } or json.array,
@@ -367,6 +375,7 @@ local function serve_item(p)
     agent = nn(rec.agent_name), child_thread_id = nn(rec.child_thread),
     job = nn(rec.serve_job), tool = p.tool, summary = p.summary, diff = nn(p.diff), why = nn(p.why),
     args = nn(args_view(rec.input)), credential = nn(credential_label(rec.credential)),
+    scope = nn(rec.scope), run_id = nn(rec.run_id), program = nn(program_view(rec.program)),
     created = nn(rec.created), deadline = nn(rec.deadline), state = "pending",
     decisions = { "allow", "deny", "always", "block" },
   }
@@ -379,6 +388,7 @@ local function orphan_item(row)
     agent = nn(row.agent), child_thread_id = nn(row.child_thread_id),
     tool = row.tool, summary = row.summary, diff = nn(row.diff), why = nn(row.why),
     args = nn(args_view(row.input)), credential = nn(credential_label(row.credential)),
+    scope = nn(row.scope), run_id = nn(row.run_id), program = json.null,
     created = nn(row.created), deadline = nn(row.deadline), state = row.state or "pending",
     -- a non-thread ask has nowhere to run once its turn is gone
     decisions = row.thread_id and { "allow", "deny" } or { "deny" },

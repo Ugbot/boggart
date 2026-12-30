@@ -319,7 +319,7 @@ end
 -- added to the run's deadline. Each ask has its own, kept by a timer, since
 -- no request may come to notice it; nothing is persisted, because the program
 -- it belongs to does not outlive this process.
-local function park_hooks(run)
+local function park_hooks(run, program)
   local perm, uv = require("perm"), require("uv")
   run.asks = {}
   local limit = require("serveloop").seconds("BOGGART_SERVE_PARK_TIMEOUT", 600)
@@ -344,6 +344,7 @@ local function park_hooks(run)
       -- its own session, so it is never taken for the serve's running turn's
       rec.serve_job, rec.session = "exec:" .. run.id, "exec:" .. run.id
       rec.agent_id, rec.agent_name = "exec:" .. run.id, "code mode"
+      rec.run_id, rec.program = run.id, program
       rec.deadline = os.time() + math.ceil(limit)
     end,
     on_ask = function(rec)
@@ -438,7 +439,7 @@ local function start(ctx, st, a)
   -- call the program makes -- through a coroutine or a nested lua run too --
   -- is refused a shell, an agent start or a full-authority skill body before
   -- the headless rules are asked.
-  local hooks = parks(ctx) and park_hooks(run) or {}
+  local hooks = parks(ctx) and park_hooks(run, a.program) or {}
   hooks.context = require("invoke").code_mode_context()
   local runner = perm.wrap_run(bog.tools.run, perm.state(), hooks)
   local co = coroutine.create(function()

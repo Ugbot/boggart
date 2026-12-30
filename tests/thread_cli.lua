@@ -333,6 +333,9 @@ sys.stdout.write(buf.decode("utf-8", "replace") + "\n::%d\n" % rc)
     .. oneline(json.encode(ask)) .. "]")
   rc, out = cli("approvals " .. tostring(Pt.id), S)
   ck(rc == 0 and out:find("why: " .. tostring(ask.why), 1, true), "and so does the table [" .. oneline(out) .. "]")
+  local arg
+  for k, v in pairs(type(ask.args) == "table" and ask.args or {}) do if type(v) == "string" then arg = k .. ": " .. v:sub(1, 20) end end
+  ck(arg and (out:find(arg, 1, true) or type(ask.diff) == "table"), "...with the call's arguments [" .. oneline(out) .. "]")
   eq((cli("approve " .. tostring(Pt.id), S)), 0, "approve it from another shell")
   local seen = tty:read("a"); tty:close()
   ck(seen:find("::0\n", 1, true), "the prompt ended by itself and the turn went on [" .. oneline(seen) .. "]")

@@ -34,6 +34,7 @@ ask parked in the serve that answers it; elsewhere they are refused the same way
 
 ```
 { id, source, thread_id, agent_id, job, tool, summary, diff, why, args, credential,
+  scope, run_id, program,
   created, deadline, state, orphaned?, decisions, scopes? }
 ```
 
@@ -70,7 +71,11 @@ ask parked in the serve that answers it; elsewhere they are refused the same way
   its JSON text, control bytes stripped, credentials redacted (any string under
   a name like `password` or `token`), at most 2000 bytes each and 8000 in all;
   `"...": true` says some are left out. `credential` names the server and how
-  it is signed in to, never a secret. Both are null where they do not apply.
+  it is signed in to, never a secret. `scope` is the project the call was made
+  in, `run_id` the run it belongs to, and `program` the source of the code-mode
+  program that made it (`POST /mcp/code`), redacted the same way and cut at 4000
+  bytes. Each is null where it does not apply. The bmux inbox, the Studio Inbox
+  and `boggart thread approvals` show them all.
 - `source: "fleet"`: a Fleet agent (`fleet.lua` roster, bmux-launched agents
   included) waiting for approval. The decision goes to the agent's own
   `approve` capability; `thread_id` is the thread the agent's session belongs

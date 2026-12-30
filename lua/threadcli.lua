@@ -1387,6 +1387,7 @@ function C.approvals(ctx, pos)
   for _, a in ipairs(body.approvals) do
     out(string.format("%s  %s  %s%s\n", tostring(a.request_id), plain(a.tool), plain(a.summary or ""),
       (isnull(a.why) or a.why == "") and "" or ("  why: " .. plain(a.why))))
+    for _, l in ipairs(require("bmux.threadview").call_lines(a, 120)) do out("    " .. plain(l) .. "\n") end
   end
   return 0
 end

@@ -2470,6 +2470,16 @@ function M.track(rec, opts)
   rec.session = rec.session or opts.session or (ev and ev.session_id())
   rec.asked_at = rec.asked_at or M.clock()
   rec.created = rec.created or os.time()
+  -- which project and which run the call belongs to, for the person answering
+  -- (BBONE-171): read now, since the serve moves on to other threads
+  if rec.scope == nil then
+    local okp, P = pcall(require, "project")
+    rec.scope = okp and P.current() ~= P.GLOBAL and P.current() or nil
+  end
+  if rec.run_id == nil then
+    local okc, c = pcall(function() return require("invoke").correlation() end)
+    rec.run_id = okc and type(c) == "table" and type(c.run_id) == "string" and c.run_id or nil
+  end
   M.pending[rec.request_id] = rec
   -- A durable ask (a serve job's, BSWARM-43) is written as a waitpoint before
   -- anyone is told about it, so a restart cannot lose it.

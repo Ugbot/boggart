@@ -61,6 +61,29 @@ local ok, err = xpcall(function()
   ui.inbox_open = true
   local painted = {}
   ui:draw_inbox({ clear = function() end, puts = function(_, _, s) painted[#painted + 1] = s end }, 120, 20)
+  -- what the call is: its arguments, server account, project and run (BBONE-171)
+  local function paint(item, w)
+    ui.inbox, painted = { item }, {}
+    ui:draw_inbox({ clear = function() end, puts = function(_, _, s) painted[#painted + 1] = s end }, w or 120, 30)
+    local all = table.concat(painted, '\n')
+    painted = {}
+    return all
+  end
+  local all = paint({ id = 'a2', source = 'serve', tool = 'mcp__acct__send', summary = 's', credential = 'acct (stdio acct)',
+    scope = 'atlas', run_id = 'run-7', program = 'local a = 1\nreturn send(a)', args = { to = 'bob', note = 'one\27[2Jtwo' } })
+  for _, want in ipairs({ 'as: acct (stdio acct)', 'project: atlas', 'run: run-7', 'to: bob', 'return send(a)' }) do
+    ck(all:find(want, 1, true), 'the inbox shows ' .. want .. ' [' .. all .. ']')
+  end
+  ck(not all:find('\27', 1, true), '...with no control byte')
+  all = paint({ id = 'a3', source = 'serve', tool = 'bash', summary = 's',
+    args = { command = ('x'):rep(100) .. ' END' } }, 60)
+  ck(all:find('END', 1, true), 'a long argument wraps rather than being cut at the edge')
+  all = paint({ id = 'a4', source = 'serve', tool = 'write', summary = 's', args = { path = 'p.txt', content = 'WHOLE' },
+    diff = { path = 'p.txt', hunk = { { '+', 'line' } } } })
+  ck(all:find('+ line', 1, true) and not all:find('WHOLE', 1, true), 'a write shows its hunk, not its content again')
+  ui.inbox = { { id = 'a1', source = 'serve', tool = 'write', summary = 'x', thread_id = 't_aaa',
+    child_thread_id = 't_bbb', agent = 'alpha' } }
+  ui:draw_inbox({ clear = function() end, puts = function(_, _, s) painted[#painted + 1] = s end }, 120, 20)
   ck(table.concat(painted, '\n'):find('child alpha of t_aaa', 1, true), 'the inbox labels a child ask [' .. table.concat(painted, ' | ') .. ']')
   ui.rows = rows
   special('enter')

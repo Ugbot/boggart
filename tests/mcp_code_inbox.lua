@@ -45,7 +45,7 @@ local function body()
   -- allow
   local one = F.root .. "/one.txt"
   local t0 = require("uv").hrtime()
-  local run = call("exec", { program = writes(one), intent = "write a file", task_id = "tk", wait_ms = 30000 })
+  local run = call("exec", { program = writes(one, "local k = 'ghp_" .. ("a1B2"):rep(9) .. "'"), intent = "write a file", task_id = "tk", wait_ms = 30000 })
   eq(run.status, "running", "a gated call leaves the run going [" .. F.oneline(json.encode(run)) .. "]")
   local ask = type(run.approvals) == "table" and run.approvals[1] or {}
   eq(ask.tool, "write", "exec says which call waits for a person")
@@ -54,6 +54,12 @@ local function body()
   eq(#items, 1, "GET /approvals lists it")
   eq(items[1] and items[1].id, ask.id, "under the id exec gave")
   eq(items[1] and items[1].thread_id, json.null, "it belongs to no thread")
+  -- what it is part of (BBONE-171): the run, and the program with its secrets out
+  local it = items[1] or {}
+  eq(it.run_id, run.run_id, "the item names the run")
+  ck(type(it.program) == "string" and it.program:find("tools.call('write'", 1, true) ~= nil, "and carries its program")
+  ck(not tostring(it.program):find("a1B2a1B2", 1, true), "redacted [" .. F.oneline(it.program) .. "]")
+  eq(type(it.args) == "table" and it.args.path, one, "and the call's arguments")
   eq(sys.stat(one), nil, "nothing is written while it waits")
   local acts = call("show_required_actions", { task_id = "tk" }).actions or {}
   eq(acts[1] and acts[1].kind, "approval", "show_required_actions lists the ask")

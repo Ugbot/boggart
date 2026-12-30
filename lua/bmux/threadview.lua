@@ -27,6 +27,50 @@ end
 -- no control bytes (BMUX-167)
 function M.clean_text(s) return (clean(type(s) == "string" and s or ""):gsub("\n", " ")) end
 
+-- call_lines(item, width) -> what an approval item says about its call beyond
+-- the summary and the hunk (BBONE-171): the server account it goes out as, the
+-- project and run it belongs to, its arguments and the code-mode program it
+-- came from. Each string is one line of at most width cells; a long value
+-- wraps, and says when the rest is left out.
+M.CALL_ROWS, M.PROGRAM_ROWS = 8, 20
+local SHOWN_BY_HUNK = { path = true, content = true, old = true, new = true, edits = true, patch = true }
+function M.call_lines(item, width)
+  local out = {}
+  width = math.max(20, width or 160)
+  local function add(text, rows, indent)
+    text = clean(text)
+    local n = 0
+    for raw in (text .. "\n"):gmatch("([^\n]*)\n") do
+      local rest = raw:gsub("\t", "  ")
+      repeat
+        if n >= rows then out[#out + 1] = indent .. "..."; return end
+        local part = take(rest, width - #indent)
+        if part == "" then part = rest end -- a character wider than the line
+        out[#out + 1] = (n == 0 and "" or indent) .. part
+        rest, n = rest:sub(#part + 1), n + 1
+      until rest == ""
+    end
+  end
+  if str(item.credential) then add("as: " .. item.credential, 2, "  ") end
+  local where = {}
+  if str(item.scope) then where[#where + 1] = "project: " .. item.scope end
+  if str(item.run_id) then where[#where + 1] = "run: " .. item.run_id end
+  if #where > 0 then add(table.concat(where, "  "), 2, "  ") end
+  local hunk = type(item.diff) == "table" and type(item.diff.hunk) == "table"
+  local keys = {}
+  for k in pairs(type(item.args) == "table" and item.args or {}) do
+    if type(k) == "string" and not (hunk and SHOWN_BY_HUNK[k]) then keys[#keys + 1] = k end
+  end
+  table.sort(keys)
+  for _, k in ipairs(keys) do
+    local v = item.args[k]
+    if k == "..." then add("(more arguments not shown)", 1, "")
+    elseif type(v) ~= "table" then add(k .. ": " .. tostring(v), M.CALL_ROWS, "  ") end
+  end
+  if str(item.program) then add("program:\n" .. item.program, M.PROGRAM_ROWS, "  ") end
+  return out
+end
+
 M.GLYPH = { draft = ".", running = "*", idle = " ", waiting = "?", done = "=", archived = "a", removed = "x",
   landed = "L", setup_failed = "!", moved = ">" }
 

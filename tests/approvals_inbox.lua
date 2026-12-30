@@ -38,7 +38,9 @@ local ok,why=xpcall(function()
   -- a serve turn's ask, the way serveloop tags one
   local rec=perm.request('write',{path=dir..'/serve.txt',content='from serve\n'})
   rec.serve_job,rec.thread_id,rec.durable,rec.deadline='job-1','t_aaaa',true,os.time()+600
-  perm.track(rec)
+  local was=bog.project;bog.project='atlas';perm.track(rec);bog.project=was
+  local parked=json.decode(bog.store.kv_get('approval:'..rec.request_id))
+  eq(parked.scope,'atlas','an ask parked over a restart keeps its project')
 
   -- a Fleet agent waiting for approval; its approve completes its write
   local wrote,by
@@ -88,8 +90,10 @@ local ok,why=xpcall(function()
     eq(serve_item.deadline,rec.deadline,'the serve ask carries its deadline')
     eq(type(serve_item.args)=='table'and serve_item.args.path,dir..'/serve.txt','the serve ask carries its arguments')
     eq(serve_item.credential,json.null,'a built-in tool uses no server account')
+    eq(serve_item.scope,'atlas','and the project it was asked in, whatever is current now')
+    eq(serve_item.program,json.null,'only a code-mode call has a program')
     -- one shape: the same keys on every item
-    for _,k in ipairs{'id','source','thread_id','agent_id','tool','summary','diff','args','credential','created','deadline','state'}do
+    for _,k in ipairs{'id','source','thread_id','agent_id','tool','summary','diff','args','credential','scope','run_id','program','created','deadline','state'}do
       ck(serve_item[k]~=nil and fleet_item[k]~=nil,'both items have `'..k..'`')
     end
 
