@@ -139,15 +139,51 @@ end
 -- Drop the cached copy (tests, and a caller that wrote the kv value itself).
 function M.invalidate() cache.raw, cache.entries, cache.checked = nil, {}, nil end
 
-local function save(list)
+local function encode(list)
+  return require("json").encode({ version = 1, entries = sort_entries(list) })
+end
+
+-- write(work) -> true | nil, why, changed. The one way the table is written:
+-- work(entries) gets the stored entries and returns the new list, or nil, why
+-- and whether the reason is a changed table. The write goes through only if
+-- the table is still the one that was read, and is worked out again if it is
+-- not, so an entry another process adds meanwhile is never saved over.
+local function write(work)
   local store = kv()
   if not store then return nil, "no store open: the policy table cannot be saved" end
-  sort_entries(list)
-  local raw = require("json").encode({ version = 1, entries = list })
-  local ok, err = pcall(store.kv_set, M.KEY, raw)
-  if not ok then return nil, tostring(err) end
-  cache.raw, cache.entries, cache.checked = raw, list, os.time()
-  return true
+  for _ = 1, 10 do
+    local okg, raw = pcall(store.kv_get, M.KEY)
+    if not okg then return nil, tostring(raw) end
+    local list, why, changed = work((M.decode(raw)))
+    if not list then return nil, why, changed end
+    local new = encode(list)
+    local ok, won = pcall(store.kv_compare_set, M.KEY, raw, new)
+    if not ok then return nil, tostring(won) end
+    if won then
+      cache.raw, cache.entries, cache.checked = new, list, os.time()
+      return true
+    end
+  end
+  return nil, "the policy table kept changing; try again", true
+end
+
+-- entries with each of `rules` (canonical; clear = true removes) applied, and
+-- how many of them named an entry that was there.
+local function apply(entries, rules)
+  local out, at, found = {}, {}, 0
+  for _, e in ipairs(entries) do out[#out + 1] = e; at[key_of(e)] = #out end
+  for _, e in ipairs(rules) do
+    local k = key_of(e)
+    local entry = not e.clear
+      and { scope = e.scope, provider = e.provider, tool = e.tool, verdict = e.verdict } or false
+    if at[k] then
+      if out[at[k]] then found = found + 1 end
+      out[at[k]] = entry
+    elseif entry then out[#out + 1] = entry; at[k] = #out end
+  end
+  local kept = {}
+  for _, e in ipairs(out) do if e then kept[#kept + 1] = e end end
+  return kept, found
 end
 
 -- list() -> a copy of every entry, global first, then by project.
@@ -167,25 +203,20 @@ function M.set(e)
   local n, why = M.normalize(clear and {
     scope = e.scope, provider = e.provider, tool = e.tool, verdict = "ask" } or e)
   if not n then return nil, why end
-  local k, list, found = key_of(n), {}, false
-  for _, cur in ipairs(M.entries()) do
-    if key_of(cur) == k then
-      found = true
-      if not clear then list[#list + 1] = n end
-    else
-      list[#list + 1] = { scope = cur.scope, provider = cur.provider, tool = cur.tool, verdict = cur.verdict }
-    end
-  end
-  if not found and not clear then list[#list + 1] = n end
-  local ok, err = save(list)
+  n.clear = clear or nil
+  local found
+  local ok, err = write(function(entries)
+    local list, hits = apply(entries, { n })
+    found = hits > 0
+    return list
+  end)
   if not ok then return nil, err end
   if clear then return { scope = n.scope, provider = n.provider, tool = n.tool, verdict = nil }, found end
   return n
 end
 
--- replace(list) -> true | nil, why: the whole table at once (the console's
--- PUT). Every entry must validate, or nothing is written.
-function M.replace(list)
+-- normalize_list(list) -> canonical entries, one per key | nil, why.
+local function normalize_list(list)
   if type(list) ~= "table" then return nil, "entries must be a list" end
   local out, seen = {}, {}
   for i, e in ipairs(list) do
@@ -194,7 +225,29 @@ function M.replace(list)
     local k = key_of(n)
     if seen[k] then out[seen[k]] = n else out[#out + 1] = n; seen[k] = #out end
   end
-  return save(out)
+  return out
+end
+
+-- replace(list[, was]) -> true | nil, why, changed: the whole table at once
+-- (PUT /permissions/tools). Every entry must validate, or nothing is written.
+-- was: the entries the new list was worked out from; if the stored table is
+-- no longer that one, nothing is written and changed is true. Without it the
+-- list stands, whatever was there.
+function M.replace(list, was)
+  local out, why = normalize_list(list)
+  if not out then return nil, why end
+  local base
+  if was ~= nil then
+    base, why = normalize_list(was)
+    if not base then return nil, "was: " .. why end
+    base = encode(base)
+  end
+  return write(function(entries)
+    if base and encode(entries) ~= base then
+      return nil, "the policy table changed since it was read; read it again", true
+    end
+    return out
+  end)
 end
 
 -- ---- a batch of rules from a program (BBONE-144) --------------------------------
@@ -259,31 +312,9 @@ end
 function M.update(rules)
   local list, why = batch(rules)
   if not list then return nil, why end
-  local store = kv()
-  if not store then return nil, "no store open: the policy table cannot be saved" end
-  for _ = 1, 10 do
-    local raw = store.kv_get(M.KEY)
-    local out, at = {}, {}
-    for _, e in ipairs((M.decode(raw))) do out[#out + 1] = e; at[key_of(e)] = #out end
-    for _, e in ipairs(list) do
-      local k = key_of(e)
-      local entry = not e.clear
-        and { scope = e.scope, provider = e.provider, tool = e.tool, verdict = e.verdict } or false
-      if at[k] then out[at[k]] = entry
-      elseif entry then out[#out + 1] = entry; at[k] = #out end
-    end
-    local kept = {}
-    for _, e in ipairs(out) do if e then kept[#kept + 1] = e end end
-    sort_entries(kept)
-    local new = require("json").encode({ version = 1, entries = kept })
-    local ok, won = pcall(store.kv_compare_set, M.KEY, raw, new)
-    if not ok then return nil, tostring(won) end
-    if won then
-      cache.raw, cache.entries, cache.checked = new, kept, os.time()
-      return { applied = #list, entries = M.list() }
-    end
-  end
-  return nil, "the policy table kept changing; try again"
+  local ok, err = write(function(entries) return (apply(entries, list)) end)
+  if not ok then return nil, err end
+  return { applied = #list, entries = M.list() }
 end
 
 -- ---- resolution ----------------------------------------------------------

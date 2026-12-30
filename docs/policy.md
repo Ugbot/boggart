@@ -295,7 +295,11 @@ Editors: `/toolpolicy [project] allow|ask|block|clear <[provider/]tool>` and
 `/toolpolicy check <tool>` in the TUI and REPL; the studio's
 `agent:tool-permission` (scope: this session, this project, or everywhere);
 and `GET`/`POST`/`PUT /permissions/tools` over the control API (writes count
-as authority-changing for a scoped client).
+as authority-changing for a scoped client). Several processes may edit one
+table: setting or clearing an entry changes that entry in the table as stored,
+so another process's edit is kept. `PUT {entries, was?}` replaces the whole
+table; `was`, the entries the caller read, makes it `409` with nothing written
+if the table has changed since.
 
 ### Tool-name globs
 

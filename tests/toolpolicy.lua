@@ -201,6 +201,50 @@ do
   assert(tp.update({ { tool = "added", verdict = "ask" } }))
   eq(#tp.list(), 3, "an update works from the stored table, not a cached copy")
 
+  -- so does set, and one that lands between its read and its write (BMUX-350)
+  local function other_process(entries)
+    bog.store.kv_set(tp.KEY, json.encode({ version = 1, entries = entries }))
+  end
+  local function has(tool) for _, e in ipairs(tp.list()) do if e.tool == tool then return e.verdict end end end
+  assert(tp.replace({ { tool = "mine", verdict = "ask" } }))
+  other_process({ { tool = "mine", verdict = "ask" }, { tool = "theirs", verdict = "block" } })
+  assert(tp.set({ tool = "added", verdict = "allow" }))
+  ok(has("theirs") == "block" and has("added") == "allow" and has("mine") == "ask",
+    "set keeps an entry another process just added")
+  other_process({ { tool = "mine", verdict = "ask" }, { tool = "late", verdict = "block" } })
+  local cleared, found = tp.set({ tool = "late", verdict = "clear" })
+  ok(cleared and found == true and has("late") == nil and has("mine") == "ask",
+    "clearing finds an entry this process had not seen")
+  local real_get, raced = bog.store.kv_get, false
+  bog.store.kv_get = function(k)
+    local v = real_get(k)
+    if k == tp.KEY and not raced then
+      raced = true
+      other_process({ { tool = "mine", verdict = "ask" }, { tool = "raced", verdict = "block" } })
+    end
+    return v
+  end
+  tp.invalidate()
+  assert(tp.set({ tool = "after", verdict = "ask" }))
+  bog.store.kv_get = real_get
+  ok(raced and has("raced") == "block" and has("after") == "ask", "set worked out again when the table changed under it")
+
+  -- replace can say which table it was worked out from, and is refused when
+  -- the stored one is no longer that
+  local was = tp.list()
+  other_process({ { tool = "newer", verdict = "block" } })
+  local done, why, changed = tp.replace({ { tool = "x", verdict = "allow" } }, was)
+  ok(not done and changed == true and tostring(why):find("changed", 1, true), "replace refuses a table worked out from a stale one")
+  tp.invalidate()
+  ok(has("newer") == "block" and has("x") == nil, "and writes nothing")
+  ok(tp.replace({ { tool = "x", verdict = "allow" } }, tp.list()) == true, "one worked out from the stored table is taken")
+  local put = route("PUT", "/permissions/tools")
+  local function PUT(b) return put({ method = "PUT", path = "/permissions/tools", body = json.encode(b) }) end
+  eq((PUT({ entries = {}, was = was })), 409, "PUT with a stale `was` is a conflict")
+  eq((PUT({ entries = {}, was = "x" })), 400, "PUT with a bad `was` is refused")
+  eq(#tp.list(), 1, "and neither writes")
+  eq((PUT({ entries = {}, was = tp.list() })), 200, "PUT with the stored table goes through")
+
   -- nobody to ask: refused; and an agent's allow set must name it
   local head = { mode = "auto", tool_policy = {} }
   ok(tostring(invoke.string(invoke.context({ state = head }), "lua",

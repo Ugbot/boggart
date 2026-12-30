@@ -467,7 +467,9 @@ end, "set the mode and/or the rule table")
 
 -- The persisted per-tool table (lua/toolpolicy.lua, BBONE-142): GET reads it,
 -- POST sets or clears one entry ({scope, provider, tool, verdict}; a verdict
--- of "default" or none clears), PUT replaces the whole table, all or nothing.
+-- of "default" or none clears), PUT replaces the whole table, all or nothing;
+-- with `was` (the entries it was worked out from) only if that is still the
+-- stored table, else 409.
 -- Writing it changes what runs without asking, so for a scoped client these
 -- are authority-changing like POST /permissions (mode_changing).
 M.route("GET", "/permissions/tools", function()
@@ -488,8 +490,8 @@ end, "set or clear one per-tool Allow/Ask/Block entry")
 M.route("PUT", "/permissions/tools", function(req)
   local tp = require "toolpolicy"
   local body = body_table(req)
-  local done, why = tp.replace(body.entries or {})
-  if not done then return err(400, tostring(why)) end
+  local done, why, changed = tp.replace(body.entries or {}, body.was)
+  if not done then return err(changed and 409 or 400, tostring(why)) end
   local list = tp.list()
   return ok({ entries = #list == 0 and json.array or list })
 end, "replace the whole per-tool Allow/Ask/Block table")
