@@ -146,7 +146,6 @@ local result_ok, err = xpcall(function()
   local port = base:match(":(%d+)$")
   local tfile = root .. "/bh/serve/" .. port .. ".token"
   ck((read_file(out) or ""):find("token file: " .. tfile, 1, true), "banner names the token file")
-  ck((read_file(out) or ""):find("/console/#token=" .. token, 1, true), "banner prints a console URL carrying the token")
   eq((read_file(tfile) or ""):gsub("%s+$", ""), token, "token file holds the token")
   eq(sh("stat -c %a " .. q(tfile) .. " 2>/dev/null || stat -f %Lp " .. q(tfile)):gsub("%s+$", ""), "600", "token file mode")
   eq(sh("stat -c %a " .. q(root .. "/bh/serve") .. " 2>/dev/null || stat -f %Lp " .. q(root .. "/bh/serve")):gsub("%s+$", ""), "700", "token dir mode")

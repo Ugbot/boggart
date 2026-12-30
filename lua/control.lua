@@ -87,12 +87,16 @@ end
 -- static mounts
 -- ---------------------------------------------------------------------------
 --
--- control.static(prefix, dir, {public=, index=}) serves the files under dir at
+-- control.static(prefix, dir, {public=, index=, page=}) serves the files under dir at
 -- prefix. A public mount is reachable without the token, and only it: C lets a
 -- tokenless GET/HEAD through for a public prefix and nothing else
 -- (srv:set_public), and that request reaches no route. A file is served only
 -- if its real path is inside the mount's real directory, so neither ".." nor a
 -- symlink can lead out of it.
+--
+-- {page = "<name>"} says the mount is a page a person opens in a browser. The
+-- serve's banner and Studio's copy-url name such pages and no other address
+-- (M.pages). It must be public: a browser opening an address sends no token.
 M.mounts = {}
 local STATIC_MAX = 4 * 1024 * 1024   -- one response under C's write-queue cap
 local TYPES = {
@@ -123,7 +127,10 @@ function M.static(prefix, dir, opts)
   assert(real, "control.static: no such directory " .. dir)
   local index = opts.index == nil and "index.html" or opts.index
   assert(index == false or (type(index) == "string" and not index:find("[/\\]")), "control.static: index is a file name or false")
-  local m = { prefix = prefix, dir = real, public = opts.public == true, index = index }
+  local page = opts.page
+  assert(page == nil or (type(page) == "string" and #page <= 32 and page:match("^%w[%w _%-]*$")), "control.static: page is a short name")
+  assert(page == nil or (opts.public == true and index), "control.static: a page must be public and have an index")
+  local m = { prefix = prefix, dir = real, public = opts.public == true, index = index, page = page }
   for i, old in ipairs(M.mounts) do
     if old.prefix == prefix then M.mounts[i] = m; sync_public(); return m end
   end
@@ -138,6 +145,21 @@ function M.unstatic(prefix)
     if m.prefix == prefix then table.remove(M.mounts, i); sync_public(); return true end
   end
   return false
+end
+
+-- The mounted pages that open in a browser now, in mount order: { name, url }.
+-- with_token puts the token in the address's fragment, for the page to read; a
+-- browser never sends a fragment to the server. None on a Unix socket.
+function M.pages(with_token)
+  local out = {}
+  if not (M.server and M.server:port()) then return out end
+  local tok = with_token and client_token
+  for _, m in ipairs(M.mounts) do
+    if m.page and sys.stat(m.dir .. "/" .. m.index) == "file" then
+      out[#out + 1] = { name = m.page, url = M.served_url .. m.prefix .. "/" .. (tok and "#token=" .. tok or "") }
+    end
+  end
+  return out
 end
 
 local function mount_for(path)
@@ -418,7 +440,7 @@ M.route("GET", "/routes", function()
   end
   local mounts = {}
   for _, m in ipairs(M.mounts) do
-    mounts[#mounts + 1] = { prefix = m.prefix, public = m.public, index = m.index or nil }
+    mounts[#mounts + 1] = { prefix = m.prefix, public = m.public, index = m.index or nil, page = m.page }
   end
   return ok({ routes = out, mounts = mounts })
 end, "this list")

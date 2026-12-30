@@ -2423,9 +2423,9 @@ elseif bog.mode == "serve" then
   end
   io.write("boggart " .. boggart.version .. " serving on " .. url .. "\n")
   -- BMUX-175: the generated token is the key to a TCP listener; print it and
-  -- where it is kept, and a console URL that carries it in the fragment (a
-  -- fragment never reaches the server or its logs).
+  -- where it is kept.
   local tok = control.client_token()
+  local with_token = false -- in the addresses of the pages below
   local tfile = os.getenv("BOGGART_SERVE_TOKEN_FILE")
   -- The token opens this serve to whoever reads it, so it is written to a
   -- person's terminal only (BBONE-222). Output that goes anywhere else is a
@@ -2446,10 +2446,12 @@ elseif bog.mode == "serve" then
     elseif not show then
       io.write("token: not shown, because the output is not a terminal (BOGGART_SERVE_PRINT_TOKEN=1 prints it)\n")
     end
-    io.write("console: " .. url .. "/console/" .. (show and "#token=" .. tok or "") .. "\n")
+    with_token = show
   elseif boggart.socket then
     io.write("socket: " .. tostring(boggart.socket) .. "\n")
   end
+  -- the pages something mounted, if any: this build has none of its own
+  for _, p in ipairs(control.pages(with_token)) do io.write(p.name .. ": " .. p.url .. "\n") end
   io.write("routes: " .. url .. "/routes   events: " .. url .. "/events\n")
   if control.journal then
     local status=control.journal:status()

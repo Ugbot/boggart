@@ -109,6 +109,20 @@ ok(not pcall(S.static, "/a/../b", root .. "/site"), "a prefix with .. is refused
 ok(not pcall(S.static, "/x/", root .. "/site"), "a trailing slash is refused")
 ok(not pcall(S.static, "/y", root .. "/nope"), "a missing directory is refused")
 
+-- ---- pages: a mount a person opens in a browser ----------------------------
+eq(#S.pages(), 0, "a mount is not a page unless it says so")
+ok(not pcall(S.static, "/p", root .. "/site", { page = "app" }), "a page that needs a token is refused")
+ok(not pcall(S.static, "/p", root .. "/site", { public = true, index = false, page = "app" }), "a page with no index is refused")
+ok(not pcall(S.static, "/p", root .. "/site", { public = true, page = "a\nb" }), "a name that would break the line is refused")
+S.static("/p", root .. "/site", { public = true, page = "app" })
+S.static("/q", root .. "/private", { public = true, page = "gone" })
+local pages = S.pages()
+eq(#pages, 1, "a page is listed while its index is there")
+eq(pages[1] and pages[1].name .. " " .. pages[1].url, "app " .. url .. "/p/", "with its name and address")
+eq(S.pages(true)[1].url, url .. "/p/#token=" .. S.client_token(), "and the token in the fragment when asked")
+S.unstatic("/p"); S.unstatic("/q")
+eq(#S.pages(), 0, "unmounted, it is gone")
+
 S.unstatic("/docs")
 S.stop()
 sys.rmtree(root)

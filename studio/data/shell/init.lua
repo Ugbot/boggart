@@ -519,24 +519,20 @@ command.add(nil, {
     core.log("service: %s  %d event client(s)%s", control.url(),
       control.server:clients(), control.client_token and control.client_token() ~= nil and "  [token set]" or "")
   end,
-  -- A bare URL is useless to a client: every route but the public ones wants
-  -- the listener's token. The console link carries it in the fragment, which
-  -- a browser never sends to the server, so it stays out of request logs --
-  -- the same link `boggart serve` prints. The log line names the link without
-  -- the token, so the secret only ever lands on the clipboard.
+  -- The page an extension mounted, if there is one, with the token in the
+  -- fragment, which a browser never sends to the server -- the same link
+  -- `boggart serve` prints. The log line names the link without the token, so
+  -- the secret only ever lands on the clipboard. With no page to open it is
+  -- the address alone, for a client that is given the token separately.
   ["service:copy-url"] = function()
     local control = require "control"
     local url = control.url()
     if not url then core.log("service is off"); return end
     local tok = control.client_token()
-    if tok then
-      system.set_clipboard(url .. "/console/#token=" .. tok)
-      core.log("copied %s/console/ with its token", url)
-    else
-      -- no token (a trusted-local listener): the bare URL is the whole key
-      system.set_clipboard(url)
-      core.log("copied %s", url)
-    end
+    local page = control.pages(true)[1]
+    system.set_clipboard(page and page.url or url)
+    core.log("copied %s%s", (control.pages()[1] or { url = url }).url,
+      not tok and "" or page and " with its token" or " (service:copy-token copies the token it asks for)")
   end,
   -- the token alone, for a client that takes it as a bearer header
   ["service:copy-token"] = function()

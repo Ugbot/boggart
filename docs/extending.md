@@ -351,8 +351,10 @@ Generic places an extension can attach without patching core files:
   before the first request), `serve:started`, `serve:stopping`,
   `serve:stopped`, `serve:revoked`. Payloads are in `events.EVENTS` and
   [control-surfaces.md](control-surfaces.md) 3.3.
-- **Static files**: `require("control").static(prefix, dir, {public, index})`
-  publishes a directory on the control plane; see control-surfaces.md 3.3.
+- **Static files**: `require("control").static(prefix, dir, {public, index, page})`
+  publishes a directory on the control plane. `page = "<name>"` marks one a
+  person opens in a browser: `boggart serve` then prints its address. See
+  control-surfaces.md 3.3.
 - **TUI safe point**: `tui:idle` fires when the full-screen TUI is between
   turns and about to wait for input, never while a turn runs. Handlers must
   return quickly: the prompt waits on them.

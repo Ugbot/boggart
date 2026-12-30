@@ -196,7 +196,7 @@ Plus the two rules that must not be Lua:
 | `GET /trace`, `GET /trace/<invocation_id>` | recorded tool calls as a tree, one with its arguments and result ([invocation.md](invocation.md#reading-it-the-trace-bbone-181)) |
 | `GET /events` | SSE: every event on the bus, live; `?topics=` globs filter, `Last-Event-ID` replays ([events.md](events.md)) |
 
-**Static mounts.** `control.static(prefix, dir, {public=, index=})` serves the
+**Static mounts.** `control.static(prefix, dir, {public=, index=, page=})` serves the
 files under `dir` at `prefix` (`/ui` covers `/ui` and `/ui/...`, never `/uix`);
 `control.unstatic(prefix)` removes it. GET and HEAD only (anything else is
 405). The bare prefix redirects to `prefix/`, a path ending in `/` serves
@@ -208,8 +208,15 @@ the one exception to the token rule, and C draws it: Lua hands the listener
 the public prefixes (`srv:set_public`), and C lets a tokenless GET/HEAD under
 one through as `req.authenticated = false`; such a request reaches the
 mount's files and no route. With no public mount every tokenless request is
-401 as before. `GET /routes` lists mounts (prefix, public, index; never the
-directory).
+401 as before. `GET /routes` lists mounts (prefix, public, index, page; never
+the directory).
+
+A mount made with `page = "<name>"` is a page for a person to open. `boggart
+serve` prints `<name>: <address>` for each one that is mounted and has its
+index file, and Studio's `service:copy-url` copies the first; the address
+carries the token in its fragment where the token itself may be shown. Mount it
+in `serve:starting`, so that it is there when the banner is written. A build
+with no such page prints no address for one.
 
 **Lifecycle events.** `serve:starting {control, server, url}` fires after the
 socket is bound and before any request is answered, so a handler can add
