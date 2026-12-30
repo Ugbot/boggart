@@ -127,6 +127,10 @@ local ok,why=xpcall(function()
     eq(count(news,fleet_item.id),1,'approval:new once for the fleet ask')
     eq(count(resolved,serve_item.id),1,'approval:resolved once for the serve ask')
     eq(count(resolved,fleet_item.id),1,'approval:resolved once for the fleet ask')
+    for _,e in ipairs(resolved)do if e.id==serve_item.id then
+      eq(e.decision,'reject','and it says how the serve ask ended');eq(e.outcome,'resolved','as an answer, not as gone')
+      eq(e.thread_id,'t_aaaa','in its thread')
+    end end
   end
   do -- what an item shows of the arguments is bounded and redacted (BBONE-146)
     local big={cmd=('x'):rep(50000),env={API_TOKEN='abc',PATH='/bin'},n=3,note='key ghp_'..('a1B2'):rep(9)}

@@ -740,19 +740,28 @@ end
 -- Announce what is new and what went away. Cheap; called from the bus
 -- handlers below, after a Fleet roster change, and by the sweeper.
 local last_ids = {}
+local parked = setmetatable({}, { __mode = "v" })   -- id -> perm's record of an ask in this process
 function M.poll()
   local now = {}
   for _, it in ipairs(M.list()) do
     now[it.id] = it
+    if it.source == "serve" then parked[it.id] = perm().pending[it.id] end
     announce_new(it)
   end
   for id, it in pairs(last_ids) do
     if not now[id] and announced[id] then
-      -- gone without a decision we saw (an agent answered in its own pane,
-      -- a turn was cancelled, another serve settled it): still resolved
-      -- exactly once
-      announce_resolved(id, json.null, "no longer pending", "gone",
-        it.thread_id ~= json.null and it.thread_id or nil, fleet_by[id])
+      local tid = it.thread_id ~= json.null and it.thread_id or nil
+      local rec = parked[id]
+      if rec and rec.decision ~= nil then
+        -- answered here; a roster change on permission:resolved may poll before
+        -- the handler below has heard it
+        announce_resolved(id, rec.decision, rec.reason, "resolved", tid, rec.decided_by)
+      else
+        -- gone without a decision we saw (an agent answered in its own pane,
+        -- a turn was cancelled, another serve settled it): still resolved
+        -- exactly once
+        announce_resolved(id, json.null, "no longer pending", "gone", tid, fleet_by[id])
+      end
     end
     if not now[id] then fleet_by[id] = nil end
   end
