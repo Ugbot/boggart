@@ -129,6 +129,24 @@ boggart ctl new-split --browser docs --url http://localhost:5173/ right
 boggart ctl attach --browser docs
 ```
 
+Run in a terminal pane, those open the page beside the script that asked. A
+script can then drive the page it put there, taking each reference from the
+snapshot (`tests/browser_split.lua` does this in the terminal interface, with an
+installed browser where there is one):
+
+```
+boggart ctl new-split --browser dev --url http://localhost:5173/ right
+b() { boggart ctl browser --session dev "$@"; }
+b open http://localhost:5173/
+b snapshot -i                 # - textbox "Name" [ref=e1]   - button "Go" [ref=e2]
+b fill e1 Ada
+b click e2
+b console                     # what the page logged
+```
+
+The pane does not follow on its own: `u` in it reads the page as the script left
+it.
+
 `localhost`, `127.*`, `[::1]` and `*.localhost` default to `http`, everything
 else to `https`. Only `http`, `https` and `about:blank` open, an address with a
 user name or password in it is refused, and text that is not an address is

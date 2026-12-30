@@ -1188,6 +1188,10 @@ set_tests_properties(browser PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE
 # browser` and the /browser routes, against the stand-in browser.
 add_test(NAME browser_ctl COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/browser_ctl $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/browser_ctl.lua)
 set_tests_properties(browser_ctl PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
+# browser_split (BMUX-50): a script in a cTUI terminal pane opens a browser pane
+# beside itself and drives its page by element reference, in one run.
+add_test(NAME browser_split COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/browser_split $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/browser_split.lua)
+set_tests_properties(browser_split PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 600) # above its 90 s hang bounds
 # teamhub: a serve as a team hub (invitations, per-principal keys, artifact
 # push/pull by watermark) and session shares with followers (BTEAM-22,
 # BTEAM-31); members and followers are other boggart processes.
