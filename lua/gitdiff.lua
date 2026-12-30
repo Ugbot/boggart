@@ -24,7 +24,7 @@ M.DEFAULT_MAX_BYTES = 262144
 
 local GLOBAL = { "--no-pager", "--literal-pathspecs", "-c", "core.quotepath=false",
                  "-c", "diff.noprefix=false", "-c", "diff.mnemonicprefix=false" }
-local DIFF = { "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M" }
+local DIFF = { "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-M" }
 
 -- git(cwd, args, env?) -> out | nil, why
 local function git(cwd, args, env)

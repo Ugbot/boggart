@@ -126,6 +126,11 @@ local function rmtree_flat(dir)
 end
 M._rmtree_flat = rmtree_flat
 
+-- How a diff is written, said in full: it is hashed on one machine and compared on
+-- another, and applied there, so neither person's git config may change it.
+local AS_WRITTEN = "--binary --full-index --no-renames --no-color --no-ext-diff --no-textconv "
+  .. "--src-prefix=a/ --dst-prefix=b/ --diff-algorithm=default --indent-heuristic -U3 --inter-hunk-context=0 "
+
 -- The thread diff of the checkout at cwd against base, written to `path`.
 -- -> sha256 of the patch, merge base | nil, why
 local function diff_script(base, path)
@@ -137,8 +142,7 @@ local function diff_script(base, path)
     "real=$(git rev-parse --git-path index)",
     "if [ -f \"$real\" ]; then cp \"$real\" \"$idx\"; else rm -f \"$idx\"; GIT_INDEX_FILE=\"$idx\" git read-tree HEAD; fi",
     "GIT_INDEX_FILE=\"$idx\" git add -A",
-    "GIT_INDEX_FILE=\"$idx\" git -c core.quotepath=off diff --cached --binary --full-index --no-renames --no-color "
-      .. "--no-ext-diff \"$mb\" > " .. shq(path),
+    "GIT_INDEX_FILE=\"$idx\" git -c core.quotepath=off diff --cached " .. AS_WRITTEN .. "\"$mb\" > " .. shq(path),
     "printf '%s\\n' \"$mb\"",
   }, "\n")
 end
@@ -261,7 +265,7 @@ function M.export(id)
     "real=$(git rev-parse --git-path index)",
     "if [ -f \"$real\" ]; then cp \"$real\" \"$idx\"; else rm -f \"$idx\"; GIT_INDEX_FILE=\"$idx\" git read-tree HEAD; fi",
     "GIT_INDEX_FILE=\"$idx\" git add -A",
-    "GIT_INDEX_FILE=\"$idx\" git diff --cached --binary --full-index --no-renames --no-color --no-ext-diff HEAD > "
+    "GIT_INDEX_FILE=\"$idx\" git diff --cached " .. AS_WRITTEN .. "HEAD > "
       .. shq(dir .. "/uncommitted.patch"),
   }, "\n"))
   if not okp then return fail("internal", "uncommitted edits: " .. tostring(perr)) end
@@ -568,7 +572,7 @@ local function shared_base(cwd, head, have)
 end
 
 local function tree_diff_digest(cwd, from, to, path)
-  local okd, why = sh(cwd, "git -c core.quotepath=off diff --binary --full-index --no-renames --no-color --no-ext-diff "
+  local okd, why = sh(cwd, "git -c core.quotepath=off diff " .. AS_WRITTEN
     .. shq(from) .. " " .. shq(to) .. " > " .. shq(path))
   if not okd then return nil, why end
   local h, herr = file_hash(path)

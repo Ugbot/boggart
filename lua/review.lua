@@ -47,7 +47,7 @@ local function run(cwd, args, raw)
   return out
 end
 
-local DIFF = { "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M" }
+local DIFF = { "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-M" }
 local function diff_args(extra)
   local a = {}
   for _, x in ipairs(DIFF) do a[#a + 1] = x end

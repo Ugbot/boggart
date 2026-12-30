@@ -79,6 +79,9 @@ local function body()
   G.clone = G.root .. "/clone"
   G.sh("git clone -q " .. q(F.origin) .. " " .. q(G.clone))
   if not (F.start_serve() and G.start_serve()) then return end
+  -- how one side likes its diffs shown is not how they are compared or applied
+  F.sh("git -C " .. q(F.repo) .. " config diff.noprefix true")
+  F.sh("git -C " .. q(F.repo) .. " config diff.algorithm patience")
 
   -- ---- A ----
   local s, b = F.http("POST", "/threads", { repo = F.repo, title = "move me" })
