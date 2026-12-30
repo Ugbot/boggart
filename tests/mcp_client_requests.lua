@@ -170,6 +170,23 @@ do
     "interactive: the person sees who asks and what")
   eq(type(a.sampling) == "table" and type(a.sampling.error) == "table" and a.sampling.error.code, -1,
     "a person's no is a refusal")
+  -- the ask is one of perm's, and what is shown cannot drive a terminal
+  local rec, listed
+  H.ui.confirm = function(_, summary, r)
+    asked, rec, listed = summary, r, perm.pending_list()
+    return false
+  end
+  local _, serr, code = H.sample("sampler", { maxTokens = 9e9, systemPrompt = "be\7 kind", messages = {
+    { role = "user", content = { type = "text", text = "\27[2Jhi\226\128\174 there\nand more" } } } })
+  ok(code == -1 and tostring(serr):find("declined", 1, true), "declined (" .. tostring(serr) .. ")")
+  ok(#listed == 1 and rec and listed[1].request_id == rec.request_id and listed[1].tool == "mcp_sampling",
+    "the ask is listed with the others while it waits")
+  eq(#perm.pending_list(), 0, "and settled after")
+  ok(not asked:find("[%c]") and not asked:find("\226\128\174", 1, true) and asked:find("hi? there and more", 1, true),
+    "the summary is clean (" .. asked .. ")")
+  ok(asked:find("up to 4096 tokens", 1, true), "and says how much it may cost")
+  ok(rec and rec.detail:find("system: be? kind\nuser: ?[2Jhi? there\nand more", 1, true),
+    "all that would be sent is there to read (" .. tostring(rec and rec.detail) .. ")")
   H.ui.confirm = function() return true end
   a = answers("sampler")
   eq(((a.sampling or {}).content or {}).text, "4", "a person's yes runs it")
@@ -205,6 +222,46 @@ do
   H.ui.elicit = function() return "cancel" end
   a = answers("asker")
   eq((a.elicitation or {}).action, "cancel", "a person who backs out cancels")
+
+  -- a form is made into fields to show, and what comes back is checked
+  local form
+  local function ask(schema, reply)
+    form = nil
+    H.ui.elicit = function(_, f) form = f; return reply end
+    return H.elicit("asker", { message = "Pick\27[31m", requestedSchema = schema })
+  end
+  local S = { type = "object", required = { "mail", "size" }, properties = {
+    mail = { type = "string", format = "email", title = "Your\7 address" },
+    size = { type = "string", oneOf = { { const = "s", title = "Small" }, { const = "l", title = "Large" } } },
+    n = { type = "integer", minimum = 1, maximum = 8, default = 2 },
+    day = { type = "string", format = "date", default = "2026-02-30" },
+    tags = { type = "array", maxItems = 2, items = { type = "string", enum = { "x", "y", "z" } } },
+    note = { type = "string", maxLength = 3 }, yes = { type = "boolean" } } }
+  local r = ask(S, { mail = "a@b.example", size = "Large", n = "3", tags = "z, x", yes = "no", note = "" })
+  eq(json.encode({ form.message, form.fields[2].label }), '["Pick?[31m","Your? address"]', "its text is clean")
+  eq(form.fields[3].default, 2, "a default is offered")
+  ok(form.fields[1].default == nil, "one that is not valid is not")
+  eq(r.action, "accept", "answers as typed are taken")
+  local c = r.content or {}
+  eq(json.encode({ c.mail, c.size, c.n, c.yes, c.tags or 0 }), '["a@b.example","l",3,false,["z","x"]]', "as the types asked for")
+  ok(c.note == nil and c.day == nil, "and what was left blank is left out")
+  for _, wrong in ipairs{ { "mail", "nobody" }, { "size", "Huge" }, { "n", 9 }, { "n", 2.5 }, { "n", "1e999" },
+      { "day", "2026-13-01" }, { "tags", { "x", "y", "z" } }, { "note", "four" }, { "yes", "maybe" } } do
+    local v = { mail = "a@b.example", size = "s" }
+    v[wrong[1]] = wrong[2]
+    eq(ask(S, v).action, "decline", wrong[1] .. " = " .. json.encode(wrong[2]) .. " is not sent")
+  end
+  eq(ask({ type = "object", properties = {} }, {}).action, "accept", "a form with no fields is a yes")
+  -- one that cannot be shown whole is not shown
+  local many = {}
+  for i = 1, 33 do many["f" .. i] = { type = "string" } end
+  for what, schema in pairs{ ["33 fields"] = { properties = many },
+      ["a nested object"] = { properties = { o = { type = "object" } } },
+      ["an undescribed field it requires"] = { properties = {}, required = { "ghost" } },
+      ["an empty choice"] = { properties = { o = { type = "string", enum = {} } } } } do
+    eq(ask(schema, {}).action, "decline", what .. ": declined")
+    ok(form == nil, what .. ": nobody is asked")
+  end
 
   H.ui.elicit = nil
   bog.perm_noninteractive = ni0

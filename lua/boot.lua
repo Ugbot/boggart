@@ -1812,24 +1812,33 @@ local function do_repl()
   -- An MCP server's requests that need a person (BSWARM-80): approving a
   -- sampling turn, and answering an elicitation form field by field. An empty
   -- answer to a required field declines the whole form.
-  bog.mcphost.ui.confirm = function(server, summary)
-    io.write("\n", tostring(summary), "\n")
+  bog.mcphost.ui.confirm = function(server, summary, ask)
+    io.write("\n", tostring(summary), "\n", ask and ask.detail or "", "\n")
     local a = sys.readline("allow this model call for " .. tostring(server) .. "? [y/N] ")
     return a ~= nil and a:lower():match("^%s*y") ~= nil
   end
-  bog.mcphost.ui.elicit = function(server, p)
-    io.write("\n[", tostring(server), "] ", tostring(p.message or "the server asks for input"), "\n")
-    local schema = type(p.requestedSchema) == "table" and p.requestedSchema or {}
-    local names = {}
-    for k in pairs(type(schema.properties) == "table" and schema.properties or {}) do names[#names + 1] = k end
-    table.sort(names)
-    local out = {}
-    for _, k in ipairs(names) do
-      local def = schema.properties[k]
-      local hint = type(def) == "table" and (def.description or def.title) or nil
-      local a = sys.readline(k .. (hint and (" (" .. tostring(hint) .. ")") or "") .. ": ")
+  bog.mcphost.ui.elicit = function(server, form)
+    local F = require("mcpform")
+    io.write("\n[", tostring(server), "] ", form.message, "\n")
+    if #form.fields == 0 then
+      local a = sys.readline("accept? [y/N] ")
       if a == nil then return "cancel" end
-      if a ~= "" then out[k] = a end
+      return a:lower():match("^%s*y") and {} or "decline"
+    end
+    local out = {}
+    for _, f in ipairs(form.fields) do
+      while true do
+        local a = sys.readline(F.prompt(f))
+        if a == nil then return "cancel" end
+        if a == "" then
+          if f.required and f.default == nil then return "decline" end
+          out[f.key] = f.default
+          break
+        end
+        local fine, v = F.check(f, a)
+        if fine then out[f.key] = v; break end
+        io.write("  this wants ", v, "\n")
+      end
     end
     return out
   end

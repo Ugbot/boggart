@@ -33,6 +33,7 @@ local syntax = require "core.syntax"
 -- on the require path (registered in C, bogembed) independently of lite's.
 local choose = require "choose"
 local perm = require "perm"
+local serverasks = require "core.serverasks"
 local complete = require "core.agentcomplete"
 local mention = require "mention"
 local take = require "take"
@@ -183,6 +184,8 @@ function AgentView:new()
   -- to a text-only fallback. Only ever set it: clearing it would silently turn
   -- the menu back into prose the next time one is raised.
   if bog then bog.choice_ui = true end
+  -- and somebody an MCP server can ask
+  serverasks.install()
 
   self:push("system", "boggart " .. (bog and bog.version or "?")
     .. "   model " .. self:model())
@@ -222,7 +225,7 @@ function AgentView:get_name()
   -- an empty box in the tab. Unicode *content* renders fine now -- there is a
   -- fallback chain for that -- but a label is chrome, and chrome should not
   -- depend on which fonts a machine happens to have.
-  if self.pending then return "Agent [?]" end
+  if self.pending or self.server_form then return "Agent [?]" end
   return self.busy and "Agent ..." or "Agent"
 end
 
@@ -500,6 +503,9 @@ end
 
 function AgentView:decide(decision)
   if not self.pending then return end
+  -- "always" is about what the agent does. A server asking for a model call
+  -- does not get everything else allowed with it.
+  if decision == "always" and self.pending.server_ask then return end
   if decision == "always" then
     self.approve_all = true
     perm.state().approve_all = true
@@ -1269,6 +1275,7 @@ function AgentView:update()
     self.init_size = false
   end
   self:tick()
+  serverasks.sync(self)
   -- Caret blink, the same real-elapsed-time advance DocView uses (the idle loop
   -- wakes about once per half-period, so a fixed 1/fps step would blink far too
   -- slowly). Reset the moment the caret moves, so it is solid while you type.
@@ -1958,6 +1965,7 @@ function AgentView:set_edit_mode(m)
 end
 
 function AgentView:on_text_input(text)
+  if serverasks.on_text(self, text) then return end
   if self.find and self.find.open and self.find.editing then
     self:find_set_query(self.find.query .. text)
     return
@@ -2073,7 +2081,12 @@ end
 function AgentView:on_key_pressed(key)
   -- An outstanding approval owns the keyboard: nothing else can be typed
   -- while a destructive change is waiting on a yes or no.
-  if self.pending and self.pending.decision == nil then
+  -- A server's question has it only once it has been handed over
+  -- (core/serverasks.lua).
+  local asked = serverasks.on_key(self, key)
+  if asked ~= nil then return asked end
+  if self.pending and self.pending.decision == nil
+     and (self.pending.keys or not self.pending.server_ask) then
     -- y/enter approve this call; a approves it and everything after it, which
     -- is what the prompt's "a always" hint and the Always-allow button promise.
     -- "a" used to approve once, so the same question came straight back.
@@ -3300,6 +3313,7 @@ function AgentView:on_mouse_pressed(button, x, y, clicks)
      and not (item and type(item.label) == "string" and item.label:find("^find:")) then
     self.find.editing = false
   end
+  if not (item and type(item.label) == "string" and item.label:find("^server:")) then serverasks.blur(self) end
   if item then
     core.set_active_view(self)
     if item.action then item.action() elseif item.command then
@@ -3754,7 +3768,9 @@ function AgentView:draw_working(x, y, w, font)
   local elapsed = self.busy_since and (system.get_time() - self.busy_since) or 0
 
   local what = self.status or "working"
-  if self.pending then what = "waiting for you to approve " .. self.pending.name
+  if self.pending then what = "waiting for you to approve " .. (self.pending.server_ask
+    and "a model call for " .. self.pending.server or self.pending.name)
+  elseif self.server_form then what = "waiting for your answer to " .. self.server_form.server
   elseif self.tool_running then what = "running " .. self.tool_running end
 
   local label = string.format("%s  %.0fs", what, elapsed)
@@ -3799,6 +3815,7 @@ end
 
 -- What the call is about, in one short line.
 local function ask_summary(rec)
+  if rec.server_ask then return (sys.cell_take((rec.summary:gsub("%s+", " ")), 80)) end
   local input = rec.input or {}
   local what = input.command or input.path or input.url or input.name or ""
   what = tostring(what):gsub("%s+", " ")
@@ -3822,12 +3839,12 @@ function AgentView:announce_pending(rec)
       and core.root_view.root_node:get_node_for_view(self)
       and self.visible ~= false
     core.status_view:show_message("!", style.warn or style.accent,
-      "agent is waiting for approval -- " .. summary
+      (rec.form and "" or "agent is waiting for approval -- ") .. summary
       .. (visible and "" or "  (ctrl+shift+a to open the agent panel)"))
   end
   if not system.window_has_focus() then
     if system.request_attention then pcall(system.request_attention) end
-    notify("boggart is waiting for approval", summary)
+    notify(rec.form and "boggart is waiting for an answer" or "boggart is waiting for approval", summary)
   end
 end
 
@@ -3855,19 +3872,28 @@ function AgentView:draw_pending(x, y, w, font)
   -- "apply what, to which file?" -- and the answer lives at the end of a path,
   -- so a long one used to run off the right edge of the panel and hide exactly
   -- the filename you were being asked to approve.
-  local verb = (p.name == "bash" and "run: " or "apply: ")
+  local verb = p.server_ask and "" or (p.name == "bash" and "run: " or "apply: ")
   local body = p.summary or p.name
   local room = math.floor(w / font:get_grid_width("0")) - #verb
   if room > 4 and cols_of(body) > room then
-    body = "..." .. cdrop(body, cols_of(body) - (room - 3))
+    -- a server's question starts with which server it is
+    body = p.server_ask and (sys.cell_take(body, room - 3)) .. "..."
+      or "..." .. cdrop(body, cols_of(body) - (room - 3))
   end
   common.draw_grid(font, style.accent, verb .. body, "left", x, y + pad, w, lh)
 
-  local hits = widgets.row(font, {
+  local items = {
     { label = "Approve", action = function() self:decide("approve") end },
     { label = "Reject",  action = function() self:decide("reject") end },
     { label = "Always allow", action = function() self:decide("always") end },
-  }, x, y + pad * 2 + lh, self.mouse)
+  }
+  if p.server_ask then items[3] = nil end
+  local hits = widgets.row(font, items, x, y + pad * 2 + lh, self.mouse)
+  if p.server_ask then
+    local last = hits[#hits]
+    common.draw_grid(font, style.dim, p.keys and "y approves, n rejects"
+      or serverasks.KEY .. " to answer from the keyboard", "left", last.x + last.w + style.padding.x, last.y, w, last.h)
+  end
   for _, hit in ipairs(hits) do self.hits[#self.hits + 1] = hit end
   return h
 end
@@ -4266,6 +4292,11 @@ function AgentView:draw()
   if pending_choice then
     y = y + vpad
     y = y + self:draw_choice(pending_choice, x, y, w, cols, font, visible)
+  end
+  if self.server_form then
+    y = y + vpad
+    y = y + serverasks.draw(self, x, y, w, cols, font, body_top, body_bottom,
+      function(text, colour) return wrap_tokens({ { colour, text } }, cols) end)
   end
 
   core.pop_clip_rect()

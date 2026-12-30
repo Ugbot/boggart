@@ -755,6 +755,9 @@ command.add(function() return core.active_view == studio.agent_view() end, {
 command.add(nil, {
   ["agent:toggle-panel"] = studio.toggle_agent,
   ["agent:open-panel"]   = studio.open_agent,
+  ["agent:answer-server"] = function()
+    require("core.serverasks").toggle_keys(studio.open_agent())
+  end,
 
   ["agent:explain-selection"] = function()
     studio.ask_about_selection("Explain this code")
@@ -1598,6 +1601,7 @@ keymap.add {
   -- (it only performs in a focused DocView); elsewhere it toggles the agent panel.
   ["ctrl+return"]     = { "doc:newline-below", "agent:toggle-panel" },
   ["ctrl+shift+a"]    = "agent:open-panel",
+  ["ctrl+shift+y"]    = "agent:answer-server",
   ["ctrl+shift+e"]    = "agent:explain-selection",
   ["ctrl+shift+r"]    = "agent:review-selection",
   ["ctrl+shift+b"]    = "agent:run-command",

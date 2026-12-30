@@ -770,8 +770,16 @@ end
 --   sampling     a model call on this session's route, after an approval like
 --                any other gated action -- a server must not spend the user's
 --                tokens unseen; refused where nobody can approve;
---   elicitation  put to the person through M.ui.elicit (the REPL installs
---                one); declined when nobody is there to ask, never left to hang.
+--   elicitation  put to the person through M.ui.elicit; declined when nobody
+--                is there to ask, never left to hang.
+-- A front end that can ask a person installs both (the REPL and the studio do):
+--   confirm(server, summary, ask) -> whether the model call may run. ask is
+--     perm's record of the question; ask.detail is the text to be sent. One
+--     that waits for its answer yields, and may be answered elsewhere: it
+--     returns when ask.decision is set.
+--   elicit(server, form) -> { [key] = value } | "decline" | "cancel"; the form
+--     is lua/mcpform.lua's.
+-- What they are given to show is already clean and bounded.
 M.ui = M.ui or {}
 
 function M.client_caps(spec)
@@ -795,8 +803,9 @@ end
 -- Whether this sampling request may run: the same verdicts as a tool call
 -- named mcp_sampling, so a rule, a tool_policy or the mode decide it, and an
 -- ask goes to a person (M.ui.confirm) or, with nobody there, to the headless
--- policy -- which fails closed.
-function M.sampling_allowed(server, summary)
+-- policy -- which fails closed. The ask is one of perm's like any other, so it
+-- is listed, announced and settled as they are.
+function M.sampling_allowed(server, summary, detail)
   local perm = perm_mod()
   if not perm then return false, "no permission layer" end
   local st = perm.state()
@@ -806,9 +815,14 @@ function M.sampling_allowed(server, summary)
       v = perm.headless_decision("mcp_sampling", st) == "allow" and "allow" or "deny"
       why = "nobody here can approve it"
     elseif M.ui.confirm then
-      local okc, yes = pcall(M.ui.confirm, server, summary)
-      v = (okc and yes) and "allow" or "deny"
-      why = "the user declined"
+      local rec = perm.request("mcp_sampling", { server = server }, st)
+      rec.summary, rec.detail = summary, detail
+      perm.track(rec)
+      local okc, yes = pcall(M.ui.confirm, server, summary, rec)
+      if rec.decision == nil then rec.decision = (okc and yes) and "approve" or "reject" end
+      perm.settle(rec)
+      yes, why = perm.landed(rec, st)
+      v, why = yes and "allow" or "deny", why or "the user declined"
     else
       v, why = "deny", "nobody here can approve it"
     end
@@ -831,6 +845,22 @@ local function sampling_blocks(content)
   return out
 end
 
+-- What the model would be sent, for the person asked about it: the end is cut,
+-- and says so, rather than any of it left out unseen.
+local function sampling_text(system, messages)
+  local parts = {}
+  if type(system) == "string" and system ~= "" then parts[1] = "system: " .. system end
+  for _, m in ipairs(messages) do
+    for _, b in ipairs(m.content) do
+      parts[#parts + 1] = m.role .. ": " .. (b.type == "text" and b.text or "[image]")
+    end
+  end
+  local all = table.concat(parts, "\n")
+  local text = require("mcpform").clean(all, 4000, true)
+  if #all > 4000 then text = text .. string.format("\n[%d bytes in all]", #all) end
+  return text
+end
+
 M.SAMPLING_MAX_TOKENS = 4096
 
 -- The model call itself; replaceable (tests, a host with its own model).
@@ -851,10 +881,12 @@ function M.sample(server, p)
     end
   end
   if #messages == 0 then return nil, "sampling/createMessage carried no messages", -32602 end
+  local maxt = math.min(tonumber(p.maxTokens) or 1024, M.SAMPLING_MAX_TOKENS)
+  local clean = require("mcpform").clean
   local first = messages[1].content[1]
-  local summary = string.format("%s asks for a model turn (%d message(s)): %s", server, #messages,
-    first.type == "text" and first.text:sub(1, 120) or "[image]")
-  local allowed, why = M.sampling_allowed(server, summary)
+  local summary = string.format("%s asks for a model turn (%d message(s), up to %.0f tokens): %s", server, #messages,
+    maxt, first.type == "text" and clean(first.text, 120) or "[image]")
+  local allowed, why = M.sampling_allowed(server, summary, sampling_text(p.systemPrompt, messages))
   if not allowed then
     emit("mcp:sampling", { server = server, decision = "deny" })
     -- -1 is the code the spec gives a request the user rejected
@@ -866,7 +898,6 @@ function M.sample(server, p)
     return require("route").resolve(s.route or s.model)
   end)
   route = okr and route or nil
-  local maxt = math.min(tonumber(p.maxTokens) or 1024, M.SAMPLING_MAX_TOKENS)
   local body = { model = route and route.model, max_tokens = maxt, messages = messages, stream = true,
     system = type(p.systemPrompt) == "string" and p.systemPrompt ~= "" and p.systemPrompt or nil,
     temperature = tonumber(p.temperature),
@@ -888,28 +919,18 @@ function M.elicit(server, p)
   if p.mode == "url" or (perm and perm.noninteractive()) or not M.ui.elicit then
     return { action = "decline" }
   end
-  local ok, content = pcall(M.ui.elicit, server, p)
-  if not ok or content == nil or content == "decline" then return { action = "decline" } end
-  if content == "cancel" then return { action = "cancel" } end
-  if type(content) ~= "table" then return { action = "decline" } end
-  -- what the schema asks for, and only that: flat primitives, required ones present
-  local schema = type(p.requestedSchema) == "table" and p.requestedSchema or {}
-  local props = type(schema.properties) == "table" and schema.properties or {}
-  local out = {}
-  for k, def in pairs(props) do
-    local v = content[k]
-    local t = type(def) == "table" and def.type or "string"
-    if v ~= nil then
-      if t == "number" or t == "integer" then v = tonumber(v)
-      elseif t == "boolean" then v = (v == true or v == "true" or v == "yes" or v == "y")
-      else v = tostring(v) end
-      out[k] = v
-    end
+  local F = require("mcpform")
+  local form, why = F.new(server, p)
+  if not form then
+    bog.log(string.format("mcp: declined a form '%s' asked for: %s", server, why))
+    return { action = "decline" }
   end
-  for _, k in ipairs(type(schema.required) == "table" and schema.required or {}) do
-    if out[k] == nil then return { action = "decline" } end
-  end
-  return { action = "accept", content = out }
+  local ok, content = pcall(M.ui.elicit, server, form)
+  if ok and content == "cancel" then return { action = "cancel" } end
+  -- what the form asks for, and only that, whatever the front end let through
+  content = ok and type(content) == "table" and F.content(form, content) or nil
+  if not content then return { action = "decline" } end
+  return { action = "accept", content = content }
 end
 
 -- conn:on_request's handler: (method, params_json) -> result_json | nil, msg, code

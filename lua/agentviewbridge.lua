@@ -62,7 +62,7 @@ end
 function Bridge:publish()
   if not self.id then return end
   self:observe();local v=self.view;local s=session()
-  local phase=self.pending and 'waiting_for_approval' or (bog and bog.choice) and 'waiting_for_answer'
+  local phase=self.pending and 'waiting_for_approval' or ((bog and bog.choice) or v.server_form) and 'waiting_for_answer'
     or (v.busy or #self.queue>0) and 'running' or 'idle'
   -- the host's state check wants a numeric session and a model string, even
   -- before the view has opened a session

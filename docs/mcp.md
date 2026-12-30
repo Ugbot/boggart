@@ -47,9 +47,25 @@ what a server asks in the middle of a call: `roots/list` with the project
 directory; `sampling/createMessage` with a model call on the session's route,
 behind the same approval a gated tool gets (allowed in auto mode or by a person,
 refused where nobody can approve, with the spec's user-rejected code);
-`elicitation/create` by asking the person (the REPL asks field by field), or
-declined in a headless run rather than left to hang. The studio has no sampling
-or elicitation prompts of its own yet.
+`elicitation/create` by asking the person, or declined in a headless run rather
+than left to hang.
+
+The REPL asks at its prompt, a form field by field. The studio shows a model
+call as an approval above the message box, with all that would be sent in the
+transcript, and a form as a card in the transcript: text, numbers, yes or no,
+and one or several choices, with the server's defaults filled in and what is
+wrong said beside the field. Both name the server. A server decides when it
+asks, so a question does not take the keyboard: click it, or press
+Ctrl+Shift+Y (`agent:answer-server`) to answer it from there. Declining a form
+and cancelling it are different answers. There is no "always allow" for a model
+call; a rule or tool policy for `mcp_sampling` is how to allow it for good. A
+question goes away when its server does, when its turn is cancelled, or after
+the time any approval is given (`BOGGART_APPROVAL_TIMEOUT`, 15 minutes).
+
+What a server writes is shown with control bytes replaced and cut to size, and
+its answers are checked against its schema before they are sent
+(`lua/mcpform.lua`). A form with more than 32 fields, or with something the
+specification does not allow in one, is declined whole.
 
 How a server asks depends on its generation (next section). An older one sends
 requests of its own over stdio, SSE, or the event stream a Streamable HTTP

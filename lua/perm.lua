@@ -356,6 +356,7 @@ local function printable(s)
   return (tostring(s):gsub("[%z\1-\8\11-\31\127]", "?"):gsub("\194[\128-\159]", "?")
     :gsub("\226\128[\170-\174]", "?"):gsub("\226\129[\166-\169]", "?"))
 end
+M.printable = printable
 
 -- One-line summary of a tool call, for the approval bar.
 local summary_of

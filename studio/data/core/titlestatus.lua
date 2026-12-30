@@ -26,6 +26,7 @@ function M.state(views, rows)
   local working = false
   for _, v in ipairs(views or {}) do
     if type(v.pending) == "table" and v.pending.decision == nil then return "approval" end
+    if v.server_form then return "approval" end -- a form an MCP server asks to have filled in
     if v.busy then working = true end
   end
   for _, r in ipairs(rows or {}) do

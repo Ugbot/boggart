@@ -256,6 +256,17 @@ ASK = {
                     {"message": "Who are you?",
                      "requestedSchema": {"type": "object", "properties": {"name": {"type": "string"}},
                                          "required": ["name"]}}),
+    "form": ("elicitation/create",
+             {"message": "Book a \u001b[31mtable\u202e",
+              "requestedSchema": {"type": "object", "required": ["email", "people", "room"], "properties": {
+                  "email": {"type": "string", "format": "email", "title": "Your\u0007 address"},
+                  "notes": {"type": "string", "maxLength": 10},
+                  "people": {"type": "integer", "minimum": 1, "maximum": 8, "default": 2},
+                  "quiet": {"type": "boolean", "default": True},
+                  "room": {"type": "string", "oneOf": [{"const": "a", "title": "Attic"},
+                                                       {"const": "b", "title": "Bar"}]},
+                  "extras": {"type": "array", "maxItems": 2,
+                             "items": {"type": "string", "enum": ["cake", "wine", "band"]}}}}}),
     "roots": ("roots/list", {}),
     "ping": ("ping", {}),
 }
@@ -623,7 +634,7 @@ def main():
     ap.add_argument("--endpoint", default=None, help="--sse: the endpoint to name (default /messages)")
     ap.add_argument("--resources", action="store_true")
     ap.add_argument("--prompts", action="store_true")
-    ap.add_argument("--ask", default="", help="comma-separated: sampling,elicitation,roots,ping")
+    ap.add_argument("--ask", default="", help="comma-separated: sampling,elicitation,form,roots,ping")
     ap.add_argument("--ask-after", default="", help="like --ask, sent once echo is answered")
     ap.add_argument("--env-out", default=None,
                     help="VAR=FILE: write the environment variable VAR as started to FILE")
