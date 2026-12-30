@@ -217,9 +217,14 @@ end
 -- agent_impl(ctx, prompt) -> {ok, why}: one agent turn in ctx.worktree, a
 -- child process on the build's thread (runjob continues it, so every turn
 -- builds on the last)
+-- The agent may read anywhere, and write and edit in its worktree: that is the
+-- job. Whatever else would ask (a command, a commit, a path outside) is
+-- refused, there being nobody to ask, and the operator's own rules and tool
+-- table still bind. The harness runs --verify and commits.
+M.PERM_BASE = { mode = "edits", headless = "deny" }
 function M.agent_impl(ctx, prompt)
   local job, err = require("runjob").start({ repo = ctx.repo, thread_id = ctx.thread_id, prompt = prompt,
-    task_id = ctx.task_id, agent = { model = ctx.model } })
+    task_id = ctx.task_id, agent = { model = ctx.model, perm_base = M.PERM_BASE } })
   if not job then return { ok = false, why = err } end
   local res, why = job:wait()
   -- runjob.finish is not used (build verifies and commits itself): free the

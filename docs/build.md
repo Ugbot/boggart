@@ -28,8 +28,10 @@ required: nothing is pushed that was not tested.
    caller's checkout is never written to. `--base` defaults to the remote's
    HEAD.
 4. **agent**: the agent works the issue in the worktree. It runs as a
-   `lua/runjob.lua` child process under the fixed headless permission base,
-   so nobody is asked anything. Each later turn continues the same thread
+   `lua/runjob.lua` child process that asks nobody anything: it may read,
+   and write and edit files in its worktree, and what would ask (a command, a
+   commit, a path outside) is refused. Rules and tool settings of your own
+   still apply. Each later turn continues the same thread
    (runjob's `thread_id`), on top of the earlier work.
 5. **verify**: the `--verify` command runs in the worktree and is judged by its
    exit code. A failure goes back to the agent with the end of its output, up

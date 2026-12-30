@@ -82,6 +82,21 @@ F.finish(xpcall(function()
   -- the scripted agent: wrong, then right, then (on CI's failure) the CI fix
   local prompts = {}
   local script
+  -- the real one: its agent may write in the worktree and nothing it does asks
+  -- (tests/trigger_github.lua has a real agent write there)
+  do
+    local J = require("runjob")
+    local start, got = J.start, nil
+    J.start = function(o) got = o; return nil, "not started" end
+    eq(B.agent_impl({ repo = "/r", thread_id = "t_a", task_id = "issue-1" }, "go").ok, false, "an agent that does not start is an error")
+    J.start = start
+    local st = require("thread").perm_base_state(got.agent.perm_base)
+    local perm = require("perm")
+    eq(perm.decide("write", { path = "x.txt" }, st), "allow", "the agent may write in its worktree")
+    eq(perm.decide("bash", { command = "make" }, st), "ask", "a command would ask")
+    eq(perm.headless_decision("bash", st), "deny", "and so is refused")
+    eq(perm.decide("write", { path = "/etc/x" }, st), "ask", "as is a file outside it")
+  end
   B.agent_impl = function(ctx, prompt)
     prompts[#prompts + 1] = prompt
     local step = table.remove(script, 1)
