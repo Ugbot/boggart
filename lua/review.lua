@@ -37,11 +37,11 @@ M.DEFAULT_MAX_BYTES = 262144
 -- git with fixed, review-safe global options: no pager, no colour, no external
 -- diff driver, paths printed raw, and pathspecs taken literally (so a path
 -- like ':(top)x' is a file name, not pathspec magic).
-local function run(cwd, args)
+local function run(cwd, args, raw)
   local argv = { "--no-pager", "--literal-pathspecs", "-c", "core.quotepath=false",
                  "-c", "diff.noprefix=false", "-c", "diff.mnemonicprefix=false" }
   for _, a in ipairs(args) do argv[#argv + 1] = a end
-  local out, code = require("ship").git_any(cwd, argv)
+  local out, code = require("ship").git_any(cwd, argv, nil, raw)
   if out == nil then return nil, code end
   if code ~= 0 then return nil, (out ~= "" and out or ("git exited " .. tostring(code))) end
   return out
@@ -156,7 +156,7 @@ local function with_patch(res, cwd, from, to, opts, paths)
     args[#args + 1] = "--"
     for _, p in ipairs(paths) do args[#args + 1] = p end
   end
-  local patch, err = run(cwd, args)
+  local patch, err = run(cwd, args, true)   -- as git wrote it: it is applied, too
   if not patch then return nil, "diff failed: " .. tostring(err) end
   res.patch, res.truncated = cut(patch, opts.max_bytes or M.DEFAULT_MAX_BYTES)
   return res

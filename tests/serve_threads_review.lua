@@ -442,6 +442,25 @@ local result_ok, err = xpcall(function()
   git_in(W, "config --unset diff.noprefix")
   write_file(W .. "/big.txt", BIG1)   -- the comments below anchor on turn 1's content
 
+  -- ---- BMUX-358: a patch written to a file as it is applies ----------------------------
+  do
+    local clean = root .. "/clean"
+    git_in(repo, "worktree add -q --detach " .. q(clean) .. " " .. q(git_in(W, "merge-base main HEAD"):gsub("%s+$", "")))
+    local function applies(what, patch)
+      ck(type(patch) == "string" and patch:sub(-1) == "\n", what .. " ends its last line")
+      write_file(root .. "/as-is.diff", type(patch) == "string" and patch or "")
+      local said = git_in(clean, "apply --check --whitespace=nowarn " .. q(root .. "/as-is.diff") .. " && echo applies")
+      ck(said:find("applies", 1, true), what .. " applies [" .. oneline(said) .. "]")
+    end
+    s, b = http("GET", "/threads/" .. id .. "/diff?format=patch")
+    applies("GET /threads/:id/diff?format=patch", type(b) == "table" and b.patch)
+    s, b = http("GET", "/threads/" .. id .. "/files/big.txt")
+    applies("GET /threads/:id/files/big.txt", type(b) == "table" and b.patch)
+    s, b = http("POST", "/threads/" .. id .. "/diff", {})
+    r = op_result(id, b)
+    applies("POST /threads/:id/diff", type(r.result) == "table" and r.result.patch)
+  end
+
   -- ---- BMUX-211: review comments sent as one anchored prompt -------------------------
   eq((http("POST", "/threads/" .. id .. "/comments/send", {})), 409, "send with nothing pending -> 409")
   eq((http("POST", "/threads/" .. id .. "/comments", { path = "big.txt", line = 0, text = "x" })), 400, "line 0 -> 400")

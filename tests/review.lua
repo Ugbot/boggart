@@ -207,5 +207,44 @@ end
 local t1 = review.turn(t, 1)
 ok(t1 and t1.available == false, "turn 1 without a turn-0 ref is unavailable")
 
+-- ---- a patch written to a file as it is applies (BMUX-358) ------------------
+-- its last lines are the ones trimming output breaks: a blank context line, and
+-- a line that ends in CRLF
+do
+  write(main .. "/tail.txt", "one\ntwo\n\n\n\n")
+  write(main .. "/crlf.txt", "one\r\n")
+  g(main, { "add", "tail.txt", "crlf.txt" })
+  commit(main, "files whose last lines matter")
+  local wt2, back = root .. "/wt2", root .. "/back"
+  g(main, { "worktree", "add", "-q", "-b", "tails", wt2, "main" })
+  g(main, { "worktree", "add", "-q", "--detach", back, "main" })
+  write(wt2 .. "/tail.txt", "one\nTWO\n\n\n\n")
+  write(wt2 .. "/crlf.txt", "one\r\ntwo\r\n")
+  local view = { cwd = wt2, base = "main", id = "th2" }
+  local function read(p) local f2 = assert(io.open(p, "rb")); local d = f2:read("a"); f2:close(); return d end
+  local function applies(label, patch, file, want)
+    write(root .. "/p.diff", patch or "")
+    local out, code = git.run(back, { "apply", "--whitespace=nowarn", root .. "/p.diff" })
+    eq(code, 0, label .. ": git apply takes it (" .. tostring(out) .. ")")
+    eq(read(back .. "/" .. file), want, label .. ": and makes the same file")
+    g(back, { "checkout", "-q", "--", "." })
+  end
+  local function check(label)
+    applies(label .. ", blank context last", (review.file(view, "tail.txt") or {}).patch, "tail.txt", "one\nTWO\n\n\n\n")
+    applies(label .. ", CRLF last", (review.file(view, "crlf.txt") or {}).patch, "crlf.txt", "one\r\ntwo\r\n")
+    applies(label .. ", the whole thread", (review.thread(view) or {}).patch, "tail.txt", "one\nTWO\n\n\n\n")
+  end
+  check("inline")
+  -- the serve's routes: git as proc children (ship.offloop)
+  local sched, ran = require("sched"), false
+  sched.add("review-offloop", coroutine.create(function()
+    require("ship").offloop(check, "off the loop")
+    ran = true
+  end))
+  sched.run({ should_stop = function() return not sched.alive("review-offloop") end })
+  ok(ran, "the off-loop check ran")
+  eq(g(wt2, { "rev-parse", "HEAD" }):find("%s"), nil, "git.run still drops the last newline of anything else")
+end
+
 io.write(string.format("review: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

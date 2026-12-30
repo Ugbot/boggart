@@ -967,7 +967,8 @@ These routes are the review model (`lua/review.lua`):
 - The response holds `files: [{path, old_path?, status: A|M|D|R|C|T, added,
   removed, binary}]`, the totals `added` and `removed`, `merge_base`,
   `head_sha` and `branch`, plus `patch` and `truncated` unless
-  `format=stat`.
+  `format=stat`. Written to a file as it is, a `patch` that is not `truncated`
+  is one `git apply` takes; a binary file's change is only named in it.
 - `max_bytes` caps the patch. It defaults to 256 KiB and is clamped to
   1 KiB to 1 MiB.
 - `turns/:n/diff` compares the checkpoints of turn n-1 and turn n, as

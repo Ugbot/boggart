@@ -58,7 +58,7 @@ function M.run_git(dir, args, timeout_s, net)
   return r.out or "", r.code
 end
 
--- git_any(dir, args, timeout_s) -> out, code: the shape of the C git.run
+-- git_any(dir, args, timeout_s, raw) -> out, code: the shape of the C git.run
 -- (output, exit code). Inside an actor that asked for it (offloop: gc,
 -- cleanup, the auto cleanup, a revert) the call is a proc child through
 -- run_git, so it yields while git runs and is killed at its deadline, and the
@@ -67,7 +67,8 @@ end
 -- loop callback cannot yield), on the threadpool from a scheduler actor
 -- (lua/work.lua), and inline again inside work.atomic, which a turn's
 -- begin/end use because they must not let another turn in between.
--- A git that did not finish comes back as (reason, -1).
+-- A git that did not finish comes back as (reason, -1). raw keeps the output's
+-- last line ends, which a patch needs.
 local offloop = setmetatable({}, { __mode = "k" })
 
 -- offloop(fn, ...) -> fn's results. Runs fn with git_any off the loop for
@@ -88,14 +89,14 @@ function M.is_offloop()
   return not main and offloop[co] == true and coroutine.isyieldable()
 end
 
-function M.git_any(dir, args, timeout_s)
+function M.git_any(dir, args, timeout_s, raw)
   if M.is_offloop() then
     local out, code = M.run_git(dir, args, timeout_s)
     if out == nil then return tostring(code or "git did not finish"), -1 end
     -- the C git.run's shape exactly: trailing newlines dropped
-    return (out:gsub("[\r\n]+$", "")), code
+    return raw and out or (out:gsub("[\r\n]+$", "")), code
   end
-  return git.run(dir, args)
+  return git.run(dir, args, raw and { raw = true } or nil)
 end
 
 local function trim(s) return (tostring(s or ""):gsub("%s+$", "")) end

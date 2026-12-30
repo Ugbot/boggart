@@ -551,6 +551,7 @@ typedef struct {
   char **args; int nargs;/* run, read: git's arguments; diff: pathspecs */
   char **wrap; int nwrap;/* read: the command git is run through, if any */
   uint64_t timeout_ms;   /* read: its deadline, 0 for the default */
+  int raw;               /* run: the output byte for byte */
   int failed;            /* msg holds the reason */
   gbuf msg;
   int rc; long code;     /* git_exec's return and git's exit code */
@@ -1162,7 +1163,7 @@ static int gitjob_push(lua_State *L, void *p) {
     lua_pushfstring(L, "could not run git: %s", j->out.data ? j->out.data : "spawn failed");
     return 2;
   }
-  chomp(&j->out);
+  if (!j->raw) chomp(&j->out);
   if (j->op == GJ_DIFF && j->code != 0) {
     lua_pushnil(L);
     lua_pushfstring(L, "diff failed: %s", j->out.data ? j->out.data : "");
@@ -1177,15 +1178,20 @@ static int gj_call(lua_State *L, gitjob *j, int async) {
   return bogjob_call(L, async, j, gitjob_run, gitjob_push, gitjob_free);
 }
 
-/* git.run(dir, {args...}) -> output, exit_code | nil, err
+/* git.run(dir, {args...}, opts?) -> output, exit_code | nil, err
  * The escape hatch: any git subcommand, argv-safe (no shell). git.read is the
  * one for status and diff. Compound ops
- * below are built on git_exec directly, with policy baked in. */
+ * below are built on git_exec directly, with policy baked in. The output's
+ * last line ends are dropped; opts.raw keeps them, for a patch, which is
+ * corrupt without its last newline (BMUX-358). */
 static int op_run(lua_State *L, int async) {
   luaL_checktype(L, 2, LUA_TTABLE);
   int n = (int)luaL_len(L, 2);
   if (n < 1) return luaL_error(L, "git.run needs at least one argument");
+  int raw = 0;
+  if (lua_istable(L, 3)) { lua_getfield(L, 3, "raw"); raw = lua_toboolean(L, -1); lua_pop(L, 1); }
   gitjob *j = gj_new(L, GJ_RUN, 1);
+  j->raw = raw;
   gj_args(L, j, 2, n);
   return gj_call(L, j, async);
 }
