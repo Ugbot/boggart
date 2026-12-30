@@ -97,6 +97,7 @@ local function body()
   sys.mkdir_p(wt .. "/new dir")
   F.write(wt .. "/new dir/c.txt", "untracked\n")
   F.write(wt .. "/d.bin", "\0\1\2binary\255\0")
+  F.write(wt .. "/latin.txt", "caf\233\n\255\254\n")          -- text, but not UTF-8
   F.write(wt .. "/b2.txt", "staged then left\n"); F.sh(GW .. "add b2.txt")
   local before = diff(F, A)
   F.ck(before and before.patch and before.patch:find("untracked", 1, true), "A's diff shows the edits")
@@ -125,6 +126,7 @@ local function body()
   F.eq(after and after.merge_base, before and before.merge_base, "same merge base")
   F.eq(G.read(tb.cwd .. "/new dir/c.txt"), "untracked\n", "the untracked file came along")
   F.eq(G.read(tb.cwd .. "/d.bin"), "\0\1\2binary\255\0", "the binary file came along")
+  F.eq(G.read(tb.cwd .. "/latin.txt"), "caf\233\n\255\254\n", "text that is not UTF-8 came along byte for byte")
   local _, hb = G.http("GET", "/threads/" .. B .. "/history?limit=500")
   local na = type(hist_before) == "table" and type(hist_before.items) == "table" and #hist_before.items or -1
   local nb = type(hb) == "table" and type(hb.items) == "table" and #hb.items or -2

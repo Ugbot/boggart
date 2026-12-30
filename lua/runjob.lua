@@ -37,8 +37,11 @@
 --      own commands are). Exit 0 is PASS, anything
 --      else FAIL. No verify command is UNVERIFIED -- not green.
 --   4. COLLECT with lua/review.lua: diff stat and the patch against the base,
---      untracked files included. A patch over max_patch bytes is written to
---      the job's run directory and returned as patch_ref {name, bytes, sha256}.
+--      untracked files included. A patch over max_patch bytes, or one that is
+--      not UTF-8 (the result is JSON on its way to another machine, which
+--      would replace the bytes), is written to the job's run directory and
+--      returned as patch_ref {name, bytes, sha256, utf8}. One too large even
+--      for that is not returned at all, and patch_error says so.
 --   5. COMMIT on PASS (commit = "pass", the default; "always"; "never") with
 --      Boggart-Thread and Boggart-Task trailers, on the thread's own branch.
 --
@@ -114,8 +117,9 @@ end
 local function write_file(p, s)
   local f, err = io.open(p, "wb")
   if not f then return nil, err end
-  f:write(s)
-  f:close()
+  local ok, why = f:write(s)
+  local closed, cerr = f:close()          -- a full disk can say so only here
+  if not (ok and closed) then return nil, why or cerr end
   return true
 end
 
@@ -671,7 +675,7 @@ local function diff_stat(r)
            list = #list > 0 and list or json.array }
 end
 
--- collect(job_or_thread, opts) -> { diff_stat, patch?, patch_truncated, patch_ref? } | nil, why
+-- collect(job_or_thread, opts) -> { diff_stat, patch?, patch_truncated, patch_ref?, patch_error? } | nil, why
 function M.collect(t, opts)
   opts = opts or {}
   local review = require("review")
@@ -680,26 +684,35 @@ function M.collect(t, opts)
   local r, err = review.thread(view, { max_bytes = max })
   if not r then return nil, err end
   local out = { diff_stat = diff_stat(r), patch_truncated = false, head_before = r.head_sha }
-  if not r.truncated then
+  if not r.truncated and utf8.len(r.patch or "") then
     out.patch = r.patch or ""
     return out
   end
+  out.patch_truncated = true
   local full, ferr = review.thread(view, { max_bytes = M.FULL_PATCH })
   if not full then return nil, ferr end
   local dir = opts.dir or rundir(view.id)
   sys.mkdir_p(dir)
   local path = dir .. "/patch.diff"
+  if full.truncated then
+    -- part of a patch is no patch, and an earlier job's is not this one's
+    os.remove(path)
+    out.patch_error = string.format("the patch is over %d bytes and is not returned: take the branch instead", M.FULL_PATCH)
+    return out
+  end
   local okw, werr = write_file(path, full.patch or "")
-  if not okw then return nil, "cannot write patch: " .. tostring(werr) end
-  out.patch_truncated = true
+  if not okw then os.remove(path); return nil, "cannot write patch: " .. tostring(werr) end
   out.patch_ref = { name = "patch.diff", bytes = #(full.patch or ""), sha256 = sha256(full.patch or ""),
-                    truncated = full.truncated or false }
+                    truncated = false, utf8 = utf8.len(full.patch or "") ~= nil }
   return out
 end
 
 -- The patch artifact of a job, a chunk at a time: read_artifact(thread_id,
--- name, offset, length) -> { data, offset, bytes, eof } | nil, why. Only the
--- names collect writes are served.
+-- name, offset, length) -> { data | data_base64, offset, length, bytes, eof,
+-- sha256 } | nil, why. Only the names collect writes are served. length is the
+-- bytes of the patch in this chunk, for the next offset: a chunk ends on a
+-- whole character, and one that is not UTF-8 comes as data_base64, so that a
+-- patch put together from JSON answers is the one its sha256 names.
 M.ARTIFACTS = { ["patch.diff"] = true }
 function M.read_artifact(thread_id, name, offset, length)
   if type(thread_id) ~= "string" or not thread_id:match("^t_[2-7a-z]+$") then return nil, "bad thread id" end
@@ -710,7 +723,12 @@ function M.read_artifact(thread_id, name, offset, length)
   offset = math.max(0, math.tointeger(tonumber(offset) or 0) or 0)
   length = math.min(math.max(1, math.tointeger(tonumber(length) or M.MAX_PATCH) or M.MAX_PATCH), M.MAX_PATCH)
   local data = s:sub(offset + 1, offset + length)
-  return { data = data, offset = offset, bytes = #s, eof = offset + #data >= #s, sha256 = sha256(s) }
+  local safe = json.c and json.c.utf8_safe_len
+  local n = safe and offset + #data < #s and safe(data) or 0
+  if n > 0 then data = data:sub(1, n) end
+  local text = utf8.len(data) ~= nil
+  return { data = text and data or nil, data_base64 = not text and require("b64").encode(data) or nil,
+    offset = offset, length = #data, bytes = #s, eof = offset + #data >= #s, sha256 = sha256(s) }
 end
 
 local function has_identity(cwd)
@@ -807,8 +825,8 @@ function M.finish(job, o)
   res.verdict = res.verify.verdict
   local col, cerr = M.collect(row, { max_patch = o.max_patch })
   if col then
-    res.diff_stat, res.patch, res.patch_truncated, res.patch_ref =
-      col.diff_stat, col.patch, col.patch_truncated, col.patch_ref
+    res.diff_stat, res.patch, res.patch_truncated, res.patch_ref, res.patch_error =
+      col.diff_stat, col.patch, col.patch_truncated, col.patch_ref, col.patch_error
   else
     res.collect_error = cerr
   end

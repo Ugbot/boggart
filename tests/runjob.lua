@@ -11,7 +11,8 @@
 --     Boggart-Thread trailer; FAIL keeps the patch and does not commit; no
 --     verify command is UNVERIFIED
 --   * a patch over max_patch comes back as patch_ref, readable in chunks
---     byte-identical
+--     byte-identical; so does one that is not UTF-8, and one too large to
+--     return whole is not returned in part
 --   * cancel stops the agent child and the tool process it started
 --   * two jobs on one repo get two worktrees
 --   * the agent child's commands run in its parent's sandbox
@@ -309,6 +310,72 @@ do
   eq(whole, fresh and fresh.patch, "byte-identical to the worktree's diff")
   eq(res.commit_sha, json.null, "commit=never does not commit")
   ok(runjob.read_artifact(res.thread_id, "../../etc/passwd") == nil, "only known artifact names are served")
+
+  -- past the largest patch there is a reason, and no part of one
+  local cap = runjob.FULL_PATCH
+  runjob.FULL_PATCH = 1024
+  local col = runjob.collect({ cwd = res.worktree, base = res.base_sha, id = res.thread_id }, { max_patch = 512 }) or {}
+  runjob.FULL_PATCH = cap
+  ok(col.patch == nil and col.patch_ref == nil and col.patch_truncated == true, "a patch over the cap is not returned cut")
+  ok(tostring(col.patch_error):find("over 1024 bytes", 1, true), "and says why: " .. tostring(col.patch_error))
+  ok(runjob.read_artifact(res.thread_id) == nil, "nor is the one from before served in its place")
+end
+
+-- ---- a patch that is not UTF-8 crosses JSON whole ------------------------------
+-- What a client of another machine does: read the result and each chunk as JSON,
+-- put the patch together, check its sha256, apply it to its own checkout.
+do
+  local b64 = require("b64")
+  local function far(v)                    -- as the other side of a JSON connection has it
+    local s = json.encode(v)
+    ok(utf8.len(s), "what is sent is UTF-8")
+    return json.decode(bog.util.to_valid_utf8(s))
+  end
+  local function fetch(res, step)
+    local parts, off = {}, 0
+    for _ = 1, 10000 do
+      local chunk = far(assert(runjob.read_artifact(res.thread_id, res.patch_ref.name, off, step)))
+      local data = chunk.data or b64.decode(chunk.data_base64)
+      if #data == 0 then break end
+      parts[#parts + 1] = data
+      off = off + #data
+      if chunk.eof then break end
+    end
+    return table.concat(parts)
+  end
+  local srv = server({ { tool_use = { id = "l1", name = "bash", input = {
+      command = [[printf 'caf\351 \303\251\342\202\254\n\377\376\n' > latin.txt]] } } }, { text = "done" } })
+  local res = far(runjob.run(job_opts(srv, { verify = "true", commit = "never" })) or {})
+  srv.stop()
+  ok(res.patch == nil and res.patch_truncated == true and type(res.patch_ref) == "table", "a patch that is not UTF-8 is a patch_ref")
+  local ref = res.patch_ref or {}
+  eq(ref.utf8, false, "which says so")
+  local there = root .. "/there"
+  sh("git clone -q " .. q(repo) .. " " .. q(there))
+  for _, step in ipairs(res.patch_ref and { 1, 7, 4096 } or {}) do
+    local whole = fetch(res, step)
+    eq(require("hash_c").sha256(whole), ref.sha256, "in chunks of " .. step .. " it is the patch that was made")
+    write_file(there .. "/../p.diff", whole)
+  end
+  local out, code = sh("git -C " .. q(there) .. " apply " .. q(root .. "/p.diff"))
+  eq(code, 0, "and applies: " .. out)
+  eq(read_file(there .. "/latin.txt"), "caf\233 \195\169\226\130\172\n\255\254\n", "byte for byte")
+
+  -- UTF-8 that is only large still comes as text, cut between characters
+  local text = ("\195\169\226\130\172"):rep(400) .. "\n"
+  srv = server({ { tool_use = { id = "u1", name = "write", input = { path = "u.txt", content = text } } }, { text = "done" } })
+  res = far(runjob.run(job_opts(srv, { verify = "true", commit = "never", max_patch = 512 })) or {})
+  srv.stop()
+  eq((res.patch_ref or {}).utf8, true, "a large patch in UTF-8 says that")
+  local off, chunks, whole = 0, 0, {}
+  while res.patch_ref and chunks < 10000 do
+    local c = far(assert(runjob.read_artifact(res.thread_id, "patch.diff", off, 97)))
+    chunks = chunks + 1
+    if not c.data then ok(false, "chunk " .. chunks .. " is not text"); break end
+    whole[#whole + 1] = c.data; off = off + #c.data
+    if c.eof then break end
+  end
+  eq(require("hash_c").sha256(table.concat(whole)), (res.patch_ref or {}).sha256, "every chunk of it is text, and they add up")
 end
 
 -- ---- cancel stops the child and its tool process -------------------------------
