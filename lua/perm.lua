@@ -558,19 +558,21 @@ local function read_current(path)
   return data or ""
 end
 
--- credential_of(name) -> { label, id } | nil: the server and account a call to
--- this tool uses, for an MCP server's tools (mcphost.credential). Kept with
--- the ask, so the approved call can be checked against it (BBONE-146). One
--- that cannot be worked out matches nothing, not even itself.
-local unreadable = 0
-function M.credential_of(name)
+-- credential_of(name, input) -> { label, id } | nil: the server and account a
+-- call uses: an MCP server's tool (mcphost.credential), or git's or gh's own
+-- login (gitlogin.of). Kept with the ask, so the approved call can be checked
+-- against it (BBONE-146). One that cannot be worked out has no id, and matches
+-- nothing, not even itself.
+function M.credential_of(name, input)
   local t = bog and bog.tools and bog.tools.registry and bog.tools.registry[name]
   local server = type(t) == "table" and type(t.mcp) == "table" and t.mcp.server or nil
-  if not server then return nil end
-  local ok, c = pcall(function() return require("mcphost").credential(server) end)
+  local ok, c = pcall(function()
+    if server then return require("mcphost").credential(server) end
+    return require("gitlogin").of(name, input)
+  end)
   if ok then return c end
-  unreadable = unreadable + 1
-  return { label = tostring(server) .. " (its configuration cannot be read)", id = "unreadable:" .. unreadable }
+  return { label = server and tostring(server) .. " (its configuration cannot be read)"
+    or "a git or GitHub login that cannot be worked out" }
 end
 
 -- credential_changed(ask) -> what the call would use NOW, when that is not
@@ -578,9 +580,9 @@ end
 function M.credential_changed(rec)
   local name = rec.name or rec.tool
   local was = type(rec.credential) == "table" and rec.credential or nil
-  local now = M.credential_of(name)
-  if (was and was.id) == (now and now.id) then return nil end
-  return now and now.label or "no configured server"
+  local now = M.credential_of(name, rec.input)
+  if not was and not now or was and now and now.id and was.id == now.id then return nil end
+  return now and now.label or "none that is configured"
 end
 
 -- Build the record the UI shows and the coroutine waits on. For write/edit
@@ -588,7 +590,7 @@ end
 local build_request
 function M.request(name, input, st)
   local rec = build_request(name, input, st)
-  rec.credential = M.credential_of(name)
+  rec.credential = M.credential_of(name, input)
   if rec.summary ~= nil then rec.summary = printable(rec.summary) end
   return rec
 end
@@ -698,6 +700,9 @@ function M.runs(rec, width)
   -- Why it is asking, when a guard or a rule (rather than the mode) is the
   -- reason. Being asked without being told why is how people learn to hit "a".
   if rec.why then add({ { text = "  why: " .. tostring(rec.why), fg = DIM } }) end
+  if type(rec.credential) == "table" then
+    add({ { text = "  as: " .. printable(tostring(rec.credential.label)), fg = DIM } })
+  end
   add({ { text = "  y/enter yes   n/esc no   a always   shift-tab mode", fg = DIM } })
   if rec.diff and rec.diff.hunk and not rec.diff.unchanged then
     local n = 0
@@ -1735,6 +1740,28 @@ function M.person_only(command)
     end
   end
   return read(command, 0)
+end
+
+-- each_command(command, fn): fn(words, plain) for every command a line can be
+-- seen to run, in the order written, substitutions and sh -c '...' included.
+-- plain is what each could be without the words in front of it (plain_words).
+function M.each_command(command, fn)
+  local left = 200
+  local function read(text, depth)
+    left = left - 1
+    if depth > 6 or left < 0 then return end
+    local cmds, _, nested = simple_commands(text)
+    for _, c in ipairs(cmds) do
+      fn(c.words, c.plain)
+      local shell = false
+      for _, w in ipairs(c.words) do
+        if shell and w:find("%s") then read(w, depth + 1) end
+        shell = shell or SHELLS[w:match("[^/]*$"):lower()] or false
+      end
+    end
+    for _, s in ipairs(nested) do read(s, depth + 1) end
+  end
+  read(command, 0)
 end
 
 -- protected(name, input, st) -> nil | verdict, why: the call would write a

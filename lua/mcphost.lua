@@ -554,10 +554,14 @@ local function canon(v)
   return "{" .. table.concat(parts, ",") .. "}"
 end
 
-function M.spec_digest(spec)
+local function spec_text(spec)
   local copy = {}
   for k, v in pairs(spec or {}) do if k ~= "timeout_s" then copy[k] = v end end
-  local s = canon(copy)
+  return canon(copy)
+end
+
+function M.spec_digest(spec)
+  local s = spec_text(spec)
   local ok, h = pcall(require, "hash_c")
   if ok and type(h) == "table" and h.sha256 then return h.sha256(s) end
   return nil   -- no hashing: no cache (never store the spec itself)
@@ -566,12 +570,13 @@ end
 local function cfg() return require("mcpconfig") end
 
 -- credential(server) -> { label, id } | nil: which server, as whom, a call to
--- one of its tools goes. `id` is a digest over the whole spec (endpoint,
--- command, headers, env) and the OAuth sign-in, so it changes when a key or
--- the account does and not when a token is refreshed; `label` is for a person
--- and holds no value of either. nil when no such server is configured. The
--- secrets a ${NAME} stands for cannot be read here, so changing the value
--- behind a name does not change the id.
+-- one of its tools goes. `id` is made from the whole spec (endpoint, command,
+-- headers, env) and the OAuth sign-in, so it changes when a key or the account
+-- does and not when a token is refreshed; `label` is for a person and holds no
+-- value of either. nil when no such server is configured. The credential store
+-- makes the id (auth.approval_id): only it can tell that the secret a ${NAME}
+-- stands for was replaced, and its key keeps the id from being a digest that a
+-- short secret could be tried against.
 function M.credential(server)
   local spec = M.specs[server]
   if not spec then
@@ -591,7 +596,7 @@ function M.credential(server)
   elseif has_authorization(spec.headers) then
     label = label .. ", its own Authorization header"
   end
-  return { label = label, id = require("hash_c").sha256(tostring(M.spec_digest(spec)) .. "\0" .. who) }
+  return { label = label, id = assert(auth.approval_id(spec_text(spec) .. "\0" .. who)) }
 end
 
 local CACHE = "mcp.toolcache."

@@ -596,7 +596,7 @@ function M.replay(job)
         end
       end
       -- nor for another key or account than the one it named (BBONE-146)
-      local as = same and perm.credential_changed({ tool = row.tool, credential = row.credential })
+      local as = same and perm.credential_changed({ tool = row.tool, input = row.input, credential = row.credential })
       if as then
         same = false
         rec.reason = "the server or account this call uses changed since it was approved: it is now " .. as

@@ -2197,6 +2197,8 @@ list(APPEND BOGGART_LUA_SUITES perm_thread_mode)
 # worktree, choose run actions are gated, always widens one thread, an approved
 # write re-resolves its target
 list(APPEND BOGGART_LUA_SUITES perm_holes)
+# BBONE-146: an ask that goes out with git's or gh's login says which
+list(APPEND BOGGART_LUA_SUITES git_login)
 # BMUX-146/147: the git, file and search tools work in the calling agent's root
 list(APPEND BOGGART_LUA_SUITES agent_root_git)
 list(APPEND BOGGART_LUA_SUITES agent_root_tools)
@@ -3352,7 +3354,7 @@ add_test(NAME termctl COMMAND sh -c "$<TARGET_FILE:termctl_smoke> </dev/null")
 
 # BOG-6: the credential code under concurrency (8 threads reading headers while
 # the file is rewritten). Run under BOGGART_SANITIZER=thread for the race check.
-add_executable(auth_threads_test tests/c/auth_threads.c src/lauth.c)
+add_executable(auth_threads_test tests/c/auth_threads.c src/lauth.c src/lhash.c)
 target_include_directories(auth_threads_test PRIVATE src ${VENDOR}/libuv/include ${VENDOR}/sqlite)
 target_link_libraries(auth_threads_test PRIVATE uv_a sqlite_vendor lua_vendor)
 if(NOT WIN32)

@@ -149,6 +149,43 @@ ok(auth.set("api_key", ANT, "anthropic"), "and takes a new key")
 ok(sys.stat(keypath) == "file", "under a new master key")
 ok(not (read(path) or ""):find(ANT, 1, true) and auth.masked("anthropic") == m_ant, "sealed and readable")
 
+-- 10. approval_id: changes when the secret behind a ${NAME} is replaced, and
+-- with nothing else a save does; not a digest anybody could try values against
+if ok(type(auth.approval_id) == "function", "auth.approval_id is there") or auth.approval_id then
+  local text = "env: TOKEN=${APPR_TOKEN}"
+  local absent = auth.approval_id(text)
+  ok(auth.set_secret("APPR_TOKEN", "1234"), "a short secret")
+  local one = auth.approval_id(text)
+  ok(type(one) == "string" and #one == 64 and one ~= absent, "a secret set where there was none is another id")
+  ok(auth.approval_id(text) == one, "the same twice is the same id")
+  ok(auth.set("model", "third-model") and auth.set_secret("OTHER", "x"), "unrelated writes")
+  ok(auth.approval_id(text) == one, "...leave the id as it is")
+  ok(auth.set_secret("APPR_TOKEN", "1234") and auth.approval_id(text) == one, "...and so does the same value again")
+  ok(auth.approval_id("env: TOKEN=x") ~= auth.approval_id("env: TOKEN=y"), "another text is another id")
+  ok(auth.set_secret("APPR_TOKEN", "5678"), "the secret is replaced")
+  local two = auth.approval_id(text)
+  ok(two ~= one, "...and the id with it")
+  ok(auth.set_secret("APPR_TOKEN", "1234") and auth.approval_id(text) ~= one, "...also when an old value comes back")
+  local file = read(path)
+  ok(not file:find(two, 1, true) and not file:find("5678", 1, true), "neither is kept in the file")
+  one = auth.approval_id(text)
+  write(path, (file:gsub("\n$", "") .. "\n"))
+  ok(auth.approval_id(text) == one, "read again from the file, as after a restart, it is the same")
+  local k = read(keypath)
+  write(keypath, string.rep("cd", 32) .. "\n")
+  reread()
+  local other = auth.approval_id(text)
+  ok(type(other) == "string" and other ~= one, "without the store's key an id matches none made with it")
+  write(keypath, k)
+  reread()
+  ok(auth.approval_id(text) == one, "...and with it back it does")
+  local sha = require("hash_c").sha256
+  for pin = 0, 9999 do
+    if sha(text:gsub("%${APPR_TOKEN}", string.format("%04d", pin))) == one then ok(false, "guessed by its digest") end
+  end
+  ok(sha(text) ~= auth.approval_id(text), "it is keyed: not the digest of what went in")
+end
+
 auth.clear()
 io.write(string.format("auth_sealed: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

@@ -53,6 +53,7 @@
 #include "bogpaths.h"
 #include "ldb.h"      /* boggart_db_handle: the providers table is the slot registry */
 #include "lauth.h"    /* BOGGART_SECRET_MAX */
+#include "lhash.h"    /* bog_sha256, for approval_id */
 
 /* mbedTLS is built for every target but Windows (see CMakeLists.txt), where
  * the file stays as it was. */
@@ -132,7 +133,9 @@ static struct { char name[AUTH_NAME_MAX]; char value[AUTH_MAX]; }
  * store, GET /mcp, or a log line. Names are [A-Za-z_][A-Za-z0-9_]*. */
 #define AUTH_MAX_SECRETS 64
 #define AUTH_SECRET_NAME_MAX 64
-static struct { char name[AUTH_SECRET_NAME_MAX]; char value[BOGGART_SECRET_MAX]; }
+/* rev: which writing of the value this is (note_rev), "" for a plaintext one. */
+#define AUTH_REV 17
+static struct { char name[AUTH_SECRET_NAME_MAX]; char value[BOGGART_SECRET_MAX]; char rev[AUTH_REV]; }
   g_secrets[AUTH_MAX_SECRETS];
 
 /* Team secrets (BTEAM-75): a named secret that belongs to teams rather than
@@ -145,7 +148,7 @@ static struct { char name[AUTH_SECRET_NAME_MAX]; char value[BOGGART_SECRET_MAX];
  * never read a value. */
 #define AUTH_MAX_TSECRETS 64
 #define AUTH_TEAMS_MAX 512
-static struct { char name[AUTH_SECRET_NAME_MAX]; char teams[AUTH_TEAMS_MAX]; char value[AUTH_MAX]; }
+static struct { char name[AUTH_SECRET_NAME_MAX]; char teams[AUTH_TEAMS_MAX]; char value[AUTH_MAX]; char rev[AUTH_REV]; }
   g_tsecrets[AUTH_MAX_TSECRETS];
 
 /* Signing keys (BTEAM-18): one ECDSA P-256 private key per principal, for
@@ -473,6 +476,22 @@ static void set_field(const char *k, const char *v) {
   else if (strcmp(k, "keystore") == 0) snprintf(g_keystore, sizeof(g_keystore), "%s", v);
 }
 
+/* A named secret's revision (l_approval_id): the first 16 characters of its
+ * sealed text, which are the random nonce it was sealed with. A value stored
+ * again gets a new one and an unchanged one keeps it (keep_sealed), so it says
+ * that a value was replaced and nothing about the value itself. */
+static void note_rev(const char *rec, const char *sealed) {
+  char *rev = NULL;
+  if (strncmp(rec, "secret.", 7) == 0) {
+    for (int i = 0; i < AUTH_MAX_SECRETS; i++)
+      if (g_secrets[i].name[0] && strcmp(g_secrets[i].name, rec + 7) == 0) rev = g_secrets[i].rev;
+  } else if (strncmp(rec, "tsecret.", 8) == 0) {
+    int i = tsecret_index(rec + 8, 0);
+    if (i >= 0) rev = g_tsecrets[i].rev;
+  }
+  if (rev) snprintf(rev, AUTH_REV, "%.16s", sealed);
+}
+
 static void wipe_secrets(void) {
 #if defined(AUTH_CRYPTO)
   mbedtls_platform_zeroize(g_keys, sizeof(g_keys));
@@ -757,6 +776,31 @@ static int unseal(const unsigned char key[AUTH_MKEY], const char *rec, const cha
   if (strlen(out) != clen || strpbrk(out, "\r\n")) { mbedtls_platform_zeroize(out, outn); return -1; }
   return 0;
 }
+
+/* What rec already has in the file, when that opens to this very value: the
+ * old text is copied, never rebuilt from its nonce, so no nonce can ever meet
+ * a second plaintext. -> 0, or -1 when the value has to be sealed afresh. */
+static int keep_sealed(FILE *old, const unsigned char key[AUTH_MKEY], const char *rec,
+                       const char *val, char *out, size_t outn) {
+  if (!old) return -1;
+  static char line[AUTH_SEALED_MAX + 256];
+  static char clear[AUTH_VALUE_MAX];
+  size_t rl = strlen(rec), pl = strlen(AUTH_ENC_PREFIX);
+  int rc = -1;
+  rewind(old);
+  while (fgets(line, sizeof(line), old)) {
+    char *nl = strpbrk(line, "\r\n");
+    if (nl) *nl = '\0';
+    if (strncmp(line, rec, rl) != 0 || line[rl] != '=') continue;
+    rc = -1;                                   /* the last line of a name counts, as in auth_load */
+    const char *v = line + rl + 1;
+    if (strncmp(v, AUTH_ENC_PREFIX, pl) != 0 || unseal(key, rec, v + pl, clear, sizeof(clear)) != 0) continue;
+    if (strcmp(clear, val) == 0 && strlen(v) < outn) { snprintf(out, outn, "%s", v); rc = 0; }
+    mbedtls_platform_zeroize(clear, sizeof(clear));
+  }
+  mbedtls_platform_zeroize(line, sizeof(line));
+  return rc;
+}
 #endif /* AUTH_CRYPTO */
 
 static void auth_load(void) {
@@ -825,12 +869,14 @@ static void auth_load(void) {
         continue;
       }
       set_field(line, clear);
+      note_rev(line, v + strlen(AUTH_ENC_PREFIX));
       mbedtls_platform_zeroize(clear, sizeof(clear));
 #endif
       continue;
     }
     if (is_secret_record(line) && *v) g_plain_records++;
     set_field(line, v);
+    note_rev(line, "");
   }
 #if defined(AUTH_CRYPTO)
   if (have_key) mbedtls_platform_zeroize(key, sizeof(key));
@@ -894,6 +940,7 @@ static int auth_save(void) {
 #if defined(AUTH_CRYPTO)
   if (sealed) fprintf(f, "store=encrypted\nkeystore=%s\n", g_keystore);
   else fprintf(f, "store=plaintext\n");
+  FILE *old = sealed ? fopen(g_path, "rb") : NULL;
 #endif
   char rec[AUTH_SECRET_NAME_MAX + 16];
   for (int pass = 0; pass < 2; pass++) {
@@ -905,12 +952,15 @@ static int auth_save(void) {
       snprintf(rec, sizeof(rec), "%s%s", pass == 0 ? "key." : "secret.", name);
 #if defined(AUTH_CRYPTO)
       if (sealed) {
-        if (seal(key, rec, value, sbuf, sizeof(sbuf)) != 0) { bad = 1; continue; }
+        if (keep_sealed(old, key, rec, value, sbuf, sizeof(sbuf)) != 0
+            && seal(key, rec, value, sbuf, sizeof(sbuf)) != 0) { bad = 1; continue; }
         fprintf(f, "%s=%s\n", rec, sbuf);
+        note_rev(rec, sbuf + strlen(AUTH_ENC_PREFIX));
         continue;
       }
 #endif
       fprintf(f, "%s=%s\n", rec, value);
+      note_rev(rec, "");
     }
   }
   /* Team secrets: the team list is sealed with the value, so it is
@@ -923,12 +973,15 @@ static int auth_save(void) {
       snprintf(joined, sizeof(joined), "%s|%s", g_tsecrets[i].teams, g_tsecrets[i].value);
 #if defined(AUTH_CRYPTO)
       if (sealed) {
-        if (seal(key, rec, joined, sbuf, sizeof(sbuf)) != 0) bad = 1;
-        else fprintf(f, "%s=%s\n", rec, sbuf);
+        if (keep_sealed(old, key, rec, joined, sbuf, sizeof(sbuf)) != 0
+            && seal(key, rec, joined, sbuf, sizeof(sbuf)) != 0) { bad = 1; continue; }
+        fprintf(f, "%s=%s\n", rec, sbuf);
+        note_rev(rec, sbuf + strlen(AUTH_ENC_PREFIX));
         continue;
       }
 #endif
       fprintf(f, "%s=%s\n", rec, joined);
+      note_rev(rec, "");
     }
 #if defined(AUTH_CRYPTO)
     mbedtls_platform_zeroize(joined, sizeof(joined));
@@ -950,6 +1003,7 @@ static int auth_save(void) {
     fprintf(f, "%s=%s\n", srec, g_skeys[i].value);
   }
 #if defined(AUTH_CRYPTO)
+  if (old) fclose(old);
   if (sealed) mbedtls_platform_zeroize(key, sizeof(key));
   mbedtls_platform_zeroize(sbuf, sizeof(sbuf));
 #endif
@@ -1612,7 +1666,8 @@ int boggart_auth_put_secret(const char *name, const char *v, size_t vlen,
     else snprintf(dst, BOGGART_SECRET_MAX, "%s", v);
   }
   if (full) { snprintf(err, errn, "no free secret slot"); rc = -1; }
-  else if (auth_save() != 0) { snprintf(err, errn, "%s", g_save_err); rc = -1; }
+  /* not stored, so not used either: the next read takes the file's value */
+  else if (auth_save() != 0) { snprintf(err, errn, "%s", g_save_err); rc = -1; g_loaded = 0; }
   AUTH_UNLOCK();
   return rc;
 }
@@ -1719,7 +1774,7 @@ static int l_set_team_secret(lua_State *L) {
     }
   }
   if (full) { snprintf(err, sizeof(err), "no free team secret slot"); rc = -1; }
-  else if (auth_save() != 0) { snprintf(err, sizeof(err), "%s", g_save_err); rc = -1; }
+  else if (auth_save() != 0) { snprintf(err, sizeof(err), "%s", g_save_err); rc = -1; g_loaded = 0; }
   AUTH_UNLOCK();
   if (rc != 0) { lua_pushnil(L); lua_pushstring(L, err); return 2; }
   lua_pushboolean(L, 1);
@@ -1766,6 +1821,99 @@ static int l_has_team_secret(lua_State *L) {
     AUTH_UNLOCK();
   }
   lua_pushboolean(L, has);
+  return 1;
+}
+
+/* ---- the account behind an approval (BBONE-146) ----------------------------- */
+
+/* The key approval ids are made with: the store's master key, so that an ask
+ * parked over a restart still matches. While that key cannot be read it is one
+ * this process makes up, and an ask then does not outlive the process. */
+static int approval_key(unsigned char key[AUTH_MKEY]) {
+#if defined(AUTH_CRYPTO)
+  static unsigned char own[AUTH_MKEY];
+  static int have = 0;
+  char err[400];
+  /* created here only where the first stored secret would create it anyway, and
+   * never in a Keychain, which could put a prompt behind an ask */
+  int create = !g_locked && g_sealed_records == 0 && strcmp(keystore_name(), "file") == 0;
+  if (master_key(key, create, err, sizeof(err)) == 0) return 0;
+  if (!have && uv_random(NULL, NULL, own, sizeof(own), 0, NULL) != 0) return -1;
+  have = 1;
+  memcpy(key, own, AUTH_MKEY);
+#else
+  memset(key, 0, AUTH_MKEY);   /* no key: this build keeps every value in the clear in the file */
+#endif
+  return 0;
+}
+
+/* auth.approval_id(text) -> 64 hex digits | nil, err. An id for the account
+ * `text` describes (lua/mcphost.lua: a server's whole configuration, env and
+ * headers included). It changes when the text does, and when a secret that a
+ * ${NAME} in it stands for is replaced, which only this file can see: what goes
+ * in for a secret is where it comes from and its revision (note_rev), not its
+ * value. A plaintext value has no revision, so there the file's time and size
+ * stand in, and any write to the file counts as a change.
+ *
+ * HMAC-SHA256 under a key no one can read from Lua: a plain digest of the text
+ * would let whoever sees an id (it is kept with a waiting ask) try short or
+ * common values against it. */
+static void hash_str(bog_sha256 *h, const char *s) { bog_sha256_update(h, s, strlen(s) + 1); }
+static int l_approval_id(lua_State *L) {
+  size_t n = 0;
+  const char *s = luaL_checklstring(L, 1, &n);
+  unsigned char key[AUTH_MKEY], pad[64], d[32];
+  char num[64], hex[65];
+  bog_sha256 h;
+  AUTH_LOCK();
+  auth_load();
+  int rc = approval_key(key);
+  if (rc == 0) {
+    memset(pad, 0x36, sizeof(pad));
+    for (int i = 0; i < AUTH_MKEY; i++) pad[i] ^= key[i];
+    bog_sha256_init(&h);
+    bog_sha256_update(&h, pad, sizeof(pad));
+    hash_str(&h, "boggart-approval/1");
+    snprintf(num, sizeof(num), "%llu", (unsigned long long)n);
+    hash_str(&h, num);
+    bog_sha256_update(&h, s, n);
+    /* the references expand_secrets (src/lmcp.c) would fill in, found the same
+     * way: this user's own secret first, else a team's */
+    for (size_t p = 0; p + 2 < n; p++) {
+      if (s[p] != '$' || s[p + 1] != '{') continue;
+      const char *end = memchr(s + p + 2, '}', n - p - 2);
+      size_t nl = end ? (size_t)(end - (s + p + 2)) : 0;
+      char name[AUTH_SECRET_NAME_MAX];
+      if (nl == 0 || nl >= sizeof(name)) continue;
+      memcpy(name, s + p + 2, nl); name[nl] = '\0';
+      if (!secret_name_ok(name)) continue;
+      const char *from = "absent", *rev = "-";
+      int t = tsecret_index(name, 0);
+      for (int i = 0; i < AUTH_MAX_SECRETS; i++) {
+        if (g_secrets[i].value[0] && strcmp(g_secrets[i].name, name) == 0) { from = "own"; rev = g_secrets[i].rev; }
+      }
+      if (strcmp(from, "absent") == 0 && t >= 0 && g_tsecrets[t].value[0]) { from = "team"; rev = g_tsecrets[t].rev; }
+      if (!rev[0]) {
+        snprintf(num, sizeof(num), "%a/%lld", g_file_mtime, (long long)g_file_size);
+        rev = num;
+      }
+      hash_str(&h, name); hash_str(&h, from); hash_str(&h, rev);
+    }
+    bog_sha256_final(&h, d);
+    for (size_t i = 0; i < sizeof(pad); i++) pad[i] ^= 0x36 ^ 0x5c;
+    bog_sha256_init(&h);
+    bog_sha256_update(&h, pad, sizeof(pad));
+    bog_sha256_update(&h, d, sizeof(d));
+    bog_sha256_final(&h, d);
+    for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", d[i]);
+  }
+  AUTH_UNLOCK();
+#if defined(AUTH_CRYPTO)
+  mbedtls_platform_zeroize(key, sizeof(key));
+  mbedtls_platform_zeroize(pad, sizeof(pad));
+#endif
+  if (rc != 0) { lua_pushnil(L); lua_pushliteral(L, "no system randomness"); return 2; }
+  lua_pushlstring(L, hex, 64);
   return 1;
 }
 
@@ -2181,7 +2329,7 @@ static int l_open_team_secret(lua_State *L) {
     else {
       snprintf(g_tsecrets[i].teams, AUTH_TEAMS_MAX, "%s", teams);
       snprintf(g_tsecrets[i].value, AUTH_MAX, "%s", val);
-      if (auth_save() != 0) snprintf(err, sizeof(err), "%s", g_save_err);
+      if (auth_save() != 0) { snprintf(err, sizeof(err), "%s", g_save_err); g_loaded = 0; }
     }
     AUTH_UNLOCK();
   }
@@ -2309,6 +2457,7 @@ static const luaL_Reg auth_lib[] = {
   {"set_team_secret", l_set_team_secret},
   {"team_secrets", l_team_secrets},
   {"has_team_secret", l_has_team_secret},
+  {"approval_id", l_approval_id},
   {"signing_key", l_signing_key},
   {"sign", l_sign},
   {"verify", l_verify},

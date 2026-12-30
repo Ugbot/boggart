@@ -475,6 +475,29 @@ do
   host.specs.acct = spec("sk-one-secret")
   okr, why = pcall(SL.replay, { replay = row })
   ck(okr and calls == 1, "the same account's replay runs, once (" .. tostring(why) .. ")")
+  -- a secret behind the same ${NAME} is not in the configuration: replacing it
+  -- while the ask waits, or while it is parked over a restart, refuses the call
+  -- (only in the home ctest gives a suite: this writes the credential store)
+  if (auth.path() or ""):find("testhome", 1, true) then
+    host.specs.acct = spec("${PERM_HOLES_TOKEN}")
+    ck(auth.set_secret("PERM_HOLES_TOKEN", "1234"), "a named secret")
+    calls = 0
+    eq(go(function() auth.set("model", "another-model") end), "sent", "an unrelated change of settings refuses nothing")
+    ck(denied(go(function() auth.set_secret("PERM_HOLES_TOKEN", "5678") end)),
+      "the secret behind a ${NAME} replaced while the ask waited refuses the call")
+    eq(calls, 1, "...and it did not run")
+    local named = approvals.waitpoints.encode(perm.request("mcp__acct__send", {}, st))
+    calls = 0
+    auth.set_secret("PERM_HOLES_TOKEN", "9012")
+    okr, why = pcall(SL.replay, { replay = named })
+    ck(not okr and calls == 0, "...and so does one replaced while it was parked (" .. tostring(why) .. ")")
+    local kept = require("json").encode(named)
+    ck(not kept:find("5678", 1, true) and not kept:find("9012", 1, true), "the parked row holds no value")
+    auth.set_secret("PERM_HOLES_TOKEN", "")
+    host.specs.acct = spec("sk-two-secret")
+  else
+    io.write("perm_holes: the credential store part skipped (not a test home)\n")
+  end
   TO.begin_turn, shared.tool_policy = begin, was_policy
   row.credential = nil
   ck(perm.credential_changed(row) ~= nil, "...nor one that does not say which account it was for")

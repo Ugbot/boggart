@@ -61,20 +61,36 @@ made before ([invocation.md](invocation.md#reading-it-the-trace-bbone-181)).
   well as outside; a refusal there is the `thread:approval_applied` event with
   `ok: false` and the reason.
 - An approved call to an MCP server's tool runs only against the server and
-  account its ask named (BBONE-146). The ask keeps a digest of the server's
-  configuration (endpoint or command, headers, env) and of its OAuth sign-in,
+  account its ask named (BBONE-146). The ask keeps an id made from the server's
+  configuration (endpoint or command, headers, env) and its OAuth sign-in,
   and it is worked out again when the approved call runs, a replay after a
   restart included. A changed key, a new sign-in or a server no longer
   configured refuses the call with `permission_error`, and
   `permission:credential_changed {request_id, tool, was, now, thread_id}`
-  goes out; a refreshed token is the same sign-in. The value behind a
-  `${NAME}` is never read, so replacing it under the same name is not seen.
-  A saved ask that names no account (parked by an older version) is refused.
+  goes out; a refreshed token is the same sign-in. Replacing the secret behind
+  a `${NAME}` is a change too. The credential store makes the id
+  (`auth.approval_id`): for a secret it uses which writing of the value this
+  is, never the value, and it is keyed with the store's own key, so an id
+  tells nobody who reads it what went in. In a store that is not
+  sealed any write to the file counts as a change. A saved ask that names no
+  account, or was parked by a version that made its ids another way, is refused.
+- A call that goes out with git's or gh's own login is held to the same: the
+  `push`, `pr_comments` and `pr_reply` tools, a tracker `issue` call, and a
+  `bash` command that runs `git push`, `fetch`, `pull`, `clone` or `ls-remote`,
+  or `gh`. `credential` says which address and login, for example `git push:
+  github.com/acme/app over https, with gh's login alice`, and the approved call
+  is refused when the remote, the helper, the ssh command or gh's account is
+  another by then (`lua/gitlogin.lua`). It is read from git's configuration and
+  the account names in gh's file: no helper, `gh` or `ssh` is run, and
+  a secret is named by where it is, not read. Not told: which key an ssh agent
+  offers, whose login a helper such as `osxkeychain` keeps, a token replaced
+  under the same account, and anything a script, a makefile or a git alias runs
+  by itself.
 - `args` is what the call was given: one entry per argument, a nested value as
   its JSON text, control bytes stripped, credentials redacted (any string under
   a name like `password` or `token`), at most 2000 bytes each and 8000 in all;
-  `"...": true` says some are left out. `credential` names the server and how
-  it is signed in to, never a secret. `scope` is the project the call was made
+  `"...": true` says some are left out. `credential` names the server, or the
+  git or GitHub address, and how it is signed in to, never a secret. `scope` is the project the call was made
   in, `run_id` the run it belongs to, and `program` the source of the code-mode
   program that made it (`POST /mcp/code`), redacted the same way and cut at 4000
   bytes. Each is null where it does not apply. The bmux inbox, the Studio Inbox
