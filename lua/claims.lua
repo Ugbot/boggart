@@ -93,10 +93,13 @@ CREATE TABLE IF NOT EXISTS file_claims (
   ticket TEXT NOT NULL DEFAULT '',       -- tracker key the work is for, or ''
   intent TEXT NOT NULL DEFAULT '',       -- what the holder means to do, or ''
   owner_pid INTEGER NOT NULL DEFAULT 0,  -- 0: detached (lease only)
-  owner_host TEXT NOT NULL DEFAULT '',
+  owner_host TEXT NOT NULL DEFAULT '',   -- which machine's pid that is: owner().host
   owner_started TEXT,
   lease_until INTEGER NOT NULL,          -- seconds
   created INTEGER,
+  owner_name TEXT NOT NULL DEFAULT '',   -- threadstore.machine(), for same_machine
+  owner_mid TEXT NOT NULL DEFAULT '',
+  owner_space TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (path, holder, owner_host, owner_pid)
 );
 CREATE INDEX IF NOT EXISTS file_claims_owner ON file_claims(owner_host, owner_pid);
@@ -112,28 +115,46 @@ local function conn()
   end
   if ready_for ~= c then
     assert(c:exec(SCHEMA))
-    -- stores made before claims carried an intent (bb.claim, BSWARM-74)
-    local has = false
-    for _, col in ipairs(c:query("PRAGMA table_info(file_claims)") or {}) do
-      if col.name == "intent" then has = true end
+    -- stores made before claims carried an intent (bb.claim, BSWARM-74), or
+    -- what machine they are from. Another process may add one at the same time.
+    local function has(name)
+      for _, col in ipairs(c:query("PRAGMA table_info(file_claims)") or {}) do
+        if col.name == name then return true end
+      end
+      return false
     end
-    if not has then assert(c:exec("ALTER TABLE file_claims ADD COLUMN intent TEXT NOT NULL DEFAULT ''")) end
+    for _, name in ipairs({ "intent", "owner_name", "owner_mid", "owner_space" }) do
+      if not has(name) then
+        local ok, e = c:exec("ALTER TABLE file_claims ADD COLUMN " .. name .. " TEXT NOT NULL DEFAULT ''")
+        if not ok and not has(name) then error(e, 0) end
+      end
+    end
     ready_for = c
   end
   return c
 end
 
--- This process as an owner. The host is the machine id when there is one,
--- since macOS renames the host on a network change and a dead owner on this
--- machine must not start looking remote (and so unprobeable).
+-- This process as an owner. host is the key its rows are found by: what tells
+-- its pid from the same number elsewhere, and does not change while it runs (a
+-- hostname does, on macOS, with the network). A row of any other owner is
+-- judged by here(), not by comparing keys.
 local me
 local function owner()
   if me then return me end
   local TS = require("threadstore")
-  local pid = sys.pid()
-  local host = (sys.machine_id and sys.machine_id()) or TS.hostname()
-  me = { pid = pid, host = host, started = TS.pid_started(pid) or "" }
+  local pid, m = sys.pid(), TS.machine()
+  me = { pid = pid, host = m.space or m.mid or m.host, started = TS.pid_started(pid) or "",
+    name = m.host or "", mid = m.mid or "", space = m.space or "" }
   return me
+end
+
+-- Can the owner of row r be probed from here (threadstore.same_machine)? A row
+-- from before the machine was kept has its id, or its hostname, as owner_host.
+local function here(r)
+  local function known(s) if s ~= "" then return s end end
+  local name = known(r.owner_name)
+  return require("threadstore").same_machine({ host = name or r.owner_host, space = known(r.owner_space),
+    mid = known(r.owner_mid) or (not name and r.owner_host or nil) })
 end
 
 -- Is row r still held? Our own rows are, without a lease check: we are alive,
@@ -144,7 +165,7 @@ local function live(r, t)
     return (r.owner_started or "") == o.started
   end
   if r.lease_until <= t then return false end
-  if r.owner_pid == 0 or r.owner_host ~= o.host then return true end
+  if r.owner_pid == 0 or not here(r) then return true end
   local TS = require("threadstore")
   if not TS.pid_alive(r.owner_pid) then return false end
   if r.owner_started and r.owner_started ~= "" then
@@ -169,7 +190,8 @@ local function describe(kind, r)
   if (r.intent or "") ~= "" then s = s .. " (" .. r.intent .. ")" end
   local o = owner()
   if r.owner_pid ~= 0 and not (r.owner_pid == o.pid and r.owner_host == o.host) then
-    s = s .. " (pid " .. r.owner_pid .. (r.owner_host ~= o.host and (" on " .. r.owner_host) or "") .. ")"
+    local on = not here(r) and (r.owner_name ~= "" and r.owner_name or r.owner_host)
+    s = s .. " (pid " .. r.owner_pid .. (on and (" on " .. on) or "") .. ")"
   end
   return s
 end
@@ -231,16 +253,17 @@ local function claim_one(c, path, mode, agent, opts, t)
   end
   local lease = opts.detached and (tonumber(opts.lease) or M.lease_s()) or M.lease_s()
   -- an upgrade to write sticks; a read claim never downgrades a write
+  local att = pid ~= 0
   assert(c:run("INSERT INTO file_claims(path, holder, mode, ticket, owner_pid, owner_host, owner_started, "
-    .. "lease_until, created, intent) VALUES (?,?,?,?,?,?,?,?,?,?) "
+    .. "lease_until, created, intent, owner_name, owner_mid, owner_space) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
     .. "ON CONFLICT(path, holder, owner_host, owner_pid) DO UPDATE SET "
     .. "mode = CASE WHEN file_claims.mode='write' THEN 'write' ELSE excluded.mode END, "
     .. "ticket = CASE WHEN excluded.ticket<>'' THEN excluded.ticket ELSE file_claims.ticket END, "
     .. "intent = CASE WHEN excluded.intent<>'' THEN excluded.intent ELSE file_claims.intent END, "
     .. "lease_until = excluded.lease_until",
-    { path, agent, mode, opts.ticket or "", pid, host, pid ~= 0 and o.started or "", t + lease, t,
-      tostring(opts.intent or "") }))
-  if pid ~= 0 then have_attached = true end
+    { path, agent, mode, opts.ticket or "", pid, host, att and o.started or "", t + lease, t,
+      tostring(opts.intent or ""), att and o.name or "", att and o.mid or "", att and o.space or "" }))
+  if att then have_attached = true end
   return true
 end
 

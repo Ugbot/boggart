@@ -132,6 +132,63 @@ ok(row and row2 and row2.lease_until >= row.lease_until + 25, "touch renews this
 C.now = real_now
 C.release_all("B")
 
+-- ---- whose machine an owner is on: threadstore.same_machine, as for threads --------------
+do
+  local real = { pid = sys.pid, id = sys.machine_id, host = uv.os_gethostname, mid = TS.machine_id, space = TS.pid_space }
+  local function as(pid, host, mid, space)
+    sys.pid, uv.os_gethostname = pid and function() return pid end or real.pid, function() return host end
+    sys.machine_id = function() return mid end
+    TS.machine_id, TS.pid_space = sys.machine_id, function() return space end
+    package.loaded.claims = nil          -- the owner is worked out once a process
+    return require("claims")
+  end
+  local HERE = { "this-host", "mid:shared", "boot-1 pid:[1]" }
+  local LIVE, DEAD = 1, a                -- pid 1 always runs; A was killed above
+  -- a claim made by a process there, then what one here makes of it
+  local function claim_from(path, pid, host, mid, space)
+    assert(as(pid, host, mid, space).claim(path, "write", "X"))
+    return as(nil, table.unpack(HERE, 1, 3)).claim(path, "write", "B")
+  end
+  local free, why = claim_from("xproc/renamed.txt", DEAD, "old-name", HERE[2], HERE[3])
+  ok(free == true, "a dead owner from before this machine was renamed frees its file (" .. tostring(why) .. ")")
+  free, why = claim_from("xproc/held.txt", LIVE, "old-name", HERE[2], HERE[3])
+  ok(free == nil and why:find("pid 1)", 1, true), "a live one keeps it, and is not called remote (" .. tostring(why) .. ")")
+  free, why = claim_from("xproc/container.txt", DEAD, "c0ffee", HERE[2], "boot-1 pid:[2]")
+  ok(free == nil, "a container that shares the machine id is not judged by our pids")
+  ok(free == nil and why:find("on c0ffee", 1, true), "and is named by its host (" .. tostring(why) .. ")")
+  free = claim_from("xproc/samepid.txt", real.pid(), "c0ffee", HERE[2], "boot-1 pid:[2]")
+  ok(free == nil, "nor taken for ours when its pid is the same number")
+  free = claim_from("xproc/twin.txt", DEAD, HERE[1], "mid:twin", nil)
+  ok(free == nil, "nor is another machine of the same name")
+  -- a row an older version wrote: the machine id where the host goes
+  local C2 = as(nil, table.unpack(HERE, 1, 3))
+  for path, pid in pairs({ ["xproc/old-dead.txt"] = DEAD, ["xproc/old-live.txt"] = LIVE }) do
+    bog.db:run("INSERT INTO file_claims(path,holder,mode,owner_pid,owner_host,owner_started,lease_until,created) "
+      .. "VALUES(?,'X','write',?,?,'',?,?)", { path, pid, HERE[2], os.time() + 60, os.time() })
+  end
+  ok(C2.claim("xproc/old-dead.txt", "write", "B") == true, "an older version's claim is freed when its owner is dead")
+  ok(C2.claim("xproc/old-live.txt", "write", "B") == nil, "and kept while it runs")
+  bog.db:run("DELETE FROM file_claims WHERE path LIKE 'xproc/%'")
+  sys.pid, sys.machine_id, uv.os_gethostname = real.pid, real.id, real.host
+  TS.machine_id, TS.pid_space = real.mid, real.space
+  package.loaded.claims = C
+end
+
+-- ---- a store from before the machine was kept -----------------------------------------
+do
+  local old = assert(db.open(":memory:"))
+  assert(old:exec("CREATE TABLE file_claims (path TEXT NOT NULL, holder TEXT NOT NULL, mode TEXT NOT NULL, "
+    .. "ticket TEXT NOT NULL DEFAULT '', owner_pid INTEGER NOT NULL DEFAULT 0, owner_host TEXT NOT NULL DEFAULT '', "
+    .. "owner_started TEXT, lease_until INTEGER NOT NULL, created INTEGER, "
+    .. "PRIMARY KEY (path, holder, owner_host, owner_pid))"))
+  local kept = bog.db
+  bog.db = old
+  local okc, why = pcall(C.claim, "old.txt", "write", "B")
+  ok(okc and C.holder("old.txt") ~= nil, "an older store takes a claim (" .. tostring(why) .. ")")
+  bog.db = kept
+  C.list()
+end
+
 sys.rmtree(dir)
 io.write(string.format("claims_xproc: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

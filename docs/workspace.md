@@ -44,8 +44,9 @@ see `docs/runtime-plan.md` §1.
 - Paths are normalised so `./src/a` and `src/a` are the same claim.
 - A claim records its owner process (pid, host, start token) and a lease
   (`BOGGART_CLAIMS_LEASE`, default 60 s) that the process renews on every tool
-  call. A claim whose owner died (probed on the same host) or whose lease ran
-  out is free; the next claim, list or holder query that meets it deletes it.
+  call. A claim whose owner died (probed when it is on this machine, judged by
+  `threadstore.same_machine` as a thread's owner is, so not in a container that
+  only shares the machine id) or whose lease ran out is free; the next claim, list or holder query that meets it deletes it.
   The same agent name in two processes is two holders, and a refusal names the
   other process's pid. Claims take the store's write lock (`BEGIN IMMEDIATE`)
   before reading, so two processes cannot both take a free path.
