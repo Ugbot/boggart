@@ -298,8 +298,9 @@ local function dispatch(req)
               return err(403, "a team key reaches only /team/ routes")
             end
           elseif scope == "follow" then
-            if not (req.method == "GET" and req.path:match("^/team/shares/[^/]+/events$")) then
-              return err(403, "a follower's token can only read its share's events")
+            if not (req.method == "GET" and (req.path:match("^/team/shares/[^/]+/events$")
+                or req.path:match("^/team/shares/[^/]+/stream$"))) then
+              return err(403, "a follower's token can only read its share's events and stream")
             end
           elseif scope == "read" then
             if req.method ~= "GET" and req.method ~= "HEAD" then

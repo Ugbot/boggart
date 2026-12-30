@@ -147,6 +147,12 @@ M.DETAIL = {
       required = { "jsonrpc", "method" } } } } },
     responses = { ["200"] = reply("the JSON-RPC response; boggart_run waits for the answer up to wait_s"),
       ["202"] = { description = "a notification: no response" } } },
+  ["GET /team/shares/{share_id}/stream"] = {
+    parameters = { { name = "cursor", ["in"] = "query", schema = INT, description = "the last message already seen" },
+      { name = "Last-Event-ID", ["in"] = "header", schema = STR } },
+    responses = { ["200"] = { description = "server-sent events",
+      content = { ["text/event-stream"] = { schema = STR } } },
+      ["410"] = reply("the share was revoked or has expired"), ["503"] = reply("too many streams are open") } },
   ["GET /events"] = {
     parameters = { { name = "topics", ["in"] = "query", schema = STR, description = "comma-separated event globs" },
       { name = "last_event_id", ["in"] = "query", schema = STR },

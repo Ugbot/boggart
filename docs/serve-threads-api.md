@@ -67,7 +67,7 @@ breaking change gets a new version string, documented here.
   ([team](team.md#the-hub)): an invitation (`#join=` or `#follow=`, one use,
   a bearer for `POST /team/join` or `POST /team/follow` only), a `team` key
   bound to one principal that reaches `/team/` routes only, and a `follow`
-  token that reads one shared session's events and nothing else.
+  token that reads one shared session's events and stream and nothing else.
 - While a serve drains (SIGTERM or SIGINT, BSWARM-55) every write answers
   `503 {"error": "draining"}` except cancels, approval and question answers;
   `GET` still answers.

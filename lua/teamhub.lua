@@ -23,7 +23,9 @@
 --     the share expires or is revoked. A follower may ask to wait (?wait=S):
 --     with nothing new, the hub holds the request until a message is saved,
 --     the share ends, or the wait runs out, so following is one request per
---     change rather than a poll every second.
+--     change rather than a poll every second. Or it opens the share's stream
+--     (GET .../stream, server-sent events): the messages from its cursor, then
+--     the turn as it is written, until the share or its token ends (BTEAM-32).
 --   * team secrets (BTEAM-75, lua/teamsecrets.lua): a member presents its box
 --     key and gets back every team secret its teams may use, each sealed in C
 --     to that key. Neither the hub's Lua nor the wire sees a value.
@@ -45,6 +47,12 @@ M.SHARE_TTL, M.SHARE_TTL_MAX = 24 * 3600, 30 * 24 * 3600
 -- most this long: under the 30 s the client gives one request.
 M.EVENTS_POLL_MS, M.EVENTS_WAIT_MAX = 200, 25
 M.FOLLOW_WAIT = 20
+-- Streams of shares open at once, in all and per share; the text of one
+-- message in a frame; and the bytes a slow reader may be behind before its
+-- stream waits for it (the live text it misses comes with the message).
+M.STREAMS_MAX, M.STREAMS_PER_SHARE = 64, 16
+M.STREAM_TEXT_MAX, M.STREAM_BACKLOG = 256 * 1024, 1024 * 1024
+M.TOKEN_CHECK_MS = 2000
 
 local ready = setmetatable({}, { __mode = "k" })
 local function db()
@@ -430,15 +438,31 @@ function M.events(share_id, cursor, limit)
            status = st.status, updated = st.updated, expires_at = row.expires_at }
 end
 
+-- How many messages a session has saved, or nil when it is gone. Counting reads
+-- the whole transcript and every follower asks five times a second, so it is
+-- done again only when the stored size, which is cheap to read, or the time of
+-- the last save has moved.
+local counted = {} -- session id -> { bytes, updated, n }
+local function message_count(id)
+  local r = db():query("SELECT octet_length(messages) AS bytes, updated FROM sessions WHERE id=?", { id })[1]
+  if not r then counted[id] = nil; return nil end
+  local c = counted[id]
+  if not c or c.bytes ~= r.bytes or c.updated ~= r.updated then
+    local a = db():query("SELECT json_array_length(messages) AS n FROM sessions WHERE id=?", { id })[1]
+    c = { bytes = r.bytes, updated = r.updated, n = tonumber(a and a.n) or 0 }
+    counted[id] = c
+  end
+  return c.n
+end
+
 -- changed(share_id, cursor) -> bool: is there something a held follower
 -- should be told: a message after cursor, or the share having ended. One
 -- small query, so a held request costs little while it waits.
 local function changed(share_id, cursor)
   local row = share_row(share_id)
   if not share_live(row) then return true end
-  local r = db():query("SELECT json_array_length(messages) AS n FROM sessions WHERE id=?", { row.session_id })[1]
-  if not r then return true end
-  return (tonumber(r.n) or 0) > cursor
+  local n = message_count(row.session_id)
+  return n == nil or n > cursor
 end
 M.changed = changed
 
@@ -463,6 +487,170 @@ function M.hold(reply, share_id, cursor, limit, wait_s)
   end)
   return "defer"
 end
+
+-- ---- the live stream (BTEAM-32) ------------------------------------------------------
+--
+-- One SSE stream is one channel on the listener. Frames, in order:
+--
+--   share    {share, session_id, title, cursor, total, expires_at}: opened
+--   message  {seq, role, text, truncated?}, the frame's id is seq: a saved
+--            message; every one after the cursor, oldest first
+--   live     {cursor}: the replay is over; what follows is happening now
+--   turn     {state = "start"|"end"|"error"}
+--   delta    {text}: assistant text as the model writes it. It is a preview:
+--            the message that is saved carries the whole text
+--   tool     {name}: the turn calls a tool
+--   reset    {cursor}: the session got shorter (compacted, rewound)
+--   end      {reason}: the share or this follower's token ended; then it closes
+--
+-- A reader that lost its stream asks again with ?cursor= (or Last-Event-ID)
+-- and misses no message; live text it was not there for is not repeated.
+-- Saved messages are found by looking at the store, as hold() does, so a
+-- session another process runs is followed too, by message.
+local streams = {}             -- channel -> { share, session_id, cursor, token_id, live, ending, checked }
+local stream_seq, stream_timer, stream_events = 0, nil, nil
+
+local LIVE = {
+  ["turn:start"] = function() return "turn", { state = "start" } end,
+  ["turn:end"] = function() return "turn", { state = "end" } end,
+  ["turn:error"] = function() return "turn", { state = "error" } end,
+  ["turn:text"] = function(d) return "delta", { text = tostring(d.text or "") } end,
+  ["tool:before"] = function(d) return "tool", { name = tostring(d.name or "") } end,
+}
+
+local function frame(server, channel, event, data, id)
+  local okj, payload = pcall(json.encode, data)
+  if okj then pcall(server.broadcast, server, event, payload, channel, id) end
+  return okj and #payload or 0
+end
+
+local function stop_streams()
+  if stream_timer then pcall(stream_timer.stop, stream_timer); pcall(stream_timer.close, stream_timer) end
+  for _, h in ipairs(stream_events or {}) do bog.events.off(h) end
+  stream_timer, stream_events, streams = nil, nil, {}
+end
+
+-- why this stream must end now, or nil
+local function ended(s, now)
+  local row, why = share_live(share_row(s.share))
+  if not row then return why end
+  if s.token_id and now - (s.checked or 0) >= M.TOKEN_CHECK_MS then
+    s.checked = now
+    if not require("servetokens").get(s.token_id) then return "this follower's token was revoked" end
+  end
+end
+
+-- one look at one stream: what is saved after its cursor, as far as its
+-- reader has kept up
+local function pump(server, channel, s, now)
+  local pending = server:backlog(channel)
+  if s.ending then
+    -- the last frame is out (or its reader is not reading): close
+    if pending == 0 or now >= s.ending then server:close_streams(channel); streams[channel] = nil end
+    return
+  end
+  local why = ended(s, now)
+  if why then
+    frame(server, channel, "end", { reason = why })
+    s.ending = now + 5000
+    return
+  end
+  if pending > M.STREAM_BACKLOG then return end
+  local n = message_count(s.session_id)
+  if not n then
+    frame(server, channel, "end", { reason = "the shared session is gone" })
+    s.ending = now + 5000
+    return
+  end
+  if n < s.cursor and n >= s.floor then
+    s.cursor = n
+    frame(server, channel, "reset", { cursor = n })
+  end
+  if n > s.cursor then
+    local res = M.events(s.share, s.cursor, M.EVENTS_LIMIT_MAX)
+    local sent = 0
+    for _, e in ipairs(res and res.events or {}) do
+      local text = e.text or ""
+      local cut = #text > M.STREAM_TEXT_MAX
+      if cut then
+        local at = M.STREAM_TEXT_MAX
+        while at > 0 and text:byte(at + 1) & 0xC0 == 0x80 do at = at - 1 end
+        text = text:sub(1, at)
+      end
+      sent = sent + frame(server, channel, "message", { seq = e.seq, role = e.role, text = text, truncated = cut or nil },
+        tostring(e.seq))
+      s.cursor = e.seq
+      if sent > M.STREAM_BACKLOG then break end
+    end
+  end
+  if not s.live and s.cursor >= n then
+    s.live = true
+    frame(server, channel, "live", { cursor = s.cursor })
+  end
+end
+
+-- stream(C, share_id, cursor, token_id) -> channel | nil, why, status
+function M.stream(C, share_id, cursor, token_id)
+  local row, why, code = share_live(share_row(share_id))
+  if not row then return nil, why, code end
+  local all, here = 0, 0
+  for _, s in pairs(streams) do all = all + 1; if s.share == row.id then here = here + 1 end end
+  if all >= M.STREAMS_MAX or here >= M.STREAMS_PER_SHARE then
+    return nil, "too many streams are open", 503
+  end
+  local sess = bog.store.sess_load(row.session_id)
+  if not sess then return nil, "the shared session is gone", 410 end
+  local uv = require("uv")
+  stream_seq = stream_seq + 1
+  local channel = "share:" .. stream_seq
+  local from = math.max(row.cursor, math.tointeger(tonumber(cursor) or 0) or 0)
+  streams[channel] = { share = row.id, session_id = row.session_id, floor = row.cursor, cursor = from,
+    token_id = token_id, title = sess.title, total = #sess.messages, expires_at = row.expires_at }
+  if not stream_events then
+    stream_events = {}
+    for name, view in pairs(LIVE) do
+      stream_events[#stream_events + 1] = bog.events.on(name, function(_, d)
+        if type(d) ~= "table" or not C.server then return end
+        for ch, s in pairs(streams) do
+          if s.live and not s.ending and d.session == s.session_id and C.server:backlog(ch) <= M.STREAM_BACKLOG then
+            local event, data = view(d)
+            -- a share that ended since the last look shows nothing more
+            if share_live(share_row(s.share)) then frame(C.server, ch, event, data) end
+          end
+        end
+      end, { desc = "hub: live turns to a share's followers", source = "teamhub" })
+    end
+  end
+  if not stream_timer then
+    -- the first look is one loop turn on: C upgrades the connection only
+    -- after this handler has returned
+    stream_timer = uv.new_timer()
+    stream_timer:start(0, M.EVENTS_POLL_MS, function()
+      local server = C.server
+      if not server then return stop_streams() end
+      local now = uv.now()
+      for ch, s in pairs(streams) do
+        if server:clients(ch) == 0 then
+          -- not upgraded yet on its first look, gone on a later one
+          if s.seen or s.waited then streams[ch] = nil else s.waited = true end
+        else
+          if not s.seen then
+            s.seen = true
+            frame(server, ch, "share", { share = s.share, session_id = s.session_id, title = s.title,
+              cursor = s.cursor, total = s.total, expires_at = s.expires_at })
+          end
+          local ok, err = pcall(pump, server, ch, s, now)
+          if not ok and bog.log then bog.log("team stream: " .. tostring(err)) end
+        end
+      end
+      if next(streams) == nil then stop_streams() end
+    end)
+    stream_timer:unref()
+  end
+  return channel
+end
+
+function M.stream_count() local n = 0; for _ in pairs(streams) do n = n + 1 end; return n end
 
 -- ---- serve wiring ------------------------------------------------------------------
 
@@ -596,7 +784,8 @@ function M.install(C)
   end, "accept a share invitation (the code as the bearer): -> {token, share, session_id, cursor}",
     { sensitive = true })
 
-  C.route("GET", "/team/shares/([%w_]+)/events", function(req, id)
+  -- the owner, or a follower of this very share
+  local function follower_only(req, id)
     if req.scope == "follow" then
       local rec = req.token_id and require("servetokens").get(req.token_id)
       if not (rec and rec.share == id) then
@@ -605,6 +794,21 @@ function M.install(C)
     elseif req.scope ~= nil then
       return respond(403, { error = "only the owner or a follower of this share", code = "forbidden" })
     end
+  end
+
+  C.route("GET", "/team/shares/([%w_]+)/stream", function(req, id)
+    local no, body, headers = follower_only(req, id)
+    if no then return no, body, headers end
+    local q = C.parse_query(req.query)
+    local channel, why, code = M.stream(C, id, (req.headers and req.headers["last-event-id"]) or q.cursor, req.token_id)
+    if not channel then return respond(code or 404, { error = why }) end
+    return "stream", channel
+  end, "SSE: a share's messages after ?cursor= (or Last-Event-ID), then its turns as they are written: "
+    .. "share, message {seq, role, text}, live, turn, delta {text}, tool {name}, reset, end {reason}")
+
+  C.route("GET", "/team/shares/([%w_]+)/events", function(req, id)
+    local no, body, headers = follower_only(req, id)
+    if no then return no, body, headers end
     local q = C.parse_query(req.query)
     local res, why, code = M.events(id, q.cursor, q.limit)
     if not res then return respond(code or 404, { error = why }) end

@@ -681,6 +681,8 @@ function core.init()
     core.try(require, "core.inboxview")
     -- goals:open, a goal's workers, asks and review evidence (BSWARM-15)
     core.try(require, "core.goalsview")
+    -- team:read-along, a session someone shared, followed live (BTEAM-32)
+    core.try(require, "core.readalongview")
     local function attach_legacy()
       if core.studio then core.try(core.studio.attach_legacy) end
     end

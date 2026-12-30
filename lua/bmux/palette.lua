@@ -36,6 +36,7 @@ M.ACTIONS = {
   { id = 'retry', key = 'u', text = 'Retry an uncertain terminal command' },
   { id = 'zoom', key = 'z', text = 'Zoom the focused pane' },
   { id = 'balance', key = '=', text = 'Balance the panes' },
+  { id = 'follow', key = 'F', text = 'Read along: open a #follow link, a shared session live (read-only)' },
   { id = 'close_tab', key = 'x', text = 'Close the tab reference (the terminal keeps running)' },
   { id = 'pane_next', key = 'n', text = 'Next pane' },
   { id = 'pane_prev', key = 'p', text = 'Previous pane' },

@@ -2834,6 +2834,75 @@
         ]
       }
     },
+    "/team/shares/{share_id}/stream": {
+      "get": {
+        "operationId": "get_team_shares_share_id_stream",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "share_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "the last message already seen",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Last-Event-ID",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "server-sent events"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "the share was revoked or has expired"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "too many streams are open"
+          }
+        },
+        "summary": "SSE: a share's messages after ?cursor= (or Last-Event-ID), then its turns as they are written: share, message {seq, role, text}, live, turn, delta {text}, tool {name}, reset, end {reason}",
+        "tags": [
+          "team"
+        ]
+      }
+    },
     "/team/whoami": {
       "get": {
         "operationId": "get_team_whoami",

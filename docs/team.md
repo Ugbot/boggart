@@ -28,7 +28,8 @@ carries all of it between machines over HTTP. Team artifacts and the
 | handoffs, and handoffs between machines | `lua/handoff.lua` | `tests/handoff.lua`, `tests/team_handoffs.lua` | BTEAM-20 done, BTEAM-78 |
 | the hub: `/team` routes, invitations, watermark sync | `lua/teamhub.lua` | `tests/teamhub.lua`, `tests/teamhub_drill.lua` | BTEAM-22 done |
 | a role and its skills shared with one team, seen by its members only | the [team quickstart](#team-quickstart-a-shared-role) | `tests/team_roles_drill.lua` | BTEAM-77 (two processes; two real machines not run) |
-| session shares and followers | `lua/teamhub.lua` | `tests/teamhub.lua` | BTEAM-31 done, BTEAM-32 open |
+| session shares and followers | `lua/teamhub.lua` | `tests/teamhub.lua` | BTEAM-31 done |
+| a share read along with, live, in bmux and Studio | `lua/teamhub.lua`, `lua/readalong.lua` | `tests/team_readalong.lua`, `tests/bmux_ctui_follow.lua`, `tests/studio_readalong.lua` | BTEAM-32 done |
 | signed skill packs | `lua/skillpack.lua`, `lua/packcli.lua` | `tests/skillpack.lua` | BTEAM-18 done |
 | pack trust tiers, blessings | `lua/packtrust.lua`, [extensions.md](extensions.md#trust-what-a-pack-may-do) | `tests/packtrust.lua` | BTEAM-19 |
 | domain-packs shared through moot | `lua/domainpack.lua`, [moot.md](moot.md#domain-packs) | `tests/domainpack_share.lua` | BCALL-4 |
@@ -50,8 +51,7 @@ Still open, each with its own ticket:
 - **Sync and the hub**: the station sync-engine port (BTEAM-23), the hosted
   hub on Postgres (BTEAM-26), and team folders beyond one repository
   (BTEAM-73).
-- **Presence**: a live, token-by-token shared transcript (BTEAM-32) and chat
-  surfaces beyond Slack (BTEAM-85).
+- **Presence**: chat surfaces beyond Slack (BTEAM-85).
 - **Studio**: roles and teams in the Library view (BTEAM-76).
 
 ## Principals
@@ -373,6 +373,32 @@ so the next request continues where the last stopped. A share whose TTL has run 
 revokes its followers' tokens. Events: `share:created`, `share:attached`,
 `share:revoked`.
 
-Not yet: events arrive as saved messages (a turn's messages show once the
-turn saves them, not token by token; BTEAM-32), there is no SSE stream, and a
-hub serves one repository's `.boggart/team`.
+#### Reading along
+
+`Ctrl-B F` in bmux and `Team: Read Along` (`team:read-along`) in Studio open a
+follow link, or a share this machine already follows, as a read-only page:
+what was said, then the running turn as the model writes it. A lost connection
+is made again from the last message seen. Nothing typed there reaches the
+session, and closing the page ends the stream.
+
+Both read `GET /team/shares/<id>/stream?cursor=N` (or `Last-Event-ID`),
+server-sent events for the owner or that share's followers:
+
+| event | data |
+|---|---|
+| `share` | `{share, session_id, title, cursor, total, expires_at}`, first |
+| `message` | `{seq, role, text, truncated?}`: a saved message; the frame's `id` is `seq` |
+| `live` | `{cursor}`: the replay is over |
+| `turn` | `{state}`: `start`, `end` or `error` |
+| `delta` | `{text}`: a preview of the reply; its saved `message` replaces it |
+| `tool` | `{name}`: a tool is called; its input is not sent |
+| `reset` | `{cursor}`: the session was compacted or rewound |
+| `end` | `{reason}`: the share was revoked or expired, or this token was revoked; the stream closes |
+
+Limits: 16 streams per share and 64 in all (`503` past that), and 256 KiB of
+text per message. A reader over 1 MiB behind misses previews, not messages.
+Previews come from turns the hub itself runs; a session another process runs is
+followed message by message. A page keeps the newest 2000 messages.
+
+`boggart team follow` still prints saved messages only. A hub serves one
+repository's `.boggart/team`.

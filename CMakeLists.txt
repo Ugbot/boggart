@@ -1837,6 +1837,9 @@ list(APPEND BOGGART_LUA_SUITES slack)
 # moot: team artifacts and the .boggart/team file/git binding; two clones
 # exchange skills through git (BTEAM-9, BTEAM-17, BTEAM-73)
 list(APPEND BOGGART_LUA_SUITES moot)
+# team_readalong: a share's live stream and the reader over it: replay then
+# live, reconnect from the cursor, revocation, limits (BTEAM-32)
+list(APPEND BOGGART_LUA_SUITES team_readalong)
 # team_memory: a memory shared as a team artifact reaches recall on another
 # machine over git and over a hub, and goes when it is withdrawn (BTEAM-30)
 add_test(NAME team_memory COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/team_memory BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/team_memory.lua)
@@ -2908,6 +2911,9 @@ list(APPEND BOGGART_BMUX_SUITES bmux_ctui_sidebar)
 list(APPEND BOGGART_BMUX_SUITES bmux_idle_cpu)
 # bmux_ctui_tracker: Ctrl-B K, the read-only tracker pane over GET /tracker (BMUX-166)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_tracker)
+# bmux_ctui_follow: Ctrl-B F, a session shared by another serve read along
+# with, live (BTEAM-32)
+list(APPEND BOGGART_BMUX_SUITES bmux_ctui_follow)
 # bmux_thread_followups: child threads nested under their parent and child-labelled
 # asks in the inbox (BMUX-206); the queue/steer composer, Q, send now and remove (BMUX-196)
 list(APPEND BOGGART_BMUX_SUITES bmux_thread_followups)
@@ -3020,6 +3026,7 @@ add_test(NAME control_unix_burst
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(control_unix_burst PROPERTIES TIMEOUT 15)
 set_tests_properties(bmux_ctui bmux_ctui_sidebar bmux_idle_cpu bmux_ctui_history bmux_palette bmux_ctui_panes bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_agent_team bmux_ctui_tracker bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
+set_tests_properties(bmux_ctui_follow PROPERTIES TIMEOUT 170)
 # its waits are 30 s hang bounds; 60 s was too short once a loaded machine
 # stretched the whole run (BTEST-33)
 set_tests_properties(bmux_ctui_fleet PROPERTIES TIMEOUT 120)
@@ -3081,8 +3088,9 @@ set(_pane_suites_tail studio_bmux_sidebar studio_chooser studio_present_probe st
 # stand-ins' asks and a local one (BMUX-164, BMUX-334)
 # studio_goals: the Goals tab moves a goal's shared selection by key and click,
 # and follows a move made in bmux (BSWARM-15)
+# studio_readalong: the Read along tab over another serve's share (BTEAM-32)
 set(_thread_suites studio_threads studio_review studio_timeline studio_thread_from_ticket studio_thread_followups
-  studio_thread_asks studio_inbox studio_goals)
+  studio_thread_asks studio_inbox studio_goals studio_readalong)
 boggart_declare_lua_suites(${_pane_suites} ${_pane_suites_tail} studio_terminal_vim
   terminal_process_studio studio_default_extensions studio_terminal_apps studio_bmux_autostart ${_thread_suites})
 if(TARGET boggart-studio)

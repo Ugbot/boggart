@@ -9,3 +9,4 @@ scratch_guard.lua
 serve_fixture.lua
 agent_root_fixture.lua
 studio_threads_fixture.lua
+readalong_hub.lua

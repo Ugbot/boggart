@@ -20,6 +20,7 @@ Press **Ctrl-B**, release it, then a command:
 | `f` | Open server Fleet |
 | `A` | Jump to the next agent that needs you: opens Fleet on it and brings its pane forward |
 | `K` | Open the tracker pane (read-only): projects, tickets, one ticket with its criteria |
+| `F` | Read along with a [shared session](team.md#session-shares): paste a `#follow=` link, or pick a share this machine follows |
 | `a` | Launch a server agent |
 | `e` | Sessions: status, checkpoint files, saved-session inspection |
 | `t` | New server terminal; initializes an empty host |
