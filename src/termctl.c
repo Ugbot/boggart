@@ -192,6 +192,8 @@ static void restore_tty(void) {
 }
 
 /* ============================================================= signals == */
+void (*tc_before_death)(void) = NULL;
+
 static void on_signal(int sig) {
     if (sig == SIGWINCH) {
         T.resized = 1;
@@ -199,6 +201,8 @@ static void on_signal(int sig) {
     }
     /* Termination / crash: put the tty back, then die with the default
      * disposition so the exit status reflects the signal. */
+    /* First: restoring waits for a terminal that has stopped reading. */
+    if (tc_before_death) tc_before_death();
     restore_tty();
     signal(sig, SIG_DFL);
     raise(sig);

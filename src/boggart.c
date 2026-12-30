@@ -18,6 +18,8 @@
 #endif
 
 #include "uv.h"
+#include "bogpaths.h"
+#include "termctl.h"
 #include "lua.h"
 #include "bogcrash.h"
 #include "bctl.h"
@@ -823,6 +825,9 @@ int main(int argc, char **argv) {
   /* MCP stdio children can abort. A later write is SIGPIPE; that is a
    * dead tool, not a reason for this process to die. */
   signal(SIGPIPE, SIG_IGN);
+  /* the commands a turn is running stop with this process, in the TUI too */
+  bog_groups_on_signal();
+  tc_before_death = bog_groups_stop;
 #endif
   /* Counting allocator rather than luaL_newstate: the generated-tool memory
    * limit needs real byte counts, which the GC no longer reports for strings

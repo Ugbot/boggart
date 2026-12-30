@@ -39,6 +39,7 @@
 #include <regex.h>
 #include <glob.h>
 #include <signal.h>
+#include <sys/wait.h>
 #endif
 #ifdef __APPLE__
 #include <errno.h>
@@ -578,6 +579,72 @@ static int l_kill_tree(lua_State *L) {
   lua_pushboolean(L, 1);
   return 1;
 }
+
+/* sys.track_group(pid, on) -> boolean. A command's process group, from its
+ * start to its exit, for bog_groups_stop (see bogpaths.h). One table for every
+ * Lua state, since a turn's commands may be started on a worker thread. False
+ * when it is full: the command runs, and only a signal would miss it. */
+#ifndef _WIN32
+#define GROUPS_MAX 256
+static int live_groups[GROUPS_MAX];
+
+static int group_swap(int from, int to) {
+  for (int i = 0; i < GROUPS_MAX; i++) {
+    int want = from;
+    if (__atomic_compare_exchange_n(&live_groups[i], &want, to, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
+  }
+  return 0;
+}
+
+void bog_groups_stop(void) {
+  int left = 0;
+  for (int i = 0; i < GROUPS_MAX; i++) {
+    int pid = __atomic_load_n(&live_groups[i], __ATOMIC_ACQUIRE);
+    if (pid > 1 && kill(-pid, SIGTERM) == 0) left++;
+  }
+  for (int tick = 0; left > 0 && tick <= 40; tick++) {
+    struct timespec ts = {0, 25 * 1000 * 1000};
+    nanosleep(&ts, NULL);
+    left = 0;
+    for (int i = 0; i < GROUPS_MAX; i++) {
+      int pid = __atomic_load_n(&live_groups[i], __ATOMIC_ACQUIRE);
+      if (pid <= 1) continue;
+      waitpid(pid, NULL, WNOHANG); /* a dead leader would keep its group looking alive */
+      if (kill(-pid, tick == 40 ? SIGKILL : 0) == 0) left++;
+    }
+  }
+}
+
+static void on_fatal(int sig) {
+  bog_groups_stop();
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+
+void bog_groups_on_signal(void) {
+  int sigs[] = {SIGINT, SIGTERM, SIGHUP};
+  for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) {
+    struct sigaction sa;
+    /* nohup and a shell's background job ignore some of these: leave it so */
+    if (sigaction(sigs[i], NULL, &sa) != 0 || (sa.sa_flags & SA_SIGINFO) || sa.sa_handler != SIG_DFL) continue;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_fatal;
+    sigfillset(&sa.sa_mask);
+    sigaction(sigs[i], &sa, NULL);
+  }
+}
+
+static int l_track_group(lua_State *L) {
+  int pid = (int)luaL_checkinteger(L, 1);
+  int on = lua_toboolean(L, 2);
+  lua_pushboolean(L, pid > 1 && group_swap(on ? 0 : pid, on ? pid : 0));
+  return 1;
+}
+#else
+void bog_groups_stop(void) {}
+void bog_groups_on_signal(void) {}
+static int l_track_group(lua_State *L) { lua_pushboolean(L, 0); return 1; }
+#endif
 
 /* sys.pid() -> integer. uv_os_getpid rather than getpid(), which MSVC spells
  * _getpid() in <process.h>. Used to keep temp filenames distinct per process. */
@@ -1382,6 +1449,7 @@ static const luaL_Reg sys_lib[] = {
   {"clonefile", l_clonefile},
   {"caps", l_caps},
   {"kill_tree", l_kill_tree},
+  {"track_group", l_track_group},
   {"proc_tree", bog_sys_proc_tree},
   {"marked_procs", l_marked_procs},
   {"uv_version", l_uv_version},

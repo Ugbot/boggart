@@ -609,6 +609,38 @@ do
   end
   sc.stop()
 
+  -- The same when the run is told to stop: Ctrl-C and a plain kill reach only
+  -- the program itself, in text and structured runs alike.
+  for _, how in ipairs({ { "INT", "" }, { "TERM", "" }, { "INT", "--output-format json" } }) do
+    local what = "SIG" .. how[1] .. " " .. (how[2] == "" and "in a text run" or "in a json run")
+    sc = scenario({ { tool_use = { id = "toolu_int", name = "bash",
+      input = { command = "echo $$ > pid.txt; exec sleep 300" } } }, { text = "never" } })
+    -- started from a program of its own: a shell's background job ignores SIGINT
+    local uv = require("uv")
+    local run = require("proc").start({ cwd = sc.work, timeout_s = 90, argv = { "sh", "-c",
+      "exec " .. sc.env("BOGGART_HEADLESS_POLICY=allow") .. " " .. string.format("%q", bin)
+        .. " -p hi --model " .. MODEL .. " " .. how[2] .. " </dev/null" } })
+    local till, spid = uv.hrtime() + 60 * 1e9, nil
+    while not spid and run:poll() == "running" and uv.hrtime() < till do
+      uv.run("nowait"); uv.sleep(50)
+      spid = tonumber((read_file(sc.work .. "/pid.txt") or ""):match("(%d+)\n"))
+    end
+    if ck(spid ~= nil, what .. ": the command had started [" .. oneline(table.concat(run.chunks)) .. "]") then
+      uv.kill(run.pid, "sig" .. how[1]:lower())
+      local r = run:wait()
+      ck(not r.timed_out and r.code ~= 0, what .. ": the run ends, and not as a success (" .. tostring(r.code) .. ")")
+      local alive = true
+      till = uv.hrtime() + 10 * 1e9
+      while alive and uv.hrtime() < till do
+        alive = uv.kill(spid, 0) == 0
+        if alive then uv.sleep(50) end
+      end
+      ck(not alive, what .. ": the command it was running is gone (pid " .. spid .. ")")
+      if alive then pcall(uv.kill, spid, "sigkill") end
+    else run:kill("sigkill") end
+    sc.stop()
+  end
+
   sc = scenario({ { text = "hello" } })
   out, code, err = structured(sc, "", "-p hi --output-format json --deadline soon")
   eq(code, 2, "deadline: a bad value exits 2")

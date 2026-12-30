@@ -29,6 +29,7 @@ local SEP = CMD and " & " or "; "   -- statement separator
 local passed, failed = 0, 0
 local function ok(cond, name)
   if cond then passed = passed + 1 else failed = failed + 1; io.write("FAIL: ", name, "\n") end
+  return cond
 end
 local function eq(a, b, name)
   if a == b then passed = passed + 1
@@ -188,6 +189,44 @@ do
   ok(called and done == false and tostring(why):find("cannot wait inside an event-loop callback", 1, true),
     "proc.run in a callback raises: " .. tostring(why))
   ok(proc.run({ cmd = "echo after" }).out:find("after", 1, true), "and the loop still works afterwards")
+end
+
+-- ---- a signal that ends boggart ends the command it is running (BSWARM-110) -----
+-- Each command has a process group of its own, so nothing else reaches it. In a
+-- full-screen program the signal goes through the terminal code's own handler;
+-- a command that ignores TERM is killed.
+if caps.process_groups then
+  local uv, util = require("uv"), require("util")
+  local bin = os.getenv("BOGGART_BIN") or uv.exepath()
+  local script, pidfile = bog.userdir .. "/run-and-wait.lua", bog.userdir .. "/pids"
+  local body = string.format([[
+local pidfile = %q
+require("proc").run({ cmd = "trap '' TERM; sleep 300 & echo $$ $! > " .. pidfile .. ".t; mv " .. pidfile .. ".t " .. pidfile .. "; wait; wait" })
+]], pidfile)
+  local function gone(pid)
+    local till = uv.hrtime() + 10e9
+    -- keep reading: a program does not finish exiting while its terminal is full
+    while uv.kill(pid, 0) == 0 and uv.hrtime() < till do uv.run("nowait"); uv.sleep(50) end
+    return uv.kill(pid, 0) ~= 0
+  end
+  for _, c in ipairs({ { "plain", "sigterm" }, { "plain", "sighup" }, { "full", "sighup" }, { "full", "sigterm" } }) do
+    local what = c[2] .. (c[1] == "full" and " in a full-screen program" or "")
+    os.remove(pidfile)
+    assert(util.write_file(script, (c[1] == "full" and "assert(tc.init())\n" or "") .. body))
+    local t = assert(require("terminal").open({ cmd = bin, args = { "--eval", script }, cols = 80, rows = 24 }))
+    local sh_pid, kid
+    local till = uv.hrtime() + 60e9
+    while not kid and uv.hrtime() < till do
+      uv.run("nowait"); uv.sleep(20)
+      sh_pid, kid = (util.read_file(pidfile) or ""):match("^(%d+) (%d+)\n")
+    end
+    if ok(kid, what .. ": the command started") then
+      uv.kill(t:process_state().pid, c[2])
+      ok(gone(tonumber(sh_pid)) and gone(tonumber(kid)), what .. ": the command and its child are gone")
+      pcall(uv.kill, tonumber(sh_pid), "sigkill"); pcall(uv.kill, tonumber(kid), "sigkill")
+    end
+    pcall(t.close, t)
+  end
 end
 
 if bog.db then bog.db:close() end

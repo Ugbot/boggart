@@ -30,4 +30,13 @@ int boggart_legacy_dir(char *out, size_t n);
 /* mkdir -p. 0 on success, a libuv error code (< 0) otherwise. */
 int boggart_mkdir_p(const char *path);
 
+/* Commands run in process groups of their own, so a signal that ends boggart
+ * does not reach them. sys.track_group keeps the running ones in a table;
+ * bog_groups_stop ends them all (TERM, up to a second, then KILL) and is safe
+ * in a signal handler. bog_groups_on_signal does that on INT, TERM and HUP
+ * wherever the default action still stands, and then lets the signal end the
+ * process as before. Both do nothing on Windows, which has no groups. */
+void bog_groups_stop(void);
+void bog_groups_on_signal(void);
+
 #endif

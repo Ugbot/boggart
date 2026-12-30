@@ -398,6 +398,7 @@ function M.start(cmd, timeout_sec)
     -- Signal deaths reported as 128+signum, matching the old sys.exec contract.
     self.code = (signal and signal ~= 0) and (128 + signal) or code
     self.done = true
+    if self.pid and caps.process_groups then sys.track_group(self.pid, false) end
     if M.on_live and self.pid then pcall(M.on_live, self.pid, false) end
     if self.timer and not uv.is_closing(self.timer) then pcall(uv.timer_stop, self.timer) end
   end)
@@ -421,6 +422,8 @@ function M.start(cmd, timeout_sec)
 
   self.handle, self.pid = handle, pid
   M.live[self] = true
+  -- a signal that ends this process ends the command too (src/bogpaths.h)
+  if caps.process_groups then sys.track_group(pid, true) end
   if M.on_live then pcall(M.on_live, pid, true) end
   -- which actor started it, so cancelling a turn can stop its processes
   local sched = package.loaded["sched"]

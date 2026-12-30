@@ -151,6 +151,10 @@ int  tc_init(void);
  * free the grid. Idempotent, and also run automatically at process exit. */
 void tc_shutdown(void);
 
+/* Called, if set, from the handler of a signal that ends the process, before the
+ * terminal is restored: only what is safe in a signal handler. */
+extern void (*tc_before_death)(void);
+
 /* Enable/disable mouse tracking. Off by default (so terminal text selection
  * works); enable for wheel-scroll events. Always reset off at shutdown. */
 void tc_mouse(int on);
