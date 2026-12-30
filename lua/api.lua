@@ -479,6 +479,15 @@ M.msg_text = msg_text
 -- Accumulates streamed content blocks and the stop_reason; on_text (optional)
 -- receives text deltas live. feed(chunk) is chunk-boundary safe; finish()
 -- returns (assistant_message, stop_reason, stream_err).
+--
+-- A stream says when it is over: message_stop, [DONE], response.completed. One
+-- that began and stopped without that was cut off (a dropped connection, a
+-- proxy that gave up), and where the length of the body is the connection's,
+-- the transport cannot tell. All three decoders report it as a stream error,
+-- so it is retried like one, and half a reply, or a tool call with half its
+-- arguments, is never taken for a whole one.
+local CUT = "the reply was cut off before it finished"
+
 local function new_decoder(on_text, on_think)
   local blocks, tool_json = {}, {}
   local stop_reason, stream_err, buf = nil, nil, ""
@@ -490,6 +499,7 @@ local function new_decoder(on_text, on_think)
   -- Whether the server reported any usage at all: a stream with none (some
   -- local servers behind this wire) is "not reported", not zero tokens.
   local reported = false
+  local began, ended = false, false
   local function take_usage(u)
     if type(u) ~= "table" then return end
     for k in pairs(usage) do
@@ -499,6 +509,7 @@ local function new_decoder(on_text, on_think)
 
   local function handle(evt)
     local t = evt.type
+    if type(t) == "string" then began = true end
     if t == "message_start" then
       take_usage(evt.message and evt.message.usage)
     elseif t == "content_block_start" then
@@ -544,7 +555,10 @@ local function new_decoder(on_text, on_think)
       end
     elseif t == "message_delta" then
       if evt.delta and evt.delta.stop_reason then stop_reason = evt.delta.stop_reason end
+      if type(stop_reason) == "string" then ended = true end
       take_usage(evt.usage)
+    elseif t == "message_stop" then
+      ended = true
     elseif t == "error" then
       stream_err = "api stream error: " .. (evt.error and evt.error.message or "unknown")
     end
@@ -573,6 +587,7 @@ local function new_decoder(on_text, on_think)
     local content = {}
     for i = 1, maxidx do if blocks[i] then content[#content + 1] = blocks[i] end end
     if #content == 0 then content[1] = { type = "text", text = "" } end
+    if began and not ended then stream_err = stream_err or CUT end
     -- usage rides on the message but is not part of the wire format we send
     -- back, so api.run_on strips it before the message joins the transcript.
     -- nil when the server reported none.
@@ -908,6 +923,7 @@ local function new_openai_decoder(on_text, on_think, want_logprobs)
   local reasoning_field, details = nil, {}
   local stop_reason, stream_err, buf = nil, nil, ""
   local saw_data, whole = false, {}
+  local began, ended = false, false   -- see the Anthropic decoder
   local usage = { input_tokens = 0, output_tokens = 0,
                   cache_read_input_tokens = 0, cache_creation_input_tokens = 0 }
   local reported = false   -- see the Anthropic decoder: none reported is not zero
@@ -945,6 +961,7 @@ local function new_openai_decoder(on_text, on_think, want_logprobs)
     end
     local ch = type(evt.choices) == "table" and evt.choices[1]
     if type(ch) ~= "table" then return end
+    began = true
     -- A whole (non-streamed) message carries complete values: its details are
     -- taken verbatim rather than merged as fragments.
     local whole_msg = type(ch.delta) ~= "table" and type(ch.message) == "table"
@@ -1003,6 +1020,7 @@ local function new_openai_decoder(on_text, on_think, want_logprobs)
       end
     end
     if ch.finish_reason then stop_reason = FINISH[ch.finish_reason] or "end_turn" end
+    if type(ch.finish_reason) == "string" then ended = true end
   end
 
   local function feed(chunk)
@@ -1016,7 +1034,8 @@ local function new_openai_decoder(on_text, on_think, want_logprobs)
       if line:sub(1, 6) == "data: " then
         saw_data = true; whole = {}
         local data = line:sub(7)
-        if data ~= "" and data ~= "[DONE]" then
+        if data == "[DONE]" then ended = true
+        elseif data ~= "" then
           local ok, evt = pcall(json.decode, data)
           if ok then handle(evt) end
         end
@@ -1028,9 +1047,10 @@ local function new_openai_decoder(on_text, on_think, want_logprobs)
     -- No SSE frame at all: the body may be one chat.completion object.
     if not saw_data and #whole > 0 then
       local ok, evt = pcall(json.decode, table.concat(whole))
-      if ok and type(evt) == "table" and type(evt.choices) == "table" then handle(evt) end
+      if ok and type(evt) == "table" and type(evt.choices) == "table" then handle(evt); ended = true end
       whole = {}
     end
+    if began and not ended then stream_err = stream_err or CUT end
     local content = {}
     if thinking ~= "" or #details > 0 then
       local blk = { type = "thinking", thinking = thinking, reasoning_field = reasoning_field }
@@ -1209,9 +1229,11 @@ local function new_responses_decoder(on_text, on_think)
   local usage = { input_tokens = 0, output_tokens = 0,
                   cache_read_input_tokens = 0, cache_creation_input_tokens = 0 }
   local reported = false
+  local began, ended = false, false   -- see the Anthropic decoder
 
   local function handle(evt)
     local t = evt.type
+    if type(t) == "string" then began = true end
     if t == "response.output_text.delta" then
       text = text .. (evt.delta or ""); if on_text then on_text(evt.delta or "") end
     elseif t == "response.reasoning_summary_text.delta" or t == "response.reasoning_text.delta" then
@@ -1245,6 +1267,7 @@ local function new_responses_decoder(on_text, on_think)
         end
       end
     elseif t == "response.completed" or t == "response.incomplete" then
+      ended = true
       -- An incomplete response that ran out of output tokens is a reply cut
       -- at the limit; any other reason (a content filter) ends the turn.
       if t == "response.incomplete" then
@@ -1287,7 +1310,8 @@ local function new_responses_decoder(on_text, on_think)
       buf = buf:sub(nl + 1)
       if line:sub(1, 6) == "data: " then
         local data = line:sub(7)
-        if data ~= "" and data ~= "[DONE]" then
+        if data == "[DONE]" then ended = true
+        elseif data ~= "" then
           local ok, evt = pcall(json.decode, data)
           if ok and type(evt) == "table" then handle(evt) end
         end
@@ -1296,6 +1320,7 @@ local function new_responses_decoder(on_text, on_think)
   end
 
   local function finish()
+    if began and not ended then stream_err = stream_err or CUT end
     local content = {}
     if thinking ~= "" or #reasoning > 0 then
       local blk = { type = "thinking", thinking = thinking }
@@ -1614,13 +1639,26 @@ local function stream_async_once(body, on_text, w, on_think, rt, model, want_log
   req:close()
   dec.feed("\n")
   local msg, stop, serr = dec.finish()
+  -- accepted, then dropped before the first event
+  if status == 200 and not err and not serr and #raw == 0 then serr = CUT end
   flush_text(); flush_think()
   return msg, stop, serr, status, err, table.concat(raw), retry_after
 end
 
 -- Same policy as the sync path. The backoff yields rather than sleeping, so a
 -- rate-limited agent does not stop the others from working.
+--
+-- A retry starts the reply again, so text already given to on_text comes a
+-- second time. rt.no_replay is for a caller that passes the text on and cannot
+-- take it back: once any has been handed over, the error is raised instead.
 local function stream_async(body_tbl, on_text, on_think, rt)
+  local handed = false
+  if rt and rt.no_replay then
+    local function noting(fn)
+      return fn and function(t) if t ~= nil and t ~= "" then handed = true end; return fn(t) end
+    end
+    on_text, on_think = noting(on_text), noting(on_think)
+  end
   -- Belt-and-suspenders: the primary fix scrubs content at ingest, but a
   -- session resumed from the store that was written *before* that fix could
   -- still carry invalid bytes. Scrubbing the fully-encoded body once here
@@ -1679,7 +1717,7 @@ local function stream_async(body_tbl, on_text, on_think, rt)
     elseif serr then kind, message, opts = M.ERR.stream, serr, { retryable = true }
     else kind, message, opts = classify_status(status, raw) end
 
-    if not opts.retryable or attempt == M.RETRY.attempts then
+    if not opts.retryable or attempt == M.RETRY.attempts or handed then
       fail(kind, message, opts)
     end
     local delay = retry_delay(attempt, retry_after)

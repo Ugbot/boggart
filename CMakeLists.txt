@@ -1787,6 +1787,9 @@ list(APPEND BOGGART_LUA_SUITES supervisor)
 list(APPEND BOGGART_LUA_SUITES supervisor_steer)
 list(APPEND BOGGART_LUA_SUITES wire)
 list(APPEND BOGGART_LUA_SUITES openai_reasoning)
+
+# A reply the connection dropped part-way is retried, never kept as an answer.
+list(APPEND BOGGART_LUA_SUITES cut_reply)
 # BBENCH-40: the Responses wire sends encrypted reasoning items back
 list(APPEND BOGGART_LUA_SUITES responses_reasoning)
 list(APPEND BOGGART_LUA_SUITES jwriter)
