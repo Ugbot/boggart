@@ -92,17 +92,18 @@ Claude Code asks "Is this a project you created or one you trust?" the first
 time it is started by hand in a folder it does not know. A thread's worktree is
 a new folder every time, but it is not asked about every time: the answer is
 kept for the repository the worktree belongs to. Tried with Claude Code 2.1.282,
-an empty `HOME` and `CLAUDE_CONFIG_DIR`, and a stand-in API:
+a new `HOME` and `CLAUDE_CONFIG_DIR` with only
+the first-run setup marked as done, and a stand-in API:
 
 | Started | What happened |
 |---|---|
-| `claude` in a worktree of a new repository | it asks; "No, exit" is selected, so a bare Enter ends it |
+| `claude` in a worktree of a new repository | it asks; "No, exit" is selected, so a bare Enter does not accept it |
 | the same with a prompt, or with `--permission-mode acceptEdits` | it asks all the same, before the prompt is sent |
 | in that worktree, a second worktree and the main checkout, once one was answered "Yes" | it does not ask |
 | `claude` in another repository | it asks |
 | `claude -p` in a worktree of a new repository | it does not ask; it answers and exits 0 |
 
-While the question is on the screen no hook has run, not even `SessionStart`, so
+When the question appears no hook has run, not even `SessionStart`, so
 Fleet cannot tell it from a program that is still starting: the agent stays
 alive with nothing marked as waiting for you. If the first Claude Code agent in
 a repository does nothing, open its terminal and answer. To have it out of the
