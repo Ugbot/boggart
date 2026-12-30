@@ -125,6 +125,10 @@ backend offers this through the optional port calls `set_project`,
 `project_of` and either `search_project` or a `project` read mode
 (lua/ctxgraph/backend.lua); one without them reads only its own graph.
 
+Deleting a conversation deletes its graph in the SQLite backend
+([evidence-retention.md](evidence-retention.md#deleting-one-conversation)). A
+backend that keeps its records elsewhere is not told.
+
 A backend's `search` takes `opts.mode` (`session`, `project`, `open`) and lists
 the modes it honours in `read_modes`; core never passes one it does not list.
 Each hit says where it lives in `scope` (`session` when absent, `project`,

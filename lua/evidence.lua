@@ -228,7 +228,7 @@ local function discard_gap(queue,index)
   queue.bytes=queue.bytes-entry.bytes;queue.entries[id]=nil
 end
 local function tombstoned(db,id,scope)
-  if #checked(db:query('SELECT id FROM retention_session_ids WHERE CAST(id AS TEXT)=?',{id}))>0 then return true end
+  if require('evidence_retention').session_deleted(db,id) then return true end
   local row=checked(db:query('SELECT scope FROM retention_runs WHERE run_id=?',{id}))[1]
   scope=row and row.scope or scope
   if scope and #checked(db:query('SELECT scope FROM retention_scopes WHERE scope=? AND deleted_at IS NOT NULL UNION SELECT scope FROM import_tombstones WHERE scope=?',{scope,scope}))>0 then return true end

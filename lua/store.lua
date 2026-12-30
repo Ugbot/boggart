@@ -768,6 +768,14 @@ function M.open(path_override)
       bog.log(string.format("removed %d empty session%s", n, n == 1 and "" or "s"))
     end
   end)
+  -- What conversations deleted by an older version left behind, once.
+  do
+    local okf, r = pcall(require("evidence_retention").forget_orphans, bog.db)
+    local n = 0
+    for _, c in pairs(okf and r and r.counts or {}) do n = n + c end
+    if n > 0 then bog.log(string.format("removed %d records of conversations deleted before", n)) end
+    if not okf then bog.log("the records of deleted conversations are still there: " .. tostring(r)) end
+  end
   -- A process that died mid-turn (kill -9, a crash) left its sessions
   -- 'running' for good, and every
   -- later thread_list showed them as live (BSWARM-39). Reap them now, before
@@ -1405,16 +1413,22 @@ function M.code_search(query, n)
 end
 
 -- ---- sessions --------------------------------------------------------------
+-- The id of a new conversation or agent: one more than the highest ever given.
+-- A deleted one's id stays in retention_session_ids (lua/evidence_retention.lua),
+-- because records elsewhere are keyed by it.
+local NEXT_ID = "(SELECT MAX(COALESCE((SELECT MAX(id) FROM sessions),0),"
+  .. "COALESCE((SELECT MAX(id) FROM retention_session_ids),0))+1)"
+
 function M.sess_create(title, model, project)
   local p = proj_or_global(project)
   local r,why
   if p then
     r,why = bog.db:run(
-      "INSERT INTO sessions(id,title,model,created,updated,messages,project) VALUES((SELECT COALESCE(MAX(id),0)+1 FROM (SELECT id FROM sessions UNION ALL SELECT id FROM retention_session_ids)),?,?,?,?, '[]',?)",
+      "INSERT INTO sessions(id,title,model,created,updated,messages,project) VALUES(" .. NEXT_ID .. ",?,?,?,?, '[]',?)",
       { title or "", model or "", now(), now(), p })
   else
     r,why = bog.db:run(
-      "INSERT INTO sessions(id,title,model,created,updated,messages,project) VALUES((SELECT COALESCE(MAX(id),0)+1 FROM (SELECT id FROM sessions UNION ALL SELECT id FROM retention_session_ids)),?,?,?,?, '[]',NULL)",
+      "INSERT INTO sessions(id,title,model,created,updated,messages,project) VALUES(" .. NEXT_ID .. ",?,?,?,?, '[]',NULL)",
       { title or "", model or "", now(), now() })
   end
   assert(r,why or 'session_insert_failed')
@@ -1559,25 +1573,22 @@ end
 -- running (so it is not an agent mid-flight). Anything a person or an agent put
 -- a single word into is left alone. Nor does it take a session a thread record
 -- points at: a thread made before its first turn owns an empty session on
--- purpose, and deleting it would leave the thread pointing at nothing.
+-- purpose, and deleting it would leave the thread pointing at nothing. Nor one
+-- that started an agent, whose transcript would go with it.
 function M.prune_empty_sessions()
   if not bog.db then return 0 end
-  local sql = "FROM sessions WHERE (messages IS NULL OR messages = '[]') "
+  local sql = "SELECT id FROM sessions WHERE (messages IS NULL OR messages = '[]') "
     .. "AND (title IS NULL OR title = '') AND parent_id IS NULL "
     .. "AND (status IS NULL OR status <> 'running') "
-    .. "AND id NOT IN (SELECT session_id FROM threads WHERE session_id IS NOT NULL)"
-  local rows = bog.db:query("SELECT id " .. sql)
-  if #rows == 0 then return 0 end
-  for _, r in ipairs(rows) do
-    bog.db:run("DELETE FROM sessions_fts WHERE rowid=?", { r.id })
-  end
-  bog.db:run("DELETE " .. sql)
-  return #rows
-end
-
-function M.sess_delete(id)
-  bog.db:run("DELETE FROM sessions_fts WHERE rowid=?", { id })
-  return bog.db:run("DELETE FROM sessions WHERE id=?", { id })
+    .. "AND id NOT IN (SELECT session_id FROM threads WHERE session_id IS NOT NULL) "
+    .. "AND id NOT IN (SELECT parent_id FROM sessions WHERE parent_id IS NOT NULL)"
+  if #bog.db:query(sql .. " LIMIT 1") == 0 then return 0 end
+  local gone = require("evidence_retention").delete_sessions(bog.db, function(db)
+    local ids = {}
+    for _, r in ipairs(db:query(sql)) do ids[#ids + 1] = r.id end
+    return ids
+  end)
+  return gone and #gone.ids or 0
 end
 
 -- Full-text search over session titles and transcripts, best match first. Rows
@@ -1683,6 +1694,32 @@ function M.session_owner(sid)
   return nil
 end
 
+-- sess_delete(id) -> {ids, counts, changes} | nil, why
+-- Deletes a conversation with its agents and every record made from them, in
+-- one transaction. Which tables that is, and what stays, is the list in
+-- lua/evidence_retention.lua. Refused while one of them is at work: it would
+-- go on without its transcript.
+function M.sess_delete(id)
+  id = math.tointeger(tonumber(id))
+  if not id then return nil, "a session id is a number" end
+  local R = require("evidence_retention")
+  local gone, why = R.delete_sessions(bog.db, function(db)
+    local me, host = owner_of("running")
+    for _, sid in ipairs(R.session_tree(db, { id })) do
+      local other = M.session_owner(sid)
+      if other then return nil, other.why end
+      local s = db:query("SELECT status,owner_pid,owner_host FROM sessions WHERE id=?", { sid })[1]
+      if s.status == "running" and s.owner_pid ~= nil and s.owner_pid == me and s.owner_host == host then
+        return nil, string.format("agent %d is still at work; stop it first", sid)
+      end
+    end
+    return { id }
+  end)
+  if not gone then return nil, why end
+  gone.changes = #gone.ids
+  return gone
+end
+
 -- The principal of an agent's session (BTEAM-8): opts.principal, else a named
 -- agent (spec.agent) becomes agent:<name>, answered for by whoever started its
 -- parent; an unnamed child works as its parent's principal; a root as the
@@ -1723,7 +1760,7 @@ function M.thread_create(opts)
   local r = assert(bog.db:run(
     "INSERT INTO sessions(id,title,model,created,updated,messages,parent_id,status,subscriptions,spec,project,"
     .. "owner_pid,owner_host,owner_started) "
-    .. "VALUES((SELECT COALESCE(MAX(id),0)+1 FROM (SELECT id FROM sessions UNION ALL SELECT id FROM retention_session_ids)),?,?,?,?, '[]', NULLIF(?,0), ?, '[]', NULLIF(?,''),NULLIF(?, 'global'),NULLIF(?,-1),NULLIF(?,''),NULLIF(?,''))",
+    .. "VALUES(" .. NEXT_ID .. ",?,?,?,?, '[]', NULLIF(?,0), ?, '[]', NULLIF(?,''),NULLIF(?, 'global'),NULLIF(?,-1),NULLIF(?,''),NULLIF(?,''))",
     { opts.title or '', opts.model or '', now(), now(), opts.parent_id or 0,
       status, opts.spec and json.encode(opts.spec) or '',scope or 'global', pid or -1, host or '', started or '' }))
   bog.db:run("UPDATE sessions SET principal=NULLIF(?,'') WHERE id=?",

@@ -274,7 +274,11 @@ end
 -- already made.
 function studio.delete_session(id)
   if not id then return end
-  bog.store.sess_delete(id)
+  local okd, gone, why = pcall(bog.store.sess_delete, id)
+  if not (okd and gone) then
+    studio.open_agent():push("system", "session " .. tostring(id) .. " is not deleted: " .. tostring(okd and why or gone))
+    return
+  end
   if bog.session and bog.session.id == id then
     -- Deliberately no save first: the row is gone, and saving would resurrect
     -- it. Start clean, exactly as agent:new-session does.

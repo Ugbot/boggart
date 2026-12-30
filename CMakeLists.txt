@@ -2001,6 +2001,8 @@ list(APPEND BOGGART_LUA_SUITES runstore_budget)
 list(APPEND BOGGART_LUA_SUITES waitpoint)
 list(APPEND BOGGART_LUA_SUITES imports)
 list(APPEND BOGGART_LUA_SUITES evidence_retention)
+# BPROJ-33: a deleted conversation leaves no record and its id is not reused
+list(APPEND BOGGART_LUA_SUITES session_delete)
 # BSWARM-40: the event-sourced session log written at every turn checkpoint
 list(APPEND BOGGART_LUA_SUITES sessionlog)
 # BBONE-114: per-invocation args/results log, 30-day retention, training export

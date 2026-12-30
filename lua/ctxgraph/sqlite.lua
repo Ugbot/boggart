@@ -64,6 +64,8 @@ local function conn()
   if ready_for ~= c then
     assert(c:exec(SCHEMA))
     M.fts = c:exec(FTS) and true or false
+    -- a deleted conversation takes no more records (a turn may still be running)
+    require("evidence_retention").ensure(c)
     ready_for = c
   end
   return c

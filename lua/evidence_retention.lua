@@ -36,26 +36,55 @@ local function trigger(db,table_name,condition)
       ' WHEN '..when.." BEGIN SELECT RAISE(ABORT,'retention_scope_deleted'); END;"))
   end
 end
+-- A deleted conversation's id takes no more records. One lookup by key, so
+-- the fence costs the same however many ids there are.
+local function dead(column) return '(EXISTS (SELECT 1 FROM retention_session_ids WHERE id='..column..'))' end
+local function columns(db,name)
+  local has={}
+  for _,r in ipairs(rows(db,'PRAGMA table_info('..name..')')) do has[r.name]=true end
+  return has
+end
+-- The same fence as `trigger`, for a table a later version gave the column to.
+local function fence(db,name,column)
+  if not columns(db,name)[column] then return end
+  for _,op in ipairs({'INSERT','UPDATE'}) do
+    checked(db:exec('CREATE TRIGGER IF NOT EXISTS retention_'..name..'_'..column..'_'..op..' BEFORE '..op..' ON '..name..
+      ' WHEN '..dead('NEW.'..column).." BEGIN SELECT RAISE(ABORT,'retention_scope_deleted'); END;"))
+  end
+end
+-- The first form of these triggers built the list of every deleted id for each
+-- row written. They are made again, once for each connection that finds them.
+local renewed=setmetatable({},{__mode='k'})
+local function renew(db)
+  if renewed[db] then return end
+  for _,r in ipairs(rows(db,"SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'retention_*' "
+    .."AND instr(sql,'CAST(id AS TEXT) FROM retention_session_ids')>0")) do
+    checked(db:exec('DROP TRIGGER IF EXISTS "'..r.name:gsub('"','""')..'"'))
+  end
+  renewed[db]=true
+end
 function M.ensure(db)
   checked(db:exec(schema))
+  renew(db)
   -- Triggers are the final race boundary, including writes from suspended
   -- producers using another connection. They contain no application callbacks.
   local deleted="SELECT scope FROM retention_scopes WHERE deleted_at IS NOT NULL UNION SELECT scope FROM import_tombstones"
   trigger(db,'retention_runs','NEW.scope IN ('..deleted..')')
-  local runs='SELECT run_id FROM retention_runs WHERE scope IN ('..deleted..') UNION SELECT CAST(id AS TEXT) FROM retention_session_ids'
+  local runs='SELECT run_id FROM retention_runs WHERE scope IN ('..deleted..')'
   for _,name in ipairs({'evidence_events','evidence_gaps','durable_steps','records'}) do
-    trigger(db,name,'CAST(NEW.run_id AS TEXT) IN ('..runs..')')
+    trigger(db,name,'CAST(NEW.run_id AS TEXT) IN ('..runs..') OR '..dead('NEW.run_id'))
   end
-  trigger(db,'durable_runs','NEW.id IN ('..runs..')')
+  trigger(db,'durable_runs','NEW.id IN ('..runs..') OR '..dead('NEW.id'))
+  for _,name in ipairs({'ctx_nodes','ctx_edges','ctx_meta','invocation_log'}) do fence(db,name,'session') end
   trigger(db,'journal','NEW.from_id IN (SELECT id FROM retention_session_ids) OR NEW.to_id IN (SELECT id FROM retention_session_ids)')
   -- Separate names allow both run ownership and legacy session guards.
   if exists(db,'records') then
     for _,op in ipairs({'INSERT','UPDATE'}) do checked(db:exec('CREATE TRIGGER IF NOT EXISTS retention_records_session_'..op..' BEFORE '..op..' ON records WHEN NEW.run_id IN (SELECT id FROM retention_session_ids) OR NEW.agent_id IN (SELECT id FROM retention_session_ids) BEGIN SELECT RAISE(ABORT,"retention_scope_deleted"); END;')) end
   end
-  trigger(db,'retention_artifacts','NEW.run_id IN ('..runs..')')
-  trigger(db,'invocation_log','NEW.scope IN ('..deleted..') OR NEW.run_id IN ('..runs..')')
-  trigger(db,'invocation_tasks','NEW.scope IN ('..deleted..') OR NEW.run_id IN ('..runs..')')
-  trigger(db,'evidence_artifacts','NEW.id IN (SELECT id FROM retention_artifacts WHERE run_id IN ('..runs..')) OR NEW.id IN (SELECT id FROM retention_deleted_artifacts)')
+  trigger(db,'retention_artifacts','NEW.run_id IN ('..runs..') OR '..dead('NEW.run_id'))
+  trigger(db,'invocation_log','NEW.scope IN ('..deleted..') OR NEW.run_id IN ('..runs..') OR '..dead('NEW.run_id'))
+  trigger(db,'invocation_tasks','NEW.scope IN ('..deleted..') OR NEW.run_id IN ('..runs..') OR '..dead('NEW.run_id'))
+  trigger(db,'evidence_artifacts','EXISTS (SELECT 1 FROM retention_artifacts a WHERE a.id=NEW.id AND (a.run_id IN ('..runs..') OR '..dead('a.run_id')..')) OR NEW.id IN (SELECT id FROM retention_deleted_artifacts)')
   trigger(db,'retention_cache','NEW.scope IN ('..deleted..')')
   trigger(db,'durable_cache','NEW.key IN (SELECT key FROM retention_cache WHERE scope IN ('..deleted..'))')
   for _,name in ipairs({'import_events','import_sources','import_refs','import_quarantine','import_checkpoints','import_aliases'}) do
@@ -63,9 +92,14 @@ function M.ensure(db)
   end
   for _,name in ipairs({'memory','sessions'}) do
     if exists(db,name) then
-      local has_project=false
-      for _,r in ipairs(rows(db,'PRAGMA table_info('..name..')')) do if r.name=='project' then has_project=true end end
+      local has_project=columns(db,name).project
       if has_project then trigger(db,name,"COALESCE(NEW.project,'global') IN ("..deleted..')'..(name=='sessions' and ' OR NEW.id IN (SELECT id FROM retention_session_ids)' or '')) end
+      -- An id is given once. Whatever deletes the row, an older version
+      -- included, leaves its id here, and store.lua counts on from both.
+      if has_project and name=='sessions' then
+        checked(db:exec([[CREATE TRIGGER IF NOT EXISTS retention_session_used AFTER DELETE ON sessions
+          BEGIN INSERT OR IGNORE INTO retention_session_ids(id,scope) VALUES(OLD.id,COALESCE(OLD.project,'global')); END;]]))
+      end
     end
   end
   if exists(db,'sessions') then
@@ -97,12 +131,17 @@ function M.assert_scope(db,scope)
   assert(require('evidence').redact(scope)==scope,'retention_scope_sensitive')
   assert(#rows(db,'SELECT scope FROM retention_scopes WHERE scope=? AND deleted_at IS NOT NULL UNION SELECT scope FROM import_tombstones WHERE scope=?',{scope,scope})==0,'retention_scope_deleted')
 end
+-- Whether `id` was a conversation (or an agent) that is deleted.
+function M.session_deleted(db,id)
+  id=tostring(id)
+  return #rows(db,'SELECT 1 FROM retention_session_ids WHERE id=? AND CAST(id AS TEXT)=?',{id,id})>0
+end
 function M.run_scope(db,id)
   local row=rows(db,'SELECT scope FROM retention_runs WHERE run_id=?',{tostring(id)})[1]
   return row and row.scope,row~=nil
 end
 function M.assert_run(db,id)
-  assert(#rows(db,'SELECT id FROM retention_session_ids WHERE CAST(id AS TEXT)=?',{tostring(id)})==0,'retention_scope_deleted')
+  assert(not M.session_deleted(db,id),'retention_scope_deleted')
   local scope=M.run_scope(db,id);M.assert_scope(db,scope);return scope
 end
 function M.claim_run(db,id,scope)
@@ -178,6 +217,194 @@ end
 function M.pending()
   return rows(connection(),"SELECT id,scope,status,created FROM retention_outbox WHERE status='pending' ORDER BY created,id")
 end
+-- ---- deleting a conversation ------------------------------------------------
+-- Every table that holds the id of a conversation or of an agent (both are a
+-- row of `sessions`), and what becomes of its rows when that row is deleted:
+--   where  the rows that go
+--   set    they stay with this change, because they are part of something else
+--   keep   they stay as they are, and why that is right
+-- @int and @text stand for the ids, as numbers and as text. `needs` is a column
+-- that an older table may lack. `ids` hold nothing but such ids and `at` is the
+-- row's time in seconds: forget_orphans goes by them. A row found through
+-- another one comes before it. tests/session_delete.lua reads every CREATE TABLE
+-- of the source and fails for one that is neither here nor known to hold no id.
+local THREADS='SELECT id FROM threads WHERE session_id IN (@int)'
+M.SESSION_TABLES={
+  {'sessions_fts',where='rowid IN (@int)'},
+  -- graph memory (lua/ctxgraph/sqlite.lua), which later conversations search
+  {'ctx_fts',where='rowid IN (SELECT rowid FROM ctx_nodes WHERE session IN (@text))'},
+  {'ctx_nodes',where='session IN (@text)',ids={'session'},at='created'},
+  {'ctx_edges',where='session IN (@text)',ids={'session'}},
+  {'ctx_meta',where='session IN (@text)',ids={'session'}},
+  -- the transcript log, telemetry and permission decisions
+  {'records',where='run_id IN (@int) OR agent_id IN (@int)',ids={'agent_id'},at='ts'},
+  -- mail: a message from a deleted agent could not be marked read any more
+  {'journal',where='from_id IN (@int) OR to_id IN (@int)',ids={'from_id','to_id'},at='ts'},
+  {'swarm_stash',where="replace(mailbox,':shown','') IN (@text)",ids={"replace(mailbox,':shown','')"},at='at'},
+  {'tool_effects',where='thread_id IN (@text)',ids={'thread_id'},at='created'},
+  {'invocation_log',where='session IN (@text)',needs='session',ids={'session'},at='started_at'},
+  {'invocation_log',where='run_id IN (@text)'},
+  {'invocation_tasks',where='run_id IN (@text)'},
+  {'evidence_artifacts',run='artifacts'},
+  {'evidence_events',where='run_id IN (@text)'},
+  {'evidence_gaps',where='run_id IN (@text)'},
+  {'retention_lineage',set='invalid=1',where='run_id IN (@text)'},
+  {'file_claims',where='holder IN (@text)'},
+  -- the Slack thread it answered in, both ways round (lua/slack.lua)
+  {'kv',where="(key GLOB 'slack.session.*' AND substr(key,15) IN (@text)) OR (key GLOB 'slack.thread.*' AND value IN (@text))"},
+  {'team_shares',where='session_id IN (@int)',ids={'session_id'}},
+  -- A handoff is its addressee's; only the pointer goes.
+  {'handoffs',set='session_id=NULL',where='session_id IN (@int)',ids={'session_id'}},
+  -- A thread without a worktree of its own is the conversation. One with a
+  -- worktree stands for that and its branch, and keeps the file checkpoints:
+  -- their session id says that they are not a later conversation's.
+  {'waitpoints',where='thread_id IN (@text) OR thread_id IN ('..THREADS..')',ids={'thread_id'},at='created'},
+  {'runjob_keys',where="state='done' AND thread_id IN ("..THREADS..')'},
+  {'thread_turns',where='thread_id IN ('..THREADS..' AND managed=0)',ids={'session_id'}},
+  {'threads',where='managed=0 AND session_id IN (@int)',ids={'session_id'}},
+  {'threads',set='session_id=NULL',where='session_id IN (@int)'},
+  {'sessions',where='id IN (@int)',ids={'parent_id'}},
+  -- What was written down on purpose for others to use outlives the
+  -- conversation, as a memory does. The id says who wrote it.
+  {'plans',keep='a plan is the project\'s; owner is a name'},
+  {'plan_steps',keep='a step is its plan\'s; agent_id says who did it',ids={'agent_id'}},
+  {'tools',keep='a tool a person approved; created_session says where',ids={'created_session'}},
+  {'bb_facts',keep='a fact is shared by every agent of the store; writer says who put it'},
+  {'bb_work',keep='an item is its group\'s, which forgets it'},
+  -- only ids, which refuse a late write and a second use
+  {'retention_session_ids',keep='the deleted ids'},
+  {'retention_runs',keep='run ids and their scope'},
+  {'retention_artifacts',keep='artifact ids and their run'},
+}
+local special={}
+-- Payloads too large for their event: those the runs own, then those from
+-- before owners were written down, unless another run's event names them too.
+function special.artifacts(db,_,text,remove)
+  remove('evidence_artifacts','id IN (SELECT id FROM retention_artifacts WHERE run_id IN ('..text..'))',{})
+  if not exists(db,'evidence_events') then return end
+  local function refs(condition,fn)
+    for _,r in ipairs(rows(db,"SELECT body FROM evidence_events WHERE run_id "..condition.." AND instr(body,'\"artifact_refs\"')>0",{})) do
+      local ok,body=pcall(json.decode,r.body)
+      for _,ref in ipairs(ok and type(body)=='table' and body.artifact_refs or {}) do
+        if type(ref.id)=='string' then fn(ref.id) end
+      end
+    end
+  end
+  local old={}
+  refs('IN ('..text..')',function(id)
+    if #rows(db,'SELECT 1 FROM retention_artifacts WHERE id=?',{id})==0 then old[id]=true end
+  end)
+  if not next(old) then return end
+  refs('NOT IN ('..text..')',function(id) old[id]=nil end)
+  for id in pairs(old) do
+    checked(db:run('INSERT OR IGNORE INTO retention_deleted_artifacts(id) VALUES(?)',{id}))
+    remove('evidence_artifacts','id=?',{id})
+  end
+end
+local function usable(db,t) return exists(db,t[1]) and (not t.needs or columns(db,t[1])[t.needs]) end
+-- One entry of the list. int, text: what @int and @text stand for. Inside the
+-- caller's transaction.
+local function remove_from(db,t,int,text,remove)
+  if t.keep or not usable(db,t) then return end
+  if t.run then return special[t.run](db,int,text,remove) end
+  local where=t.where:gsub('@int',function() return int end):gsub('@text',function() return text end)
+  if t.set then checked(db:run('UPDATE '..t[1]..' SET '..t.set..' WHERE '..where))
+  else remove(t[1],where,{}) end
+end
+local function remove_sessions(db,int,text,remove)
+  for _,t in ipairs(M.SESSION_TABLES) do remove_from(db,t,int,text,remove) end
+end
+local function remover(db,counts)
+  return function(name,condition,args)
+    if not exists(db,name) then return end
+    local done=checked(db:run('DELETE FROM '..name..' WHERE '..condition,args))
+    counts[name]=(counts[name] or 0)+(done.changes or 0)
+  end
+end
+-- Many ids go a few hundred at a time: a statement has a greatest length.
+local function each_batch(ids,fn)
+  for from=1,#ids,500 do
+    local int={}
+    for i=from,math.min(from+499,#ids) do int[#int+1]=string.format('%d',ids[i]) end
+    fn(table.concat(int,','),"'"..table.concat(int,"','").."'")
+  end
+end
+-- The conversations `roots`, the agents they started, and theirs. -> {id...}
+local function tree(db,roots)
+  local out={}
+  each_batch(roots,function(int)
+    for _,r in ipairs(rows(db,'WITH RECURSIVE tree(id) AS (SELECT id FROM sessions WHERE id IN ('..int..') '
+      ..'UNION SELECT s.id FROM sessions s JOIN tree t ON s.parent_id=t.id) SELECT id FROM tree',{})) do out[#out+1]=r.id end
+  end)
+  return out
+end
+M.session_tree=tree
+-- delete_sessions(db, pick) -> {ids, counts} | nil, why
+-- Deletes conversations with their agents and every record made from them
+-- (M.SESSION_TABLES), all of it or nothing. pick(db) runs inside the
+-- transaction and says which: a list of ids, or nil and why not.
+function M.delete_sessions(db,pick)
+  M.ensure(db)
+  local refused
+  local out=transaction(db,function()
+    local roots,why=pick(db)
+    if not roots then refused=why or 'refused';return false end
+    local result={ids=tree(db,roots),counts={}}
+    local remove=remover(db,result.counts)
+    each_batch(result.ids,function(int,text)
+      checked(db:run("INSERT OR IGNORE INTO retention_session_ids(id,scope) SELECT id,COALESCE(project,'global') FROM sessions WHERE id IN ("..int..')'))
+      remove_sessions(db,int,text,remove)
+    end)
+    return result
+  end)
+  if not out then return nil,refused end
+  return out
+end
+-- A conversation deleted before delete_sessions existed left its records, and
+-- its id was given again. Once for each store: the ids that some table still
+-- names but `sessions` does not are kept from use and their records removed,
+-- and so are the records of a reused id that are older than its conversation.
+-- An agent whose parent is gone keeps its transcript: it is still listed, and
+-- the person can delete it. Table by table, so that a large store is not locked
+-- for the whole of it; one that is stopped half-way is done again at the next
+-- start. -> {counts} | nil when it was done before
+function M.forget_orphans(db)
+  M.ensure(db)
+  local done="SELECT 1 FROM meta WHERE key='deleted_sessions_forgotten'"
+  if #rows(db,done)>0 then return nil end
+  local result={counts={}}
+  local remove=remover(db,result.counts)
+  transaction(db,function()
+    local older='EXISTS (SELECT 1 FROM sessions WHERE id=%s AND created>%s)'
+    if exists(db,'ctx_nodes') then
+      local stale=older:format('ctx_nodes.session','ctx_nodes.created')
+      local mixed=rows(db,'SELECT DISTINCT session FROM ctx_nodes WHERE '..stale)
+      remove('ctx_fts','rowid IN (SELECT rowid FROM ctx_nodes WHERE '..stale..')',{})
+      remove('ctx_nodes',stale,{})
+      for _,m in ipairs(mixed) do
+        remove('ctx_edges','session=? AND src NOT IN (SELECT id FROM ctx_nodes WHERE session=?)',{m.session,m.session})
+      end
+    end
+    for _,t in ipairs(M.SESSION_TABLES) do
+      if t.ids and usable(db,t) then
+        for _,column in ipairs(t.ids) do
+          if t.at then remove(t[1],older:format(column,t[1]..'.'..t.at),{}) end
+          -- an id as store.lua gives them, so that no stray number becomes the highest one
+          checked(db:run('INSERT OR IGNORE INTO retention_session_ids(id,scope) SELECT DISTINCT CAST('..column.." AS INTEGER),'global' FROM "..t[1]
+            ..' WHERE CAST('..column..' AS INTEGER) BETWEEN 1 AND 2147483647 AND CAST(CAST('..column..' AS INTEGER) AS TEXT)=CAST('..column..' AS TEXT)'
+            ..' AND CAST('..column..' AS INTEGER) NOT IN (SELECT id FROM sessions)'))
+        end
+      end
+    end
+  end)
+  for _,t in ipairs(M.SESSION_TABLES) do
+    transaction(db,function()
+      remove_from(db,t,'SELECT id FROM retention_session_ids','SELECT CAST(id AS TEXT) FROM retention_session_ids',remove)
+    end)
+  end
+  checked(db:run("INSERT OR REPLACE INTO meta(key,value) VALUES('deleted_sessions_forgotten','1')"))
+  return result
+end
 function M.delete_scope(scope)
   scope_name(scope);local db=connection()
   local evidence=require('evidence')
@@ -246,15 +473,13 @@ function M.delete_scope(scope)
     remove('records','CAST(run_id AS TEXT) IN ('..owned..')',{scope})
     if exists(db,'sessions') then
       -- Project ownership is a store contract; NULL is the explicit global lane.
-      local sessions="SELECT id FROM sessions WHERE COALESCE(project,'global')=?"
-      remove('sessions_fts','rowid IN ('..sessions..')',{scope})
-      remove('records','run_id IN ('..sessions..') OR agent_id IN ('..sessions..')',{scope,scope})
-      remove('journal','from_id IN ('..sessions..') OR to_id IN ('..sessions..')',{scope,scope})
+      local ids={}
       -- Retain id-only ownership so late journal/record producers are blocked.
-      for _,r in ipairs(rows(db,sessions,{scope})) do
+      for _,r in ipairs(rows(db,"SELECT id FROM sessions WHERE COALESCE(project,'global')=?",{scope})) do
         checked(db:run('INSERT OR IGNORE INTO retention_session_ids(id,scope) VALUES(?,?)',{r.id,scope}))
+        ids[#ids+1]=r.id
       end
-      remove('sessions',"COALESCE(project,'global')=?",{scope})
+      each_batch(ids,function(int,text) remove_sessions(db,int,text,remove) end)
     end
     remove('memory',"COALESCE(project,'global')=?",{scope})
     return result

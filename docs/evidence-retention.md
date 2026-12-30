@@ -63,6 +63,7 @@ their parent's project. Correlation IDs and scope names must be nonsecret labels
 
 Session IDs are allocated atomically above both live and deleted IDs, so deleting
 the greatest ID cannot make an unrelated new conversation inherit its tombstone.
+A trigger records the ID of every deleted `sessions` row, whatever deleted it.
 Session/project reassignment that would separate a scoped transcript from its
 native evidence is visibly refused with `retention_scope_transfer_requires_migration`.
 Project absorption is atomic: a refused session transfer cannot separately move
@@ -78,6 +79,41 @@ previous coroutine-local binding on return/error; yielding does not alter the
 resumer's binding.
 Scope is part of the cache identity: identical inputs in two scopes have independently deletable
 copies. Cache hits still require current execution authority.
+
+## Deleting one conversation
+
+`bog.store.sess_delete(id)`, which Studio's delete uses, removes a conversation,
+the agents it started and theirs, and every record made from them, in one
+immediate transaction. It returns `{ids, counts}`, or `nil` and the reason: it
+refuses while one of those agents is at work, or while another process has the
+conversation. A storage error throws and changes nothing.
+
+`SESSION_TABLES` in `lua/evidence_retention.lua` lists every table that holds the
+id of a conversation or of an agent, with what becomes of its rows. Deleting a
+scope goes by the same list. In short:
+
+- Removed: the transcript and its search text, graph memory, the transcript log
+  with telemetry and permission decisions, mail to and from it, recorded calls and
+  their results, evidence, approvals that were waiting, file claims, team shares
+  of it, the Slack thread it answered in, and its thread if that has no worktree.
+- Kept without the pointer: a thread with a worktree of its own, and handoffs.
+- Kept: what was written down on purpose for others, such as memories, plans,
+  shared facts and tools. An id in them says who wrote it.
+
+A new table with such an id needs an entry in that list. `tests/session_delete.lua`
+reads every `CREATE TABLE` in the source and fails for one that nobody decided on.
+
+A deleted id is kept, by itself, in `retention_session_ids`. It is never given to
+another conversation, and a turn that was still running cannot write under it.
+
+Before this, deleting took only the transcript, and the id was given again. Such
+leftovers are removed once, when a store is first opened: records under an id that
+no conversation has, and records under a reused id that are older than the
+conversation that has it now. An agent whose conversation was deleted then is still
+in the list of conversations, so it is left for you to delete.
+
+Files are not covered: undo checkpoints in a repository (`refs/boggart/sessions/<id>`),
+stored images, exports and copies of the store.
 
 ## Legacy stores and lineage
 
