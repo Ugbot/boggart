@@ -125,7 +125,7 @@ hidden. `tests/studio_bmux_sidebar.lua` checks that at every width from 0 to 60
 cells the studio's lines and tabs are exactly the view model's and fit.
 
 Idle costs nothing: with 100 idle panes and the sidebar open, the cTUI and
-`boggart serve` stay under 0.5% of a core (`tests/bmux_idle_cpu.lua`; measured
+`boggart serve` stay under 0.5% of a core, 1% on x86_64 (`tests/bmux_idle_cpu.lua`; measured
 0 ms and 10 ms over 8 s).
 
 **Ctrl-B e** opens the [session controls](bmux-session-transfer.md). Export to a
