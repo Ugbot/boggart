@@ -51,6 +51,34 @@ ok(#fch == 2 and fch[1].variant == "draft" and fch[1].variants["slowcut_draft"] 
 iserr(T{ noun = "book", action = "get", book = FIX .. "/nope" }, "a path with no manifest is an error")
 iserr(T{ noun = "book", action = "get", book = "no-such-book" }, "an unknown book name is an error")
 
+-- two books in folders of the same name do not share what the store holds
+do
+  local D = fresh_dir("names")
+  local function mk(dir)
+    sys.mkdir_p(dir .. "/.boggart")
+    local f = assert(io.open(dir .. "/.boggart/story.json", "w")); f:write("{}"); f:close()
+    return dir
+  end
+  local tail = "novel" .. D:match("(%d[%d%-]*)$")
+  local one, two = mk(D .. "/first/" .. tail), mk(D .. "/second/" .. tail)
+  local a, b = assert(sb.load(one)).name, assert(sb.load(two)).name
+  ok(a == tail, "the first book opened has its folder's name -- got " .. a)
+  ok(b == "second-" .. tail, "another in a folder of that name has its parent's in front -- got " .. b)
+  ok(sb.load(one).name == a and sb.load(two).name == b, "and each keeps its name")
+  T{ noun = "entity", action = "add", book = one, kind = "character", name = "Vera", _author = true }
+  hasnt(T{ noun = "entity", action = "list", book = two }, "Vera", "a character of one is not in the other")
+  has(T{ noun = "entity", action = "list", book = one }, "Vera", "and is in its own")
+  assert(os.rename(D .. "/first", D .. "/moved"))
+  ok(sb.load(D .. "/moved/" .. tail).name == a, "a book whose folder moved keeps its name")
+  ok(sb.load(two).name == b, "and the other does not take it")
+  -- a store that knew books before names were kept: the index says whose the name was
+  local three, four = mk(D .. "/third/old" .. tail), mk(D .. "/fourth/old" .. tail)
+  si.ensure_schema()
+  bog.db:run("INSERT INTO sty_books(name, root, manifest, indexed_at) VALUES(?,?,?,?)", { "old" .. tail, three, "{}", 1 })
+  ok(sb.load(four).name == "fourth-old" .. tail, "a name the index has for another folder is not taken")
+  ok(sb.load(three).name == "old" .. tail, "and stays that folder's")
+end
+
 -- ---- the index -------------------------------------------------------------------------
 local st = si.reindex(book, true)
 ok(st.chapters == 2 and st.characters == 2 and st.payoffs == 3, string.format(

@@ -18,7 +18,11 @@ file by file from `~/.boggart/lua/story/`.
 **Which books.** `/story` and `story book list` show the book in the working
 directory (a folder with `.boggart/story.json`, which `/story book init` writes)
 and every project whose root holds a book. A book you want listed from anywhere
-needs a project: `/project new <name> <folder>`.
+needs a project: `/project new <name> <folder>`. A book goes by its project's
+name, else its folder's, and everything stored about it is kept under that name.
+Of two folders called the same, the first one opened has the plain name and the
+other its parent folder's in front (`drafts-novel`). A book keeps its name when
+its folder is moved.
 
 **Who is the author.** A write is applied as canon only when a person made
 it: `/story` typed at the prompt, or `boggart story` run from a person's

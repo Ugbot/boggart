@@ -75,6 +75,61 @@ local function merge(defaults, m)
   return out
 end
 
+-- A book's name is the key of everything the store holds about it, so two books
+-- in folders of the same name must not both go by it. `st_book` says which root
+-- has a name. The first to be opened has the plain one, another gets its parent
+-- folder's name in front, then a number, and each keeps what it got. A root that
+-- no longer holds a book gives its name up: that is a folder that was moved. A
+-- name that is a project's goes with the project when its root is changed.
+local made
+local function claim(name, root, by_project)
+  local db = bog and bog.db
+  if not db then return name end
+  local function one(sql, ...) return (db:query(sql, { ... }) or {})[1] end
+  local function run(sql, p)
+    local okr, e = db:run(sql, p)
+    if not okr then error("the names of the books could not be kept: " .. tostring(e), 0) end
+  end
+  if made ~= db then
+    run("CREATE TABLE IF NOT EXISTS st_book (name TEXT PRIMARY KEY, root TEXT NOT NULL, project INTEGER)")
+    made = db
+  end
+  local okp, proj = pcall(require, "project")
+  local function real(r) return okp and proj.canon and proj.canon(r) or r end
+  root = real(root)
+  local parent = root:match("([^/]+)/[^/]+$")
+  local cands = { name }
+  if parent then cands[2] = parent .. "-" .. name end
+  for i = 2, 99 do cands[#cands + 1] = name .. "-" .. i end
+  by_project = by_project and 1 or 0
+  if by_project == 1 and one("SELECT 1 AS n FROM st_book WHERE name = ? AND project = 1 AND root <> ?", name, root) then
+    run("UPDATE st_book SET root = ? WHERE name = ? AND project = 1 AND root <> ?", { root, name, root })
+  end
+  local mine = {}
+  for _, r in ipairs(db:query("SELECT name FROM st_book WHERE root = ?", { root }) or {}) do mine[r.name] = true end
+  for _, c in ipairs(cands) do if mine[c] then return c end end
+  local function lives(r) return r ~= root and sys.stat(r .. "/" .. M.MANIFEST) == "file" end
+  for _, c in ipairs(cands) do
+    local row = one("SELECT root FROM st_book WHERE name = ?", c)
+    if not row then
+      -- a store from before st_book: the index knows whose the name was
+      local had = one("SELECT 1 AS n FROM sqlite_master WHERE type = 'table' AND name = 'sty_books'")
+        and one("SELECT root FROM sty_books WHERE name = ?", c)
+      had = had and had.root and real(had.root)
+      if had and lives(had) then
+        run("INSERT OR IGNORE INTO st_book(name, root, project) VALUES(?,?,0)", { c, had })
+      else
+        run("INSERT OR IGNORE INTO st_book(name, root, project) VALUES(?,?,?)", { c, root, by_project })
+      end
+    elseif not lives(row.root) then
+      run("UPDATE st_book SET root = ?, project = ? WHERE name = ? AND root = ?", { root, by_project, c, row.root })
+    end
+    row = one("SELECT root FROM st_book WHERE name = ?", c)
+    if row and row.root == root then return c end
+  end
+  error("a hundred books are called " .. name .. "; give this one a project of its own", 0)
+end
+
 -- -> book { name, root, m (manifest, defaults merged), raw } | nil, err
 function M.load(root, name)
   root = tostring(root):gsub("/+$", "")
@@ -88,21 +143,25 @@ function M.load(root, name)
   m.manuscript.prefer = as_list(m.manuscript.prefer)
   m.characters = as_list(m.characters)
   m.outline = as_list(m.outline)
-  return { name = name or M.name_for(root), root = root, m = m, raw = raw }
+  local by_project = name ~= nil
+  if not name then name, by_project = M.name_for(root) end
+  local okc, kept = pcall(claim, name, root, by_project)
+  if not okc then return nil, tostring(kept) end
+  return { name = kept, root = root, m = m, raw = raw }
 end
 
--- The name a book goes by: the boggart project whose root it is, else its
--- directory's basename.
+-- The name a book asks for: the boggart project whose root it is, else its
+-- directory's basename. claim() has the last word. -> name, whether a project's
 function M.name_for(root)
   local okp, proj = pcall(require, "project")
   if okp and proj.list then
     for _, p in ipairs(proj.list()) do
       for _, r in ipairs(p.roots or {}) do
-        if r == root then return p.name end
+        if r == root then return p.name, true end
       end
     end
   end
-  return root:match("([^/]+)$") or root
+  return root:match("([^/]+)$") or root, false
 end
 
 -- Where a call that names no book looks for one, in order: the current
