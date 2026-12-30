@@ -82,6 +82,16 @@ local results, seq = {}, 0
 -- a sequence number alone could match one of ours; the origin tells them apart.
 local ORIGIN = string.format("%p:%d", M, math.floor(os.clock() * 1e6))
 
+-- Kill the child processes (a bash command, a build) the actors in `ids`
+-- started. Dropping an actor never unwinds its coroutine, and each child has a
+-- process group of its own, so without this a stopped agent's command ran on:
+-- a one-shot run past its --deadline exited and left it behind.
+local function kill_procs(ids)
+  local owners = {}
+  for _, id in ipairs(ids) do owners[id] = true end
+  pcall(function() require("proc").kill_owned(owners) end)
+end
+
 -- Execute one decoded command. MAIN THREAD ONLY (the pump guarantees it).
 local function exec(c)
   local id = c.id
@@ -94,6 +104,7 @@ local function exec(c)
     require("mining.jobs").cancel(id)
   elseif c.verb == "kill" then
     local co = coordinator(id)
+    kill_procs({ id })
     if co then co:kill()
     -- the operator kill: tells the parent first, so an await() unblocks
     elseif bog.thread and bog.thread.kill then bog.thread.kill(id)
@@ -111,8 +122,10 @@ local function exec(c)
       if cid ~= c.except then if c.on then co:pause() else co:resume() end end
     end)
   elseif c.verb == "kill_all" then
-    local ids = {}   -- a kill edits the actors list
+    -- by id from a copy: each kill takes its actor out of the live list
+    local ids = {}
     for _, a in ipairs((bog.sched and bog.sched.actors) or {}) do ids[#ids + 1] = a.id end
+    kill_procs(ids)
     for _, aid in ipairs(ids) do
       pcall(function() require("threadkids").drop_asks(aid, "killed by operator", true) end)
       bog.sched.kill(aid)

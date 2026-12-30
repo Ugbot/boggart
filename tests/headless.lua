@@ -18,7 +18,7 @@
 local json = require("json")
 
 local fails = 0
-local function ck(ok, msg) if not ok then fails = fails + 1; io.write("  FAIL: ", msg, "\n") end end
+local function ck(ok, msg) if not ok then fails = fails + 1; io.write("  FAIL: ", msg, "\n") end; return ok end
 local function eq(a, b, msg) ck(a == b, string.format("%s (got %s, want %s)", msg, tostring(a), tostring(b))) end
 local function oneline(s) return (tostring(s or ""):gsub("\n", " | "):sub(1, 300)) end
 
@@ -588,6 +588,25 @@ do
   local okl, last = pcall(json.decode, ls[#ls] or "")
   ck(okl and type(last) == "table" and last.type == "result" and last.ok == false,
      "deadline: stream-json still ends with a result line [" .. oneline(out) .. "]")
+  sc.stop()
+
+  -- The command a turn was running goes with the run (BSWARM-110): it has a
+  -- process group of its own, so the program's exit alone leaves it behind.
+  sc = scenario({ { tool_use = { id = "toolu_dl", name = "bash",
+    input = { command = "echo $$ > pid.txt; exec sleep 300" } } }, { text = "never" } })
+  out, code = structured(sc, "BOGGART_HEADLESS_POLICY=allow", "-p hi --output-format json --deadline 5")
+  eq(code, 1, "deadline: a run whose command outlasts it exits 1 [" .. oneline(out) .. "]")
+  local cpid = tonumber((read_file(sc.work .. "/pid.txt") or ""):match("%d+"))
+  if ck(cpid ~= nil, "deadline: the command had started [" .. oneline(out) .. "]") then
+    local uv, alive = require("uv"), true
+    local till = uv.hrtime() + 10 * 1e9
+    while alive and uv.hrtime() < till do
+      alive = uv.kill(cpid, 0) == 0
+      if alive then uv.sleep(50) end
+    end
+    ck(not alive, "deadline: the command the turn was running is gone (pid " .. cpid .. ")")
+    if alive then pcall(uv.kill, cpid, "sigkill") end
+  end
   sc.stop()
 
   sc = scenario({ { text = "hello" } })
