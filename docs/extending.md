@@ -178,7 +178,8 @@ An entry is a module name (found on the overlay path `<BOGGART_HOME>/lua`,
   and also leaves the overlay `<BOGGART_HOME>/lua` off the module path and
   skips `<BOGGART_HOME>/lua/events/*.lua`: no Lua from the data directory runs.
   Use it when an extension or overlay stops boggart from starting; `doctor`
-  says when it is on.
+  says when it is on. It goes before a command or after it: `boggart --safe
+  serve` and `boggart serve --safe` are the same.
 - `boggart --eval` (the test runner) loads only what `BOGGART_EXTENSIONS`
   names, so a developer's own extensions never change a suite's result.
 - A worker thread's interpreter loads none.

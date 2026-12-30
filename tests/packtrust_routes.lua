@@ -323,7 +323,7 @@ write(repo .. "/.gitignore", "skipped.lua\n"); write(repo .. "/skipped.lua", "re
 uv.chdir(repo)
 bog.store.code_reindex({ rebuild = true })
 local listed = {}
-for _, r2 in ipairs(bog.db:query("SELECT path FROM code_meta")) do listed[r2.path] = true end
+for _, r2 in ipairs(bog.db:query("SELECT path FROM code_files")) do listed[r2.path] = true end
 ck(listed["src/a.lua"] and not listed["skipped.lua"], "the code index takes git's file list")
 eq(sys.stat(mark), nil, "without running fsmonitor either")
 uv.chdir(CWD0)

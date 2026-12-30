@@ -232,6 +232,36 @@ do
   ok(bog.sched.by_id[701] == nil, "...and it finishes and leaves the scheduler")
 end
 
+-- ===== a string actor with no session has a mailbox too (BTEST-46) =========
+-- a tool called over `boggart mcp` runs as "mcp:<n>", with no session: await
+-- failed with "number expected, got string"
+do
+  bog.sched.actors, bog.sched.by_id = {}, {}
+  local root0, sess0 = bog.swarm_root, bog.session
+  bog.swarm_root, bog.session = nil, { messages = {}, model = "m" } -- no turn yet: no id
+  local cap0 = bog.thread.max_agents; bog.thread.max_agents = 8
+  local TS = bog.tools_swarm
+  local spawned, awaited, mbox, mail
+  bog.sched.add("mcp:one", coroutine.create(function()
+    mbox = TS.mailbox()
+    spawned = bog.tools.run("spawn", { task = "gamma" })
+  end))
+  bog.sched.run()
+  local id = tonumber(tostring(spawned):match('"spawned":%s*(%d+)'))
+  ok(id, "it spawns (" .. tostring(spawned) .. ")")
+  -- the next call is another actor of the same process
+  bog.sched.add("mcp:two", coroutine.create(function()
+    awaited = bog.tools.run("await", { ids = { id }, timeout_s = 60 })
+    swarm.send(1, (TS.mailbox()), json.encode{ kind = "msg", from = 1, text = "hello" })
+    mail = bog.tools.run("inbox", {})
+  end))
+  bog.sched.run()
+  ok(math.type(mbox) == "integer" and mbox ~= id, "its mailbox is an id of its own (" .. tostring(mbox) .. ")")
+  ok(tostring(awaited):find("result of: gamma", 1, true), "a later call awaits the child (" .. tostring(awaited) .. ")")
+  ok(tostring(mail):find("hello", 1, true), "and reads its inbox (" .. tostring(mail) .. ")")
+  bog.swarm_root, bog.session, bog.thread.max_agents = root0, sess0, cap0
+end
+
 os.getenv = real_getenv
 if bog.db then bog.db:close() end
 sys.rmtree(bog.userdir) -- not a shell command: cmd.exe has no rm

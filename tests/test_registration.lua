@@ -200,6 +200,7 @@ local h = (os.getenv("HOME") or ""):gsub("\\", "/")
 if not h:find("/homes/home$") then io.write("HOME=", h, "\n") return 1 end
 if (os.getenv("CLAUDE_CONFIG_DIR") or "") ~= "" then io.write("CLAUDE_CONFIG_DIR set\n") return 1 end
 if os.getenv("ANTHROPIC_BASE_URL") then io.write("ANTHROPIC_BASE_URL set\n") return 1 end
+if os.getenv("BOGGART_HOME") then io.write("BOGGART_HOME set\n") return 1 end
 return 0
 ]])
 -- Leaves a marker in its HOME and fails if the last run's marker is still
@@ -254,8 +255,10 @@ write(xroot .. "/extra/HELPERS.txt", "silent.lua\ngone.lua\n")
 local x3, xo3 = run({ cmake, "-S", xroot, "-B", xroot .. "/b" })
 ok(x3 ~= 0 and xo3:find("gone.lua", 1, true) ~= nil, "and an entry with no file fails there too", xo3)
 
--- run from a shell that exports an endpoint: the home suite must not see it
+-- run from a shell that exports an endpoint and a data directory: the home
+-- suite must see neither
 local c4, o4 = run({ cmake, "-E", "env", "ANTHROPIC_BASE_URL=http://127.0.0.1:9",
+  "BOGGART_HOME=" .. root .. "/exported",
   ctest, "--test-dir", root .. "/b", "--output-on-failure" })
 ok(c4 == 0, "ctest exits 0 when one suite skips and the rest pass", o4)
 ok(o4:match("skip [ .]*%*+Skipped") ~= nil, "exit 77 is reported Skipped", o4)

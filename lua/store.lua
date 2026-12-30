@@ -1160,11 +1160,20 @@ end
 -- A native bm25 index over the working tree's source files, so `code_search`
 -- has a ranked, tokenised backend even when no code-intelligence MCP server is
 -- up. Like skills_fts it is a derived cache: rebuilt from disk, incremental by
--- mtime, and safe for an older boggart to ignore. code_meta tracks each file's
+-- mtime, and safe for an older boggart to ignore. code_files tracks each file's
 -- mtime and its FTS rowid, so a changed file is re-indexed and an unchanged one
 -- is skipped. path is UNINDEXED (stored, not tokenised); body carries the bm25.
-local CODE_FTS  = "CREATE VIRTUAL TABLE IF NOT EXISTS code_fts USING fts5(path UNINDEXED, body)"
-local CODE_META = "CREATE TABLE IF NOT EXISTS code_meta(path TEXT PRIMARY KEY, mtime INTEGER, rowid INTEGER)"
+-- Paths are relative to root, the directory they were indexed from: one data
+-- directory serves every checkout, and a search answers from its own only.
+-- (code_fts and code_meta, before root, mixed them; a reindex drops those.)
+local CODE_FTS  = "CREATE VIRTUAL TABLE IF NOT EXISTS code_index USING fts5(root UNINDEXED, path UNINDEXED, body)"
+local CODE_META = "CREATE TABLE IF NOT EXISTS code_files(root TEXT, path TEXT, mtime INTEGER, fts_id INTEGER, "
+  .. "PRIMARY KEY(root, path))"
+local function code_root() return require("uv").cwd() or "." end
+local function code_forget(root)
+  bog.db:run("DELETE FROM code_index WHERE rowid IN (SELECT fts_id FROM code_files WHERE root=?)", { root })
+  bog.db:run("DELETE FROM code_files WHERE root=?", { root })
+end
 
 local CODE_MAX_FILES = 20000
 local CODE_MAX_BYTES = 512 * 1024
@@ -1218,9 +1227,13 @@ function M.code_reindex(opts)
   opts = opts or {}
   bog.db:exec(CODE_FTS)
   bog.db:exec(CODE_META)
-  if opts.rebuild then
-    bog.db:run("DELETE FROM code_fts")
-    bog.db:run("DELETE FROM code_meta")
+  bog.db:exec("DROP TABLE IF EXISTS code_fts")
+  bog.db:exec("DROP TABLE IF EXISTS code_meta")
+  local root = code_root()
+  if opts.rebuild then code_forget(root) end
+  -- a checkout that was removed leaves nothing behind
+  for _, r in ipairs(bog.db:query("SELECT DISTINCT root FROM code_files WHERE root<>?", { root })) do
+    if sys.stat(r.root) ~= "dir" then code_forget(r.root) end
   end
   local indexed, skipped, total = 0, 0, 0
   for _, path in ipairs(code_file_list()) do
@@ -1230,7 +1243,7 @@ function M.code_reindex(opts)
     if kind ~= "file" or code_skip_ext(path) or (size and size > CODE_MAX_BYTES) then
       skipped = skipped + 1
     else
-      local prev = bog.db:query("SELECT mtime, rowid FROM code_meta WHERE path=?", { path })[1]
+      local prev = bog.db:query("SELECT mtime, fts_id FROM code_files WHERE root=? AND path=?", { root, path })[1]
       if prev and not opts.rebuild and tonumber(prev.mtime) == math.floor(mtime or 0) then
         skipped = skipped + 1
       else
@@ -1238,10 +1251,10 @@ function M.code_reindex(opts)
         if not data or data:find("\0", 1, true) then
           skipped = skipped + 1
         else
-          if prev then bog.db:run("DELETE FROM code_fts WHERE rowid=?", { prev.rowid }) end
-          local ins = bog.db:run("INSERT INTO code_fts(path, body) VALUES(?, ?)", { path, data })
-          bog.db:run("INSERT OR REPLACE INTO code_meta(path, mtime, rowid) VALUES(?, ?, ?)",
-            { path, math.floor(mtime or 0), ins.rowid })
+          if prev then bog.db:run("DELETE FROM code_index WHERE rowid=?", { prev.fts_id }) end
+          local ins = bog.db:run("INSERT INTO code_index(root, path, body) VALUES(?, ?, ?)", { root, path, data })
+          bog.db:run("INSERT OR REPLACE INTO code_files(root, path, mtime, fts_id) VALUES(?, ?, ?, ?)",
+            { root, path, math.floor(mtime or 0), ins.rowid })
           indexed = indexed + 1
         end
       end
@@ -1250,11 +1263,11 @@ function M.code_reindex(opts)
   return { indexed = indexed, skipped = skipped, total = total }
 end
 
--- How many files the native index currently holds (0 = never built).
+-- How many files the native index holds for this directory (0 = never built).
 function M.code_index_count()
   local ok = pcall(function() bog.db:exec(CODE_META) end)
   if not ok then return 0 end
-  local r = bog.db:query("SELECT COUNT(*) AS n FROM code_meta")
+  local r = bog.db:query("SELECT COUNT(*) AS n FROM code_files WHERE root=?", { code_root() })
   return (r and r[1] and tonumber(r[1].n)) or 0
 end
 
@@ -1265,10 +1278,10 @@ function M.code_search(query, n)
   local fq = fts_query(query or "")
   if not fq then return {} end
   return bog.db:query(
-    "SELECT path, -bm25(code_fts) AS score, "
-    .. "snippet(code_fts, 1, '>>>', '<<<', ' … ', 12) AS snippet "
-    .. "FROM code_fts WHERE code_fts MATCH ? ORDER BY score DESC LIMIT ?",
-    { fq, n or 12 })
+    "SELECT path, -bm25(code_index) AS score, "
+    .. "snippet(code_index, 2, '>>>', '<<<', ' … ', 12) AS snippet "
+    .. "FROM code_index WHERE code_index MATCH ? AND root=? ORDER BY score DESC LIMIT ?",
+    { fq, code_root(), n or 12 })
 end
 
 -- ---- sessions --------------------------------------------------------------

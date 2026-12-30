@@ -64,7 +64,11 @@ end
 -- (serveloop): a string, which swarm mailboxes do not take, so before this
 -- every await in a thread's turn failed with "number expected, got string"
 -- and every child's result went nowhere. Its mailbox is its session's id --
--- the id its children's rows already name as their parent.
+-- the id its children's rows already name as their parent. With no session
+-- either (a tool called over `boggart mcp`), the process has one mailbox, a
+-- thread row so the id is never one another agent or an earlier run held; a
+-- process with no store gets a negative id, as an actor coordinator does.
+local own_box, own_db
 -- -> mailbox id, true when the actor itself is that id (it can yield "recv")
 function M.mailbox()
   local id = bog.sched.current()
@@ -72,7 +76,15 @@ function M.mailbox()
   local okS, S = pcall(function() return bog.active_session and bog.active_session() end)
   local sid = okS and type(S) == "table" and math.tointeger(S.id) or nil
   if sid then return sid, false end
-  return id, true
+  if type(id) ~= "string" then return id, true end
+  if not own_box or own_db ~= bog.db then
+    local okt, row = pcall(function()
+      return bog.store.thread_create{ title = "mailbox: " .. id, status = "done" }
+    end)
+    own_box = okt and math.tointeger(row) or -900000
+    own_db = bog.db
+  end
+  return own_box, false
 end
 
 local defs = {}

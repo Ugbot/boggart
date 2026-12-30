@@ -186,6 +186,13 @@ return 0
   out = run(h, "", "doctor --safe")
   ck(out:find("safe mode%s+ON"), "doctor reports safe mode [" .. out .. "]")
   ck(out:find("disabled by safe mode", 1, true), "doctor's extensions section says why none loaded")
+  -- before the verb too: it was taken for a prompt reading "doctor" (the
+  -- endpoint is a closed port, in case it is one again)
+  out, code = run(h, "ANTHROPIC_BASE_URL=http://127.0.0.1:9", "--safe doctor")
+  ck(out:find("safe mode%s+ON"), "--safe before the verb runs the verb in safe mode [" .. out .. "]")
+  out, code = run(h, "ANTHROPIC_BASE_URL=http://127.0.0.1:9", "--safe test --help")
+  local plain = run(h, "", "test --help")
+  ck(code == 0 and out == plain, "--safe test --help is test's own help [" .. out .. "]")
   out = run(h, "", "doctor")
   ck(not out:find("safe mode%s+ON"), "doctor does not report safe mode when it is off")
 

@@ -159,7 +159,7 @@ Every registered Lua suite gets:
 |  | `gate` for slow suites (`bench_control_unix`, `proc`, `stream_timeouts`) |
 |  | `live` for probes that need a network, a key or an installed program; these are in neither `quick` nor `gate` |
 |  | `slow` for suites that take minutes (`testrun_exec_slow`, about two); in neither `quick` nor `gate` |
-| `ENVIRONMENT` | not `live`: `HOME=<build>/testhome/<name>` (unless the suite sets `HOME` itself) and `CLAUDE_CONFIG_DIR=` empty, so no suite reads the host's MCP servers or plugins; `ANTHROPIC_BASE_URL` unset (unless the suite sets it), so no suite follows the shell to another endpoint |
+| `ENVIRONMENT` | not `live`: `HOME=<build>/testhome/<name>` (unless the suite sets `HOME` itself) and `CLAUDE_CONFIG_DIR=` empty, so no suite reads the host's MCP servers or plugins; `ANTHROPIC_BASE_URL` unset (unless the suite sets it), so no suite follows the shell to another endpoint; `BOGGART_HOME` unset the same way, so an exported one does not put every suite in one data directory |
 
 The build keeps `<build>/testhome/` between runs, so a suite's saved state (sessions, triggers, kv) is still there
 the next time it runs. A suite whose checks need an empty store is listed under `FRESH` in the

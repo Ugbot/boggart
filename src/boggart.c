@@ -190,6 +190,11 @@ static void push_cli_tables(lua_State *L, int argc, char **argv) {
   lua_setfield(L, -2, "default_extensions");
 }
 
+/* Set by main() when --safe came before a verb: `boggart --safe test`. The
+ * verb is only looked for as the first word, so main() takes the flag off the
+ * front and this carries it. */
+static int safe_before_verb = 0;
+
 /* Parse argv into fields on the boggart table (already on top of stack). */
 static void configure(lua_State *L, int argc, char **argv) {
   const char *mode = "repl";
@@ -436,6 +441,7 @@ static void configure(lua_State *L, int argc, char **argv) {
      * it is a flag an extension declared or one to warn about. */
   }
 
+  if (safe_before_verb) { lua_pushboolean(L, 1); lua_setfield(L, -2, "safe"); }
   /* The full-screen UI has no plain form; --plain asks for the line one. */
   if (plain) tui = 0;
   lua_pushstring(L, mode);           lua_setfield(L, -2, "mode");
@@ -772,6 +778,17 @@ static int early_exit_flags(int argc, char **argv) {
 
 int main(int argc, char **argv) {
   bpty_reexec(argc,argv);
+  /* `boggart --safe serve` is `boggart serve` in safe mode, not the prompt
+   * "serve". Only before one of C's own verbs; any other word after it is
+   * still read by configure(). */
+  int lead = 1;
+  while (lead < argc && !strcmp(argv[lead], "--safe")) lead++;
+  if (lead > 1 && lead < argc && is_builtin_subcommand(argv[lead])) {
+    safe_before_verb = 1;
+    argv[lead - 1] = argv[0];
+    argv += lead - 1;
+    argc -= lead - 1;
+  }
   /* `ctl hooks` writes wrapper scripts from the Lua profiles, so it boots
    * Lua like the other scripted verbs; the rest of ctl stays one exec. */
   int ctl_hooks = argc > 2 && !strcmp(argv[1], "ctl") && !strcmp(argv[2], "hooks");

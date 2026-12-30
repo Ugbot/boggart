@@ -47,11 +47,12 @@ local function find(id)
 end
 local ok,why=xpcall(function()
   -- the checkpoint shape: a structured recipe belongs to a structured agent
-  local layout={v=1,revision=1,workspaces=json.array}
+  local layout={v=1,host_id='h',revision=1,workspaces=json.array,selected_workspace_id=json.null}
   local base={id='external:x:1',generation=1,provider='claude',name='c',launch='saved'}
   local function doc(extra)local a={};for k,v in pairs(base)do a[k]=v end;for k,v in pairs(extra)do a[k]=v end
     return {v=1,layout=layout,terminals={},agents={a}}end
-  if C.validate(doc{})then
+  do
+    assert(C.validate(doc{}),'the base document validates: '..json.encode(select(2,C.validate(doc{}))or {}))
     assert(C.validate(doc{structured=true,mode='edit',provider_session='sess-1',cwd='/tmp'}),'a structured recipe validates')
     assert(not C.validate(doc{provider_session='sess-1'}),'a provider session needs a structured agent')
     assert(not C.validate(doc{structured=true,provider_session='--evil'}),'a session id that reads as an option is refused')

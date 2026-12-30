@@ -131,7 +131,8 @@ to write English.
 ## Roots as the boundary
 
 A project's roots are where it works: `code_index`/`code_search` cover them,
-`@file` completes within them, `bash` starts in the first one.
+`@file` completes within them, `bash` starts in the first one. The native index
+is kept per directory, so two checkouts never answer each other's searches.
 
 Roots are stored canonical (absolute, symlinks resolved; `project.canon`) and
 every comparison canonicalizes both sides, so `/tmp/x` and `/private/tmp/x`, or
