@@ -141,6 +141,7 @@ function InboxView:load(after)
   local c = store.client()
   if not c then
     self.serve, self.error = {}, nil
+    self:settle_link()
     if after then after() end
     return
   end
@@ -155,8 +156,30 @@ function InboxView:load(after)
       self.serve = type(value) == "table" and type(value.approvals) == "table" and value.approvals or {}
     end
     core.redraw = true
-    if self.again then self.again = false; self:load() end
+    if self.again then self.again = false; self:load() else self:settle_link() end
     if after then after(why) end
+  end)
+end
+
+-- The ask a link named, once a fresh list is here: selected and scrolled to,
+-- or said to be gone. A question's link opens the thread that asks.
+function InboxView:settle_link()
+  local id = self.wanted
+  if not id then return end
+  self.wanted = nil
+  for _, it in ipairs(self:items()) do
+    if it.id == id then self.selected_id, self.reveal = id, id; core.redraw = true; return end
+  end
+  local c = store.client()
+  if not c then self:note("Join a bmux server (Bmux workspace) to see that ask", true); return end
+  if self.error then return end
+  if id:sub(1, 2) ~= "q:" then self:note("That ask no longer waits on this server", true); return end
+  c:open_questions(function(why, value)
+    if why then self:note("Questions: " .. store.problem(why), true); return end
+    for _, q in ipairs(type(value) == "table" and type(value.questions) == "table" and value.questions or {}) do
+      if q.id == id and type(q.thread_id) == "string" then require("core.threadsview").open(q.thread_id); return end
+    end
+    self:note("That question no longer waits on this server", true)
   end)
 end
 
@@ -293,6 +316,10 @@ function InboxView:draw()
     bw = bw + style.padding.x * #buttons
     local is_sel = sel and item.id == sel.id
     if is_sel then renderer.draw_rect(x0, ry, right - x0, bh, style.selection) end
+    if self.reveal == item.id then
+      self.reveal = nil
+      if ry + bh > self.position.y + self.size.y or ry < y then self.scroll.to.y = math.max(0, ry - oy - head) end
+    end
     local text = ("[" .. tostring(item.source or "?") .. "] " .. tostring(item.tool or "?") .. " "
       .. tostring(item.summary or "") .. "  " .. InboxView.who(item)):gsub("%s+", " ")
     common.draw_text(code, style.text, TV.clean_text(text), "left", x0, ry, math.max(0, right - x0 - bw), bh)
@@ -350,6 +377,16 @@ function InboxView.open()
   core.set_active_view(v)
   v:load()
   return v
+end
+
+-- open_link("bmux://inbox/<id>"): the Inbox, on that item. Following a link
+-- never answers one (lua/inboxlink.lua).
+function InboxView.open_link(text)
+  local link, why = require("inboxlink").parse(text)
+  if not link then core.error("%s", why); return nil end
+  local v = InboxView.instance or InboxView.open()
+  v.wanted = link.id
+  return InboxView.open()
 end
 
 function InboxView:try_close(do_close)

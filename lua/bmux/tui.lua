@@ -90,7 +90,12 @@ function App:_rejoined()
   self.browsers:close();self.browsers=require('bmux.tuibrowser').new(self)
 end
 function App:start()self.client:start(function(why)
-  if why then self.message=describe(why)else self.fleet:start(self.client.host_id)end;self.dirty=true
+  if why then self.message=describe(why)else
+    self.fleet:start(self.client.host_id)
+    -- `boggart bmux bmux://inbox/<id>`: the item, once there is a server to ask
+    local link=self.opts.link;self.opts.link=nil
+    if link then self.threads:open_ask(link.id)end
+  end;self.dirty=true
 end)end
 -- Columns the workspace sidebar takes, its rule included (BMUX-43): a third
 -- of the screen up to 32, none when closed or too narrow to leave panes room.
@@ -731,7 +736,7 @@ function App:close()
   for _,remote in pairs(self.remotes)do remote:close()end;self.remotes={};self.client:close()
 end
 function M.run(opts)
-  if not opts.socket or opts.socket==''then io.stderr:write('usage: boggart bmux --socket <private-server-socket> [--token <token>]\n');return 1 end
+  if not opts.socket or opts.socket==''then io.stderr:write('usage: boggart bmux [bmux://inbox/<id>] --socket <private-server-socket> [--token <token>]\n');return 1 end
   if not tc.init()then tc.shutdown();io.stderr:write('Bmux needs an interactive terminal\n');return 1 end
   if not tc.attach()then tc.shutdown();io.stderr:write('Bmux needs an interactive terminal\n');return 1 end
   local app,signal,frames

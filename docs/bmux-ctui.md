@@ -270,10 +270,25 @@ An approval or a question parked in the inbox by a thread or a serve job is
 announced later, once: after ten seconds with no answer (BBONE-147), so an ask
 somebody is already answering interrupts nobody. Several that come due together
 are one notice. It goes to the same OS sink, and to every client of `GET
-/events` as `inbox:waiting {title, body, count, open: "inbox", id?,
+/events` as `inbox:waiting {title, body, count, open: "inbox", link, id?,
 thread_id?}`: a web page subscribes with `?topics=inbox:*` and shows it with the
 browser's own `Notification`. It opens the inbox and nothing else; no notice
 carries a decision or a way to make one.
+
+**The link.** A notice about one ask carries `bmux://inbox/<id>`, as the last
+line of the OS notification and as `link` in the event; one about several
+carries `bmux://inbox`. It opens the item and never answers it:
+
+- `boggart bmux bmux://inbox/<id> --socket PATH` opens the inbox with that ask
+  selected, or the thread that asks when the id is a question's. If the ask is
+  gone it says so and selects nothing, so the next key cannot answer another.
+- Boggart Studio's app registers the `bmux` scheme on macOS, so a click on the
+  link anywhere opens its Inbox tab on the ask. Elsewhere, have the desktop run
+  `boggart-studio <link>` for the scheme. Studio has to be joined to the server
+  that holds the ask.
+
+An id is letters, digits and `. : _ -`, at most 128 of them. A link with
+anything else in it, a query or a further path included, is refused.
 
 A client that knows the person has seen an agent somewhere the server cannot
 observe marks it read with `POST /fleet/seen` (`{"agent_ids": [...]}`, or

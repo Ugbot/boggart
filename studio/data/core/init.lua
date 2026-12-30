@@ -623,9 +623,12 @@ function core.init()
 
   local project_dir = EXEDIR
   local files = {}
+  local link
   for i = 2, #ARGS do
     local info = system.get_file_info(ARGS[i]) or {}
-    if info.type == "file" then
+    if ARGS[i]:find("^bmux:") then
+      link = ARGS[i]
+    elseif info.type == "file" then
       table.insert(files, system.absolute_path(ARGS[i]))
     elseif info.type == "dir" then
       project_dir = ARGS[i]
@@ -740,6 +743,8 @@ function core.init()
   for _, filename in ipairs(files) do
     core.root_view:open_doc(core.open_doc(filename))
   end
+  -- a desktop that opens links by running the program with one (Linux)
+  if link then core.try(function() require("core.inboxview").open_link(link) end) end
 
   if got_plugin_error or got_user_error or got_project_error then
     command.perform("core:open-log")
@@ -983,6 +988,12 @@ function core.on_event(type, ...)
     core.root_view:on_mouse_wheel(...)
   elseif type == "filedropped" then
     local filename, mx, my = ...
+    -- macOS hands a bmux:// link to the app the way it hands it a file (SDL's
+    -- drop event). A dropped file always has an absolute path.
+    if filename:find("^bmux:") then
+      core.try(function() require("core.inboxview").open_link(filename) end)
+      return did_keymap
+    end
     local info = system.get_file_info(filename)
     -- The view under the pointer may take the file itself: the chat attaches
     -- it to the next prompt rather than opening it in an editor tab.

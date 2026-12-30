@@ -47,7 +47,15 @@ function M.message(rec)
   elseif rec.state == 'waiting_for_answer' then why = 'waiting for an answer'
   else why = rec.activity end
   if why == nil or why == '' then why = 'finished its turn' end
-  return { title = name .. ' needs you', body = clean(why, 400) }
+  return { title = name .. ' needs you', body = clean(why, 400), link = M.link(rec) }
+end
+
+-- link(rec) -> bmux://inbox/<id> for an agent whose own ask is in the inbox,
+-- else nil. A waiting thread's row names an ask the inbox watcher announces.
+function M.link(rec)
+  if type(rec.request) ~= 'table' or rec.request.id == nil or rec.source == 'thread' then return nil end
+  local ok, id = pcall(function() return require('approvals').fleet_id(rec) end)
+  return ok and require('inboxlink').url(id) or nil
 end
 
 -- new{sink=fn(n), focused=fn(rec)->bool, debounce=seconds, clock=fn()->seconds}
@@ -114,8 +122,9 @@ end
 -- An approval or question parked by this serve (a thread's turn, a plain serve
 -- job) or left by one that stopped. Whoever is at a client answers it in
 -- seconds, so it is announced only once it has waited M.INBOX_AFTER seconds,
--- and once. The notice says that something waits; it carries no decision and
--- no way to make one. A Fleet agent's own ask has the edge above instead.
+-- and once. The notice says that something waits and carries the link that
+-- opens it (lua/inboxlink.lua); it carries no decision and no way to make one.
+-- A Fleet agent's own ask has the edge above instead.
 M.INBOX_AFTER = 10
 M.INBOX_EVENTS = { 'approval:new', 'approval:resolved', 'question:asked', 'question:resolved' }
 local I = {}; I.__index = I
@@ -168,6 +177,7 @@ function I:check()
       n = { title = 'boggart waits for you', body = #due .. ' asks in the inbox' }
     end
     n.count, n.open = #due, 'inbox'
+    n.link = require('inboxlink').url(n.id)
     if self.sink then pcall(self.sink, n) end
     if self.emit then pcall(self.emit, n) end
   end
@@ -212,15 +222,18 @@ local function spawn(file, args)
   if handle then uv.unref(handle) end
 end
 
+-- Neither tool can say what a click does, so the link is the body's last line.
+local function body_of(n) return n.link and n.body .. '\n' .. n.link or n.body end
+
 M.sinks = {
   -- the text travels as `on run argv` arguments, not inside the script
   osascript = function(n)
     spawn('/usr/bin/osascript', { '-e', 'on run argv', '-e',
       'display notification (item 2 of argv) with title (item 1 of argv)',
-      '-e', 'end run', n.title, n.body })
+      '-e', 'end run', n.title, body_of(n) })
   end,
   notify_send = function(n)
-    spawn('notify-send', { '--app-name=boggart', n.title, n.body })
+    spawn('notify-send', { '--app-name=boggart', n.title, body_of(n) })
   end,
 }
 
@@ -244,6 +257,7 @@ function M.default_sink()
   if name ~= '' and not name:find('Windows', 1, true) and on_path('notify-send') then return M.sinks.notify_send end
   return nil
 end
+M.body_of = body_of
 
 -- notify(title, body): one notification through the default sink, for a
 -- caller with its own reason to interrupt (Studio's approval ask).

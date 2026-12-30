@@ -312,6 +312,7 @@ local function fleet_id(rec)
   return "fleet:" .. hash(tostring(rec.id) .. "\0" .. tostring(rec.generation or 1)
     .. "\0" .. tostring(rec.request.id)):sub(1, 16)
 end
+M.fleet_id = fleet_id
 
 -- The Fleet rows with an approval request, keyed by inbox id.
 local function fleet_items()

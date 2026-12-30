@@ -208,6 +208,8 @@ end
 -- jobs and Fleet agents. decision is allow | deny | always | block; scope,
 -- with the last two, is where the rule is kept (one of the item's `scopes`).
 function Client:inbox(callback) return self:request('GET', '/approvals', nil, callback) end
+-- every open agent question: {id, thread_id, prompt, ...}
+function Client:open_questions(callback) return self:request('GET', '/questions', nil, callback) end
 function Client:decide_inbox(item_id, decision, callback, scope)
   if type(item_id) ~= 'string' or #item_id > 128 or not item_id:match('^[%w_%-:%.]+$') then
     callback({ kind = 'request', message = 'invalid approval id' }); return

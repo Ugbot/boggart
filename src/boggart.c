@@ -735,9 +735,10 @@ static void print_serve_help(void) {
 
 static void print_bmux_help(void) {
   printf(
-    "usage: boggart bmux --socket PATH [--token SECRET]\n"
+    "usage: boggart bmux [bmux://inbox/ID] --socket PATH [--token SECRET]\n"
     "       boggart bmux ls | rename OLD NEW | kill NAME\n\n"
-    "Attach the Bmux terminal workspace to a running `boggart serve`.\n\n"
+    "Attach the Bmux terminal workspace to a running `boggart serve`. With the\n"
+    "link from an inbox notice, it opens on that ask; you still answer it.\n\n"
     "options:\n"
     "  --socket <path>        the serve's Unix-domain socket (boggart serve --socket)\n"
     "  --token <secret>       bearer token, when the serve requires one\n"

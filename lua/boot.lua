@@ -2424,7 +2424,18 @@ elseif bog.mode == "bmux" then
   -- the named-session verbs need no server and no terminal (BMUX-325)
   local words = boggart.args or {}
   if require('bmux.named').VERBS[words[1]] then return require('bmux.named').run(words) end
-  return require('bmux.tui').run{socket=boggart.socket,token=boggart.token or os.getenv('BOGGART_SERVE_TOKEN')}
+  -- an inbox notice's link, before or after the options: it is opened, never
+  -- answered (lua/inboxlink.lua)
+  local link, skip
+  for _, word in ipairs(words) do
+    if skip then skip = false
+    elseif word == '--socket' or word == '--token' then skip = true
+    elseif require('inboxlink').is_link(word) then
+      local why; link, why = require('inboxlink').parse(word)
+      if not link then io.stderr:write('boggart bmux: ' .. why .. '\n'); return 2 end
+    end
+  end
+  return require('bmux.tui').run{socket=boggart.socket,token=boggart.token or os.getenv('BOGGART_SERVE_TOKEN'),link=link}
 
 elseif bog.mode == "serve" then
   -- `boggart serve` -- the same runtime as every other mode, with the inbound

@@ -47,6 +47,12 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>boggart</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>CFBundleURLTypes</key>
+  <array><dict>
+    <key>CFBundleURLName</key><string>dev.boggart.studio.inbox</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>CFBundleURLSchemes</key><array><string>bmux</string></array>
+  </dict></array>
   <key>NSMicrophoneUsageDescription</key><string>Boggart Studio listens when you dictate a prompt.</string>
   <key>NSAudioCaptureUsageDescription</key><string>Boggart Studio transcribes what your speakers play when you choose system audio as the voice source.</string>
 </dict>

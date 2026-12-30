@@ -421,17 +421,59 @@ function UI:load_inbox()
     if self.closed then return end
     if why then self:note('Inbox: ' .. problem_text(why))
     else
+      local held = self.inbox[self.inbox_index]
       self.inbox = type(value) == 'table' and type(value.approvals) == 'table' and value.approvals or {}
-      self.inbox_index = math.max(1, math.min(self.inbox_index, #self.inbox))
+      self:place_inbox(self.inbox_want or held and held.id)
     end
     if self.inbox_again then self.inbox_again = false; self:load_inbox() end
     self:dirty()
   end)
 end
 
+-- The selection follows its ask when the list changes under it. One a link
+-- named (inbox_want) and the list does not have leaves nothing selected: a or
+-- r would otherwise answer whichever ask happened to be first.
+function UI:place_inbox(id)
+  local at
+  for i, item in ipairs(self.inbox) do if id and item.id == id then at = i end end
+  if self.inbox_want and not at then
+    self.inbox_index = 0
+    if not self.inbox_again then self:note('That ask no longer waits on this server') end
+  end
+  if at or not self.inbox_again then self.inbox_want = nil end
+  -- 0, nothing selected, lasts until a key moves it
+  local least = self.inbox_index == 0 and 0 or 1
+  self.inbox_index = at or math.max(least, math.min(self.inbox_index, #self.inbox))
+end
+
 function UI:open_inbox()
   self.inbox_open = true; self.message = nil; self.always_armed = nil
+  self.inbox_index = math.max(1, self.inbox_index)
   self:start(); self:load_inbox(); self:dirty()
+end
+
+-- open_ask(id?): what following bmux://inbox/<id> does (lua/inboxlink.lua):
+-- the inbox on that ask, or the thread an open question belongs to. It shows;
+-- the answer is still a key somebody presses.
+function UI:open_ask(id)
+  self:open()
+  if not id or id:sub(1, 2) ~= 'q:' then
+    self.inbox_want = id
+    return self:open_inbox()
+  end
+  if not self.client then return end
+  self.client:open_questions(function(why, value)
+    if self.closed then return end
+    if why then self:note('Questions: ' .. problem_text(why)); return end
+    for _, q in ipairs(type(value) == 'table' and type(value.questions) == 'table' and value.questions or {}) do
+      if q.id == id and type(q.thread_id) == 'string' then
+        self.selected_id = q.thread_id; self.pane = 'turn'
+        self:note('This thread waits for an answer: ? opens the question')
+        return
+      end
+    end
+    self:note('That question no longer waits on this server')
+  end)
 end
 
 local DECIDED = { allow = 'Approved ', deny = 'Denied ', always = 'Always allowed ', block = 'Blocked ' }
@@ -464,8 +506,9 @@ local function inbox_who(item)
     return 'child ' .. View.clean_text(tostring(item.agent or item.child_thread_id)) .. ' of ' .. tid
   end
   if tid then return tid end
-  if type(item.agent_id) == 'string' then return item.agent or item.agent_id end
-  return item.source or ''
+  -- a JSON null decodes to a table, which is true: a plain serve job's ask has one
+  if type(item.agent_id) == 'string' then return type(item.agent) == 'string' and item.agent or item.agent_id end
+  return type(item.source) == 'string' and item.source or ''
 end
 
 function UI:arm_rule(rule)

@@ -95,6 +95,18 @@ application.add_thread(function()
     for _, l in ipairs(v.detail_shown) do shown[#shown + 1] = l[2] end
     assert(table.concat(shown, '\n'):find('a.txt', 1, true), 'the detail names the file')
 
+    -- a notice's link (BBONE-179): macOS hands it over as a drop event. It
+    -- selects the ask it names; a dead one or a malformed one only says so.
+    local other
+    for _, it in ipairs(v:items()) do if it.agent_id == agents[2] then other = it end end
+    application.on_event('filedropped', 'bmux://inbox/' .. other.id, 0, 0)
+    F.await(function() return v.selected_id == other.id and not v.wanted end, 'the link selects its ask')
+    application.on_event('filedropped', 'bmux://inbox/' .. target.id .. '?decision=allow', 0, 0)
+    assert(v.wanted == nil and application.log_items[#application.log_items].text:find('names no inbox item', 1, true), 'a link with more in it is refused')
+    application.on_event('filedropped', 'bmux://inbox/perm:gone-1', 0, 0)
+    F.await(function() return v.message and v.message.text:find('no longer waits', 1, true) end, 'a dead link says so')
+    assert(#serve_inbox() == 2 and local_decided == nil, 'links answered nothing')
+
     local function button(label, id)
       return F.await(function()
         for _, h in ipairs(v.hits) do if h.item.label == label and h.item.ask == id then return h end end

@@ -75,6 +75,8 @@ ok(plist:find("NSMicrophoneUsageDescription", 1, true), "the microphone usage st
 -- voice.start{source="system"} uses a Core Audio process tap; without this
 -- key macOS never asks, and the tap just hands back silence.
 ok(plist:find("NSAudioCaptureUsageDescription", 1, true), "the system-audio usage string is there")
+-- bmux://inbox/<id>, the link an inbox notice carries, opens this app
+ok(plist:find("<key>CFBundleURLSchemes</key><array><string>bmux</string></array>", 1, true), "the bmux link scheme is registered")
 if has("plutil") then
   local code, out = sh("plutil -lint " .. q(app .. "/Contents/Info.plist"))
   ok(code == 0, "Info.plist lints -- got " .. out)
