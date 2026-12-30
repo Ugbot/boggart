@@ -690,6 +690,9 @@ function AgentView:submit(text, shown)
     pcall(function()
       wnode:set_active_view(wv)
       wnode:close_active_view(core.root_view.root_node)
+      -- closing it brings the next tab forward, which need not be this one
+      local node = core.root_view.root_node:get_node_for_view(self)
+      if node then node:set_active_view(self) end
       core.set_active_view(self)
     end)
   end

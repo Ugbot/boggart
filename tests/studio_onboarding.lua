@@ -167,6 +167,18 @@ local ok, err = xpcall(function()
   end
   wv2.size.x = wide
 
+  -- The first message closes Welcome and leaves the chat on screen, not the tab
+  -- that was next to Welcome.
+  local leaf, beside, chat = core.root_view:get_primary_node(), AgentView(), AgentView()
+  leaf:add_view(beside); leaf:add_view(chat)
+  local idx = leaf:get_view_idx(W.open())
+  assert(leaf.views[idx + 1] == beside, 'another tab comes next')
+  bog.api.run_on = function() end   -- the turn itself never runs here
+  assert(chat:submit('hello'), 'the first message is sent')
+  local root = core.root_view.root_node
+  assert(not root:get_node_for_view(W.instance), 'Welcome is closed')
+  assert(root:get_node_for_view(chat).active_view == chat and core.active_view == chat, 'the chat is in front')
+
   print('studio_onboarding: provider preset wizard, test call, next steps, Library pointer, error details, one new-chat button, short hints pass')
 end, debug.traceback)
 if not ok then io.stderr:write(tostring(err), '\n'); rawset(_G, 'STUDIO_BOOT_FAILED', true) end
