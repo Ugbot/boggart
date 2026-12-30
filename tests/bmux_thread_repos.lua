@@ -103,6 +103,62 @@ local ok, err = xpcall(function()
     eq(demo().branch, 'fix/demo', 'on the branch asked for'); eq(demo().base, 'main', 'from the base asked for')
     eq(demo().model, 'claude-test-local', 'with the model asked for')
   end
+  -- every request the home sends, as the serve gets it
+  local sent, wire = {}, ui.client.transport
+  local real_request = wire.request
+  wire.request = function(self, method, path, body, ...)
+    if method ~= 'GET' then sent[#sent + 1] = { method = method, path = path, body = body } end
+    return real_request(self, method, path, body, ...)
+  end
+  -- provider= goes to the serve, which knows its providers: an unknown one is
+  -- refused there and opens nothing, a known one is the thread's (BMUX-149)
+  local function open_new(title, line)
+    sent = {}
+    key('n'); paste(title); special('enter'); ui.editor.input:_set(A); special('enter')
+    ui.editor.input:_set(line); special('enter')
+  end
+  local function thread(title) for _, t in ipairs(ui.threads) do if t.title == title then return t end end end
+  open_new('nowhere', 'main provider=no-such-provider')
+  await(function() return tostring(ui.message):find('New thread refused', 1, true) end, 'an unknown provider is refused')
+  ck(tostring(ui.message):find('no-such-provider', 1, true), 'and named [' .. tostring(ui.message) .. ']')
+  open_new('messy', 'main model=claude-test-local provider=anthropic')
+  local post = sent[1] or {}
+  eq(post.method .. ' ' .. post.path, 'POST /threads', 'the form posts one thread')
+  eq(json.encode({ post.body.title, post.body.repo, post.body.base, post.body.model, post.body.provider }),
+    json.encode({ 'messy', A, 'main', 'claude-test-local', 'anthropic' }), 'with every field of the form')
+  if await(function() return thread('messy') and ui.selected_id == thread('messy').id end, 'the thread is listed') then
+    local messy = thread('messy')
+    eq(messy.provider, 'anthropic', 'the serve keeps the provider'); eq(messy.model, 'claude-test-local', 'and the model')
+    ck(not thread('nowhere'), 'the refused one left no thread')
+
+    -- x on a dirty thread: y, then only a typed yes sends discard=1
+    write_file(messy.cwd .. '/wip.txt', 'not saved\n')
+    local function screen()
+      local out = {}
+      ui:draw({ clear = function() end, puts = function(_, _, s) out[#out + 1] = s end }, 140, 30)
+      return table.concat(out, '\n')
+    end
+    await(function() ui:refresh(); local s = screen(); return s:find('messy', 1, true) and s:find('boggart/messy-', 1, true)
+      and s:find('+1 -0', 1, true) end, 'the list shows the name, the branch and the size of the change')
+    for _, answer in ipairs({ 'no', 'y', 'yes' }) do
+      sent = {}
+      ui.selected_id = messy.id; key('x')
+      ck(ui.confirm and #sent == 0, 'remove asks before it sends anything')
+      key('y')
+      await(function() return ui.editor and ui.editor.title:find('Uncommitted changes in messy', 1, true) end, 'dirty asks again')
+      ck(#sent == 1 and not sent[1].path:find('discard', 1, true), 'the first try does not discard')
+      paste(answer); special('enter')
+      if answer ~= 'yes' then
+        eq(ui.message, 'Kept messy', answer .. ' keeps it'); eq(#sent, 1, answer .. ' sends nothing more')
+        eq(read_file(messy.cwd .. '/wip.txt'), 'not saved\n', 'and the work is there')
+      end
+    end
+    await(function() return tostring(ui.message):find('Removed messy', 1, true) end, 'yes removes it')
+    ck(#sent == 2 and sent[2].method == 'DELETE' and sent[2].path == '/threads/' .. messy.id .. '?discard=1',
+      'with discard=1 and nothing more [' .. json.encode(sent) .. ']')
+    eq(uv.fs_stat(messy.cwd), nil, 'the worktree is gone')
+  end
+  wire.request = real_request
   local function row() for _, r in ipairs(ui.rows) do if r.id == tid then return r end end end
   await(function() ui:refresh(); return row() end, 'the row is listed')
   ui.selected_id = tid
