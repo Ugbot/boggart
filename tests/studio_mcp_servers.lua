@@ -22,7 +22,14 @@ local ok,err=xpcall(function()
   assert(rows.mock and rows.mock.state=='down' and rows.mock.reason=='connect timed out','a down server is listed with its state')
   assert(rows.rt and rows.rt.state=='connected' and #rows.rt.tools==1,'a connected one with its tools')
   assert(not rows.mock.off and rows.mock.root==root,'on in this project at first')
-  local function hit(id)for _,h in ipairs(view.hits)do if h.item and h.item.id==id then return h end end end
+  -- in this small window the button can be below the fold: scroll to it
+  local function hit(id)
+    view.scroll.y,view.scroll.to.y=0,0;frame()
+    for _=1,20 do
+      for _,h in ipairs(view.hits)do if h.item and h.item.id==id then return h end end
+      view.scroll.to.y=view.scroll.to.y+40;view.scroll.y=view.scroll.to.y;frame()
+    end
+  end
   view:select('mock');frame()
   local h=assert(hit('mcp-toggle'),'the detail offers Disable in this project')
   h.item.action();frame()

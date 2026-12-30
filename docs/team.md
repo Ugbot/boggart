@@ -52,7 +52,6 @@ Still open, each with its own ticket:
   hub on Postgres (BTEAM-26), and team folders beyond one repository
   (BTEAM-73).
 - **Presence**: chat surfaces beyond Slack (BTEAM-85).
-- **Studio**: roles and teams in the Library view (BTEAM-76).
 
 ## Principals
 

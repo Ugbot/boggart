@@ -158,7 +158,7 @@ function AgentView:new()
   self.pending = nil           -- { name, input, diff, path, decision }
   self.history, self.hpos = {}, 0
   self.docked = false
-  self.mode_hit, self.model_hit = nil, nil
+  self.mode_hit, self.model_hit, self.role_hit = nil, nil, nil
   self:_sync_history()
 
   -- The composer's modal context, in the neovim sense -- distinct from
@@ -712,15 +712,21 @@ function AgentView:submit(text, shown)
   self.read_token = spk and spk.settings().enabled and spk.stream_begin() or nil
 
   local fn = function()
-    local extra = {}
+    local extra, role_rec = {}, nil
     -- Same agent record the cTUI/REPL build: skills filter the tool set and
     -- agent_system lands in the prompt. Empty skills still means the whole
     -- registry, including studio-only drawing tools.
     if bog.thread and bog.thread.session_agent then
       local okag, rec = pcall(bog.thread.session_agent, bog.session, nil, text)
       if okag and rec and rec.opts then extra = rec.opts end
+      if bog.session.role then
+        -- A role narrows: when its record cannot be built (the role is gone, or
+        -- is for other teams) the turn stops rather than run with every tool.
+        if okag and rec and rec.role then role_rec = rec
+        else extra.refused = okag and "role '" .. tostring(bog.session.role) .. "' could not be applied" or tostring(rec) end
+      end
     end
-    local okrun, err = pcall(bog.api.run_on, bog.session, text,
+    local okrun, err = pcall(extra.refused and function() error(extra.refused, 0) end or bog.api.run_on, bog.session, text,
       function(chunk) self:stream(chunk) end,
       {
         async = true,
@@ -771,6 +777,10 @@ function AgentView:submit(text, shown)
         -- continues from the same place whichever way the user decides.
         run_tool = function(name, input)
           input = input or {}
+          -- outside the chat's role: refused before anything can ask or run
+          if role_rec and not bog.tools.allowed(role_rec.allow, name) then
+            return "Tool error: [permission_error] '" .. tostring(name) .. "' is not in role '" .. role_rec.role .. "'"
+          end
           -- A swarm orchestration tool (spawn/await/send/...) needs the bus and
           -- journal actually attached; stand the engine up the first time one is
           -- used. Lazy on purpose: a turn that never spawns never pays for it.
@@ -3674,6 +3684,14 @@ function AgentView:toolbar_items()
   return items
 end
 
+-- The role this chat runs as (lua/roles.lua, BTEAM-76), beside its model: it
+-- bounds the tools the next turn is offered.
+function AgentView:role_item()
+  local role = bog and bog.session and bog.session.role
+  return { label = role and ("Role: " .. role) or "No role", command = "agent:set-role",
+    tone = role and style.accent or nil, dim = not role }
+end
+
 function AgentView:composer_items()
   local items = self:attachment_items()
   for _, it in ipairs({
@@ -3681,6 +3699,7 @@ function AgentView:composer_items()
     { label = self:mode_label(), command = "agent:set-mode",
       tone = (self.mode == "auto") and (style.warn or style.accent) or nil },
     { label = self:model(), command = "agent:set-model", dim = true },
+    self:role_item(),
   }) do items[#items + 1] = it end
   -- Read aloud: on, every finished reply is spoken (per project, the same
   -- setting as /speak on). While something is being read the pill becomes
@@ -4478,6 +4497,8 @@ function AgentView:draw()
       self.mode_hit = hit
     elseif hit.item and hit.item.command == "agent:set-model" then
       self.model_hit = hit
+    elseif hit.item and hit.item.command == "agent:set-role" then
+      self.role_hit = hit
     end
   end
   local send_y = controls_wrap and below + gap or crow

@@ -125,6 +125,7 @@ M.tree = {
     { "Set model\u{2026}",     "agent:set-model" },
     { "Models\u{2026}",        "agent:models" },
     { "Roles\u{2026}",         "agent:roles" },
+    { "Run as role\u{2026}",   "agent:set-role" },
     { "Set endpoint\u{2026}",  "agent:set-endpoint" },
     { "Set API key\u{2026}",   "agent:set-api-key" },
     { "Approval mode\u{2026}", "agent:set-mode" },

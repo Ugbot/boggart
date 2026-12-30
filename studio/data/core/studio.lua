@@ -1087,6 +1087,32 @@ command.add(nil, {
     prompt("Model:", apply, current)
   end,
 
+  -- Run this chat as a role bundle (lua/roles.lua, BTEAM-76), or as none: the
+  -- next turn is offered only what the role holds. Only the roles this person
+  -- may see are listed.
+  ["agent:set-role"] = function()
+    local v = studio.view or studio.open_agent()
+    local R = require("roles")
+    local current = bog.session and bog.session.role
+    local function apply(name)
+      local was = bog.session.model
+      local role, err = R.use(bog.session, name)
+      if not role then core.error("%s", tostring(err)); return end
+      -- a role may bring its model, which is a model swap like any other
+      if bog.session.model ~= was and bog.reload_session then bog.reload_session("model swap") end
+      core.log(name and "role: %s" or "role: none (every tool)", name)
+      core.redraw = true
+    end
+    local items = { { label = "No role", hint = "every tool", checked = current == nil, action = function() apply(nil) end } }
+    for _, r in ipairs(R.list()) do
+      items[#items + 1] = { label = r.name, checked = r.name == current,
+        hint = string.format("v%d  %d member%s%s", r.version, #r.members, #r.members == 1 and "" or "s",
+          r.teams and ("  " .. table.concat(r.teams, ", ")) or ""),
+        action = function() apply(r.name) end }
+    end
+    if v and v.role_hit then menu.show(v.role_hit, items) else menu.show_center(items) end
+  end,
+
   ["agent:show-config"] = function()
     local masked, src = auth.masked()
     core.log("key %s (%s) | endpoint %s | model %s",

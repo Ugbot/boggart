@@ -124,6 +124,54 @@ core.add_thread(function()
     end
     v.submit = real_submit
     check(sent == "Climb the ivy beside the gate", "choices: clicking option 1 sent " .. tostring(sent))
+
+    -- 6. roles: the Library section, then the chip beside the model, whose
+    -- switch changes what the next turn is offered (run_on is stood in for, so
+    -- no model is asked). The role is this scenario's own and goes afterwards.
+    local R = require "roles"
+    local name = "uiaudit-reader"
+    R.delete(name)
+    check(R.create({ name = name, members = { "tool:read", "tool:code_search" } }), "roles: could not make a role")
+    local lib = studio.open_library("roles")
+    lib:refresh(true)
+    frame(8)
+    lib:select(name)
+    shot("roles-library")
+    local e = lib:selected()
+    check(e and e.key == name and e.role.version == 1 and #e.role.members == 2, "roles: the Library does not show the role")
+    v = studio.open_agent()
+    v.entries = {}
+    local real_run, role_before, offered = bog.api.run_on, bog.session.role, nil
+    bog.api.run_on = function(_, _, _, opts)
+      offered = {}
+      for _, t in ipairs(opts.tools and opts.tools() or {}) do offered[#offered + 1] = t.name end
+      table.sort(offered)
+    end
+    local function turn()
+      offered = nil
+      v:submit("hello")
+      for _ = 1, 100 do if not v.busy then break end; frame(1) end
+      return offered and table.concat(offered, ",") or "(no turn)"
+    end
+    local function switch(to)
+      frame(3)
+      for _, h in ipairs(v.hits) do
+        if h.item and h.item.command == "agent:set-role" then command.perform("agent:set-role"); break end
+      end
+      local menu = require "core.menu"
+      for i, it in ipairs(menu.items) do if it.label == to then menu.sel = i; menu.activate(); return end end
+      check(false, "roles: no '" .. to .. "' on the role chip")
+    end
+    switch("No role")
+    local every = turn()
+    switch(name)
+    local narrowed = turn()
+    shot("roles")
+    check_overlaps("roles")
+    check(hits_named("Role: " .. name) == 1, "roles: the chip does not name the role")
+    check(narrowed == "code_search,read" and every ~= narrowed, "roles: the next turn was offered " .. narrowed)
+    bog.api.run_on, bog.session.role = real_run, role_before
+    R.delete(name)
   end)
   check(ok, "audit raised: " .. tostring(err))
 

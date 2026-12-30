@@ -100,4 +100,15 @@ An `agent` artifact (`{"system", "model", "skills"}`, data only) is an agent
 spec loaded by name after the built-in ones, so a team role's `agent` can be a
 team spec too.
 
-Not yet: the Studio's role picker and Library view (BTEAM-76).
+## In Studio
+
+The Library's **Roles** section lists the roles you may see, with version,
+teams, model and members; **Teams** lists each team's members and the roles that
+name it. Both only show; `boggart role` and `boggart team` change them.
+
+The chip beside the model in the composer says which role the chat runs as (**No
+role**: every tool). Click it, or use Agent > Run as role, to switch; the next
+turn is offered only the role's set and any other call is refused. The role stays
+until you change it, also when you open another chat in the window. If the role
+is deleted, or you leave its teams, the next turn stops with the reason instead
+of running with every tool.

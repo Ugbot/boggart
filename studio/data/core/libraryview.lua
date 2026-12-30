@@ -28,10 +28,10 @@ local widgets = require "core.widgets"
 
 local LibraryView = View:extend()
 
-local SECTIONS = { "tools", "skills", "memory", "mcp", "workflows" }
+local SECTIONS = { "tools", "skills", "memory", "mcp", "workflows", "roles", "teams" }
 local LABEL = {
   tools = "Tools", skills = "Skills", memory = "Memory", mcp = "MCP",
-  workflows = "Workflows",
+  workflows = "Workflows", roles = "Roles", teams = "Teams",
 }
 
 -- What each section is, said once. This is the signpost the owner could not find
@@ -63,6 +63,14 @@ local EXPLAIN = {
     .. "held-out examples. Here: why each run used it, its source and steps, what it "
     .. "costs against doing the work by hand (verified outcomes only), and the "
     .. "controls -- mode, disable, roll back.",
+  roles =
+    "A role is a named, versioned bundle of skills, tools and MCP servers. A chat "
+    .. "that runs as one is offered nothing else: pick it on the Role chip beside the "
+    .. "model. Make one with `boggart role create NAME skill:... tool:... mcp:...`.",
+  teams =
+    "A team is a set of people and agents. A role or a shared artifact that names "
+    .. "teams is seen only by their members. Change one with "
+    .. "`boggart team add|remove TEAM PRINCIPAL`.",
 }
 
 -- How long a snapshot is trusted. The data behind this view is SQLite queries
@@ -260,6 +268,30 @@ local function mcp_entries()
   return out
 end
 
+-- The roles this person may see and the machine's teams (BTEAM-76): the same
+-- lists `boggart role list` and `boggart team list` print.
+local function role_entries()
+  local ok, roles = pcall(function() return require("roles").list() end)
+  local out = {}
+  for _, r in ipairs(ok and roles or {}) do
+    out[#out + 1] = { key = r.name, role = r,
+      sub = table.concat(r.members, " ") .. " " .. table.concat(r.teams or {}, " ") }
+  end
+  return out
+end
+local function team_entries(roles)
+  local ok, teams = pcall(function() return require("access").list() end)
+  local out = {}
+  for _, t in ipairs(ok and teams or {}) do
+    local held = {}
+    for _, e in ipairs(roles) do
+      for _, n in ipairs(e.role.teams or {}) do if n == t.team then held[#held + 1] = e.key end end
+    end
+    out[#out + 1] = { key = t.team, members = t.members, roles = held, sub = table.concat(t.members, " ") }
+  end
+  return out
+end
+
 -- Switch a server off or on for this project (.boggart/project.json): a
 -- turn here then neither sees nor calls its tools (lua/thread.lua).
 function LibraryView:toggle_mcp(e)
@@ -289,7 +321,7 @@ function LibraryView:new()
   self.searching = false
   self.sel = {}          -- section -> selected key, so going back returns you
   self.hits = {}
-  self.data = { tools = {}, skills = {}, memory = {}, mcp = {}, workflows = {} }
+  self.data = { tools = {}, skills = {}, memory = {}, mcp = {}, workflows = {}, roles = {}, teams = {} }
   self.test_result = nil -- tool name -> {ok, text, ms} from the last Test
   self.compare = nil     -- workflow key whose detail shows a diff, not source
   self.jumped = nil      -- { key, line, end_line }: the outline entry last jumped to
@@ -330,12 +362,15 @@ function LibraryView:refresh(force)
     force = false
   end
   self.last_refresh = now
+  local roles = role_entries()
   self.data = {
     tools = tool_entries(force),
     skills = skill_entries(),
     memory = memory_entries(self.committed),
     mcp = mcp_entries(),
     workflows = workflow_entries(),
+    roles = roles,
+    teams = team_entries(roles),
   }
   self.rev = self.rev + 1
   core.redraw = true
@@ -901,6 +936,36 @@ function LibraryView:mcp_detail(e, cols, head, body)
   end
 end
 
+function LibraryView:role_detail(e, cols, head, body)
+  local r = e.role
+  field(head, cols, "role", r.name, style.accent)
+  field(head, cols, "version", "v" .. r.version)
+  field(head, cols, "teams", r.teams and table.concat(r.teams, ", ") or (r.owner and "private" or "everyone here"))
+  if r.model then field(head, cols, "model", r.model) end
+  if r.agent then field(head, cols, "agent", r.agent) end
+  if r.source == "team" then field(head, cols, "source", "team binding, by " .. tostring(r.owner), style.dim) end
+  local here = bog and bog.session and bog.session.role == r.name
+  field(head, cols, "this chat", here and "runs as this role" or "does not run as it", here and style.good or style.dim)
+  blank(body)
+  if #r.members == 0 then wrap(body, "No members: a chat running as it is offered nothing.", style.dim, cols) end
+  for _, kind in ipairs({ { "skills", r.skills }, { "tools", r.tools }, { "MCP servers", r.mcp }, { "memory scopes", r.memory } }) do
+    if #kind[2] > 0 then
+      body[#body + 1] = seg(style.dim, "-- " .. kind[1] .. " --")
+      for _, n in ipairs(kind[2]) do body[#body + 1] = seg(style.text, n) end
+      blank(body)
+    end
+  end
+end
+
+function LibraryView:team_detail(e, cols, head, body)
+  field(head, cols, "team", e.key, style.accent)
+  field(head, cols, "roles", #e.roles > 0 and table.concat(e.roles, ", ") or "none")
+  blank(body)
+  body[#body + 1] = seg(style.dim, "-- members --")
+  if #e.members == 0 then body[#body + 1] = seg(style.dim, "none") end
+  for _, m in ipairs(e.members) do body[#body + 1] = seg(style.text, m) end
+end
+
 local function cost_line(c)
   if c.verdict == "not evaluated" then return "not evaluated" end
   local num = require("learning.inspect").num
@@ -1078,6 +1143,10 @@ function LibraryView:detail(cols)
     self:memory_detail(e, cols, head, body)
   elseif self.section == "workflows" then
     self:workflow_detail(e, cols, head, body)
+  elseif self.section == "roles" then
+    self:role_detail(e, cols, head, body)
+  elseif self.section == "teams" then
+    self:team_detail(e, cols, head, body)
   else
     self:mcp_detail(e, cols, head, body)
   end
@@ -1150,10 +1219,6 @@ function LibraryView:draw()
   local ex_rows = {}
   wrap(ex_rows, EXPLAIN[self.section] or "", style.dim, ex_cols)
 
-  local header_h = bh * 2 + vpad * 4 + #ex_rows * lh + vpad / 2
-  renderer.draw_rect(self.position.x, top, self.size.x, header_h, style.background2)
-  renderer.draw_rect(self.position.x, top + header_h - 1, self.size.x, 1, style.divider)
-
   local tabs = {}
   for _, s in ipairs(SECTIONS) do
     tabs[#tabs + 1] = { label = string.format("%s (%d)", LABEL[s], #(self.data[s] or {})),
@@ -1166,7 +1231,16 @@ function LibraryView:draw()
   local rl = "Refresh"
   local rw = widgets.width(font, rl)
   local rx = self.position.x + self.size.x - pad - rw
-  for _, hit in ipairs(widgets.row(font, tabs, x0, top + vpad, self.mouse,
+  -- Tabs that do not fit beside Refresh go on a further row: a section must be
+  -- reachable at any width.
+  local _, tabs_bottom = widgets.wrap_layout(font, tabs, x0, top + vpad, rx - style.padding.x)
+  local tabs_h = tabs_bottom - top - vpad
+
+  local header_h = tabs_h + bh + vpad * 4 + #ex_rows * lh + vpad / 2
+  renderer.draw_rect(self.position.x, top, self.size.x, header_h, style.background2)
+  renderer.draw_rect(self.position.x, top + header_h - 1, self.size.x, 1, style.divider)
+
+  for _, hit in ipairs(widgets.wrap_row(font, tabs, x0, top + vpad, self.mouse,
                                    rx - style.padding.x)) do
     local id = hit.item.id
     add(hit, id, function() self:set_section(id) end)
@@ -1178,7 +1252,7 @@ function LibraryView:draw()
 
   -- The search box. Typing anywhere in the view lands here, so it is focused by
   -- use rather than by ceremony; the border says whether it has the keyboard.
-  local sy = top + vpad * 2 + bh
+  local sy = top + vpad * 2 + tabs_h
   local sh = bh
   renderer.draw_rect(x0, sy, full, sh, style.background)
   local border = self.searching and style.accent or style.divider
@@ -1254,6 +1328,10 @@ function LibraryView:draw()
         tag = (e.origin == "built-in") and "" or e.origin
       elseif self.section == "workflows" then
         tag = e.active and ("v" .. e.active.version) or "off"
+      elseif self.section == "roles" then
+        tag = "v" .. e.role.version
+      elseif self.section == "teams" then
+        tag = tostring(#e.members)
       elseif self.section == "mcp" then
         tag = e.off and "off here" or (e.state == "connected" and tostring(#e.tools) or e.state)
       end
