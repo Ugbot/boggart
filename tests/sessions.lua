@@ -121,6 +121,14 @@ local child = bog.store.thread_create{ parent_id = id, title = "worker", status 
 local live = bog.store.thread_create{ title = "live agent", status = "running" }
 eq(count(), before_prune + 7, "seven more rows, four of them blank")
 
+-- opening the store sweeps too, and a worker thread opens it while the turn it
+-- is for has a row and nothing said yet: that one is not junk
+eq(bog.store.prune_empty_sessions(3600), 0, "a blank row made just now is left when the store opens")
+local w_opened = false
+worker.spawn([[ if not bog.db then bog.store.open() end; worker.post("open") ]],
+  { on_message = function() w_opened = true end })
+require("workers").wait_until(function() return w_opened end, 60)
+ok(w_opened and count() == before_prune + 7, "and by a worker thread that opens it")
 local removed = bog.store.prune_empty_sessions()
 eq(removed, 4, "prune removes exactly the blank ones")
 eq(count(), before_prune + 3, "and leaves the rest")

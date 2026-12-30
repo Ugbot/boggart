@@ -815,9 +815,11 @@ function M.open(path_override)
   end)
   -- Sweep out blank sessions left by the era when starting a conversation
   -- created a row before anyone had said anything. Silent when there are none,
-  -- which is every run after the first.
+  -- which is every run after the first. Not a row of the last hour: it can be
+  -- that of a turn just starting, here (its worker opens the store too) or in
+  -- another process, and with its row that conversation would be lost.
   pcall(function()
-    local n = M.prune_empty_sessions()
+    local n = M.prune_empty_sessions(3600)
     if n and n > 0 then
       bog.log(string.format("removed %d empty session%s", n, n == 1 and "" or "s"))
     end
@@ -1647,14 +1649,16 @@ end
 -- a single word into is left alone. Nor does it take a session a thread record
 -- points at: a thread made before its first turn owns an empty session on
 -- purpose, and deleting it would leave the thread pointing at nothing. Nor one
--- that started an agent, whose transcript would go with it.
-function M.prune_empty_sessions()
+-- that started an agent, whose transcript would go with it. min_age_s leaves
+-- the rows younger than that.
+function M.prune_empty_sessions(min_age_s)
   if not bog.db then return 0 end
   local sql = "SELECT id FROM sessions WHERE (messages IS NULL OR messages = '[]') "
     .. "AND (title IS NULL OR title = '') AND parent_id IS NULL "
     .. "AND (status IS NULL OR status <> 'running') "
     .. "AND id NOT IN (SELECT session_id FROM threads WHERE session_id IS NOT NULL) "
     .. "AND id NOT IN (SELECT parent_id FROM sessions WHERE parent_id IS NOT NULL)"
+  if min_age_s then sql = sql .. string.format(" AND COALESCE(updated, created, 0) <= %d", now() - min_age_s) end
   if #bog.db:query(sql .. " LIMIT 1") == 0 then return 0 end
   local gone = require("evidence_retention").delete_sessions(bog.db, function(db)
     local ids = {}
