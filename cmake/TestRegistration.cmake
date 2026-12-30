@@ -34,7 +34,8 @@
 #           ENVIRONMENT property sets it): it overrides every stored endpoint,
 #           and route and route_override failed in a shell that exports it.
 #           So is BOGGART_HOME: exported, it beats HOME, and every suite of
-#           the run shares one store (control, lifecycle, BTEST-46);
+#           the run shares one store (control, lifecycle, BTEST-46). On Linux
+#           XDG_DATA_HOME does the same, and `boggart test` always sets it;
 #         - FRESH (needs HOMES): <HOMES>/<name> is emptied before every run by a
 #           setup test, <name>_fresh_home (FIXTURES_SETUP <name>_home). The
 #           build keeps testhome/ between runs, so a suite whose assertions
@@ -71,7 +72,8 @@ function(_boggart_isolate_home name home)
     endif()
   endif()
   set_property(TEST "${name}" APPEND PROPERTY ENVIRONMENT ${_add})
-  foreach(_var ANTHROPIC_BASE_URL BOGGART_HOME TEST_REPORT TEST_TIMEOUT)
+  foreach(_var ANTHROPIC_BASE_URL BOGGART_HOME TEST_REPORT TEST_TIMEOUT
+      XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME)
     if(NOT _env MATCHES "(^|;)${_var}=")
       set_property(TEST "${name}" APPEND PROPERTY ENVIRONMENT_MODIFICATION "${_var}=unset:")
     endif()

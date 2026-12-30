@@ -206,6 +206,9 @@ if not h:find("/homes/home$") then io.write("HOME=", h, "\n") return 1 end
 if (os.getenv("CLAUDE_CONFIG_DIR") or "") ~= "" then io.write("CLAUDE_CONFIG_DIR set\n") return 1 end
 if os.getenv("ANTHROPIC_BASE_URL") then io.write("ANTHROPIC_BASE_URL set\n") return 1 end
 if os.getenv("BOGGART_HOME") then io.write("BOGGART_HOME set\n") return 1 end
+for _, k in ipairs({ "CONFIG", "DATA", "STATE", "CACHE" }) do
+  if os.getenv("XDG_" .. k .. "_HOME") then io.write("XDG_" .. k .. "_HOME set\n") return 1 end
+end
 return 0
 ]])
 -- Leaves a marker in its HOME and fails if the last run's marker is still
@@ -263,7 +266,8 @@ ok(x3 ~= 0 and xo3:find("gone.lua", 1, true) ~= nil, "and an entry with no file 
 -- run from a shell that exports an endpoint and a data directory: the home
 -- suite must see neither
 local c4, o4 = run({ cmake, "-E", "env", "ANTHROPIC_BASE_URL=http://127.0.0.1:9",
-  "BOGGART_HOME=" .. root .. "/exported",
+  "BOGGART_HOME=" .. root .. "/exported", "XDG_DATA_HOME=" .. root .. "/exported", "XDG_CONFIG_HOME=" .. root .. "/exported",
+  "XDG_STATE_HOME=" .. root .. "/exported", "XDG_CACHE_HOME=" .. root .. "/exported",
   ctest, "--test-dir", root .. "/b", "--output-on-failure" })
 ok(c4 == 0, "ctest exits 0 when one suite skips and the rest pass", o4)
 ok(o4:match("skip [ .]*%*+Skipped") ~= nil, "exit 77 is reported Skipped", o4)

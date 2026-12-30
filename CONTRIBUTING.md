@@ -50,7 +50,9 @@ ninja -C build core-parity       # the CLI and the studio are one engine
 `boggart test` reads [`boggart.tests.lua`](./boggart.tests.lua): it configures,
 builds and runs the ctest suites labelled `gate`, with no keys in their
 environment. `./boggart test --profile quick` is the faster set, and `--json`
-prints the verdict record ([docs/testrun.md](./docs/testrun.md)).
+prints the verdict record ([docs/testrun.md](./docs/testrun.md)). The first
+configure downloads the pinned sources of the libraries; after that neither
+profile needs a network.
 
 If you touched the studio, also:
 

@@ -293,7 +293,8 @@ function M.git_state(root)
   local sha = head:match("^(%x+)")
   if not sha then return nil, nil end
   local st = git(root, { "status", "--porcelain", "--untracked-files=normal" })
-  return sha, st ~= nil and st:match("%S") ~= nil or nil
+  if st == nil then return sha, nil end
+  return sha, st:match("%S") ~= nil
 end
 
 -- overlay: the files testrun.golden found, in either mode; only a gate run
