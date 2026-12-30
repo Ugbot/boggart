@@ -908,8 +908,46 @@ local function checkpoint(dir, ref)
   return git.checkpoint(dir, ref)
 end
 
+-- Where a rebase or a bisect of refs/heads/<branch> is in progress, or nil |
+-- nil, why. `git worktree list` shows such a worktree as detached, but the
+-- branch is still in use there: `git branch -D` refuses it, and git reads the
+-- same files to know (BMUX-302).
+local function mid_operation_at(repo, branch)
+  local common, code = gitrun(repo, { "rev-parse", "--git-common-dir" })
+  common = type(common) == "string" and common:gsub("[\r\n]+$", "") or ""
+  if code ~= 0 or common == "" then return nil, "git rev-parse failed" end
+  if common:sub(1, 1) ~= "/" and not common:match("^%a:[/\\]") then common = repo .. "/" .. common end
+  local function lines(path)
+    if not sys.lstat(path) then return {} end
+    local f = io.open(path, "rb")
+    local s = f and f:read("a")
+    if f then f:close() end
+    if not s then return nil end
+    local t = {}
+    for l in s:gmatch("[^\r\n]+") do t[#t + 1] = l end
+    return t
+  end
+  local dirs = { common }
+  for _, n in ipairs(sys.listdir(common .. "/worktrees") or {}) do dirs[#dirs + 1] = common .. "/worktrees/" .. n end
+  local ref = "refs/heads/" .. branch
+  for i, d in ipairs(dirs) do
+    for _, f in ipairs({ "rebase-merge/head-name", "rebase-apply/head-name", "rebase-merge/update-refs", "BISECT_START" }) do
+      local t = lines(d .. "/" .. f)
+      if not t then return nil, "cannot read " .. d .. "/" .. f end
+      for _, l in ipairs(t) do
+        if l == ref or (f == "BISECT_START" and l == branch) then
+          local wt = i > 1 and lines(d .. "/gitdir")
+          return wt and wt[1] and wt[1]:gsub("/%.git$", "") or repo
+        end
+      end
+    end
+  end
+  return nil
+end
+
 -- Where refs/heads/<branch> is checked out, among repo's worktrees (the
--- main checkout included), or nil.
+-- main checkout included), or nil. A worktree in the middle of rebasing or
+-- bisecting the branch counts.
 local function checked_out_at(repo, branch)
   local out, code = gitrun(repo, { "worktree", "list", "--porcelain" })
   if code ~= 0 or type(out) ~= "string" then return nil, "git worktree list failed" end
@@ -919,7 +957,7 @@ local function checked_out_at(repo, branch)
     if p then path = p end
     if line == "branch refs/heads/" .. branch then return path or "?" end
   end
-  return nil
+  return mid_operation_at(repo, branch)
 end
 
 -- test seam (BMUX-248): hooks.before_branch_delete(repo, branch, head) runs

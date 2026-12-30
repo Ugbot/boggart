@@ -102,9 +102,10 @@ static void on_git_exit(uv_process_t *proc, int64_t status, int term_signal) {
  * synchronous git call runs on the caller's thread -- often the serve loop --
  * so one that hangs (a stuck lock, a slow filesystem, a hook waiting on
  * something) must not hang the process. BOGGART_GIT_TIMEOUT_S, default
- * GIT_SYNC_TIMEOUT_S; 0 or less turns the deadline off. On expiry the child is
- * killed, the capture pipes are closed (a grandchild such as a hook may still
- * hold them), and the call returns exit code 124 with the reason in the output. */
+ * GIT_SYNC_TIMEOUT_S; 0 or less turns the deadline off. On expiry the child's
+ * process group is killed (a hook's or an alias's own children with it), the
+ * capture pipes are closed, and the call returns exit code 124 with the reason
+ * in the output. */
 #define GIT_SYNC_TIMEOUT_S 300
 static uint64_t git_timeout_ms(void) {
   const char *e = getenv("BOGGART_GIT_TIMEOUT_S");
@@ -126,7 +127,13 @@ static void on_git_deadline(uv_timer_t *t) {
   r->timed_out = 1;
   static const char msg[] = "\nboggart: git did not finish before its deadline (BOGGART_GIT_TIMEOUT_S); killed";
   gbuf_append(&r->out, msg, sizeof msg - 1);
+#ifdef _WIN32
   uv_process_kill(r->proc, SIGKILL);
+#else
+  /* git leads its own group (UV_PROCESS_DETACHED); not reaped yet, or
+   * r->exited would be set, so the pid is still its own */
+  if (r->proc->pid <= 1 || kill(-r->proc->pid, SIGKILL) != 0) uv_process_kill(r->proc, SIGKILL);
+#endif
   for (int i = 0; i < 2; i++) {
     uv_pipe_t *p = r->pipes[i];
     if (p && !uv_is_closing((uv_handle_t *)p)) {
@@ -260,6 +267,9 @@ static int git_spawn(const char *cwd, char *const *argv, const gitopts *o,
   opts.cwd = cwd;
   opts.env = child_env;
   opts.exit_cb = on_git_exit;
+#ifndef _WIN32
+  opts.flags = UV_PROCESS_DETACHED; /* its own process group, see on_git_deadline */
+#endif
   opts.stdio_count = 3;
   opts.stdio = stdio;
   stdio[0].flags = UV_IGNORE;
@@ -1025,12 +1035,24 @@ static void gitjob_run(void *p) {
       free(refname);
       if (exists == 0) { gj_fail(j, "branch exists: %s", j->branch); return; }
     }
+    uv_fs_t req;
+    int fresh = uv_fs_lstat(NULL, &req, j->path, NULL) != 0; /* nothing there before us */
+    uv_fs_req_cleanup(&req);
     char *argv_b[] = { "git", "worktree", "add", "-b", j->branch, j->path, j->ref, NULL };
     char *argv_d[] = { "git", "worktree", "add", j->path, j->ref, NULL };
     gbuf out; long code = -1; memset(&out, 0, sizeof out);
     if (git_exec_user(j->dir, j->branch ? argv_b : argv_d, &out, &code) != 0 || code != 0)
       gj_fail(j, "worktree add failed: %s", out.data);
     free(out.data);
+    /* Killed at the deadline, it may leave the worktree registered (locked,
+     * if it was still being filled: hence the second --force) and the new
+     * branch, which nothing would ever collect. */
+    if (j->failed && code == 124 && fresh) {
+      char *rmwt[] = { "git", "worktree", "remove", "--force", "--force", j->path, NULL };
+      char *rmbr[] = { "git", "branch", "-D", j->branch, NULL };
+      git_status(j->dir, rmwt);
+      if (j->branch) git_status(j->dir, rmbr);
+    }
     return; }
   case GJ_WT_REMOVE: {
     char *argv[] = { "git", "worktree", "remove", "--force", j->path, NULL };

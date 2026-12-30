@@ -120,6 +120,17 @@ function M.current_branch_any(dir)
   return git.current_branch(dir)
 end
 
+-- drop_partial_add(dir, path, branch?): what a `git worktree add` killed at
+-- its deadline may leave, the worktree (locked while git still fills it, so
+-- forced twice) and the new branch; no thread row names them, so no gc would
+-- find them. Only for a path where nothing stood before the add. No hooks: a
+-- hook may be what hung.
+local function drop_partial_add(dir, path, branch)
+  local nohooks = "core.hooksPath=/dev/null"
+  pcall(M.git_any, dir, { "-c", nohooks, "worktree", "remove", "--force", "--force", path })
+  if branch then pcall(M.git_any, dir, { "-c", nohooks, "branch", "-D", branch }) end
+end
+
 -- worktree_add_any(dir, path, ref, branch?) -> true | nil, why: git.worktree_add's
 -- policy (a valid, new branch; refused before git touches the filesystem, with
 -- the same "invalid branch name:" / "branch exists:" messages)
@@ -133,7 +144,9 @@ function M.worktree_add_any(dir, path, ref, branch)
     if c2 == 0 then return nil, "branch exists: " .. branch end
   end
   local args = branch and { "worktree", "add", "-b", branch, path, ref } or { "worktree", "add", path, ref }
+  local fresh = sys.lstat(path) == nil
   local out, code = M.run_git(dir, args)
+  if out == nil and fresh then drop_partial_add(dir, path, branch) end
   if out == nil or code ~= 0 then return nil, "worktree add failed: " .. tostring(out or code) end
   return true
 end
@@ -251,7 +264,10 @@ function M.worktree_open(dir, path, ref, branch, opts)
     local args = { "worktree", "add", "--no-checkout" }
     if branch then args[#args + 1] = "-b"; args[#args + 1] = branch end
     args[#args + 1] = path; args[#args + 1] = ref
+    local fresh = sys.lstat(path) == nil
     local out, code = M.git_any(dir, args)
+    -- -1: off the loop, git did not finish; 124: the C call's deadline
+    if (code == -1 or code == 124) and fresh then drop_partial_add(dir, path, branch) end
     if code ~= 0 then return nil, "worktree add failed: " .. tostring(out) end
   end
   local function undo(why)

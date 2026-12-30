@@ -769,6 +769,79 @@ if SEP == "/" then
   local v2, vc2 = git.run(".", { "--version" })
   eq(vc2, 0, "BOGGART_GIT_TIMEOUT_S=0 turns the deadline off (" .. tostring(v2) .. ")")
   uv.os_unsetenv("BOGGART_GIT_TIMEOUT_S")
+
+  -- what git started (a hook's or an alias's own children) dies with it
+  -- (BMUX-302): git leads a process group and the group is killed
+  local dd = assert(uv.fs_mkdtemp((sys.tmpdir() or "/tmp") .. "/bog-gitdl-XXXXXX"))
+  local function slurp(p)
+    local f = io.open(p, "rb"); if not f then return nil end
+    local s = f:read("a"); f:close(); return s
+  end
+  local function gone(pid)
+    local t = uv.hrtime()
+    while uv.kill(pid, 0) == 0 do
+      if (uv.hrtime() - t) / 1e9 > 10 then uv.kill(pid, "sigkill"); return false end
+      uv.sleep(20)
+    end
+    return true
+  end
+  uv.os_setenv("BOGGART_GIT_TIMEOUT_S", "3")
+  local _, kc = git.run(".", { "-c", "alias.boghang=!sleep 61 & echo $! > '" .. dd .. "/pid'; wait", "boghang" })
+  eq(kc, 124, "an alias waiting on its own child is killed at the deadline")
+  local kid = tonumber((slurp(dd .. "/pid") or ""):match("%d+"))
+  ok(kid ~= nil, "... which had started")
+  if kid then ok(gone(kid), "... and the child it left is killed too") end
+  uv.os_unsetenv("BOGGART_GIT_TIMEOUT_S")
+
+  -- a worktree add killed at its deadline leaves neither the worktree nor the
+  -- new branch: nothing has a row for them, so no gc would find them
+  local R = dd .. "/r"
+  assert(sys.mkdir_p(R))
+  g(R, { "init", "-q", "-b", "main" })
+  write(R .. "/base.txt", "base\n")
+  g(R, { "add", "base.txt" }); g(R, { "commit", "-q", "-m", "base" })
+  write(R .. "/.git/hooks/post-checkout", "#!/bin/sh\necho x >> '" .. dd .. "/ran'\nsleep 61\n")
+  assert(uv.fs_chmod(R .. "/.git/hooks/post-checkout", 493))
+  local ship = require("ship")
+  local sched = require("sched")
+  local function killed_add(label, fn)
+    local before = #(slurp(dd .. "/ran") or "")
+    local path, branch = dd .. "/wt-" .. label, "boggart/" .. label
+    uv.os_setenv("BOGGART_GIT_TIMEOUT_S", "3")
+    local added, why = fn(path, branch)
+    uv.os_unsetenv("BOGGART_GIT_TIMEOUT_S")
+    ok(not added, label .. ": the add fails (" .. tostring(why) .. ")")
+    ok(#(slurp(dd .. "/ran") or "") > before, label .. ": git had made the worktree by then")
+    ok(sys.stat(path) == nil, label .. ": its directory is gone")
+    ok(not g(R, { "worktree", "list", "--porcelain" }):find("wt-" .. label, 1, true), label .. ": it is not registered")
+    eq(g(R, { "branch", "--list", branch }), "", label .. ": the new branch is gone")
+  end
+  killed_add("direct", function(p, b) return ship.worktree_open(R, p, "HEAD", b) end)
+  killed_add("actor", function(p, b)
+    local saved, res = ship.TIMEOUT_S, nil
+    ship.TIMEOUT_S = 3
+    sched.add("gitws-add", coroutine.create(function()
+      res = table.pack(ship.offloop(ship.worktree_open, R, p, "HEAD", b))
+    end))
+    sched.run({ should_stop = function() return not sched.alive("gitws-add") end })
+    ship.TIMEOUT_S = saved
+    if not res then return nil, "never came back" end
+    return res[1], res[2]
+  end)
+  -- a sparse add checks nothing out, so no post-checkout: the hook that runs
+  -- once the branch is made stops it there, before the worktree is whole
+  write(R .. "/.git/hooks/reference-transaction", "#!/bin/sh\n[ \"$1\" = committed ] || exit 0\n"
+    .. "grep -q ' 0\\{40\\} refs/heads/boggart/sparse' && exit 0\necho x >> '" .. dd .. "/ran'\nsleep 61\n")
+  assert(uv.fs_chmod(R .. "/.git/hooks/reference-transaction", 493))
+  killed_add("sparse", function(p, b) return ship.worktree_open(R, p, "HEAD", b, { sparse = { "sub" } }) end)
+  -- a worktree that was at the path before the call is not ours to remove
+  uv.os_unsetenv("BOGGART_GIT_TIMEOUT_S")
+  write(R .. "/.git/hooks/post-checkout", "#!/bin/sh\nexit 0\n")
+  write(R .. "/.git/hooks/reference-transaction", "#!/bin/sh\nexit 0\n")
+  g(R, { "worktree", "add", "-q", "-b", "mine", dd .. "/mine", "HEAD" })
+  write(dd .. "/mine/work.txt", "work\n")
+  local again = git.worktree_add(R, dd .. "/mine", "HEAD", "boggart/other")
+  ok(not again and sys.stat(dd .. "/mine/work.txt") ~= nil, "an add at an existing worktree fails and leaves it alone")
 end
 
 io.write(string.format("gitws: %d passed, %d failed\n", passed, failed))

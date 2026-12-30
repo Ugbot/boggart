@@ -1494,12 +1494,14 @@ gh or a fetch was being asked) refuses with `head_moved` and keeps the
 worktree and the branch (BMUX-248). The branch itself goes by
 compare-and-delete (`git update-ref -d refs/heads/<b> <judged head>`), so a
 commit that reaches it even after the last check keeps it (the report says
-`branch_kept`), and a branch checked out in another worktree is never
-deleted.
+`branch_kept`), and a branch checked out in another worktree, or being
+rebased or bisected in one, is never deleted.
 
 Every synchronous git call (`git.run` and the C helpers built on it) has a
 deadline: `BOGGART_GIT_TIMEOUT_S`, default 300 s, `0` turns it off. A git that
-does not finish in time is killed and the call returns exit code 124.
+does not finish in time is killed with everything it started (hooks, aliases)
+and the call returns exit code 124. A `git worktree add` killed that way takes
+its half-made worktree and new branch with it.
 
 **Auto cleanup on landing (BMUX-258).** Off by default. With
 `threads.auto_cleanup` on (`POST /threads/auto_cleanup {on: true}`, stored as

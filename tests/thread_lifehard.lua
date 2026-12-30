@@ -186,6 +186,29 @@ local result_ok, result_err = xpcall(function()
   eq((sh("git -C " .. q(own) .. " symbolic-ref HEAD")), "refs/heads/" .. E.branch, "... the person's checkout is intact")
   sh(G .. "worktree remove --force " .. q(own))
 
+  -- a checkout in the middle of a rebase or a bisect of the branch shows as
+  -- detached in `git worktree list`; `git branch -D` refuses it and so does
+  -- the delete (BMUX-302)
+  for _, st in ipairs({
+    { "rebase", "GIT_SEQUENCE_EDITOR=true git -C %s rebase -q -i --exec false HEAD~1" },
+    { "bisect", "git -C %s bisect start HEAD HEAD~2" },
+  }) do
+    local br = "mid-" .. st[1]
+    local dir = F.real .. "/lh-" .. br
+    sh(G .. "worktree add -q -b " .. br .. " " .. q(dir) .. " main")
+    sh(st[2]:format(q(dir)))
+    local list = sh("git -C " .. q(dir) .. " worktree list --porcelain")
+    ok(not list:find("branch refs/heads/" .. br, 1, true), st[1] .. ": the worktree shows no branch")
+    local head = head_of(G, br)
+    local okd, whyd = ts.delete_judged_branch(repo, br, head)
+    ok(not okd and tostring(whyd):find(dir, 1, true) ~= nil, st[1] .. ": the branch is refused as checked out ("
+      .. tostring(whyd) .. ")")
+    eq(head_of(G, br), head, "... and kept")
+    sh("git -C " .. q(dir) .. " " .. (st[1] == "rebase" and "rebase --abort" or "bisect reset"))
+    sh(G .. "worktree remove --force " .. q(dir))
+    eq(ts.delete_judged_branch(repo, br, head), true, "... once the worktree is gone it deletes")
+  end
+
   -- nothing in the way: compare-and-delete deletes the judged branch
   local H = assert(ts.create_worktree{ repo = repo, title = "plain landed", base = "main" })
   land(H, "h1.txt")
