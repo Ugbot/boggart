@@ -30,7 +30,8 @@ local function directory()
   local home=bog and bog.userdir
   local template=home and home..'/bmux-pane-XXXXXX'
   -- sun_path is 104 bytes on macOS: keep '<dir>/pane.sock' well inside it.
-  if not template or #template>80 then template='/tmp/boggart-pane-XXXXXX'end
+  if not template or #template>80 then template=sys.tmpdir()..'/boggart-pane-XXXXXX'end
+  if #template>80 then template='/tmp/boggart-pane-XXXXXX'end
   return uv.fs_mkdtemp(template)
 end
 

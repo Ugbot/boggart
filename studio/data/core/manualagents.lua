@@ -5,6 +5,7 @@ local M={}
 function M.start()
   if M.server then return end
   local template=bog.userdir..'/bmux-XXXXXX'
+  if #template>80 then template=sys.tmpdir()..'/boggart-bmux-XXXXXX'end
   if #template>80 then template='/tmp/boggart-bmux-XXXXXX'end
   local directory,why_dir=uv.fs_mkdtemp(template);assert(directory,why_dir)
   M.service=require('manualfleet').new{registry=registry,clock=system.get_time,changed=function()core.redraw=true end}

@@ -38,6 +38,13 @@ end
 local ok,why=xpcall(function()
   assert(control.start{socket=socket})
   assert(control.panes,'the pane host is up')
+  -- a home too long for a socket: the pane socket goes in TMPDIR, not in /tmp
+  if #sys.tmpdir()<=60 then
+    local home=bog.userdir;bog.userdir=dir..'/'..('h'):rep(80)
+    local long=assert(require('bmux.panes').new{terminals={pane_context=function()end}});bog.userdir=home
+    long:close()
+    assert(long.directory:find(sys.tmpdir()..'/boggart-pane-',1,true)==1 and not uv.fs_stat(long.directory),long.directory)
+  end
   local T=control.terminals
   -- a pane whose program is the provider CLI itself
   local direct=assert(T:open{cmd=bin..'/claude',args={'30'},cwd=dir})
