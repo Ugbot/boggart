@@ -221,7 +221,7 @@ end
 -- ---- owner lease -----------------------------------------------------------
 -- A lease says which process is driving a thread, until when. lease_until is
 -- wall-clock milliseconds. A lease is live while it has not expired and, when
--- the owner is on this host, its pid still runs -- so a crashed owner's lease
+-- the owner is on this machine (same_machine), its pid still runs -- so a crashed owner's lease
 -- frees itself without waiting out the TTL. An owner on another host cannot be
 -- probed from here; its lease is trusted until it expires.
 local function hostname()
@@ -229,6 +229,54 @@ local function hostname()
   return ok and h or "localhost"
 end
 M.hostname = hostname
+
+-- The machine's stable id (sys.machine_id: the platform UUID on macOS,
+-- /etc/machine-id elsewhere), or nil. Read once: it does not change.
+local machine_cache
+function M.machine_id()
+  if machine_cache == nil then
+    local ok, m = pcall(function() return sys.machine_id and sys.machine_id() end)
+    machine_cache = ok and type(m) == "string" and m ~= "" and m or false
+  end
+  return machine_cache or nil
+end
+
+-- What a pid of this process's means: this boot of the kernel and this pid
+-- namespace ("<boot id> pid:[n]"), or nil where /proc has neither (macOS).
+-- Two processes that share it can probe each other's pids; a container, a
+-- cloned VM or a machine since rebooted cannot, whatever ids they share.
+local space_cache
+function M.pid_space()
+  if space_cache == nil then
+    space_cache = false
+    local f = io.open("/proc/sys/kernel/random/boot_id", "rb")
+    local boot = f and f:read("l")
+    if f then f:close() end
+    local ns = uv.fs_readlink("/proc/self/ns/pid")
+    if boot and boot ~= "" and ns then space_cache = boot .. " " .. ns end
+  end
+  return space_cache or nil
+end
+
+-- same_machine(o) -> can the pid of an owner {host, mid, space} be probed
+-- here? The pid space decides when it is the same one, whatever the host is
+-- called by now. A different one is this machine only under the same name (it
+-- rebooted, or the container restarted): under another name the shared
+-- machine id is a container's or a clone's (BMUX-303). With no space on one
+-- side, the machine id says (macOS renames the host on a network change,
+-- BMUX-235), and with no id either, the hostname.
+function M.same_machine(o)
+  local mid, space = M.machine_id(), M.pid_space()
+  if o.space and space then
+    if o.space == space then return true end
+    if o.host ~= hostname() then return false end
+  end
+  if o.mid and mid then return o.mid == mid end
+  return o.host == hostname()
+end
+local function here(row)
+  return M.same_machine({ host = row.owner_host, mid = row.owner_mid, space = row.owner_space })
+end
 
 function M.pid_alive(pid)
   pid = math.tointeger(pid)
@@ -271,16 +319,18 @@ function M.pid_started(pid)
   return nil
 end
 
+local OWNER = "owner_pid,owner_host,owner_mid,owner_space,lease_until"
+
 local function live(row)
   if not row or not row.lease_until or not row.owner_pid then return false end
   if row.lease_until <= now_ms() then return false end
-  if row.owner_host == hostname() then return M.pid_alive(row.owner_pid) end
+  if here(row) then return M.pid_alive(row.owner_pid) end
   return true
 end
 
 function M.lease_live(id)
   local row = type(id) == "string"
-    and db():query("SELECT owner_pid,owner_host,lease_until FROM threads WHERE id=?", { id })[1]
+    and db():query("SELECT " .. OWNER .. " FROM threads WHERE id=?", { id })[1]
   return live(row)
 end
 
@@ -288,9 +338,9 @@ end
 -- lease on the thread when a process other than `pid` on this host holds it.
 function M.lease_other(id, pid)
   if type(id) ~= "string" then return nil end
-  local row = db():query("SELECT owner_pid,owner_host,lease_until FROM threads WHERE id=?", { id })[1]
+  local row = db():query("SELECT " .. OWNER .. " FROM threads WHERE id=?", { id })[1]
   if not live(row) then return nil end
-  if row.owner_pid == math.tointeger(pid) and row.owner_host == hostname() then return nil end
+  if row.owner_pid == math.tointeger(pid) and here(row) then return nil end
   return row
 end
 
@@ -304,19 +354,20 @@ function M.lease(id, pid, ttl_s, quiet)
   if not pid or pid < 1 then return nil, "lease needs a pid" end
   ttl_s = tonumber(ttl_s) or 30
   local host = hostname()
-  local row = db():query("SELECT owner_pid,owner_host,lease_until FROM threads WHERE id=?", { id })[1]
+  local row = db():query("SELECT " .. OWNER .. " FROM threads WHERE id=?", { id })[1]
   if not row then return nil, "no such thread: " .. tostring(id) end
-  if live(row) and not (row.owner_pid == pid and row.owner_host == host) then
+  if live(row) and not (row.owner_pid == pid and here(row)) then
     return nil, string.format("thread %s is leased by pid %s on %s", id,
       tostring(row.owner_pid), tostring(row.owner_host))
   end
-  local r, err = db():run("UPDATE threads SET owner_pid=?, owner_host=?, lease_until=?, "
+  local r, err = db():run("UPDATE threads SET owner_pid=?, owner_host=?, "
+    .. "owner_mid=NULLIF(?,''), owner_space=NULLIF(?,''), lease_until=?, "
     .. "updated=CASE WHEN ?=1 THEN updated ELSE ? END "
     .. "WHERE id=? AND COALESCE(owner_pid,-1)=? AND COALESCE(owner_host,'')=? "
     .. "AND COALESCE(lease_until,-1)=?",
     -- Sentinels rather than NULLs: a nil in the middle of a parameter array
     -- is a hole, and the binder may stop counting at it.
-    { pid, host, now_ms() + math.floor(ttl_s * 1000), quiet and 1 or 0, os.time(), id,
+    { pid, host, M.machine_id() or "", M.pid_space() or "", now_ms() + math.floor(ttl_s * 1000), quiet and 1 or 0, os.time(), id,
       row.owner_pid or -1, row.owner_host or "", row.lease_until or -1 })
   if not r then return nil, err end
   if r.changes == 0 then return nil, "thread " .. id .. " lease changed underneath; retry" end
@@ -327,9 +378,12 @@ end
 function M.release(id, pid, quiet)
   pid = math.tointeger(pid)
   if not pid then return nil, "release needs a pid" end
-  local r, err = db():run("UPDATE threads SET owner_pid=NULL, owner_host=NULL, lease_until=NULL, "
-    .. "updated=CASE WHEN ?=1 THEN updated ELSE ? END WHERE id=? AND owner_pid=? AND owner_host=?",
-    { quiet and 1 or 0, os.time(), id, pid, hostname() })
+  local row = db():query("SELECT " .. OWNER .. " FROM threads WHERE id=?", { id })[1]
+  if not (row and row.owner_pid == pid and here(row)) then return nil, "not the lease holder" end
+  local r, err = db():run("UPDATE threads SET owner_pid=NULL, owner_host=NULL, owner_mid=NULL, "
+    .. "owner_space=NULL, lease_until=NULL, "
+    .. "updated=CASE WHEN ?=1 THEN updated ELSE ? END WHERE id=? AND owner_pid=? AND COALESCE(owner_host,'')=?",
+    { quiet and 1 or 0, os.time(), id, pid, row.owner_host or "" })
   if not r then return nil, err end
   return r.changes > 0 or nil, r.changes > 0 and nil or "not the lease holder"
 end
@@ -925,8 +979,8 @@ function M.remove(id, opts)
   if row.state == "removed" and not (opts.delete_branch or opts.collapse_refs) then return row end
   if type(_G.git) ~= "table" then return nil, "internal", "git capability unavailable" end
   local me = math.tointeger(opts.pid) or uv.os_getpid()
-  local lrow = db():query("SELECT owner_pid,owner_host,lease_until FROM threads WHERE id=?", { row.id })[1]
-  if live(lrow) and not (lrow.owner_pid == me and lrow.owner_host == hostname()) then
+  local lrow = db():query("SELECT " .. OWNER .. " FROM threads WHERE id=?", { row.id })[1]
+  if live(lrow) and not (lrow.owner_pid == me and here(lrow)) then
     return nil, "in_use", string.format("thread %s is in use by pid %s on %s", row.id,
       tostring(lrow.owner_pid), tostring(lrow.owner_host))
   end
@@ -1000,8 +1054,8 @@ function M.remove(id, opts)
     -- yield on git. The take is a conditional update, so it is refused if
     -- one took it while the checks above ran (BMUX-237).
     local took = false
-    local cur = db():query("SELECT owner_pid,owner_host,lease_until FROM threads WHERE id=?", { row.id })[1]
-    if not (live(cur) and cur.owner_pid == me and cur.owner_host == hostname()) then
+    local cur = db():query("SELECT " .. OWNER .. " FROM threads WHERE id=?", { row.id })[1]
+    if not (live(cur) and cur.owner_pid == me and here(cur)) then
       local okl, lerr = M.lease(row.id, me, M.REMOVE_LEASE_S, true)
       if not okl then return nil, "in_use", "thread " .. row.id .. " was taken while it was checked: " .. tostring(lerr) end
       took = true

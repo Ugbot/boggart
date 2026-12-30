@@ -165,6 +165,65 @@ if mid then
     {state='pending',deadline=os.time()+600}),
     'another machine under the same hostname is not probed: trusted until the deadline')
 end
+-- BMUX-303: a machine id can be shared (a container that mounts the host's, a
+-- cloned VM). Where the pid space is known (Linux: boot id and pid
+-- namespace) it decides, and a pid from another one is never probed here.
+do
+  local TS=require 'threadstore'
+  local real_mid,real_space=TS.machine_id,TS.pid_space
+  TS.machine_id=function()return 'mid:shared'end
+  TS.pid_space=function()return 'boot-1 pid:[1]'end
+  local soon={state='pending',deadline=os.time()+600}
+  eq(approvals.owner().space,'boot-1 pid:[1]','an owner records its pid space')
+  local function owner(pid,h,space)return {tag='zz',pid=pid,host=h,mid='mid:shared',space=space}end
+  ck(approvals.owner_alive(owner(dead_pid,'c0ffee','boot-1 pid:[2]'),soon),
+    'a container on this machine id is not judged by our pids')
+  ck(approvals.owner_alive(owner(dead_pid,'clone.invalid','boot-2 pid:[1]'),soon),
+    'nor is a cloned VM')
+  ck(not approvals.owner_alive(owner(dead_pid,'old-name','boot-1 pid:[1]'),soon),
+    'the same pid space under an old hostname is probed: a dead owner is dead at once')
+  ck(approvals.owner_alive(owner(live_pid,'old-name','boot-1 pid:[1]'),soon),'and a live one alive')
+  ck(not approvals.owner_alive(owner(dead_pid,host,'boot-0 pid:[1]'),soon),
+    'an owner from before a reboot (same machine, same name) is dead at once')
+  ck(not approvals.owner_alive(owner(dead_pid,host,nil),soon),'a row from before the space was kept is judged as it was')
+
+  -- leases (threadstore) judge "this machine" the same way
+  local me=uv.os_getpid()
+  local t=assert(TS.create{title='lease'}).id
+  local function lease_row(pid,h,mid,space)
+    assert(bog.db:run('UPDATE threads SET owner_pid=?,owner_host=?,owner_mid=?,owner_space=?,lease_until=? WHERE id=?',
+      {pid,h,mid,space,(os.time()+600)*1000,t}))
+  end
+  lease_row(dead_pid,'old-name','mid:shared','boot-1 pid:[1]')
+  ck(not TS.lease_live(t),'a dead holder under the old hostname frees its lease at once')
+  lease_row(live_pid,'old-name','mid:shared','boot-1 pid:[1]')
+  ck(TS.lease_live(t),'a live holder under the old hostname keeps it')
+  ck(TS.lease_other(t,me)~=nil and not TS.lease(t,me,30),'against us')
+  lease_row(dead_pid,'c0ffee','mid:shared','boot-1 pid:[2]')
+  ck(TS.lease_live(t) and not TS.lease(t,me,30),'a container holder is trusted until its lease expires')
+  -- our own lease, taken before this machine was renamed
+  lease_row(me,'old-name','mid:shared','boot-1 pid:[1]')
+  eq(TS.lease_other(t,me),nil,'our lease from before a rename is still ours')
+  -- an earlier run in this home left its thread leased, for ten minutes
+  bog.db:run('UPDATE threads SET session_id=NULL WHERE session_id=4242')
+  bog.db:run('UPDATE threads SET session_id=4242 WHERE id=?',{t})
+  eq(store.session_owner(4242),nil,'so the session is not held by another process')
+  local got=TS.lease(t,me,30)
+  ck(got and got.owner_host==host,'it renews under the new name')
+  lease_row(me,'old-name','mid:shared','boot-1 pid:[1]')
+  ck(TS.release(t,me)==true and TS.get(t).owner_pid==nil,'and is released')
+  -- the same pid number in another container is not us
+  lease_row(me,'c0ffee','mid:shared','boot-1 pid:[2]')
+  ck(TS.lease_other(t,me)~=nil and not TS.release(t,me),'our pid number in another container is not our lease')
+  -- no pid space (macOS): the machine id carries a rename
+  TS.pid_space=function()return nil end
+  bog.db:run('UPDATE threads SET owner_pid=?,owner_host=?,owner_mid=?,owner_space=NULL,lease_until=? WHERE id=?',
+    {dead_pid,'old-name','mid:shared',(os.time()+600)*1000,t})
+  ck(not TS.lease_live(t),'with no pid space the machine id says it is this machine')
+  bog.db:run('UPDATE threads SET owner_mid=NULL WHERE id=?',{t})
+  ck(TS.lease_live(t),'a row with neither is judged by its hostname')
+  TS.machine_id,TS.pid_space=real_mid,real_space
+end
 -- tool input is part of the row, so a live owner's ask must stay its own
 local function live_row(rid,owner,extra)
   local r={v=1,request_id=rid,tool='write',input=input,input_hash=approvals.input_hash('write',input),

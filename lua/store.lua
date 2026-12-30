@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS threads (
   managed INTEGER NOT NULL DEFAULT 0,  -- 1 = boggart made the worktree/branch
   parent_thread TEXT,
   owner_pid INTEGER, owner_host TEXT, lease_until INTEGER,
+  owner_mid TEXT, owner_space TEXT,    -- the holder's machine (threadstore.same_machine)
   created INTEGER, updated INTEGER,
   meta TEXT
 );
@@ -654,6 +655,10 @@ function M.open(path_override)
   -- Whether a provider's anthropic-wire endpoint honours cache_control. NULL
   -- (every existing row) keeps the old rule: Claude model ids only.
   ensure_column(bog.db, "providers", "cache_control", "INTEGER")
+  -- Which machine a thread's lease holder is on (threadstore.same_machine).
+  -- NULL on older rows: they are judged by owner_host.
+  ensure_column(bog.db, "threads", "owner_mid", "TEXT")
+  ensure_column(bog.db, "threads", "owner_space", "TEXT")
   -- A digest of a turn's transcript anchor (BMUX-141): revert refuses to cut
   -- a conversation that was compacted since. NULL on older rows (no check).
   ensure_column(bog.db, "thread_turns", "msg_hash", "TEXT")
@@ -1527,12 +1532,13 @@ function M.session_owner(sid)
   local me, host = owner_of("running")
   local TS = require("threadstore")
   local okt, trows = pcall(function()
-    return bog.db:query("SELECT id,owner_pid,owner_host,lease_until FROM threads WHERE session_id=?", { sid })
+    return bog.db:query("SELECT id FROM threads WHERE session_id=?", { sid })
   end)
   for _, t in ipairs(okt and trows or {}) do
-    if TS.lease_live(t.id) and not (t.owner_pid == me and t.owner_host == host) then
-      return { pid = t.owner_pid, host = t.owner_host, thread = t.id,
-        why = string.format("thread %s is held by pid %s on %s", t.id, tostring(t.owner_pid), tostring(t.owner_host)) }
+    local o = TS.lease_other(t.id, me)
+    if o then
+      return { pid = o.owner_pid, host = o.owner_host, thread = t.id,
+        why = string.format("thread %s is held by pid %s on %s", t.id, tostring(o.owner_pid), tostring(o.owner_host)) }
     end
   end
   local s = bog.db:query("SELECT status,owner_pid,owner_host,owner_started FROM sessions WHERE id=?", { sid })[1]
