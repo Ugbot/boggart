@@ -43,13 +43,21 @@
 -- A repeat of a key whose first run finished returns that run's recorded
 -- result (same thread, branch, commits) with dedup = "replayed", and starts
 -- no agent. A repeat while the first run is still going -- in this process
--- or in another one on this host -- waits for it and returns its result with
--- dedup = "joined". A key's first run that ends without a result (refused at
--- start, cancelled, past its deadline) releases the key, so a retry runs
--- fresh; so does a key held by a process that has died. Reusing a key for a
--- different request (repo, base or prompt) is refused. Keys and results are
--- rows in the store's runjob_keys table, kept for DEDUP_TTL_S and at most
--- DEDUP_MAX of them; o.dedup = false skips all of this.
+-- or in another one on this host -- waits for it and returns its result,
+-- a failure included, with dedup = "joined". A later repeat of a run that
+-- failed (verify FAIL, the agent did not finish, the commit failed) and
+-- committed nothing runs fresh: only work that is there is replayed. A key's
+-- first run that ends without a result (refused at start, cancelled, past its
+-- deadline) releases the key, so a retry runs fresh; so does a key held by a
+-- process that has died. Reusing a key for a different request is refused:
+-- another repo, base, prompt, thread_id, verify command, commit policy or
+-- agent settings (o.agent when it is a table; name the settings in o.profile
+-- when it is a function). Keys and results are rows in the store's
+-- runjob_keys table, kept for DEDUP_TTL_S after the run's last heartbeat and
+-- at most DEDUP_MAX of them; o.dedup = false skips all of this. Keys are
+-- global to the store: a host that takes jobs from several submitters puts
+-- the submitter's name in the key, or one could be refused, or answered,
+-- because of another's.
 --
 -- Repos: resolve_repo(spec, policy) admits a local path only when its real
 -- path is inside one of policy.roots, and a URL only when it starts with one
@@ -85,6 +93,7 @@ M.DEDUP_TTL_S = 24 * 3600            -- how long a key and its result are kept
 M.DEDUP_MAX = 2000                   -- at most this many finished keys
 M.DEDUP_KEY_MAX = 512                -- longest key accepted
 M.DEDUP_POLL_MS = 100                -- how often a joiner looks at the key
+M.DEDUP_BEAT_MS = 60000              -- how often a run renews its key's row
 
 -- A monotonic clock in milliseconds, for o.deadline_ms.
 function M.now_ms() return uv.hrtime() / 1e6 end
@@ -311,6 +320,8 @@ end
 --   o.agent     { model, skills, effort, budget, agent, perms, perm_base }, or
 --               fn(thread_row) -> that table | nil, why
 --   o.setup     { module = name, ... } run in the child (see the header)
+--   o.profile   a name for the agent settings, for the idempotency check when
+--               o.agent is a function (run only)
 --   o.task_id   recorded on the thread and in the commit trailer
 --   o.on_event  fn(ev) for each progress record from the child
 --   o.bin       the boggart executable (default: this one)
@@ -831,12 +842,32 @@ function M.dedup_key(o)
   return k
 end
 
--- What a key was first used for: the repo, the base and the prompt. Nothing
--- that differs between two deliveries of one job (task_id, callbacks, env,
--- traceparent).
+-- One text for one value, whatever order a table's keys come in. A function
+-- has no stable text; it counts only as being one.
+local function canonical(v, depth)
+  depth = depth or 0
+  if type(v) == "function" or v == nil or v == json.null then return type(v) end
+  if type(v) ~= "table" then return string.format("%s:%q", type(v), tostring(v)) end
+  if depth > 16 then return "deep" end
+  local parts = {}
+  for k, x in pairs(v) do parts[#parts + 1] = canonical(k, depth + 1) .. "=" .. canonical(x, depth + 1) end
+  table.sort(parts)
+  return "{" .. table.concat(parts, ",") .. "}"
+end
+
+-- What a key was first used for: what is asked (repo, base, prompt, thread)
+-- and what would make the result another one (verify, commit policy, agent
+-- settings). Nothing that differs between two deliveries of one job (task_id,
+-- callbacks, env, traceparent). Second value: the digest rows written before
+-- the wider one hold, which still match for their DEDUP_TTL_S.
 local function fingerprint(o)
-  local s = table.concat({ tostring(o.repo or ""), tostring(o.base or "HEAD"), tostring(o.prompt or "") }, "\0")
-  return sha256(s) or s
+  local old = table.concat({ tostring(o.repo or ""), tostring(o.base or "HEAD"), tostring(o.prompt or "") }, "\0")
+  local verify = o.verify
+  if type(verify) == "string" then verify = { cmd = verify } end
+  local s = canonical({ repo = tostring(o.repo or ""), base = tostring(o.base or "HEAD"),
+    prompt = tostring(o.prompt or ""), thread_id = o.thread_id, verify = verify, commit = o.commit or "pass",
+    agent = o.agent, profile = o.profile })
+  return "2:" .. (sha256(s) or s), sha256(old) or old
 end
 
 local function prune()
@@ -873,9 +904,16 @@ local function decode_result(row)
   if okd and type(res) == "table" then return res end
 end
 
--- claim(key, fp) -> "mine" | "done", row | "wait", row | nil, why
-local function claim(key, fp)
-  prune()
+-- Did a finished run leave something a repeat should be given instead of
+-- doing the work again? A failure that committed nothing did not.
+local function settled(res)
+  if type(res.commit_sha) == "string" then return true end
+  return res.commit_error == nil and (res.ok == true or res.verdict == "UNVERIFIED")
+end
+
+-- claim(key, fp, old_fp, joining) -> "mine" | "done", row | "wait", row
+-- | nil, why. A joiner takes the result of the run it waited for as it is.
+local function claim(key, fp, old_fp, joining)
   local now, pid, host = os.time(), my_pid(), hostname()
   local db = kdb()
   local r, err = db:run("INSERT OR IGNORE INTO runjob_keys(key,state,fingerprint,owner_pid,owner_host,created,updated) "
@@ -883,14 +921,22 @@ local function claim(key, fp)
   if not r then return nil, "runjob: idempotency store: " .. tostring(err) end
   if r.changes == 1 then return "mine" end
   local row = key_row(key)
-  if not row then return claim(key, fp) end            -- released in between
-  if row.fingerprint and row.fingerprint ~= fp then
+  if not row then return claim(key, fp, old_fp, joining) end   -- released in between
+  if row.fingerprint and row.fingerprint ~= fp and row.fingerprint ~= old_fp then
     return nil, "runjob: idempotency key " .. key .. " was first used for a different request"
   end
   if row.state == "done" then
-    if decode_result(row) then return "done", row end
-    db:run("DELETE FROM runjob_keys WHERE key=? AND state='done'", { key })  -- unreadable: run again
-    return claim(key, fp)
+    local res = decode_result(row)
+    if res and (joining or settled(res)) then return "done", row end
+    -- unreadable or failed: run again. Conditional on the run that was read,
+    -- so of two repeats one starts and the other joins it.
+    local u = db:run("UPDATE runjob_keys SET state='running', fingerprint=?, owner_pid=?, owner_host=?, "
+      .. "thread_id=NULL, result=NULL, created=?, updated=? "
+      .. "WHERE key=? AND state='done' AND COALESCE(thread_id,'')=? AND updated=?",
+      { fp, pid, host, now, now, key, row.thread_id or "", row.updated })
+    if u and u.changes == 1 then return "mine" end
+    if not u then return nil, "runjob: idempotency store: cannot take over " .. key end
+    return claim(key, fp, old_fp, joining)
   end
   if owner_alive(row) then return "wait", row end
   -- the holder died: take the key over
@@ -898,7 +944,7 @@ local function claim(key, fp)
     .. "WHERE key=? AND state='running' AND COALESCE(owner_pid,-1)=? AND COALESCE(owner_host,'')=?",
     { pid, host, now, key, row.owner_pid or -1, row.owner_host or "" })
   if u and u.changes == 1 then return "mine" end
-  return claim(key, fp)
+  return claim(key, fp, old_fp, joining)
 end
 
 local function mine_clause() return "key=? AND state='running' AND owner_pid=? AND owner_host=?" end
@@ -934,20 +980,39 @@ local function pause_ms(ms)
   if not uv.is_closing(t) then uv.close(t) end
 end
 
--- join(key, fp, o) -> "done", row | "mine" | nil, why
-local function join(key, fp, o)
+-- Renew the row of a key this process runs, so a run longer than DEDUP_TTL_S
+-- is not pruned (and started a second time) under way. Returns the stop. The
+-- timer ends itself when the coroutine running the key is gone.
+local function heartbeat(key)
+  local t = uv.new_timer()
+  local function stop()
+    if not uv.is_closing(t) then pcall(t.stop, t); uv.close(t) end
+  end
+  t:start(M.DEDUP_BEAT_MS, M.DEDUP_BEAT_MS, function()
+    local co = held[key]
+    if co == nil or coroutine.status(co) == "dead" then return stop() end
+    pcall(function()
+      kdb():run("UPDATE runjob_keys SET updated=? WHERE " .. mine_clause(), { os.time(), key, my_pid(), hostname() })
+    end)
+  end)
+  return stop
+end
+
+-- join(key, fp, old_fp, o) -> "done", row | "mine" | nil, why
+local function join(key, fp, old_fp, o)
   while true do
     if o.deadline_ms and M.now_ms() >= o.deadline_ms then
       return nil, "timeout"
     end
     pause_ms(M.DEDUP_POLL_MS)
-    local st, row = claim(key, fp)
+    local st, row = claim(key, fp, old_fp, true)
     if st ~= "wait" then return st, row end
   end
 end
 
 local function replay(row, how)
   local res = decode_result(row)
+  if type(res.commits) == "table" and next(res.commits) == nil then res.commits = json.array end
   res.dedup = how
   res.idempotency_key = row.key
   return res
@@ -963,13 +1028,14 @@ function M.run(o)
   local key, kerr = M.dedup_key(o)
   if kerr then return nil, kerr end
   if not key then return run_once(o) end
-  local fp = fingerprint(o)
-  local st, row = claim(key, fp)
+  local fp, old_fp = fingerprint(o)
+  prune()
+  local st, row = claim(key, fp, old_fp)
   if st == nil then return nil, row end
   local how = "replayed"
   if st == "wait" then
     how = "joined"
-    st, row = join(key, fp, o)
+    st, row = join(key, fp, old_fp, o)
     if st == nil then return nil, row end
   end
   if st == "done" then return replay(row, how) end
@@ -981,8 +1047,10 @@ function M.run(o)
     pcall(key_thread, key, job.thread_id)
     if o.on_job then return o.on_job(job) end
   end
+  local stop_beat = heartbeat(key)
   local okr, res, why, partial = pcall(run_once, o2)
   held[key] = nil
+  stop_beat()
   if not okr then pcall(M.release_key, key); error(res, 0) end
   if res then
     res.idempotency_key = key

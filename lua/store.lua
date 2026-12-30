@@ -115,8 +115,8 @@ CREATE TABLE IF NOT EXISTS thread_turns (
 -- runjob's idempotency keys (lua/runjob.lua run): one row per key (the
 -- caller's idempotency_key, else its task_id). state is running while the
 -- first run holds the key (owner_pid/owner_host name it) and done once its
--- result (JSON) is recorded; a repeat of the key is joined or replayed, never
--- run twice. fingerprint ties the key to the request it was first used for.
+-- result (JSON) is recorded; a repeat of the key is joined or replayed, and
+-- runs again only when the first run failed. fingerprint ties the key to the request it was first used for.
 -- Rows live for runjob.DEDUP_TTL_S and at most runjob.DEDUP_MAX are kept.
 -- Additive, like threads.
 CREATE TABLE IF NOT EXISTS runjob_keys (

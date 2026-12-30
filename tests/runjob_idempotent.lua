@@ -14,6 +14,9 @@
 --     over; a run in flight is joined, in this process (two coroutines) and
 --     from another process
 --   * retention: rows past DEDUP_TTL_S and beyond DEDUP_MAX are dropped
+--   * a failed run is not replayed to a later repeat, but is what a joiner of
+--     it gets; verify, commit policy and agent settings are part of the
+--     request; a running row is kept fresh; join polls do not prune
 --
 -- Needs BOGGART_TEST_BIN (CMake sets it), git and python3; exits 77 without.
 local json = require("json")
@@ -278,6 +281,134 @@ do
   eq(b.dedup, "joined", "the second joined it")
   eq(nthreads(), t0 + 1, "one thread made")
   eq(trailer_commits("join-1"), 1, "one commit for join-1")
+end
+
+-- ---- a failed run is run again, not replayed ---------------------------------------------
+do
+  local flag = root .. "/verify-ok"
+  local verify = "test -f " .. q(flag)
+  local srv = server(write_hello("f1"))
+  local a = runjob.run(opts(srv, { task_id = "fail-1", verify = verify })) or {}
+  srv.stop()
+  eq(a.ok, false, "the first run of fail-1 fails verify")
+  eq(a.verdict, "FAIL", "with verdict FAIL")
+  write_file(flag, "")
+  local srv2 = server(write_hello("f2"))
+  local b = runjob.run(opts(srv2, { task_id = "fail-1", verify = verify })) or {}
+  srv2.stop()
+  eq(b.dedup, nil, "a repeat of a failed run is not a replay")
+  ok(b.thread_id and b.thread_id ~= a.thread_id, "it runs on a thread of its own")
+  eq(b.ok, true, "and can pass")
+  local c = runjob.run(opts(srv2, { task_id = "fail-1", verify = verify })) or {}
+  eq(c.dedup, "replayed", "the run that passed is then replayed")
+  eq(c.thread_id, b.thread_id, "with its result")
+
+  -- a failure that did commit (commit = "always") left something to return
+  local srv3 = server(write_hello("f3"))
+  local d = runjob.run(opts(srv3, { task_id = "fail-2", verify = "false", commit = "always" })) or {}
+  srv3.stop()
+  ok(d.ok == false and type(d.commit_sha) == "string", "commit = always commits a failed run")
+  local e = runjob.run(opts(srv3, { task_id = "fail-2", verify = "false", commit = "always" })) or {}
+  eq(e.dedup, "replayed", "which is replayed: its commit is not made twice")
+  eq(e.commit_sha, d.commit_sha, "same commit")
+end
+
+-- ---- a joiner gets the failure of the run it joined; a result without commits is a list ----
+do
+  local h, pid = child_pid("sleep", { "30" })
+  local now = os.time()
+  bog.db:run("INSERT INTO runjob_keys(key,state,owner_pid,owner_host,created,updated) VALUES(?,?,?,?,?,?)",
+    { "xfail-1", "running", pid, host, now, now })
+  -- count what a joiner writes to the key table while it waits
+  local deletes, polls = 0, 0
+  local db = bog.db
+  local real_run, real_query = db.run, db.query
+  bog.db = setmetatable({
+    run = function(_, sql, ...)
+      if sql:find("DELETE FROM runjob_keys", 1, true) then deletes = deletes + 1 end
+      return real_run(db, sql, ...)
+    end,
+    query = function(_, sql, ...)
+      if sql:find("FROM runjob_keys WHERE key=?", 1, true) then
+        polls = polls + 1
+        if polls == 5 then
+          real_run(db, "UPDATE runjob_keys SET state='done', thread_id=?, result=? WHERE key=?",
+            { "t_failed", '{"thread_id":"t_failed","ok":false,"verdict":"FAIL","commit_sha":null,"commits":[]}', "xfail-1" })
+        end
+      end
+      return real_query(db, sql, ...)
+    end }, { __index = function(_, k)
+      local v = db[k]
+      if type(v) ~= "function" then return v end
+      return function(_, ...) return v(db, ...) end
+    end })
+  local t0 = nthreads()
+  local r, e = runjob.run({ repo = repo, prompt = "add hello", task_id = "xfail-1", bin = bin,
+                            deadline_ms = runjob.now_ms() + 60000 })
+  bog.db = db
+  uv.process_kill(h, "sigkill"); uv.close(h)
+  r = r or {}
+  eq(r.dedup, "joined", "a run that ends in a failure is still joined (" .. tostring(e) .. ")")
+  eq(r.thread_id, "t_failed", "with that failure")
+  eq(nthreads(), t0, "and starts nothing")
+  ok(polls >= 5 and deletes <= 2, "join polls do not prune (" .. deletes .. " deletes in " .. polls .. " polls)")
+  ok(json.encode({ commits = r.commits }) == '{"commits":[]}', "an empty commit list replays as a list: "
+     .. json.encode({ commits = r.commits }))
+end
+
+-- ---- what makes a request the same one ------------------------------------------------------
+do
+  local srv = server(write_hello("fp"))
+  local base = { task_id = "fp-1", verify = "true", commit = "pass", profile = "writer" }
+  local a = runjob.run(opts(srv, base)) or {}
+  srv.stop()
+  eq(a.ok, true, "the first run of fp-1 passes")
+  local function again(extra)
+    local o = opts(srv, base)
+    for k, v in pairs(extra) do o[k] = v end
+    return runjob.run(o)
+  end
+  local t0 = nthreads()
+  eq((again({ verify = { cmd = "true" }, traceparent = "x", idempotency_key = "fp-1", task_id = "other" }) or {}).dedup,
+    "replayed", "verify as a string or a table, and per-delivery fields, make no difference")
+  for name, extra in pairs({
+    verify = { verify = "make test" }, ["commit policy"] = { commit = "never" },
+    profile = { profile = "reader" }, repo = { repo = repo .. "2" },
+    model = { agent = { model = "another", perm_base = WRITER } },
+    permissions = { agent = { model = MODEL, perm_base = { mode = "yolo" } } } }) do
+    local r, e = again(extra)
+    ok(r == nil and tostring(e):find("different request", 1, true), "another " .. name .. " is a different request: " .. tostring(e))
+  end
+  eq(nthreads(), t0, "and none of them started a run")
+  -- a row an older version wrote holds a digest of repo, base and prompt only
+  local old = require("hash_c").sha256(table.concat({ repo, "HEAD", "add hello" }, "\0"))
+  bog.db:run("UPDATE runjob_keys SET fingerprint=? WHERE key='fp-1'", { old })
+  eq((again({}) or {}).dedup, "replayed", "a key recorded before the upgrade still replays")
+end
+
+-- ---- a run longer than the retention keeps its key -------------------------------------------
+do
+  local ttl, beat = runjob.DEDUP_TTL_S, runjob.DEDUP_BEAT_MS
+  runjob.DEDUP_BEAT_MS = 50
+  local srv = server(write_hello("hb"))
+  local seen, aged
+  local r = runjob.run(opts(srv, { task_id = "beat-1", verify = "true", on_event = function()
+    if aged then return end
+    aged = os.time() - ttl - 100
+    bog.db:run("UPDATE runjob_keys SET updated=? WHERE key='beat-1'", { aged })
+    local t = uv.new_timer()
+    t:start(10, 10, function()
+      local row = runjob.key_row("beat-1")
+      if not (row and row.state == "running") or row.updated > aged then
+        seen = row and row.state == "running" and row.updated or false
+        t:stop(); uv.close(t)
+      end
+    end)
+  end })) or {}
+  srv.stop()
+  runjob.DEDUP_BEAT_MS = beat
+  eq(r.ok, true, "the long run passes")
+  ok(aged and seen and seen > aged, "a running key's row is renewed while it runs (" .. tostring(seen) .. ")")
 end
 
 -- ---- retention ------------------------------------------------------------------------------
