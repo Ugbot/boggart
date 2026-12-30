@@ -109,7 +109,7 @@ print(json.dumps(out))
 ]])
   local env = string.format("SDK_DIR=%s SERVE_URL=%s REPO=%s BOGGART_SERVE_TOKEN=%s",
     q(F.cwd .. "/sdk/python"), q(F.base), q(F.repo), q(F.token))
-  local out, code = F.shc("env " .. env .. " python3 -I " .. q(script))
+  local out, code = F.shc("env " .. env .. " python3 -I -B " .. q(script))
   eq(code, 0, "the SDK script ran [" .. F.oneline(out) .. "]")
   local okj, r = pcall(json.decode, (out:gsub("%s+$", "")):match("[^\n]*$") or "")
   r = okj and type(r) == "table" and r or {}
