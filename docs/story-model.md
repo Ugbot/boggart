@@ -90,8 +90,8 @@ Each engine also failed somewhere, and those failures are design inputs too:
    - generation.
 
    It also carries a **modality**: true, claimed by someone, rumoured, a
-   character's belief, or a joke. **Canon changes only by confirming a
-   proposal.**
+   character's belief, or a joke. **Canon changes only when a person writes it
+   or accepts a proposal** (see "Who is the author").
 4. **Write → extract, always.** Any prose, whether the AI wrote it or you
    edited it, goes back through the same extractor. The result is compared
    with the plan and with canon, and every difference becomes a proposal or a
@@ -102,7 +102,8 @@ Each engine also failed somewhere, and those failures are design inputs too:
 6. **Prose stays Markdown in the book's git repo.** The model lives in SQLite
    (FTS5/BM25 over everything textual) and is **mirrored to committed JSONL**
    in the book (`.boggart/story/*.jsonl`, canonical and diffable, the
-   tracker's pattern). Deleting `boggart.db` loses nothing. Readable views (a
+   tracker's pattern). Deleting `boggart.db` loses only the undo history
+   (`st_change`), which is not mirrored. Readable views (a
    story bible, character sheets as of chapter N, a timeline) are *generated*
    from it.
 
@@ -271,7 +272,7 @@ the line it was written from.
 | `st_alias` | alias → entity, and how it was learned. **Resolution happens before any insert.** |
 | `st_event` | t (story time), pos (where it is told), scene, beat, kind, one-line summary, is_secret, source span (file and line), confidence |
 | `st_delta` | event → entity: `create`, `set field=value`, `move to place`, `acquire`/`lose item`, `relation a↔b field ±value`, `end` (death, destruction) |
-| `st_event_link` | cause → effect |
+| `st_event_link` | cause → effect (**not built**) |
 | `st_rule` | world rules: magic system limits, technology level, social structure. Checkable, and in every prompt. |
 
 **State as of `ord`** is the fold of the deltas up to that point: where each
@@ -305,10 +306,10 @@ Two queries do most of the work:
 |---|---|
 | `st_promise` | kind (promise, question, clue, Chekhov item), setup (beat or fact), payoff (beat, null while open), thread, status (open, paid, open_by_design), due by (pos) |
 | `st_exemption` | a deliberate break the detectors must accept (a flashback, an unreliable narrator's lie), with the reason |
-| `st_finding` | kind (leak, contradiction, plothole, unpaid promise, Chekhov, arc plateau, lost event, hygiene), severity, status, anchor (scene, line or entity), dedup key. It auto-resolves when the cause goes away, and a dismissal survives rebuilds. |
+| `st_finding` | **Not built as a table**: findings are worked out when a check runs, and the last extraction's are kept in `.boggart/story/anchors.json`. The design: kind (leak, contradiction, plothole, unpaid promise, Chekhov, arc plateau, lost event, hygiene), severity, status, anchor (scene, line or entity), dedup key. It auto-resolves when the cause goes away, and a dismissal survives rebuilds. |
 | `st_proposal` | a pending change to canon (fact, delta, entity, alias, knowledge, structure). Fields: payload, **evidence** (file:line quote; a quote that can't be found auto-rejects), origin, status |
 | `st_dimension` / `st_assumption` | the interview ledger (premise, tone, cast, world, structure, stakes) → unknown, vague, solid, locked, open_by_design; plus assumptions awaiting confirmation |
-| `st_summary` | per scene and per chapter, cached by content hash. They build up hierarchically: scenes → chapter → act. They never overwrite (SE2's compression bug). |
+| `st_summary` | **Not built as a table**: a chapter's summary is a column of `st_chapter`. The design: per scene and per chapter, cached by content hash. They build up hierarchically: scenes → chapter → act. They never overwrite (SE2's compression bug). |
 | `st_change` | before/after for every confirmed change, for undo |
 
 **Context selection is deterministic and tiered**, and every item records
