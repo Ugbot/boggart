@@ -27,7 +27,7 @@ Built so far:
 - the `test_run` permission class, the runner's verdict in a spawned child's exit contract
   (`lua/testrun/contract.lua`) and the `testrun.remote` backend registry (`lua/testrun/remote.lua`);
 - events, a telemetry span and `/test` for a run that is going on (`lua/testrun/live.lua`);
-- builds and suites in the OS sandbox (`lua/testrun/confine.lua`).
+- builds and suites in the OS sandbox (`lua/testrun/confine.lua`), and on Linux in a cgroup each (`lua/testrun/cgroup.lua`).
 
 ## Spawn: `proc.start`
 
@@ -71,7 +71,8 @@ local r = h:wait()   -- { out=, code=, timed_out=, truncated=, out_path=, out_by
   to. Over `cpu` a process gets SIGXCPU, and on Linux SIGKILL two seconds later; a write past `fsize` gets SIGXFSZ. A
   program that ignores those signals (Python ignores SIGXFSZ) sees the write fail instead. macOS holds no limit on
   address space and Windows none at all: what is not set is listed in `h.rlimits_unenforced`, and
-  `sys.caps().rlimits` says what is. There is no process limit: `RLIMIT_NPROC` counts a user's processes, not a run's.
+  `sys.caps().rlimits` says what is. There is no process limit here: `RLIMIT_NPROC` counts a user's processes, not a run's. A
+  suite can have one from its cgroup (`rlimits.pids`, "A cgroup for each step").
 - `proc.run` takes either form and runs to completion. Under the scheduler it yields between polls.
 
 ## Child environment: `testrun.env`
@@ -318,7 +319,7 @@ checkout.
 |---|---|
 | `project "<name>" {...}` | `env_allow` (variable names), `protect` (globs), `caches` (directories outside the project) |
 | `build "<name>" {...}` | `cmd`, `inputs`, `outputs`, `size`, `env`, `timeout_s` |
-| `suite "<name>" {...}` | `adapter`, `cmd`, `args`, `needs` (build names), `files`, `size`, `labels`, `min_tests`, `retries`, `locks`, `network` (`none`, `localhost`, `any`), `expect` (`pass`, `fail`), `env`, `timeout_s`, `rlimits` (`cpu`, `as`, `nofile`, `fsize`) |
+| `suite "<name>" {...}` | `adapter`, `cmd`, `args`, `needs` (build names), `files`, `size`, `labels`, `min_tests`, `retries`, `locks`, `network` (`none`, `localhost`, `any`), `expect` (`pass`, `fail`), `env`, `timeout_s`, `rlimits` (`cpu`, `as`, `nofile`, `fsize`, `pids`) |
 | `profile "<name>" {...}` | `labels`, `retries`, `select` (`all`, `affected`), `flaky` (`inconclusive`, `fail`), `no_tests` (`fail`, `inconclusive`), `require_trust` (`parsed`, `exit_only`, `shell`, `inferred`), `shuffle`, `sandbox` (`none`, `best`, `required`), `timeout_mult` |
 | `when { "<key>:<value>", ... } { decls..., setting = v }` | conditions `os:` and `tier:`, `!` to negate; setting `timeout_mult` |
 
@@ -343,7 +344,7 @@ has a rule):
 | `suite.min_tests`, `expect` | the verdict rules |
 | `suite.retries`, `profile.retries`, `profile.flaky` | retries and the `flaky` rule |
 | `suite.network` | `none` and `localhost` confine the suite (Confinement); **unenforced**, with the reason, where the OS did not hold it. `any` is the host's network |
-| `suite.rlimits` | the scheduler, through `proc.start`; a suite one of them killed is `error`, not a failure. `as` is **unenforced** on macOS, and all of them on Windows |
+| `suite.rlimits` | the scheduler, through `proc.start`; a suite one of them killed is `error`, not a failure. `as` is **unenforced** on macOS, `pids` wherever the step had no cgroup to hold it, and all of them on Windows |
 | `suite.files` | **unenforced**: affected selection is not built |
 | `profile.labels` | selection |
 | `profile.select` | `all` is what every run does; `affected` is **unenforced** and every selected suite runs |
@@ -494,7 +495,7 @@ is never touched. `sys.marked_procs(marker, dir)` (src/lsys.c) does the finding:
 - Windows has no sweep.
 
 Known gap: a daemon that clears its environment, `chdir`s out of the run dir and closes or redirects its fds is
-not found. cgroup v2 on Linux would close it.
+not found, except on Linux where the step has a cgroup ("A cgroup for each step").
 
 **Results.** `res` holds `run_id`, `dir`, `cell`, `mode`, `jobs`, `seed`, `disk_floor`, `disk_free`, `status`
 (`ok` or `infra`), `reason`, `ms`, and `builds` and `suites` in declaration order. Each step has `name`, `kind`,
@@ -523,6 +524,24 @@ purpose.
 
 Under a coroutine `testrun.run` yields `"proc"`, so `lua/sched.lua` keeps other agents running; off one it drives
 the uv loop itself.
+
+### A cgroup for each step
+
+On Linux with cgroup v2 a step starts in a cgroup of its own, when this user may add one to the runner's (`lua/testrun/cgroup.lua`).
+A process cannot leave it by leaving its session, clearing its environment and changing directory, so what the sweep
+of `/proc` misses is found there, listed in `stray_killed` with `via = "cgroup"` and killed with the group. A user may add
+one in a `systemd-run --user --scope`, a user service or a container with its own cgroup; in a plain login session
+usually not, and then the sweep is all there is.
+
+`rlimits = { pids = 64 }` limits the processes and threads of the suite together. One that hits the limit is an `error`,
+whatever it exited with. The kernel gives this limit only to children of a cgroup that has no process itself: the
+runner moves itself one down when it is alone there, and otherwise the limit is listed as `unenforced`. There is no limit
+by default, since a JVM or Node suite passes 64 threads easily.
+
+An unconfined step can move itself to another cgroup of the same user. A confined one cannot: it may not write there.
+
+This has not been run on Linux yet. `tests/testrun_cgroup.lua` has the cases, a daemon and a fork bomb, and runs them
+there; on other systems it checks the runner's side against a directory that stands in for the kernel's.
 
 ## Adapters
 
@@ -1255,10 +1274,9 @@ The controls are what the runner must not be fooled by, an entry each (`tests/te
 ## Limits
 
 A step that is not confined (see "Confinement") can read any file the user can, write to it and reach the network. Any
-step can start processes that
-leave its process group (`setsid`, a double fork); `testrun.run` kills what is left in the group and the stray
-sweep (above) finds most that left it, but not a daemon that clears its environment, leaves the run dir and drops
-its fds, and Windows has no sweep. A child started in the background (`cmd &`) keeps running after `verify_cmd.run` returns
+step can start processes that leave its process group (`setsid`, a double fork); `testrun.run` kills what is left in
+the group and the stray sweep (above) finds most that left it. A daemon that clears its environment, leaves the run dir
+and drops its fds is found only where the step has a cgroup, and Windows has no sweep. A child started in the background (`cmd &`) keeps running after `verify_cmd.run` returns
 and its run dir is removed. The environment keeps credentials held in environment variables out of the child, and
-the private HOME keeps the child's dotfiles away from the user's own. Files on disk that hold credentials are not
-protected yet.
+the private HOME keeps the child's dotfiles away from the user's own. Files on disk that hold credentials are kept from
+a step only by macOS confinement.

@@ -183,7 +183,7 @@ end
 
 local function rlimits(what, v)
   if type(v) ~= "table" then return nil, what .. " must be a table of limits" end
-  local known, out, n = require("proc").RLIMITS, {}, 0
+  local known, out, n = { "pids", table.unpack(require("proc").RLIMITS) }, {}, 0
   for _, k in ipairs(known) do
     if v[k] ~= nil then
       if math.type(v[k]) ~= "integer" or v[k] < 1 then return nil, what .. "." .. k .. " must be a whole number above 0" end
@@ -255,9 +255,11 @@ M.ENFORCEMENT = {
   suite = {
     adapter = true, cmd = true, args = true, needs = true, size = true, labels = true, min_tests = true,
     retries = true, locks = true, expect = true, env = true, timeout_s = true,
-    rlimits = function(v)
+    rlimits = function(v, r)
       local have, out = sys.caps().rlimits or {}, {}
       for _, k in ipairs(require("proc").RLIMITS) do if v[k] and not have[k] then out[#out + 1] = k end end
+      -- a cgroup's (testrun.cgroup), so asked of the run
+      if v.pids and not (r and (r.pids_held or r.status == "not_run")) then out[#out + 1] = "pids" end
       if #out > 0 then return "this OS holds no limit on " .. table.concat(out, ", ") .. ": the suite ran without it" end
     end,
     files = function() return NO_SELECT end,

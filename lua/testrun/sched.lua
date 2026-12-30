@@ -44,6 +44,7 @@ local tenv = require("testrun.env")
 local dsl = require("testrun.dsl")
 local adapters = require("testrun.adapters")
 local confine = require("testrun.confine")
+local cgroup = require("testrun.cgroup")
 
 local caps = sys.caps()
 
@@ -358,11 +359,20 @@ local function start_step(ctx, kind, step, parent)
   r.started = now_ms()
   r.status = "running"
   r.sandbox, r.network_enforced, r.unheld = box.name, box.network, box.why
+  -- pids is the cgroup's to hold, the rest proc.start's
+  local limits, pids = nil, step.rlimits and step.rlimits.pids
+  for k, v in pairs(step.rlimits or {}) do
+    if k ~= "pids" then limits = limits or {}; limits[k] = v end
+  end
+  local group = ctx.cgroups and ctx.cgroups:step(pids)
+  r.pids_held = group and group.pids
+  argv = box.wrap(argv)
   local h = proc.start{
-    argv = box.wrap(argv), cwd = ctx.plan.root, env = env,
+    argv = group and group.wrap(argv) or argv, cwd = ctx.plan.root, env = env,
     timeout_s = r.timeout_s, grace_s = ctx.grace,
-    out_path = r.log, out_cap = ctx.out_cap, rlimits = step.rlimits,
+    out_path = r.log, out_cap = ctx.out_cap, rlimits = limits,
   }
+  h.cgroup = group
   -- The OS says only "ENOENT". An adapter picks its own program (nextest runs
   -- cargo), so without the names nobody can tell what to install.
   if h.spawn_error then
@@ -414,6 +424,13 @@ local function finish_step(ctx, kind, step, h)
   -- Escaped processes are found before anything is killed or removed: their
   -- cwd and open files are part of how they are found.
   local strays = (caps.process_groups and not ctx.no_sweep) and M.sweep(r.marker, r.run.dir, h.pid, { h.stdout, h.stderr }) or {}
+  local over
+  if h.cgroup then
+    local seen, left = {}, nil
+    for _, p in ipairs(strays) do seen[p.pid] = true end
+    left, over = h.cgroup:close(h.pid)
+    for _, p in ipairs(left) do if not seen[p.pid] then strays[#strays + 1] = p end end
+  end
   -- A process still in the group (a daemon, a backgrounded child) dies with
   -- the step. Before the handle closes, so its pipes reach EOF.
   if h.pid and caps.process_groups and sys.kill_tree(h.pid, 0) then
@@ -432,6 +449,8 @@ local function finish_step(ctx, kind, step, h)
     r.status, r.reason = "timeout", string.format("timed out after %g s", r.timeout_s)
   elseif r.sandbox and confine.unstarted(res.code, r.log) then
     r.status, r.reason = "error", confine.unstarted(res.code, r.log)
+  elseif over then
+    r.status, r.reason = "error", string.format("over its limit of %d processes and threads", step.rlimits.pids)
   elseif limit_reason(step, res.code) then
     r.status, r.reason = "error", limit_reason(step, res.code)
   elseif res.code == 0 then
@@ -863,6 +882,7 @@ function M.run(plan, opts)
     pcall(sys.chmod, res.dir, 448)
   end
 
+  ctx.cgroups = cgroup.open()
   ctx.tick = uv.new_timer()
   uv.timer_start(ctx.tick, 50, 50, function() end)
   local ok, err = pcall(function()
@@ -895,7 +915,9 @@ function M.run(plan, opts)
     if h.pid then pcall(sys.kill_tree, h.pid, caps.SIGKILL) end
     h:kill("sigkill")
     h:_cleanup()
+    if h.cgroup then h.cgroup:close() end
   end
+  if ctx.cgroups then ctx.cgroups:close() end
   pcall(uv.close, ctx.tick)
   if not ok then return infra("runner: " .. tostring(err)) end
   res.ms = math.floor(now_ms() - t0 + 0.5)

@@ -11,6 +11,9 @@
 --   * the user's credential files cannot be read;
 --   * inside another sandbox, or with no backend: "best" runs and says none,
 --     "required" is infra and starts nothing.
+--   * Landlock: the verdict names its ABI, `none` is held by the socket filter on any ABI
+--     and `localhost` on none (a stand-in for the kernel; the real one is
+--     tests/jail_linux.lua's).
 -- Skips (77) where the OS applies no sandbox here, and says why.
 -- Run: boggart --eval tests/testrun_confine.lua (from the source root)
 local uv, json, util, testrun = require("uv"), require("json"), require("util"), require("testrun")
@@ -69,7 +72,29 @@ do
   v = run_at(root, src, { profile = "best" })
   ok(v.status == "pass" and v.sandbox == "none" and v.network_enforced == false, "best runs, and says none")
   ok(#v.unenforced == 1 and v.unenforced[1].field == "network", "with the network it did not hold listed")
-  jail.backend = backend
+  -- A Linux kernel, as far as this file can tell: the jail it would start is
+  -- replaced by one that shows the policy and runs the command.
+  local argv, caps, seen = jail.argv, sys.caps, {}
+  jail.backend = function() return "landlock" end
+  sys.caps = function() local c = caps(); c.jail, c.jail_abi = "landlock", 3; return c end
+  jail.argv = function(prof, a) seen[#seen + 1] = prof; return a end
+  local TRUE = '"' .. uv.exepath() .. '", "--version"'
+  v = run_at(root, 'suite "s" { adapter = "exit", cmd = { ' .. TRUE .. ' }, network = "none" }')
+  ok(v.sandbox == "landlock:v3" and v.network_enforced == true and seen[#seen].network == "deny",
+    "Landlock is named with its ABI, and none is held below ABI 4 too: " .. tostring(v.sandbox))
+  v = run_at(root, 'suite "s" { adapter = "exit", cmd = { ' .. TRUE .. ' }, network = "localhost" }')
+  ok(v.status == "pass" and v.sandbox == "landlock:v3" and v.network_enforced == false and seen[#seen].network == "allow"
+    and v.unenforced[1].reason:find("by port", 1, true), "localhost is not, and the reason is given")
+  v = run_at(root, 'suite "s" { adapter = "exit", cmd = { ' .. TRUE .. ' }, network = "localhost" } profile "r" { sandbox = "required" }', { profile = "r" })
+  ok(v.status == "infra" and suite(v, "s").status == "not_run", "so a required sandbox does not run it")
+  local OUT = [[build "b" { cmd = { ]] .. TRUE .. [[ }, outputs = { %q } } suite "s" { adapter = "exit", needs = { "b" }, cmd = { ]] .. TRUE .. [[ }, network = "none" }]]
+  v = run_at(root, OUT:format("new/lib"))
+  ok(suite(v, "s").status == "error" and tostring(suite(v, "s").reasons[1]):find('declared as "new/lib/"', 1, true) ~= nil,
+    "an output that is not there yet has to be a directory: " .. tostring(suite(v, "s").reasons[1]))
+  v = run_at(root, OUT:format("new/lib/**"))
+  ok(suite(v, "s").status == "pass" and sys.stat(root .. "/new/lib") == "dir" and seen[#seen].write_roots[2] == root .. "/new/lib",
+    "and is made: " .. tostring(suite(v, "s").reasons[1]))
+  jail.backend, jail.argv, sys.caps = backend, argv, caps
 end
 if not name then
   io.write("testrun_confine: the rest skipped: ", tostring(why), "\n")
