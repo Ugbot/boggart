@@ -12,6 +12,9 @@ typedef struct bpty bpty;
  * acquires the controlling tty and execs the command without running app code.
  * Returns for ordinary invocation; handled launches exit/exec in this call. */
 void bpty_reexec(int argc, char **argv);
+/* Raise this process's own limit on open files, as far as the system allows.
+ * Call once at start. Programs it starts inherit the raised limit. */
+void bpty_raise_files(void);
 typedef struct {
   const char *command, *cwd;
   char *const *argv; /* argv[0] included; NULL terminated */

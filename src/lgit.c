@@ -253,7 +253,14 @@ static int git_spawn(const char *cwd, char *const *argv, const gitopts *o,
     *out = run.out;
     return UV_ENOMEM;
   }
-  uv_loop_init(&loop);
+  /* A loop needs files of its own, so this fails when the process has none left. */
+  r = uv_loop_init(&loop);
+  if (r != 0) {
+    gbuf_append(&run.out, uv_strerror(r), strlen(uv_strerror(r)));
+    free_env(child_env);
+    *out = run.out;
+    return r;
+  }
   uv_pipe_init(&loop, &outpipe, 0);
   uv_pipe_init(&loop, &errpipe, 0);
   outpipe.data = &run;

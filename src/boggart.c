@@ -829,6 +829,7 @@ int main(int argc, char **argv) {
   bog_groups_on_signal();
   tc_before_death = bog_groups_stop;
 #endif
+  bpty_raise_files();
   /* Counting allocator rather than luaL_newstate: the generated-tool memory
    * limit needs real byte counts, which the GC no longer reports for strings
    * on Lua 5.5. See src/lmem.c. */

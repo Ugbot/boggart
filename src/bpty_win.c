@@ -47,6 +47,7 @@ static bool conpty_load(void) {
 }
 
 void bpty_reexec(int argc,char **argv) { (void)argc; (void)argv; }
+void bpty_raise_files(void) {}
 
 #define IO_BUDGET (256u * 1024u)
 #define QUEUE_LIMIT (32u * 1024u * 1024u)

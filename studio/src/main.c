@@ -161,6 +161,7 @@ int main(int argc, char **argv) {
    * is a missing tool, not a crash. The CLI already ignores it in termctl.c. */
   signal(SIGPIPE, SIG_IGN);
 #endif
+  bpty_raise_files();
 
   if (!SDL_Init(SDL_INIT_VIDEO)) {
     fprintf(stderr, "boggart-studio: SDL_Init failed: %s\n", SDL_GetError());

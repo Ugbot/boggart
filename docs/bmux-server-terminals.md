@@ -69,6 +69,12 @@ live terminals are never replaced to admit another request. Failed capacity
 requests do not kill live processes. Trusted embedding callers may configure
 `control.start{terminal_limits={max_records=..., max_cells=...}}`.
 
+A terminal holds two of the server's open files, and each client showing it one
+more. macOS starts a program with room for 256, so `boggart` and Studio raise
+their own limit at start to 10240, or to the hard limit where that is lower.
+Programs they start inherit it. With no file left, a request that needs one is
+refused with an error; the terminals that are open stay.
+
 Dimensions are 1..4096; history is 0..100000 rows. Argument vectors are bounded
 to 128 entries/64KiB; environment overrides to 64 entries/64KiB. Input is at most
 64KiB per request and retains the native bounded queue/backpressure behavior.

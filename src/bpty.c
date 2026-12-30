@@ -10,6 +10,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
@@ -24,6 +25,18 @@
 #define PATH_MAX 4096
 #endif
 extern char **environ;
+/* macOS starts a program with room for 256 open files, a login service
+ * included. A terminal costs the server two and each client showing it one
+ * more, so about eighty terminals on show used them all. The figure is
+ * OPEN_MAX, what setrlimit(2) tells macOS programs to ask for; "unlimited"
+ * would make a child that visits every possible descriptor crawl. */
+#define OPEN_FILES 10240
+void bpty_raise_files(void) {
+  struct rlimit limit;
+  if (getrlimit(RLIMIT_NOFILE,&limit) || limit.rlim_cur>=OPEN_FILES || limit.rlim_cur>=limit.rlim_max) return;
+  limit.rlim_cur=limit.rlim_max<OPEN_FILES ? limit.rlim_max : OPEN_FILES;
+  (void)setrlimit(RLIMIT_NOFILE,&limit); /* refused: carry on with what there is */
+}
 void bpty_reexec(int argc,char **argv) {
 #ifdef __APPLE__
   if (argc<2 || strcmp(argv[1],"--boggart-pty-exec")) return;
