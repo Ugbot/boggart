@@ -147,6 +147,13 @@ local function walk(dir, prefix, out)
 end
 
 -- ---- overlay base -----------------------------------------------------------
+-- A built-in that no file in the overlay can take the place of: it is loaded
+-- before that directory is on the path (bog.early, lua/boot.lua), or it is
+-- data and is never loaded as a module.
+function M.fixed(name)
+  return name:find(".", 1, true) ~= nil or (bog.early ~= nil and bog.early[name] == true)
+end
+
 -- `boggart init` copies built-in modules into the overlay. Which core it copied
 -- them from is recorded here (relative to the overlay dir), with each module's
 -- SHA-256 at the time, so doctor can later tell an overlay copied from an
@@ -201,11 +208,31 @@ function M.forget_overlay_base(dir, name)
   if f then f:write(require("json").encode(base)); f:close() end
 end
 
--- stale_overlays(dir, modules) -> { {module=, path=, core=, edited=}, ... }
--- An overlay is stale when it was recorded as copied from a built-in whose
--- text has changed in this binary. An overlay with no record (written by
--- hand, or by an init that predates the record) has no known base and is
--- not judged.
+-- Is the overlay's copy of built-in `name` one that `boggart init` wrote and
+-- nobody edited? The built-in's own text, or, after an upgrade, the text it had
+-- when it was copied. Such a copy changes nothing: boot loads the built-in.
+-- `base` is the record, for a caller that has read it.
+function M.untouched(dir, name, base)
+  local src = boggart.embedded(name)
+  local body = src and read_file(dir .. "/" .. name .. ".lua")
+  if not body or body == src then return body ~= nil end
+  base = base or M.read_overlay_base(dir)
+  local rec = base and base.modules[name]
+  return type(rec) == "table" and rec.sha256 ~= nil and rec.sha256 == sha256(body)
+end
+
+-- Is built-in `name` overridden in this run?
+function M.overridden(name)
+  local dir = bog.userdir .. "/lua"
+  return not bog.safe_mode and not M.fixed(name) and sys.stat(dir .. "/" .. name .. ".lua") == "file"
+    and not M.untouched(dir, name)
+end
+
+-- stale_overlays(dir, modules) -> { {module=, path=, core=}, ... }
+-- An overlay is stale when it was copied from a built-in whose text has changed
+-- in this binary, and edited since (an unedited copy is not used). One with no
+-- record (written by hand, or by an init that predates the record) has no known
+-- base and is not judged.
 function M.stale_overlays(dir, modules)
   local base = M.read_overlay_base(dir)
   local out = {}
@@ -215,11 +242,8 @@ function M.stale_overlays(dir, modules)
     local src = boggart.embedded(name)
     if type(rec) == "table" and rec.sha256 and src then
       local now = sha256(src)
-      if now and now ~= rec.sha256 then
-        local path = dir .. "/" .. name .. ".lua"
-        local body = read_file(path)
-        out[#out + 1] = { module = name, path = path, core = tostring(rec.core or "?"),
-                          edited = body ~= nil and sha256(body) ~= rec.sha256 }
+      if now and now ~= rec.sha256 and not M.untouched(dir, name, base) then
+        out[#out + 1] = { module = name, path = dir .. "/" .. name .. ".lua", core = tostring(rec.core or "?") }
       end
     end
   end
@@ -641,19 +665,33 @@ function M.doctor()
     local builtin = {}
     for _, name in ipairs(boggart.embedded_names()) do builtin[name] = true end
     local files, shadows = walk(overlay, "", {}), {}
-    local nfiles = 0
+    local nfiles, unedited, ignored = 0, 0, {}
+    local base = M.read_overlay_base(overlay)
     for _, rel in ipairs(files) do
       if rel ~= M.OVERLAY_BASE then nfiles = nfiles + 1 end
       local mod = rel:gsub("%.lua$", "")
-      if builtin[mod] then shadows[#shadows + 1] = mod end
+      if builtin[mod] and mod ~= rel then
+        if M.fixed(mod) then ignored[#ignored + 1] = mod
+        elseif M.untouched(overlay, mod, base) then unedited = unedited + 1
+        else shadows[#shadows + 1] = mod end
+      end
     end
     kv("files", plural(nfiles, "file") .. " under " .. overlay)
+    if unedited > 0 then
+      kv("unedited", unedited .. " as `boggart init` wrote them; the built-in ones are used until they are edited")
+    end
+    if #ignored > 0 then
+      table.sort(ignored)
+      local paths = {}
+      for i, mod in ipairs(ignored) do paths[i] = overlay .. "/" .. mod .. ".lua" end
+      warn(plural(#ignored, "file") .. " that cannot override a built-in and has no effect:\n  " ..
+        table.concat(paths, "\n  ") .. "\n  `boggart --reset <module>` drops one.")
+    end
     if #shadows > 0 then
       table.sort(shadows)
       kv("shadowing", plural(#shadows, "built-in module") ..
         " -- these are used instead of the baked-in copy:")
-      -- Capped: after `boggart init` every module is overlaid, and seventy-six
-      -- lines of list is not a diagnosis, it is a haystack.
+      -- Capped: a long list is not a diagnosis, it is a haystack.
       local SHOWN = 12
       for i = 1, math.min(#shadows, SHOWN) do line("               " .. shadows[i]) end
       if #shadows > SHOWN then
@@ -669,14 +707,12 @@ function M.doctor()
       -- its path, since the fix is per file (diff, merge or `--reset <mod>`).
       local stale = M.stale_overlays(overlay, shadows)
       if #stale > 0 then
-        kv("stale", plural(#stale, "overlay") .. " copied from an older core:")
+        kv("stale", plural(#stale, "overlay") .. " copied from an older core and edited since:")
         for _, st in ipairs(stale) do
-          line(string.format("               %s  (from core %s%s)", st.path, st.core,
-            st.edited and ", edited since" or ", unedited"))
+          line(string.format("               %s  (from core %s)", st.path, st.core))
           warn("stale overlay " .. st.path .. ": copied from the built-in " .. st.module ..
             " of core " .. st.core .. ", which has changed in this core (" .. tostring(bog.version) ..
-            ").\n  " .. (st.edited and "Merge your edits into the current module, or "
-              or "It is an unedited old copy: ") .. "`boggart --reset " .. st.module .. "` drops it.")
+            ").\n  Merge your edits into the current module, or `boggart --reset " .. st.module .. "` drops it.")
         end
       end
     end

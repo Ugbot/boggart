@@ -85,17 +85,18 @@ local function changes(src, module)
 end
 
 -- The Lua under <home>/lua that can change this Boggart, sorted by path:
--- modules, extensions, event handlers. Data files and a copy equal to the
+-- modules, extensions, event handlers. Data files and a copy nobody edited of a
 -- baked-in module change nothing and are left out, as is everything in safe
 -- mode, which loads none of it.
 function M.overlay()
   if bog.safe_mode or not bog.userdir then return {} end
-  local out = {}
-  for _, f in ipairs(walk(bog.userdir .. "/lua", "", {}, 0)) do
+  local out, dir, life = {}, bog.userdir .. "/lua", require("lifecycle")
+  local base = life.read_overlay_base(dir)
+  for _, f in ipairs(walk(dir, "", {}, 0)) do
     local h = io.open(f.path, "rb")
     local src = h and h:read("a")
     if h then h:close() end
-    if src == nil or changes(src, f.module) then out[#out + 1] = f.path end
+    if src == nil or (changes(src, f.module) and not life.untouched(dir, f.module, base)) then out[#out + 1] = f.path end
   end
   table.sort(out)
   return out

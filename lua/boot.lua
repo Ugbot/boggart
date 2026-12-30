@@ -1,7 +1,8 @@
 -- boot.lua -- entry point run by the C core. Installs the overlay module
 -- system, builds the `bog` app context, wires the harness, and dispatches on
--- boggart.mode. Everything here is itself overlay-able: edit ~/.boggart/lua/
--- boot.lua and restart, or edit the other modules and call reload.
+-- boggart.mode. The modules it wires can be overridden: edit one under
+-- ~/.boggart/lua/ and call reload. This file, and what it loads before that
+-- directory is on the path, cannot (bog.early).
 
 -- Install the embedded-module fallback searcher FIRST, so require() can find
 -- our baked-in modules (strict, json, ...) before anything else runs. The
@@ -92,8 +93,31 @@ end
 -- how to start a boggart that a broken overlay or extension stops from
 -- starting, and how to tell whether one is to blame. Doctor says when it is on.
 bog.safe_mode = require("ext").safe() or nil
+local life = require("lifecycle")
+-- Read once, before the searcher below needs json to read it. Safe mode reads
+-- nothing from that directory. The two modules this loaded are let go again, so
+-- that an edited one is used from here on.
+local base = not bog.safe_mode and life.read_overlay_base(bog.userdir .. "/lua") or { modules = {} }
+package.loaded.lifecycle, package.loaded.json = nil, nil
+-- Built-ins that are loaded already, and that wire() does not load again: a
+-- file in the overlay is too late for them (lifecycle.fixed).
+bog.early = { boot = true }
+for name in pairs(package.loaded) do
+  local mod = name:gsub("%.", "/")
+  if boggart.embedded(mod) then bog.early[mod] = true end
+end
 if not bog.safe_mode then
-  package.path = bog.userdir .. "/lua/?.lua;" .. bog.userdir .. "/lua/?/init.lua;" .. package.path
+  local dir = bog.userdir .. "/lua"
+  local path = dir .. "/?.lua;" .. dir .. "/?/init.lua"
+  package.path = path .. ";" .. package.path
+  -- Ahead of the path: a copy `boggart init` wrote and nobody edited is not an
+  -- override, so the built-in it was copied from is loaded instead.
+  table.insert(package.searchers, 2, function(name)
+    local file = package.searchpath(name, path)
+    local mod = file and file:sub(#dir + 2, -5):gsub("\\", "/")
+    if not (mod and life.untouched(dir, mod, base)) then return nil end
+    return assert(load(boggart.embedded(mod), "@embedded:" .. name))
+  end)
 end
 
 -- `--background` / BOGGART_BACKGROUND: lower the OS priority before any real
@@ -145,6 +169,7 @@ end
 -- effect like any other module. Registrations themselves survive the reload --
 -- they live on bog.__events, not in the module (see lua/events.lua).
 local CORE = { "events", "json", "util", "lifecycle", "store", "memory", "mcphost", "prompt", "tools", "api", "workers", "complete", "perm", "diff", "goal", "termrender", "telemetry", "sessionlog" }
+for _, m in ipairs(CORE) do bog.early[m] = nil end
 
 local function wire()
   for _, m in ipairs(CORE) do package.loaded[m] = nil end
@@ -435,13 +460,15 @@ local function do_init()
   end
   local dir = bog.userdir .. "/lua"
   sys.mkdir_p(dir)
-  local n, written = 0, {}
+  local n, written, fixed = 0, {}, {}
   for _, name in ipairs(boggart.embedded_names()) do
     local src = boggart.embedded(name)
     local target = dir .. "/" .. name .. ".lua"
     local sub = target:match("^(.*)/[^/]+$")
     if sub then sys.mkdir_p(sub) end
-    if sys.stat(target) == "file" then
+    if require("lifecycle").fixed(name) then
+      fixed[#fixed + 1] = name
+    elseif sys.stat(target) == "file" then
       io.write("kept existing ", target, "\n")
     else
       bog.util = bog.util or require("util")
@@ -454,6 +481,7 @@ local function do_init()
   -- Which core these copies came from, so doctor can flag one whose built-in
   -- changes in a later upgrade (lifecycle.stale_overlays).
   if #written > 0 then require("lifecycle").record_overlay_base(dir, written) end
+  io.write("not written, because a file cannot override them: ", table.concat(fixed, ", "), "\n")
   io.write(string.format("boggart init: %d files materialized under %s\n", n, dir))
   return 0
 end

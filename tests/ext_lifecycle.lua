@@ -200,17 +200,28 @@ return 0
   h = home()
   local json_src = boggart.embedded("json")
   local b64_src = boggart.embedded("b64")
-  write(h .. "/lua/json.lua", json_src)
-  write(h .. "/lua/b64.lua", b64_src)
+  write(h .. "/lua/json.lua", json_src .. "\n-- edited\n")
+  write(h .. "/lua/b64.lua", b64_src .. "\n-- edited\n")
   local hc = require("hash_c")
+  -- grapheme: a copy of an older built-in that nobody edited
+  local old = "return { OLD_COPY = true }\n"
+  write(h .. "/lua/grapheme.lua", old)
   write(h .. "/lua/.overlay-base.json", require("json").encode({ modules = {
     json = { sha256 = string.rep("0", 64), core = "0.0.1-old" },
     b64 = { sha256 = hc.sha256(b64_src), core = tostring(bog.version) },
+    grapheme = { sha256 = hc.sha256(old), core = "0.0.1-old" },
   } }))
   out = run(h, "", "doctor")
   ck(out:find("stale overlay " .. h .. "/lua/json.lua", 1, true), "doctor flags the stale overlay with its path [" .. out .. "]")
   ck(out:find("from core 0.0.1-old", 1, true), "and the core it was copied from")
   ck(not out:find("stale overlay " .. h .. "/lua/b64.lua", 1, true), "an overlay of an unchanged built-in is not stale")
+  ck(not out:find("grapheme", 1, true), "nor is an old copy nobody edited, which is not used")
+  write(probe, "io.write('OLD=', tostring(require('grapheme').OLD_COPY), '\\n') return 0")
+  out = run(h, "", "--eval " .. probe)
+  ck(out:find("OLD=nil", 1, true), "after an upgrade an unedited copy does not hold back the built-in [" .. out .. "]")
+  write(h .. "/lua/grapheme.lua", old .. "-- edited\n")
+  out = run(h, "", "--eval " .. probe)
+  ck(out:find("OLD=true", 1, true), "edited, it is used [" .. out .. "]")
 
   -- init records its base; a fresh init has nothing stale
   h = home()
@@ -221,6 +232,57 @@ return 0
      "init records each module's built-in hash in " .. require("lifecycle").OVERLAY_BASE)
   out = run(h, "", "doctor")
   ck(not out:find("stale overlay", 1, true), "a fresh init has no stale overlays [" .. out:sub(1, 400) .. "]")
+  ck(not out:find("overridden by files", 1, true), "and overrides nothing")
+
+  -- init changes nothing until a copy is edited: a built-in skill keeps its
+  -- tools, and a start says nothing, in safe mode too
+  write(probe, [[
+local S = require("skills")
+io.write("SELFMOD=", tostring(S.is_builtin("selfmod")), " ", tostring(bog.tools.registry.skill__selfmod__word_count ~= nil), "\n")
+return 0
+]])
+  for _, args in ipairs{ "", " --safe" } do
+    out = run(h, "", "--eval " .. probe .. args)
+    ck(out:find("^SELFMOD=true true\nEXIT=0"), "after init a start" .. args .. " is as before it [" .. out .. "]")
+  end
+  -- an edited module is the one everything gets, the global `json` too
+  write(h .. "/lua/json.lua", (boggart.embedded("json"):gsub("return json%s*$", "json.EDITED = true\nreturn json\n")))
+  write(probe, "io.write('JSON=', tostring(json.EDITED), ' ', tostring(require('json').EDITED), '\\n') return 0")
+  out = run(h, "", "--eval " .. probe)
+  ck(out:find("JSON=true true", 1, true), "an edited copy is used from the start [" .. out .. "]")
+  write(h .. "/lua/json.lua", boggart.embedded("json"))
+  write(probe, [[
+local S = require("skills")
+io.write("SELFMOD=", tostring(S.is_builtin("selfmod")), " ", tostring(bog.tools.registry.skill__selfmod__word_count ~= nil), "\n")
+return 0
+]])
+  local skill = h .. "/lua/skills/selfmod.lua"
+  local text = boggart.embedded("skills/selfmod")
+  write(skill, text .. "\n-- edited\n")
+  out = run(h, "", "--eval " .. probe)
+  ck(out:find("SELFMOD=false false\n", 1, true) and out:find("only allowed in a builtin skill", 1, true),
+     "an edited copy is not a built-in skill, so its run functions are refused [" .. out .. "]")
+  out = run(h, "", "--eval " .. probe .. " --safe")
+  ck(out:find("^SELFMOD=true true\nEXIT=0"), "safe mode uses the built-in one [" .. out .. "]")
+
+  -- the modules README names as fixed, and the data file: init leaves them out,
+  -- and doctor says that one put there has no effect
+  local fixed = { "boot", "ext", "models.json", "strict", "work" }
+  for _, name in ipairs(boggart.embedded_names()) do
+    if not require("lifecycle").fixed(name) then ck(sys.stat(h .. "/lua/" .. name .. ".lua") == "file", "init wrote " .. name) end
+  end
+  for _, name in ipairs(fixed) do
+    ck(require("lifecycle").fixed(name) and not sys.stat(h .. "/lua/" .. name .. ".lua"), "init did not write " .. name)
+  end
+  out = run(h, "", "doctor")
+  ck(not out:find("has no effect", 1, true), "doctor has nothing to say of them")
+  write(h .. "/lua/boot.lua", "error('never run')")
+  write(h .. "/lua/work.lua", boggart.embedded("work"))
+  out, code = run(h, "", "doctor")
+  ck(out:find("has no effect", 1, true) and out:find(h .. "/lua/boot.lua", 1, true) and out:find(h .. "/lua/work.lua", 1, true),
+     "doctor names an override that is never read [" .. out:sub(1, 400) .. "]")
+  out = run(h, "", "--reset boot")
+  ck(not sys.stat(h .. "/lua/boot.lua"), "and --reset drops it")
 end
 
 if fails == 0 then

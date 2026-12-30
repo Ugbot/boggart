@@ -292,15 +292,22 @@ Packs are never loaded just for being there.
 - A directory in the old layout, `<BOGGART_HOME>/packs/<id>/pack.lua`, is
   refused with a message saying so; install it instead.
 
-### Stale overlays
+### Copies made by `boggart init`, and stale overlays
 
 `boggart init` copies the built-in modules into `<BOGGART_HOME>/lua` and
 records which core it copied each from, with its hash, in
-`<BOGGART_HOME>/lua/.overlay-base.json`. After an upgrade, doctor names every
-overlay whose built-in has changed since it was copied ("stale overlay
-<path>"), and whether it was edited. Merge the edits into the current module,
-or `boggart --reset <module>` to drop the copy. An overlay written by hand has
-no recorded base and is listed as shadowing a built-in, not judged.
+`<BOGGART_HOME>/lua/.overlay-base.json`. A copy changes nothing until you edit
+it: while its text is still what `init` wrote, the built-in is loaded, also
+after an upgrade that changed the built-in.
+
+After an upgrade, doctor names every edited copy whose built-in has changed
+since ("stale overlay <path>"). Merge the edits into the current module, or
+`boggart --reset <module>` to drop the copy. An overlay written by hand has no
+recorded base and is listed as shadowing a built-in, not judged.
+
+`boot`, `strict`, `ext` and `work` run before that directory is read, so a file
+there cannot override them. `init` does not write them, and doctor says when
+there is one.
 
 ### Subcommands and flags: bog.modes, bog.flags
 

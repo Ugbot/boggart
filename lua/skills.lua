@@ -272,14 +272,14 @@ function M.list()
       seen[n] = #out
     end
   end
+  -- Not in safe mode, which loads none of these files.
   local dir = M.dir()
-  if sys.stat(dir) == "dir" then
+  if not bog.safe_mode and sys.stat(dir) == "dir" then
+    local life = require("lifecycle")
     for _, fname in ipairs(sys.listdir(dir) or {}) do
       local n = fname:match("^(.+)%.lua$")
-      if n then
-        if seen[n] then out[seen[n]].source = "overlay (shadows builtin)"
-        else out[#out + 1] = { name = n, source = "overlay" } end
-      end
+      if n and not seen[n] then out[#out + 1] = { name = n, source = "overlay" }
+      elseif n and life.overridden("skills/" .. n) then out[seen[n]].source = "overlay (shadows builtin)" end
     end
   end
   -- DB-stored skills (store="db"). A file/builtin of the same name shadows them
@@ -386,6 +386,8 @@ end
 
 -- A skill is "builtin" (trusted) only when it loads from the baked source with no
 -- overlay file shadowing it -- the trust boundary for a provided `run` function.
+-- An unedited copy that `boggart init` wrote shadows nothing: the baked source is
+-- what boot loads for it (lifecycle.untouched).
 function M.is_builtin(name)
   for _, r in ipairs(M.list()) do
     if r.name == name then return r.source == "builtin" end
