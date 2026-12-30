@@ -38,6 +38,12 @@ ok(chs[1].path == "chapters/01_revised.md" and chs[1].variant == "revised" and c
 ok(chs[2].path == "chapters/02.md" and chs[2].variant == "" and not chs[2].done, "a base-only chapter is a draft")
 local body = sb.drop_sections(sb.read(S .. "/chapters/01_revised.md"), book.m.drop_sections)
 hasnt(body, "Canon flags", "drop_sections cuts the meta section")
+do
+  local two = "# Metamorphosis\n\nHe woke.\n\n## Meta (draft 2)\n\nToo long?\n"
+  local kept = sb.drop_sections(two, { "Meta" })
+  has(kept, "He woke.", "a section name cuts at a word's end only: a chapter called Metamorphosis stays")
+  hasnt(kept, "Too long?", "and a heading that goes on after the name is still cut")
+end
 local flat = assert(sb.load(FL))
 local fch = sb.chapters(flat)
 ok(#fch == 2 and fch[1].variant == "draft" and fch[1].variants["slowcut_draft"] ~= nil,

@@ -286,7 +286,9 @@ function M.chapters(book)
 end
 
 -- The body of a chapter as the reader sees it: drop_sections cut (a "## Canon
--- flags" heading and everything after it, as book.json's EPUB build does).
+-- flags" heading and everything after it, as book.json's EPUB build does). A
+-- heading may go on after the name ("Canon flags (draft 2)"), at a word's end:
+-- "Meta" does not cut a chapter called "Metamorphosis".
 -- Prose anchors (`<!-- l:3.2 B4 -->`, story/draft.lua) are bookkeeping, not
 -- the story: gone from word counts, reads and anything a model is shown.
 function M.strip_anchors(text)
@@ -302,7 +304,7 @@ function M.drop_sections(text, sections)
     if h then
       local stop = false
       for _, s in ipairs(sections) do
-        if h:lower():find(s:lower(), 1, true) == 1 then stop = true end
+        if h:lower():find(s:lower(), 1, true) == 1 and not h:sub(#s + 1, #s + 1):find("[%w\128-\255]") then stop = true end
       end
       if stop then break end
     end
