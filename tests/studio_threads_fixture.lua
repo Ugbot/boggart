@@ -2,7 +2,7 @@
 -- (studio_threads, studio_review, studio_timeline, studio_thread_from_ticket).
 -- Runs inside boggart-studio (BOGGART_STUDIO_SCRIPT), on a core thread:
 --
---   * a private HOME/BOGGART_HOME (0700) under a short /tmp/t15-s9-* path
+--   * a private HOME/BOGGART_HOME (0700) under a short path (scratch_guard.lua)
 --   * a scratch repository with a bare origin, a fake gh on BOGGART_GH
 --   * the stand-in Messages API (tests/fixtures/http/messages_server.py)
 --   * `boggart serve --socket` (the same server a bmux layout joins), joined
@@ -82,7 +82,7 @@ return function(name, opts)
 
   function F.setup()
     math.randomseed(os.time() + math.floor(os.clock() * 1e6))
-    F.root = string.format('/tmp/t15-s9-%s-%d', name:gsub('^studio_', ''), math.random(1, 1e8))
+    F.root = dofile('tests/scratch_guard.lua').dir('s9')
     local root = F.root
     os.execute(string.format('mkdir -p %s/home/.boggart %s/gh && chmod 700 %s %s/home %s/home/.boggart',
       q(root), q(root), q(root), q(root), q(root)))

@@ -51,9 +51,9 @@ local json = require("json")
 local proc = require("proc")
 local sched = (bog and bog.sched) or require("sched")
 
--- a unix socket path must stay short: a private dir under /tmp, removed at
+-- a unix socket path must stay short: a private dir of scratch_guard.lua, removed at
 -- the end (pass or fail) together with anything this test started
-local sdir = assert(uv.fs_mkdtemp("/tmp/bog-lh-XXXXXX"))
+local sdir = dofile("tests/scratch_guard.lua").dir("lh")
 local sock = sdir .. "/s"
 local started = {}       -- pids this test started
 local control_up = false

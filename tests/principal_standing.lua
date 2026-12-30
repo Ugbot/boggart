@@ -20,7 +20,7 @@ local function eq(a, b, msg) return ck(a == b, string.format("%s (got %s, want %
 local function shq(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
 local function has(s, w) return tostring(s):find(w, 1, true) ~= nil end
 
-local root = assert(uv.fs_mkdtemp("/tmp/standing-XXXXXX"))
+local root = assert(uv.fs_mkdtemp(sys.tmpdir() .. "/standing-XXXXXX"))
 bog.userdir = root .. "/home"
 sys.mkdir_p(bog.userdir)
 if bog.db then bog.db:close() end

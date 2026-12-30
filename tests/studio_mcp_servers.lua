@@ -5,7 +5,7 @@
 local ok,err=xpcall(function()
   local core=require 'core'; local LibraryView=require 'core.libraryview'; local json=require 'json'
   local uv=require 'uv'
-  local root=assert(uv.fs_realpath(assert(uv.fs_mkdtemp('/tmp/t15-mcprow-XXXXXX'))))
+  local root=assert(uv.fs_realpath(assert(uv.fs_mkdtemp(sys.tmpdir()..'/t15-mcprow-XXXXXX'))))
   assert(uv.fs_mkdir(root..'/.git',448))
   local old_cwd=system.absolute_path('.')
   system.chdir(root)

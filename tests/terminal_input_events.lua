@@ -2,7 +2,7 @@ if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local json=require 'json';local proc=require 'proc';local terminal=require 'terminal'
 local C=require 'terminal.client';local T=require 'terminal.transport'
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-events-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('events');local socket=dir..'/sock'
 assert(uv.fs_mkdir(dir..'/home',448))
 local daemon=proc.start('exec env HOME='..q(dir..'/home')..' BOGGART_HOME='..q(dir..'/home/.boggart')..' '..q(uv.exepath())..' serve --socket '..q(socket),30)
 local clients={}

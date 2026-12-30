@@ -21,7 +21,7 @@ assert(D.provider{'node','/usr/local/bin/claude'}=='claude')
 assert(D.provider{'-zsh'}==nil and D.provider{'sleep','30'}==nil and D.provider{'node'}==nil and D.provider{}==nil)
 assert(D.provider{'boggart','ctl','run','--provider','claude','--','claude'}==nil,'the wrapper registers itself')
 
-local dir=assert(uv.fs_realpath(assert(uv.fs_mkdtemp('/tmp/bmux-discover-XXXXXX'))))
+local dir=assert(uv.fs_realpath(dofile('tests/scratch_guard.lua').dir('discover')))
 local socket=dir..'/sock';local bin=dir..'/bin';assert(uv.fs_mkdir(bin,448))
 -- a stand-in provider CLI: its command line says claude, it runs sleep
 assert(uv.fs_symlink('/bin/sleep',bin..'/claude'))

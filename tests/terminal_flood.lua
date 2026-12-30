@@ -6,7 +6,7 @@ if package.config:sub(1,1)=='\\'then return end
 local uv=require 'uv';local json=require 'json';local control=require 'control'
 local Stream=dofile('tests/fixtures/terminal_stream_client.lua')
 local FPS=20
-local directory=assert(uv.fs_mkdtemp('/tmp/bmux-flood-XXXXXX'));local path=directory..'/control.sock'
+local directory=dofile('tests/scratch_guard.lua').dir('flood');local path=directory..'/control.sock'
 local server=assert(control.start{socket=path,terminal_limits={push={fps=FPS}}})
 local registry=control.terminals;local host=registry.attachments
 local function await(check,seconds)

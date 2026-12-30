@@ -26,7 +26,7 @@ end
 -- BMUX-312: these pastes belong to no thread, so take() ages them out itself
 do
   local saved = bog.userdir
-  local home = assert(uv.fs_mkdtemp('/tmp/t15-ctui-prune-XXXXXX'))
+  local home = assert(uv.fs_mkdtemp(sys.tmpdir()..'/t15-ctui-prune-XXXXXX'))
   bog.userdir = home
   local A = require 'threadattach'
   assert(sys.mkdir_p(home .. '/attachments/tui'))
@@ -54,7 +54,7 @@ do
   assert(P.chip_text(st) ~= nil, 'and the chip is kept')
 end
 
-local dir = assert(uv.fs_mkdtemp('/tmp/t15-ctui-paste-XXXXXX'))
+local dir = assert(uv.fs_mkdtemp(sys.tmpdir()..'/t15-ctui-paste-XXXXXX'))
 assert(uv.fs_mkdir(dir .. '/home', 448)); assert(uv.fs_mkdir(dir .. '/work', 448))
 local function q(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
 local f = assert(io.open(dir .. '/script.json', 'w'))

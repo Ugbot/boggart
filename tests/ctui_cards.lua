@@ -69,7 +69,7 @@ assert(Cards.scroll(st, starts, #lines, 5) == #lines - 5, "selection scrolls to 
 
 -- ---- the real cTUI ----
 local uv = require 'uv'; local terminal = require 'terminal'; local json = require 'json'
-local dir = assert(uv.fs_mkdtemp('/tmp/t15-ctui-cards-XXXXXX'))
+local dir = assert(uv.fs_mkdtemp(sys.tmpdir()..'/t15-ctui-cards-XXXXXX'))
 assert(uv.fs_mkdir(dir .. '/home', 448)); assert(uv.fs_mkdir(dir .. '/work', 448))
 local function q(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
 local f = assert(io.open(dir .. '/script.json', 'w'))

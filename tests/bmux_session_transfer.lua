@@ -3,7 +3,7 @@ local uv=require 'uv';local json=require 'json';local proc=require 'proc'
 local control=require 'control';local Codec=require 'bmux.checkpoint';local Journal=require 'bmux.journal'
 local Native=require 'terminal.client';local Transfer=require 'bmux.sessionclient'
 local fixture=assert(loadfile('tests/fixtures/bmux_checkpoint.lua'))()
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-transfer-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('transfer');local socket=dir..'/sock'
 -- The serve daemon's HOME: an inherited one can be the developer's, whose
 -- ~/.claude.json MCP servers it would connect before binding (BMUX-124).
 local home=dir..'/home';assert(uv.fs_mkdir(home,448))

@@ -27,7 +27,7 @@ ck(View.ship_text('thread:committed', { sha = 'abcdef1234567890', branch = 'b',
   repos = { { name = 'app', sha = 'a' }, { name = 'lib', error = 'hook' } } }):find('app, lib FAILED', 1, true),
   'the ship line names each repository')
 
-local dir = assert(uv.fs_mkdtemp('/tmp/t15-bmux-mr-XXXXXX'))
+local dir = dofile('tests/scratch_guard.lua').dir('mr')
 local socket = dir .. '/sock'
 local daemon, ui
 local function await(check, label, secs)

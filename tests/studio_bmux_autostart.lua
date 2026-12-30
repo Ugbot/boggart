@@ -34,8 +34,8 @@ application.add_thread(function()
     wrong_handle=nil;wrong_pid=nil
   end
   local function check_project_paths()
-    local root=assert(uv.fs_mkdtemp('/tmp/bmux-project-paths-XXXXXX'))
-    local other=assert(uv.fs_mkdtemp('/tmp/bmux-project-paths-XXXXXX'))
+    local root=assert(uv.fs_mkdtemp(sys.tmpdir()..'/bmux-project-paths-XXXXXX'))
+    local other=assert(uv.fs_mkdtemp(sys.tmpdir()..'/bmux-project-paths-XXXXXX'))
     local alias=root..'-alias';assert(uv.fs_symlink(root,alias))
     local first=assert(Local.project_paths(root,bog.userdir))
     local same=assert(Local.project_paths(alias,bog.userdir))
@@ -137,10 +137,10 @@ application.add_thread(function()
     core.project_dir=project;config.bmux_server=nil
     if phase=='first'then
       check_project_paths()
-      local wrong=assert(uv.fs_mkdtemp('/tmp/bmux-wrong-session-XXXXXX'))
+      local wrong=assert(uv.fs_mkdtemp(sys.tmpdir()..'/bmux-wrong-session-XXXXXX'))
       check_wrong_session(wrong);assert(uv.fs_rmdir(wrong))
       core.project_dir=project
-      fixture_dir=assert(uv.fs_mkdtemp('/tmp/bmux-codex-fixture-XXXXXX'))
+      fixture_dir=assert(uv.fs_mkdtemp(sys.tmpdir()..'/bmux-codex-fixture-XXXXXX'))
       local fixture=assert(io.open(fixture_dir..'/codex','wb'))
       fixture:write(read('tests/fixtures/bmux_fake_codex.sh'));assert(fixture:close())
       assert(uv.fs_chmod(fixture_dir..'/codex',493))

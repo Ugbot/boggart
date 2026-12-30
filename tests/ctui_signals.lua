@@ -7,7 +7,7 @@
 if package.config:sub(1, 1) == '\\' then return 0 end
 local uv = require 'uv'; local terminal = require 'terminal'
 
-local dir = assert(uv.fs_mkdtemp('/tmp/ctui-signals-XXXXXX'))
+local dir = assert(uv.fs_mkdtemp(sys.tmpdir()..'/ctui-signals-XXXXXX'))
 assert(uv.fs_mkdir(dir .. '/home', 448)); assert(uv.fs_mkdir(dir .. '/work', 448))
 local function q(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
 

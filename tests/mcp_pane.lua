@@ -41,7 +41,7 @@ do
   local got,status=host:grant({id='t',cwd='/'});assert(got==nil and status==403)
 end
 
-local dir=assert(uv.fs_realpath(assert(uv.fs_mkdtemp('/tmp/mcp-pane-XXXXXX'))))
+local dir=assert(uv.fs_realpath(dofile('tests/scratch_guard.lua').dir('mcp-pane')))
 local daemon,cleanup=nil,{}
 local function await(check,label)
   local deadline=uv.hrtime()+60e9

@@ -22,7 +22,7 @@ end
 local function digest(path)return hash.sha256(assert(read(path),'cannot read '..path))end
 local function environment(home,extra)
   local values={PATH='/usr/bin:/bin:/usr/sbin:/sbin',HOME=home,BOGGART_HOME=home..'/.boggart',
-    SHELL='/bin/sh',TERM='xterm-256color',LANG='C',TMPDIR='/tmp'}
+    SHELL='/bin/sh',TERM='xterm-256color',LANG='C',TMPDIR=sys.tmpdir()}
   for _,k in ipairs{'DISPLAY','XAUTHORITY','WAYLAND_DISPLAY','XDG_RUNTIME_DIR','SDL_VIDEODRIVER'}do values[k]=os.getenv(k)end
   for k,v in pairs(extra or {})do values[k]=v end
   local out={};for k,v in pairs(values)do out[#out+1]=k..'='..v end;return out
@@ -213,7 +213,7 @@ local function main()
   end
   assert(#panes>0 and #panes<=3,'one to three pane scenarios required')
   assert(collectgarbage('isrunning'),'normal GC required')
-  local dir=assert(uv.fs_mkdtemp('/tmp/bmux-system-XXXXXX'))
+  local dir=dofile('tests/scratch_guard.lua').dir('system')
   -- The excluded warmup initializes this private home. Measured trials always
   -- use fresh processes and a fresh named Bmux session/socket, retaining the
   -- installed application store/config. No real user home is touched.

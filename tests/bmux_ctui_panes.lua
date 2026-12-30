@@ -36,7 +36,7 @@ assert(Copy.key(st,snap,{type='key',key='char',char='y'})=='yank' and Copy.key(s
 -- ---- the real cTUI ----
 local uv=require 'uv';local terminal=require 'terminal';local control=require 'control'
 local Client=require 'terminal.client';local Layout=require 'bmux.client'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-panes-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('panes');local socket=dir..'/sock'
 assert(uv.fs_mkdir(dir..'/home',448))
 local child,admin,layout;local ended=false
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end

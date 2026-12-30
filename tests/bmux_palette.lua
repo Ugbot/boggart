@@ -29,7 +29,7 @@ local all=table.concat(problems,'\n')
 assert(all:find('reserved',1,true)and all:find('launch_missiles',1,true)and all:find('one printable character',1,true),all)
 assert(not all:find('\1',1,true),'a control byte in a key is not echoed')
 assert(m.k=='focus_up' and m[':']==nil,'refused entries keep the defaults')
-local dir=assert(require('uv').fs_mkdtemp('/tmp/t15-pal-XXXXXX'))
+local dir=dofile('tests/scratch_guard.lua').dir('pal')
 local function write(path,text)local h=assert(io.open(path,'w'));h:write(text);h:close()end
 local kp=dir..'/keys.json'
 m,problems=P.load(kp);assert(m.T=='threads' and #problems==0,'no file: defaults')

@@ -28,7 +28,7 @@
 #         (tests/fixtures/acp/t3code_order.jsonl) passes
 #
 # Needs BOGGART_TEST_BIN, git and a POSIX system; skips (77) otherwise.
-import json, os, queue, random, shutil, signal, subprocess, sys, threading, time
+import json, os, queue, shutil, signal, subprocess, sys, tempfile, threading, time
 
 BIN = os.environ.get("BOGGART_TEST_BIN")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -44,7 +44,7 @@ def ck(ok, msg):
         print("  FAIL: " + msg, flush=True)
     return ok
 
-ROOT = "/tmp/acpt-%d" % random.randint(1, 10**8)
+ROOT = tempfile.mkdtemp(prefix="acpt-", dir=os.environ.get("BOGGART_TEST_SHORT_TMP"))
 HOME, BH = ROOT + "/home", ROOT + "/bh"
 for d in (ROOT, HOME, BH):
     os.makedirs(d, exist_ok=True)

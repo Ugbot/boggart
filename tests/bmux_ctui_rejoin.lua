@@ -2,7 +2,7 @@ if package.config:sub(1,1)=='\\'then return 0 end
 -- Ctrl-B r after a real server restart joins the new layout host explicitly.
 local uv=require 'uv';local proc=require 'proc';local terminal=require 'terminal'
 local Native=require 'terminal.client';local Layout=require 'bmux.client'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-rejoin-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('rejoin');local socket=dir..'/sock'
 assert(uv.fs_mkdir(dir..'/home',448))
 local daemon,child;local clients={};local ended=false
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end

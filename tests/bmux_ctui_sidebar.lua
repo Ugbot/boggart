@@ -11,7 +11,7 @@ if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local terminal=require 'terminal';local control=require 'control'
 local Client=require 'terminal.client';local Layout=require 'bmux.client'
 do local out,code=git.run('.',{'--version'});if not out or code~=0 then io.write('bmux_ctui_sidebar: no git, skipping\n');os.exit(0)end end
-local dir=uv.fs_realpath(assert(uv.fs_mkdtemp('/tmp/bmux-side-XXXXXX')));local socket=dir..'/sock'
+local dir=uv.fs_realpath(dofile('tests/scratch_guard.lua').dir('side'));local socket=dir..'/sock'
 assert(uv.fs_mkdir(dir..'/home',448))
 local child,admin,layout
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end

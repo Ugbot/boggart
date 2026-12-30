@@ -1,7 +1,7 @@
 -- tests/test_registration.lua -- every tests/*.lua is a registered ctest or a
 -- named helper, every Lua suite carries LABELS and SKIP_RETURN_CODE 77 (BTEST-3).
 --
--- Two halves:
+-- Three parts:
 --   1. this build tree: `ctest --show-only=json-v1` must list the once-orphaned
 --      suites, give every Lua suite exactly one label set from quick/gate/live/slow
 --      and SKIP_RETURN_CODE 77, and keep live probes out of `-L quick`;
@@ -11,7 +11,9 @@
 --      an unlisted tests/dummy_unregistered.lua fails configure and the message
 --      names the file; listing it in tests/HELPERS.txt lets configure pass; a
 --      suite that exits 77 is reported Skipped, not Passed or Failed; with
---      HOMES, a suite sees HOME=<HOMES>/<name>.
+--      HOMES, a suite sees HOME=<HOMES>/<name>;
+--   3. the text of the tests: none names a path in /tmp but the ones listed in
+--      TMP_TEXT, which are data and no file on disk.
 -- Needs cmake and ctest (CMAKE_COMMAND, CTEST_COMMAND) and the build dir
 -- (BOGGART_BUILD_DIR); ctest sets them. Missing any of them: skip with 77.
 -- Run: boggart --eval tests/test_registration.lua
@@ -81,9 +83,8 @@ local function effective_env(name, var)
   end
   return val
 end
--- Isolated means set and not the account's real home directory: most suites
--- use testhome/<name> in the build tree, studio_bmux_autostart a short
--- per-build /tmp path (a Unix socket path has to fit in 104 bytes).
+-- Isolated means set and not the account's real home directory: suites use
+-- testhome/<name> in the build tree.
 local function norm(p) return (p:gsub("\\\\", "/"):gsub("/+$", "")) end
 local pw = uv.os_get_passwd and uv.os_get_passwd()
 local real_home = pw and pw.homedir and norm(pw.homedir)
@@ -289,6 +290,112 @@ ok(skipprops.SKIP_RETURN_CODE == 77, "the module sets SKIP_RETURN_CODE 77 on a L
 
 local rmok, rmerr = require("testrun.env").rmrun(root)
 ok(rmok, "scratch project removed", rmerr)
+
+-- ---- 3. no test names a path in /tmp ----------------------------------------
+-- A file goes under sys.tmpdir() (the suite's own TMPDIR, swept when the run
+-- ends) or HOME, and a directory for a Unix socket comes from
+-- tests/scratch_guard.lua. So a "/tmp" in the code of a test is refused unless
+-- its file and exact text are listed here, because it is data: what a parser is
+-- given, what a policy refuses, an existing directory to run in. A name that is
+-- finished at run time (mkdtemp's X's, a format, something joined on) is a file
+-- about to be made: no entry here allows one.
+local TMP_TEXT = {
+  ["bmux_checkpoint.lua"] = { "/tmp", "/tmp/", "/tmp/w" },
+  ["bmux_ctl_terminal.lua"] = { "/tmp/missing.sock" },
+  ["bmux_fleet_resume.lua"] = { "/tmp" },
+  ["bmux_fleet_threads.lua"] = { "/tmp" },
+  ["bmux_server_ctl.lua"] = { "/tmp/x" },
+  ["bmux_workspace_view.lua"] = { "/tmp" },
+  ["c/osc.c"] = { "/tmp/%zz", "/tmp/a", "/tmp/test", "/tmp/work%20tree", "/tmp?foo" },
+  ["c/pty_transport.c"] = { "/tmp" },
+  ["c/terminal_events.c"] = { "/tmp" },
+  ["ctxgraph_backend.lua"] = { "/tmp/x" },
+  ["exec_jail.lua"] = { "/tmp", "/tmp/a/b", "/tmp/x" },
+  ["fixtures/bmux_checkpoint.lua"] = { "/tmp/work" },
+  ["ghostty_oracle_test.py"] = { "/tmp/escape" },
+  ["jail_linux.lua"] = { "/tmp" },
+  ["leftovers.lua"] = { "/tmp" },
+  ["manualfleet.lua"] = { "/tmp" },
+  ["mining_recognition.lua"] = { "/tmp" },
+  ["perm.lua"] = { "/tmp", "/tmp/elsewhere" },
+  ["perm_base.lua"] = { "/tmp/x" },
+  ["perm_bash_rules.lua"] = { "/tmp/zzz" },
+  ["perm_thread_mode.lua"] = { "/tmp/bmux194-outside.txt" },
+  ["scratch_guard.lua"] = { "/tmp" },   -- the one place that may make a directory there
+  ["serve_threads_api.lua"] = { "/tmp" },
+  ["spawn_foreign_backend.lua"] = { "/tmp", "/tmp/m.json" },
+  ["studio_bmux.lua"] = { "/tmp" },
+  ["terminal.lua"] = { "/tmp" },
+  ["terminal_images.lua"] = { "/tmp" },
+  ["terminal_registry.lua"] = { "/tmp" },
+  ["terminal_replica.lua"] = { "/tmp" },
+  ["terminal_signals.lua"] = { "/tmp" },
+  ["testrun_adapters.lua"] = { "/tmp" },
+  ["testrun_manifest.lua"] = { "/tmp/pwned" },
+  ["thread_cli.lua"] = { "/tmp/x" },
+  ["zplugin.lua"] = { "/tmp/x" },
+}
+local COMMENT = { lua = "^%s*%-%-", sh = "^%s*#", py = "^%s*#", c = "^%s*/?[/*][/*%s]", js = "^%s*//", mjs = "^%s*//" }
+
+-- tmp_text(line, ext) -> { { text =, built = }, ... }: the paths in /tmp a line names
+local function tmp_text(line, ext)
+  local found = {}
+  if line:find(COMMENT[ext]) then return found end
+  for at, text, after in line:gmatch("()(/tmp%f[^%w_%-][^%s\"'`,;()%[%]{}<>|&\\]*)()") do
+    local before, rest = line:sub(1, at - 1):gsub("/private$", ""), line:sub(after)
+    local joined = rest:find("^[\"']%s*%.%.") ~= nil
+    -- below another directory: $run/tmp, dir .. "/tmp"
+    local below = before:find("[%w_.%%})%-]$") or before:find("[%w_)]%s*%.%.%s*[\"']$")
+    -- what stands in when TMPDIR or HOME is not set
+    local default = text == "/tmp" and not joined and (before:upper():find("TMPDIR", 1, true) or before:find("HOME", 1, true))
+    if not below and not default then
+      found[#found + 1] = { text = text, built = joined or text:find("XXX", 1, true) ~= nil
+        or text:find("$", 1, true) ~= nil or text:find("%%%-?%d*[ds]") ~= nil }
+    end
+  end
+  return found
+end
+
+for _, c in ipairs({
+  { [[uv.fs_mkdtemp('/tmp/bmux-x-XXXXXX')]], "built" }, { [[string.format("/tmp/gd-%d", n)]], "built" },
+  { [["/tmp/bog-" .. pid]], "built" }, { [['/tmp/'..name]], "built" }, { [["/private/tmp" .. "/x"]], "built" },
+  { [[dir=/tmp/demo-$n]], "built", "sh" }, { [[ROOT = "/tmp/acpt-%d" % n]], "built", "py" },
+  { [[io.open("/tmp/x")]], "named" }, { [[cwd='/tmp']], "named" }, { [[osc("7;file:///tmp")]], "named" },
+  { [[(os.getenv("TMPDIR") or "/tmp") .. "/x"]] }, { [[mktemp -d "${TMPDIR:-/tmp}/x.XXXXXX"]], nil, "sh" },
+  { [[dir .. "/tmp/x"]] }, { [["$RUN/tmp/x"]], nil, "sh" }, { [[-- a file in /tmp/x]] }, { [["/tmpfoo/x"]] },
+}) do
+  local f = tmp_text(c[1], c[3] or "lua")[1]
+  ok((f and (f.built and "built" or "named")) == c[2], "the /tmp check reads: " .. c[1], f and f.text)
+end
+
+local function code_files(at, below, out)
+  local scan = assert(uv.fs_scandir(at .. below))
+  while true do
+    local entry, kind = uv.fs_scandir_next(scan)
+    if not entry then return out end
+    if kind == "directory" then code_files(at, below .. entry .. "/", out)
+    elseif COMMENT[entry:match("%.(%w+)$")] then out[below .. entry] = at .. below .. entry end
+  end
+end
+local listed = {}
+for file, texts in pairs(TMP_TEXT) do for _, text in ipairs(texts) do listed[file .. " " .. text] = false end end
+local files = code_files("tests/", "", {})
+files["test_registration.lua"] = nil   -- the list above, and the examples
+code_files("tools/termbench/", "", files)
+for file, path in pairs(files) do
+  local n = 0
+  for line in (read(path) .. "\n"):gmatch("(.-)\r?\n") do
+    n = n + 1
+    for _, f in ipairs(tmp_text(line, file:match("%.(%w+)$"))) do
+      local key = file .. " " .. f.text
+      ok(not f.built and listed[key] ~= nil, string.format("%s:%d names %s", path, n, f.text),
+        "use sys.tmpdir(), or .dir() of tests/scratch_guard.lua for a socket"
+        .. (f.built and "" or "; text that is no file on disk is listed in TMP_TEXT"))
+      if listed[key] ~= nil then listed[key] = true end
+    end
+  end
+end
+for key, seen in pairs(listed) do ok(seen, "TMP_TEXT lists " .. key .. ", which is not there any more") end
 
 io.write(string.format("test_registration: %d passed, %d failed\n", passed, failed))
 return failed == 0 and 0 or 1

@@ -10,7 +10,7 @@
 #
 # usage: tests/bmux_review_tmux.sh <boggart binary>   (run from the source root)
 # Exits 77 when tmux, git or python3 is missing. Everything it starts runs
-# under its own tmux -L socket and a private /tmp/t3-rv.* root, and is stopped
+# under its own tmux -L socket and a private t3-rv.* root in TMPDIR, and is stopped
 # on exit.
 set -u
 BIN=${1:-${BOGGART_TEST_BIN:-}}
@@ -18,7 +18,7 @@ BIN=${1:-${BOGGART_TEST_BIN:-}}
 case "$BIN" in /*) ;; *) BIN="$(pwd)/$BIN" ;; esac
 for t in tmux git python3; do command -v "$t" >/dev/null 2>&1 || { echo "bmux_review_tmux: skipped ($t missing)"; exit 77; }; done
 SRC=$(pwd)
-ROOT=$(mktemp -d /tmp/t3-rv.XXXXXX) || exit 1
+ROOT=$(mktemp -d "${BOGGART_TEST_SHORT_TMP:-${TMPDIR:-/tmp}}/t3-rv.XXXXXX") || exit 1
 chmod 700 "$ROOT"
 mkdir -m 700 "$ROOT/home" "$ROOT/srv"
 SOCK="$ROOT/srv/c.sock"

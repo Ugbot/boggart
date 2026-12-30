@@ -21,7 +21,7 @@ local ok,err=xpcall(function()
     end
     return table.concat(rows,'\n')
   end
-  local original_path=os.getenv('PATH');local fixture=assert(uv.fs_mkdtemp('/tmp/bmux-hooks-studio-XXXXXX'))
+  local original_path=os.getenv('PATH');local fixture=assert(uv.fs_mkdtemp(sys.tmpdir()..'/bmux-hooks-studio-XXXXXX'))
   local f=assert(io.open(fixture..'/claude','w'))
   f:write('#!/bin/sh\ncase "$1" in --plugin-dir=*) BMUX_HOOK_FIXTURE_PLUGIN=${1#--plugin-dir=}; export BMUX_HOOK_FIXTURE_PLUGIN; shift;; *) exit 92;; esac\n',
     'exec ',q(launcher.boggart_command()),' --eval ',q(core.project_dir..'/tests/fixtures/provider_hooks_driver.lua'),'\n')

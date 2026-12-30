@@ -440,7 +440,7 @@ local result_ok, err = xpcall(function()
   -- ---- enqueue_prompt and POST /prompt carry the session -----------------------
   if package.config:sub(1, 1) == "/" then
     local control = require("control")
-    local sdir = assert(uv.fs_mkdtemp("/tmp/bog-tops-XXXXXX"))
+    local sdir = dofile(original .. "/tests/scratch_guard.lua").dir("tops")
     local sock = sdir .. "/s"
     assert(control.start{ socket = sock })
     local jobs = {}

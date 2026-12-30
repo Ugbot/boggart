@@ -7,7 +7,7 @@ if package.config:sub(1,1)=='\\'then return end
 local uv=require 'uv';local json=require 'json';local control=require 'control'
 local tclient=require 'terminal.client'
 local Stream=dofile('tests/fixtures/terminal_stream_client.lua')
-local directory=assert(uv.fs_mkdtemp('/tmp/bmux-burst-XXXXXX'));assert(uv.fs_chmod(directory,448))
+local directory=dofile('tests/scratch_guard.lua').dir('burst');assert(uv.fs_chmod(directory,448))
 local path=directory..'/control.sock'
 assert(control.start{socket=path})
 local function await(check,seconds,what)

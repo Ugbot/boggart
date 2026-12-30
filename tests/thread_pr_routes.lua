@@ -68,7 +68,7 @@ local function sleep(s) os.execute("sleep " .. s) end
 
 local cwd = (io.popen("pwd"):read("l"))
 math.randomseed(os.time())
-local root = string.format("/tmp/t15-pr-%d", math.random(1, 1e8))
+local root = dofile("tests/scratch_guard.lua").dir("pr")
 sys.mkdir_p(root .. "/home"); sys.mkdir_p(root .. "/bh"); sys.mkdir_p(root .. "/gh")
 os.execute(string.format("chmod 700 %q %q %q", root, root .. "/home", root .. "/bh"))
 local D = root .. "/gh"

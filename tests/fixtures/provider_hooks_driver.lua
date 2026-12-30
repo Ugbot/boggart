@@ -3,7 +3,7 @@ local uv=require 'uv';local json=require 'json';local proc=require 'proc'
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
 local plugin=assert(os.getenv('BMUX_HOOK_FIXTURE_PLUGIN'))
 local file=assert(io.open(plugin..'/hooks/hooks.json'));local hooks=json.decode(file:read('*a')).hooks;file:close()
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-hook-input-XXXXXX'));local input=dir..'/event.json'
+local dir=assert(uv.fs_mkdtemp(sys.tmpdir()..'/bmux-hook-input-XXXXXX'));local input=dir..'/event.json'
 local sid='fixture-'..uv.os_getpid()
 io.stdout:setvbuf('no')
 local function event(name,extra)

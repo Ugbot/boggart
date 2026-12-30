@@ -1,7 +1,7 @@
 -- Exercise the real scanner coroutine with a deterministic large directory.
 local core=require 'core';local uv=require 'uv'
 local list,info=system.list_dir,system.get_file_info
-local root=assert(uv.fs_mkdtemp('/tmp/bmux-scan-XXXXXX'))
+local root=assert(uv.fs_mkdtemp(sys.tmpdir()..'/bmux-scan-XXXXXX'))
 local ok,why=xpcall(function()
   -- core.init registers its project scanner before any plugin/startup threads.
   local scanner=assert(core.threads[1]).cr;core.threads[1]=nil

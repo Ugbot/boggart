@@ -1,6 +1,6 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local control=require 'control';local Native=require 'terminal.client';local Client=require 'bmux.sessionclient'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-recovery-client-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('recovery-client');local socket=dir..'/sock'
 local name='recover-client-'..serve.token(8);local key='bmux.session.v1:'..name;local owner='bmux.owner.v1:'..name
 local store=bog.store;local clients,paths={},{}
 local function await(fn)

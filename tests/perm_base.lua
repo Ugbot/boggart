@@ -44,8 +44,8 @@ sys.mkdir_p(base_dir .. "/w"); sys.mkdir_p(base_dir .. "/w-other")
 base_dir = canon(base_dir)
 local W = base_dir .. "/w"
 local OTHER = W .. "-other"
--- A path outside both, under /tmp, unique so a regression cannot clobber anything.
-local TMPX = "/tmp/bswarm21-x-" .. tostring(sys.pid and sys.pid() or os.time())
+-- A path outside both, unique so a regression cannot clobber anything.
+local TMPX = sys.tmpdir() .. "/bswarm21-x-" .. tostring(sys.pid and sys.pid() or os.time())
 local cwd = (sys.cwd and sys.cwd()) or "."
 ck(W:sub(1, #cwd) ~= cwd, "the process cwd is outside W")
 

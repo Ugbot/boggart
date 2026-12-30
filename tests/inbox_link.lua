@@ -27,7 +27,7 @@ if package.config:sub(1,1)=='\\'then return 0 end
 
 local uv=require 'uv';local control=require 'control';local perm=require 'perm';local terminal=require 'terminal'
 local approvals=require 'approvals'
-local dir=assert(uv.fs_mkdtemp('/tmp/inbox-link-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('inbox-link');local socket=dir..'/sock'
 local app,child;local got={}
 local function screen()
   if not child then return ''end

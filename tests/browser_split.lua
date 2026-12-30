@@ -55,7 +55,7 @@ b snapshot > after
 -- One whole run. `chrome` is the browser the serve is told to use; `want` is
 -- the line the page logs when its button is clicked.
 local function run(label,chrome,want)
-  local dir=assert(uv.fs_mkdtemp('/tmp/browser-split-XXXXXX'));local socket=dir..'/sock'
+  local dir=dofile('tests/scratch_guard.lua').dir('browser-split');local socket=dir..'/sock'
   assert(uv.fs_mkdir(dir..'/home',448));assert(uv.fs_mkdir(dir..'/work',448))
   if not chrome then
     chrome=dir..'/fake-chrome'

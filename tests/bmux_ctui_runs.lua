@@ -15,7 +15,7 @@ do -- x on a run whose detail has not arrived yet asks; it does not say "ended"
   ui:open_run('run-1');ui:input({type='key',key='char',char='x'})
   assert(asked and asked:find('run-1',1,true),'x before the run is read: '..tostring(ui.message))
 end
-local dir=assert(uv.fs_mkdtemp('/tmp/t15-ctui-runs-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('ctui-runs');local socket=dir..'/sock'
 assert(uv.fs_mkdir(dir..'/server',448))
 local child,daemon,client
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end

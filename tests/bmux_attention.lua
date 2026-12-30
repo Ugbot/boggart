@@ -7,7 +7,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local json=require 'json';local control=require 'control';local perm=require 'perm'
 local Fleet=require 'fleet';local Client=require 'bmux.fleetclient';local Native=require 'terminal.client'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-attention-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('attention');local socket=dir..'/sock'
 local client,admin;local notified={}
 local function await(check,label)
   local deadline=uv.hrtime()+30e9 -- bounds a hang

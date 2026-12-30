@@ -20,7 +20,7 @@ local py = io.popen('command -v python3 2>/dev/null')
 local python = py:read('l'); py:close()
 if not python then print('repl_commands: skipped (needs python3)'); return 0 end
 
-local dir = assert(uv.fs_mkdtemp('/tmp/repl-commands-XXXXXX'))
+local dir = assert(uv.fs_mkdtemp(sys.tmpdir()..'/repl-commands-XXXXXX'))
 sys.mkdir_p(dir .. '/home/.boggart/lua'); sys.mkdir_p(dir .. '/work')
 assert(uv.fs_chmod(dir .. '/home/.boggart', 448))
 local function write_file(path, s) local f = assert(io.open(path, 'w')); f:write(s); f:close() end

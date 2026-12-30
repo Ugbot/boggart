@@ -168,7 +168,7 @@ end
 -- The same over the real socket: bmux.client names itself and reports
 if package.config:sub(1,1)~='\\'then
   local uv=require 'uv';local control=require 'control';local Layout=require 'bmux.client'
-  local dir=assert(uv.fs_mkdtemp('/tmp/bmux-notify-XXXXXX'));local socket=dir..'/sock'
+  local dir=dofile('tests/scratch_guard.lua').dir('notify');local socket=dir..'/sock'
   local got={};local c,admin
   local function await(check,label)
     local deadline=uv.hrtime()+8e9

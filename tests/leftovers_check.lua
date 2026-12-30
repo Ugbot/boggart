@@ -1,8 +1,9 @@
 -- leftovers_check.lua -- tests/leftovers.lua does what a test run relies on:
 -- a process a test left running fails the run, is named with its test and
--- stopped; the directories go, with what is in them; a run that left nothing
--- passes; a second run of the same build at once is neither cleaned up under
--- nor blamed; and what a killed run left is cleared by the next one.
+-- stopped; a checkpoint's index a test left fails it too; the directories go,
+-- with what is in them; a run that left nothing passes; a second run of the
+-- same build at once is neither cleaned up under nor blamed; and what a killed
+-- run left is cleared by the next one.
 if package.config:sub(1, 1) == "\\" then os.exit(77) end
 local uv, proc = require("uv"), require("proc")
 local function q(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
@@ -37,6 +38,13 @@ local ok, why = xpcall(function()
   r = call("end")
   assert(r.code == 1 and r.out:find("beta left process " .. tostring(left.pid), 1, true), "it is named with its test: " .. r.out)
   left:wait(); assert(left.done and not uv.fs_stat(root), "it was stopped and the directories are gone")
+
+  -- a checkpoint that did not remove its index, in either kind of directory
+  assert(call("begin").code == 0)
+  sys.mkdir_p(root .. "/alpha/bog-snap-aaaaaa"); sys.mkdir_p(base .. "/testtmp/gamma/bog-snap-bbbbbb")
+  r = call("end")
+  assert(r.code == 1 and r.out:find("alpha left a checkpoint's index", 1, true) and r.out:find("gamma left a checkpoint's index", 1, true), r.out)
+  assert(not uv.fs_stat(root), "and the directories are gone")
 
   -- another run of this build at the same time
   assert(call("begin", other).code == 0); touch(root .. "/alpha/file")

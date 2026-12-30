@@ -6,7 +6,7 @@
 --     usage errors for wrong arity
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local control=require 'control';local Journal=require 'bmux.journal'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-named-XXXXXX'))
+local dir=dofile('tests/scratch_guard.lua').dir('named')
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
 local function names()
   local out={};for _,r in ipairs(Journal.list())do out[#out+1]=r.name..(r.live and '*' or '')end

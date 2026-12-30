@@ -1,7 +1,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local proc=require 'proc';local json=require 'json';local C=require 'terminal.client';local T=require 'terminal.transport'
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-client-XXXXXX'));local socket=dir..'/sock';local ready=dir..'/ready.json'
+local dir=dofile('tests/scratch_guard.lua').dir('client');local socket=dir..'/sock';local ready=dir..'/ready.json'
 assert(uv.fs_mkdir(dir..'/home',448))
 local tracing=os.getenv('BMUX_RECONNECT_TRACE')=='1'
 if tracing then

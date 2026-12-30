@@ -15,7 +15,7 @@ local uv = require("uv"); local json = require("json")
 local control = require("control"); local roster = require("roster")
 local Native = require("terminal.client"); local Fleet = require("bmux.fleetclient")
 local Snapshot = require("bmux.fleetsnapshot")
-local dir = assert(uv.fs_mkdtemp("/tmp/t15-roster-XXXXXX")); local socket = dir .. "/sock"
+local dir = dofile("tests/scratch_guard.lua").dir("roster"); local socket = dir .. "/sock"
 local fails = 0
 local function ck(ok, msg) if not ok then fails = fails + 1; io.write("  FAIL: ", msg, "\n") end; return ok end
 local function eq(a, b, msg) return ck(a == b, string.format("%s (got %s, want %s)", msg, tostring(a), tostring(b))) end

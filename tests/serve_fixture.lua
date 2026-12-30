@@ -1,6 +1,6 @@
 -- serve_fixture.lua -- shared setup for the thread-source ctests over real
 -- HTTP (thread_from_pr, thread_from_issue, thread_from_ticket): a private
--- HOME/BOGGART_HOME (0700) under a short /tmp/t15-* path, a scratch repo with a
+-- HOME/BOGGART_HOME (0700) under a short path, a scratch repo with a
 -- bare origin, the stand-in Messages API, a fake gh
 -- (tests/fixtures/fake_gh.sh) and `boggart serve` on TCP.
 --
@@ -66,7 +66,7 @@ return function(name)
   -- (two worktrees' ctest runs, --repeat) drew the same root, and one copy's
   -- passing cleanup removed the other's serve mid-run
   math.randomseed(os.time() + math.floor(os.clock() * 1e6))
-  F.root = assert(require("uv").fs_mkdtemp(string.format("/tmp/t15-%s-XXXXXX", name:gsub("thread_from_", "tf"))))
+  F.root = dofile("tests/scratch_guard.lua").dir((name:gsub("thread_from_", "tf")))
   local root = F.root
   sys.mkdir_p(root .. "/home"); sys.mkdir_p(root .. "/bh"); sys.mkdir_p(root .. "/gh")
   os.execute(string.format("chmod 700 %q %q %q", root, root .. "/home", root .. "/bh"))

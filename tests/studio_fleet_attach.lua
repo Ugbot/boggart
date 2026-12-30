@@ -23,7 +23,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local json=require 'json';local Native=require 'terminal.client';local control=require 'control'
 local join=require 'fleetjoin';local Bridge=require 'agentviewbridge'
-local dir=assert(uv.fs_mkdtemp('/tmp/t15-studio-attach-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('studio-attach');local socket=dir..'/sock'
 local fails=0
 local function ck(ok,msg)if not ok then fails=fails+1;io.write('  FAIL: ',msg,'\n')end;return ok end
 local bridge

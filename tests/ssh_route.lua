@@ -14,7 +14,7 @@ local src = debug.getinfo(1, "S").source:sub(2):match("^(.*)/[^/]*$") or "tests"
 local fake = src .. "/fixtures/fake_ssh.py"
 assert(uv.fs_stat(fake), "fixture missing: " .. fake)
 -- Short paths: a Unix socket path is capped near 104 bytes on macOS.
-local dir = assert(uv.fs_mkdtemp("/tmp/bssh-XXXXXX"))
+local dir = dofile("tests/scratch_guard.lua").dir("bssh")
 local lhome, rhome = dir .. "/l", dir .. "/r"
 assert(uv.fs_mkdir(lhome, 448)); assert(uv.fs_mkdir(rhome, 448))
 local log = dir .. "/ssh.log"

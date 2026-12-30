@@ -2,7 +2,7 @@
 -- listen backlog must fit this burst inside the existing 256-connection cap.
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local json=require 'json'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-burst-XXXXXX'));local path=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('burst');local path=dir..'/sock'
 local server=assert(serve.listen{socket=path,handler=function()return 200,json.encode{ok=true},{content_type='application/json'}end})
 local clients,errors,done={},{},0;local expired=false
 local deadline=uv.new_timer();deadline:start(5000,0,function()expired=true end)

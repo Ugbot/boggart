@@ -10,7 +10,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local json=require 'json';local proc=require 'proc'
 local control=require 'control';local perm=require 'perm';local fleet=require 'fleet'
-local dir=assert(uv.fs_mkdtemp('/tmp/bog-inbox-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('inbox');local socket=dir..'/sock'
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
 local function http(method,path,body)
   local data=body and (" -H 'content-type: application/json' --data-binary "..q(json.encode(body)))or ''

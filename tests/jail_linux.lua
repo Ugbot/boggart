@@ -94,7 +94,7 @@ for _, try in ipairs({
 end
 out, code = jail(P, { "/bin/sh", "-c", "echo x > /dev/null && echo fine" })
 ck(code == 0 and out:find("fine", 1, true), "/dev/null is writable [" .. oneline(out) .. "]")
-local probe_tmp = "/tmp/jail-probe-" .. tostring(sys.pid())
+local probe_tmp = sys.tmpdir() .. "/jail-probe-" .. tostring(sys.pid())
 out, code = jail({ tmp = false }, { "/bin/sh", "-c", "echo x > " .. probe_tmp })
 ck(code ~= 0 and sys.stat(probe_tmp) == nil, "tmp=false: /tmp is not writable")
 out, code = jail({}, { "/bin/sh", "-c", "echo x > " .. probe_tmp })

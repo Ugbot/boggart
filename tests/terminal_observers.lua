@@ -1,7 +1,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local json=require 'json';local control=require 'control'
 local Native=require 'terminal.client'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-observers-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('observers');local socket=dir..'/sock'
 local client,session
 local function await(check)
   local until_at=uv.hrtime()+5e9

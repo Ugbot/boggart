@@ -1,6 +1,6 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local proc=require 'proc';local Native=require 'terminal.client';local Fleet=require 'bmux.fleetclient';local Layout=require 'bmux.client'
-local json=require 'json';local dir=assert(uv.fs_mkdtemp('/tmp/bmux-restart-XXXXXX'));local socket=dir..'/sock'
+local json=require 'json';local dir=dofile('tests/scratch_guard.lua').dir('restart');local socket=dir..'/sock'
 for _,p in ipairs{'home','start','changed directory'}do assert(uv.fs_mkdir(dir..'/'..p,448))end
 local daemon,rival,admin,fleet,layout,reader;local clients={};local path=uv.cwd();local first_host
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end

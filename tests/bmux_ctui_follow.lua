@@ -5,7 +5,7 @@
 -- from the list, and an ended one says so.
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local terminal=require 'terminal';local proc=require 'proc'
-local dir=assert(uv.fs_mkdtemp('/tmp/t15-ctui-fol-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('ctui-fol');local socket=dir..'/sock'
 assert(uv.fs_mkdir(dir..'/server',448));assert(uv.fs_mkdir(dir..'/hub',448))
 local child,daemon,hub
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end

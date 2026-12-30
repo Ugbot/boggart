@@ -1,8 +1,7 @@
 local uv=require 'uv';local Codec=require 'bmux.checkpoint';local Files=require 'bmux.sessionfiles'
 local fixture=assert(loadfile('tests/fixtures/bmux_checkpoint.lua'))()
 local _,doc=fixture();local raw=assert(Codec.encode(doc))
-local root=package.config:sub(1,1)=='\\'and(os.getenv('TEMP')..'/')or '/tmp/'
-local dir=assert(uv.fs_mkdtemp(root..'bmux-files-XXXXXX'));local path=dir..'/session 🦊.json'
+local dir=assert(uv.fs_mkdtemp(sys.tmpdir()..'/bmux-files-XXXXXX'));local path=dir..'/session 🦊.json'
 local ok,why=xpcall(function()
   assert(Files.write(path,raw))
   local info=assert(uv.fs_stat(path));assert(info.type=='file')

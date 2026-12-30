@@ -1,7 +1,7 @@
 if package.config:sub(1,1)=='\\' then return end
 local uv=require 'uv';local proc=require 'proc';local json=require 'json'
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-notify-XXXXXX'));local path=dir..'/control.sock'
+local dir=dofile('tests/scratch_guard.lua').dir('notify');local path=dir..'/control.sock'
 local registry=require('fleet').new{prefix='notify',max_records=8}
 local service=require('manualfleet').new{registry=registry,clock=function()return uv.hrtime()/1e9 end}
 local pane=service:pane{focus=function()return true end,alive=function()return true end}

@@ -40,12 +40,12 @@
 --
 -- Everything stays on this machine: the model is a fixture
 -- (tests/fixtures/http/messages_server.py), HOME and BOGGART_HOME are private
--- temp directories, and the serve socket lives under a short /tmp path.
+-- temp directories, and the serve socket lives under a short path.
 --
 -- Needs BOGGART_TEST_BIN, git, python3 and a POSIX shell; says so when it skips.
 -- T3_E2E_ROOT=<dir, 0700> runs inside that directory and leaves it in place
--- (scripts/demo-t3-loop.sh uses this); otherwise a /tmp/t3e2e-* directory is
--- made and removed.
+-- (scripts/demo-t3-loop.sh uses this); otherwise a t3e2e-* directory is made
+-- in TMPDIR and removed.
 -- Run: BOGGART_TEST_BIN=$PWD/build/boggart build/boggart --eval tests/t3_loop_e2e.lua
 local json = require("json")
 local uv = require("uv")
@@ -98,7 +98,7 @@ end
 
 -- ---- the scratch world -----------------------------------------------------
 local given_root = os.getenv("T3_E2E_ROOT")
-local ROOT = given_root and given_root ~= "" and given_root or assert(uv.fs_mkdtemp("/tmp/t3e2e-XXXXXX"))
+local ROOT = given_root and given_root ~= "" and given_root or dofile("tests/scratch_guard.lua").dir("t3e2e")
 ROOT = uv.fs_realpath(ROOT) or ROOT
 assert(#ROOT < 60, "keep the root short: the serve socket must stay under 90 chars (" .. ROOT .. ")")
 assert(uv.fs_chmod(ROOT, 448))

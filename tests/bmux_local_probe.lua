@@ -5,7 +5,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local json=require 'json'
 package.path='studio/data/?.lua;studio/data/?/init.lua;'..package.path
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-local-XXXXXX'))
+local dir=dofile('tests/scratch_guard.lua').dir('local')
 local marker=dir..'/spawned'
 local fake=dir..'/boggart'
 local file=assert(io.open(fake,'wb'))

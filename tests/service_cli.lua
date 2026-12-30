@@ -43,7 +43,7 @@ local function mode_of(path)
 end
 
 math.randomseed(os.time() + math.floor(os.clock() * 1e6))
-local root = string.format("/tmp/t15-service-%d", math.random(1, 1e8))
+local root = dofile("tests/scratch_guard.lua").dir("service")
 local home, bh = root .. "/home", root .. "/bh"
 sys.mkdir_p(home); sys.mkdir_p(bh)
 os.execute(string.format("chmod 700 %q %q %q", root, home, bh))

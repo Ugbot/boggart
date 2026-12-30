@@ -964,7 +964,7 @@ if okm and okdoc then
   -- marks.review() is what the ReviewView reads: one entry per saved file that
   -- carries marks, counting HUNK GROUPS (not marks) in line order.
   do
-    local a, b = "/tmp/bog-review-a.lua", "/tmp/bog-review-b.lua"
+    local a, b = "/x/bog-review-a.lua", "/x/bog-review-b.lua"
     marks.set(a, 40, { kind = "added",   group = "g2" })
     marks.set(a, 10, { kind = "changed", group = "g1" })
     marks.set(a, 11, { kind = "changed", group = "g1" })  -- same hunk, one group

@@ -19,7 +19,7 @@ application.add_thread(function()
   end
   local function good(fn)local why,value=call(fn);assert(not why,why and why.message);return value end
   local ok,err=xpcall(function()
-    local dir=assert(uv.fs_mkdtemp('/tmp/bmux-remote-XXXXXX'));local socket=dir..'/sock';local input=dir..'/input'
+    local dir=dofile('tests/scratch_guard.lua').dir('remote');local socket=dir..'/sock';local input=dir..'/input'
     for _,part in ipairs{'/home','/home/.boggart','/home/.boggart/lua'}do assert(uv.fs_mkdir(dir..part,448))end
     -- Only the real host's lease duration is shortened, to exercise renewal.
     local f=assert(io.open(dir..'/home/.boggart/lua/control.lua','w'))

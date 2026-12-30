@@ -2,9 +2,7 @@
 -- gone when the test ends: passed, failed, or killed (BMUX-256, BMUX-168).
 --
 --   local SG = dofile("tests/scratch_guard.lua")("stp")
---   SG.root                -- 0700 dir under $TMPDIR (not a hard-coded /tmp),
---                          -- or under a second argument: "/tmp" for a suite
---                          -- whose Unix socket must fit in 104 bytes
+--   SG.root                -- 0700 dir, made as .dir() below makes one
 --   SG.track(pid)          -- a process this test started (a serve, a CLI, or
 --                          -- a subshell around one: its children go too)
 --   SG.stop(pid)           -- TERM, up to 8 s, then KILL
@@ -15,18 +13,40 @@
 -- does the same (TERM, KILL, rm -rf), so a test killed by ctest's timeout or
 -- an interrupt leaves nothing behind either. The tracked pids live in a file
 -- inside the root, which the watchdog reads.
+--
+-- A suite that only needs a directory for a Unix socket, its own or that of a
+-- `boggart serve` whose home is there, asks for that alone:
+--
+--   local dir = dofile("tests/scratch_guard.lua").dir("name")
+--
+-- a new 0700 directory under $TMPDIR. The suite removes it; under ctest the
+-- leftovers test does too. A socket's path may have 91 bytes (what `serve
+-- --socket` and the native client take). Where TMPDIR is too long for one the
+-- directory is made in BOGGART_TEST_SHORT_TMP, which ctest gives every test
+-- (/tmp/bt-<build>/<number>), or in /tmp for a suite run by hand. The second
+-- argument is the length of the longest socket path below it; left out it is
+-- the one of a serve whose home is <dir>/home/.boggart.
+-- No other file in tests/ makes a path in /tmp, and tests/test_registration.lua
+-- fails one that does: what is no socket goes under sys.tmpdir() or HOME.
 local uv = require("uv")
 
-return function(name, under)
+local M = {}
+local BELOW = #"/home/.boggart/bmux-pane-XXXXXX/pane.sock"
+
+function M.dir(name, below)
+  local base = sys.tmpdir()
+  local room = 91 - #(uv.fs_realpath(base) or base) - #("/" .. name .. "-XXXXXX")
+  if room < (below or BELOW) and uv.fs_stat("/tmp") then
+    base = os.getenv("BOGGART_TEST_SHORT_TMP") or "/tmp"
+  end
+  return assert(uv.fs_mkdtemp(base .. "/" .. name .. "-XXXXXX"))
+end
+
+local function guard(name)
   local G = { pids = {} }
   local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
   local function alive(pid) return os.execute(string.format("kill -0 %d 2>/dev/null", pid)) == true end
-  local base = (under or os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "")
-  if base == "" then base = "/tmp" end
-  G.root = string.format("%s/gd-%s-%d-%d", base, name, uv.os_getpid(), math.random(1, 1e8))
-  assert(sys.mkdir_p(G.root))
-  os.execute(string.format("chmod 700 %s", q(G.root)))
-  G.root = assert(uv.fs_realpath(G.root))
+  G.root = assert(uv.fs_realpath(M.dir("gd-" .. name)))
   G.pidfile = G.root .. "/.pids"
   local me = uv.os_getpid()
   -- Also anything whose command line names the root (the stand-in model
@@ -80,3 +100,5 @@ return function(name, under)
 
   return G
 end
+
+return setmetatable(M, { __call = function(_, name) return guard(name) end })

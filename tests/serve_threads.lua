@@ -44,7 +44,7 @@ local function sleep(s) os.execute("sleep " .. s) end
 local cwd = (io.popen("pwd"):read("l"))
 -- Short and 0700: a unix socket path is limited to ~104 bytes and serve refuses
 -- a socket in a directory others can use.
-local root = string.format("/tmp/gd-st-%d", math.random(1, 1e8))
+local root = dofile("tests/scratch_guard.lua").dir("st")
 sys.mkdir_p(root .. "/home"); sys.mkdir_p(root .. "/bh")
 os.execute(string.format("chmod 700 %q %q %q", root, root .. "/home", root .. "/bh"))
 local sock, reqlog, out, events = root .. "/s.sock", root .. "/requests.jsonl", root .. "/serve.log", root .. "/events.txt"

@@ -2,7 +2,7 @@ if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local terminal=require 'terminal';local proc=require 'proc'
 local json=require 'json'
 local Native=require 'terminal.client';local Fleet=require 'bmux.fleetclient';local Layout=require 'bmux.client'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-ctui-fleet-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('ctui-fleet');local socket=dir..'/sock'
 assert(uv.fs_mkdir(dir..'/home',448))
 local child,admin,fleet,layout,probe,daemon,observed_id;local stopped=false
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end

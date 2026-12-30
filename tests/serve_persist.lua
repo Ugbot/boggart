@@ -48,12 +48,9 @@ end
 local function sleep(s) os.execute("sleep " .. s) end
 
 local cwd = (io.popen("pwd"):read("l"))
--- A unix socket path must stay short (sun_path is ~104 bytes) and ctest's
--- TMPDIR can be long, so the scratch root is a short /tmp path. Its parent
--- directory must be 0700: serve refuses a socket in a directory others can use.
-local root = string.format("/tmp/gd-sp-%d", math.random(1, 1e8))
-sys.mkdir_p(root)
-os.execute(string.format("chmod 700 %q", root))
+-- Short, for the unix socket below it, and 0700: serve refuses a socket in a
+-- directory others can use.
+local root = dofile("tests/scratch_guard.lua").dir("sp")
 local counter = 0
 local MODEL = "claude-test-local"   -- not in the catalog: never leaves the machine
 

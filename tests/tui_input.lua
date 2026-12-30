@@ -326,7 +326,7 @@ end
 
 -- ---- history file persists submissions -------------------------------------
 do
-  local path = (os.tmpname and os.tmpname()) or "/tmp/boggart-hist-test"
+  local path = os.tmpname()
   local box = Input.new{ history_file = path }
   feed(box, chars("remember me")); box:key(ENTER)
   local box2 = Input.new{ history_file = path }

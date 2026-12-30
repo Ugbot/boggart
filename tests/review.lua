@@ -39,7 +39,7 @@ local function lines(n, tag)
 end
 
 -- ---- a repo with main, and a worktree branch off it -----------------------
-local root = assert(uv.fs_mkdtemp("/tmp/bog-review-XXXXXX"))
+local root = assert(uv.fs_mkdtemp(sys.tmpdir() .. "/bog-review-XXXXXX"))
 local main = root .. "/main"
 local wt = root .. "/wt"
 assert(uv.fs_mkdir(main, 448))

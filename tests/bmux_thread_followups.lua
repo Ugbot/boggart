@@ -39,7 +39,7 @@ local text = View.row_text(rows[2], 40)
 ck(text:find('\u{2514}', 1, true) and text:find('alpha: kid task', 1, true), 'the child row shows its name [' .. text .. ']')
 ck(table.concat(rows[5].badges, ' '):find('q2', 1, true), 'a queued badge [' .. table.concat(rows[5].badges, ' ') .. ']')
 
-local dir = assert(uv.fs_mkdtemp('/tmp/t15-bmux-fu-XXXXXX'))
+local dir = dofile('tests/scratch_guard.lua').dir('fu')
 local socket = dir .. '/sock'
 local daemon, model, ui, mport
 local function await(check, label, secs)

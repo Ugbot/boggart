@@ -9,7 +9,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local terminal=require 'terminal';local proc=require 'proc';local json=require 'json'
 local Client=require 'bmux.threadclient';local tools=require 'tools';local util=require 'util'
-local dir=assert(uv.fs_mkdtemp('/tmp/ctui-saved-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('ctui-saved');local socket=dir..'/sock'
 local home=dir..'/server/.boggart';local shared=dir..'/shared';local gdir=home..'/lua/tools'
 assert(uv.fs_mkdir(dir..'/server',448));sys.mkdir_p(gdir)
 local child,daemon,client

@@ -21,7 +21,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local terminal=require 'terminal';local proc=require 'proc'
 local Client=require 'terminal.client';local Layout=require 'bmux.client'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-idle-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('idle');local socket=dir..'/sock'
 assert(uv.fs_mkdir(dir..'/home',448));assert(uv.fs_mkdir(dir..'/server',448))
 local N=tonumber(os.getenv('IDLE_PANES') or 100)
 local child,admin,layout,daemon;local finished=false

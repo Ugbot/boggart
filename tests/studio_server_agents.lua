@@ -54,7 +54,7 @@ application.add_thread(function()
   end
   local ok,why=xpcall(function()
     core.project_dir=system.absolute_path('.')
-    SG=dofile('tests/scratch_guard.lua')('sagt','/tmp');local dir=SG.root;local socket=dir..'/sock'
+    SG=dofile('tests/scratch_guard.lua')('sagt');local dir=SG.root;local socket=dir..'/sock'
     assert(uv.fs_mkdir(dir..'/home',448))
     daemon=proc.start('exec env HOME='..q(dir..'/home')..' BOGGART_HOME='..q(dir..'/home/.boggart')..' '
       ..q(launcher.boggart_command())..' serve --socket '..q(socket),90)

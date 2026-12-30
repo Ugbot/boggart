@@ -8,7 +8,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local terminal=require 'terminal';local proc=require 'proc'
 local Native=require 'terminal.client';local Fleet=require 'bmux.fleetclient';local Layout=require 'bmux.client'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-agent-team-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('agent-team');local socket=dir..'/sock'
 assert(uv.fs_mkdir(dir..'/home',448));assert(uv.fs_mkdir(dir..'/server',448))
 local child,admin,fleet,layout,daemon;local finished=false
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end

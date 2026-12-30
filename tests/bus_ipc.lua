@@ -18,8 +18,7 @@ if package.config:sub(1, 1) == "\\" then
 end
 
 -- Short path: a unix socket path is capped near 104 bytes.
-local dir = "/tmp/bog-ipc-" .. tostring(uv.os_getpid())
-sys.mkdir_p(dir)
+local dir = dofile("tests/scratch_guard.lua").dir("ipc")
 
 -- The transport never holds the loop open, so this test keeps it alive the
 -- way a scheduler would; without it the reconnect timer could not fire while

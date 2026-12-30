@@ -106,7 +106,7 @@ pane:close()
 -- ---- the real cTUI over the serve's routes ----
 local terminal=require 'terminal';local proc=require 'proc'
 local Client=require 'terminal.client';local LayoutClient=require 'bmux.client'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-browser-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('browser');local socket=dir..'/sock'
 assert(uv.fs_mkdir(dir..'/home',448))
 local function q(t)return "'"..t:gsub("'","'\\''").."'"end
 local chrome=dir..'/fake-chrome';local f=assert(io.open(chrome,'w'))

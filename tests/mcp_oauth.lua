@@ -112,7 +112,7 @@ do
 end
 
 math.randomseed(os.time() + math.floor(os.clock() * 1e6))
-local root = string.format("/tmp/mcpoauth-%d", math.random(1, 1e8))
+local root = dofile("tests/scratch_guard.lua").dir("mcpoauth")
 local HOME, BH = root .. "/home", root .. "/bh"
 sys.mkdir_p(HOME); sys.mkdir_p(BH)
 os.execute(string.format("chmod 700 %q %q %q", root, HOME, BH))

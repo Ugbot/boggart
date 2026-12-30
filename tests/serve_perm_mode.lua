@@ -15,7 +15,7 @@ local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
 local function sh(cmd) local p = io.popen(cmd .. " 2>&1"); local s = p:read("a"); p:close(); return s end
 local function read_file(path) local f = io.open(path, "r"); if not f then return nil end; local s = f:read("a"); f:close(); return s end
 local function write_file(path, s) local f = assert(io.open(path, "w")); f:write(s); f:close() end
-local root = string.format("/tmp/gd-spm-%d", math.random(1, 1e8))
+local root = dofile("tests/scratch_guard.lua").dir("spm")
 sys.mkdir_p(root .. "/home"); sys.mkdir_p(root .. "/bh")
 os.execute(string.format("chmod 700 %q %q %q", root, root .. "/home", root .. "/bh"))
 local env = string.format("env -u BOGGART_SERVE_TOKEN -u BOGGART_PERM_MODE HOME=%q BOGGART_HOME=%q", root .. "/home", root .. "/bh")

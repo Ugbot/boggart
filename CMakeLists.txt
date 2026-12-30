@@ -3376,19 +3376,15 @@ if(TARGET boggart-studio)
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
       set_tests_properties(studio_terminal_apps PROPERTIES TIMEOUT 90)
     endif()
-    string(SHA256 _bmux_autostart_hash "${CMAKE_BINARY_DIR}")
-    string(SUBSTRING "${_bmux_autostart_hash}" 0 12 _bmux_autostart_hash)
-    set(_bmux_autostart_home "/tmp/bmx-${_bmux_autostart_hash}")
+    # the script gives each run a home of its own with a short path
+    set(_bmux_autostart_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/studio_bmux_autostart)
     add_test(NAME studio_bmux_autostart
       COMMAND ${CMAKE_COMMAND} -E env HOME=${_bmux_autostart_home}
         USERPROFILE=${_bmux_autostart_home} LOCALAPPDATA=${_bmux_autostart_home}/AppData/Local
         BOGGART_HOME=${_bmux_autostart_home}/data SHELL=/bin/sh SDL_VIDEODRIVER=dummy
         BOGGART_STUDIO_BIN=$<TARGET_FILE:boggart-studio>
         BOGGART_STUDIO_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tests/studio_bmux_autostart.lua
-        BMUX_AUTOSTART_HOME=${_bmux_autostart_home}
         BMUX_AUTOSTART_PROJECT=${CMAKE_CURRENT_SOURCE_DIR}
-        BMUX_AUTOSTART_STATE=${_bmux_autostart_home}/state.json
-        BMUX_AUTOSTART_PIDFILE=${_bmux_autostart_home}/server.pid
         sh tests/run_studio_bmux_autostart.sh
       WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     set_tests_properties(studio_bmux_autostart PROPERTIES TIMEOUT 180)
@@ -3629,11 +3625,18 @@ if(UNIX)
   string(SUBSTRING "${_lo_id}" 0 8 _lo_id)
   set(_lo_root /tmp/bt-${_lo_id})
   list(REMOVE_ITEM _boggart_all_tests leftovers_begin leftovers)
+  # BOGGART_TEST_SHORT_TMP is a second one, /tmp/bt-<build>/<number>, for the
+  # sockets of a serve deep below it (tests/scratch_guard.lua).
+  set(_lo_dirs "")
+  set(_lo_n 0)
   foreach(_t IN LISTS _boggart_all_tests)
-    set_property(TEST ${_t} APPEND PROPERTY ENVIRONMENT "TMPDIR=${_lo_root}/${_t}")
+    math(EXPR _lo_n "${_lo_n} + 1")
+    set_property(TEST ${_t} APPEND PROPERTY ENVIRONMENT "TMPDIR=${_lo_root}/${_t}"
+      "BOGGART_TEST_SHORT_TMP=${_lo_root}/${_lo_n}")
+    list(APPEND _lo_dirs ${_t} ${_lo_n})
   endforeach()
   set_property(TEST ${_boggart_all_tests} APPEND PROPERTY FIXTURES_REQUIRED leftovers)
-  list(JOIN _boggart_all_tests "\n" _lo_names)
+  list(JOIN _lo_dirs "\n" _lo_names)
   file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/leftovers.names "${_lo_names}\n")
   set_property(TEST leftovers_begin leftovers APPEND PROPERTY ENVIRONMENT
     "BOGGART_LEFTOVERS_ROOT=${_lo_root}" "BOGGART_LEFTOVERS_NAMES=${CMAKE_CURRENT_BINARY_DIR}/leftovers.names"

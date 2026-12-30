@@ -214,7 +214,7 @@ suite({ port = server:port(), host = '127.0.0.1:' .. server:port(), token = true
 
 -- Unix socket, no token (a private socket is authenticated by its owner).
 if package.config:sub(1, 1) ~= '\\' then
-  local dir = assert(uv.fs_mkdtemp('/tmp/bog-ws-XXXXXX'))
+  local dir = dofile('tests/scratch_guard.lua').dir('ws')
   local path = dir .. '/control.sock'
   server = assert(serve.listen { socket = path, handler = route, ws_max_message = LIMIT })
   suite({ socket = path, host = 'localhost' }, 'uds')

@@ -1,6 +1,6 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local control=require 'control';local J=require 'bmux.journal';local C=require 'bmux.checkpoint'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-journal-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('journal');local socket=dir..'/sock'
 local name='journal-test-'..serve.token(8);local store=bog.store
 local fault_name=name..'-fault'
 local key='bmux.session.v1:'..name;local owner='bmux.owner.v1:'..name

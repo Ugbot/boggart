@@ -1,7 +1,7 @@
 if package.config:sub(1,1)=='\\'then return end
 local uv=require 'uv';local json=require 'json';local control=require 'control'
 local Stream=dofile('tests/fixtures/terminal_stream_client.lua')
-local directory=assert(uv.fs_mkdtemp('/tmp/bmux-push-XXXXXX'));local path=directory..'/control.sock';local clock=0
+local directory=dofile('tests/scratch_guard.lua').dir('push');local path=directory..'/control.sock';local clock=0
 local server=assert(control.start{socket=path,terminal_limits={attachments={clock=function()return clock end,ttl=2,lease_ttl=1}}})
 local registry=control.terminals;local host=registry.attachments
 local function await(check)

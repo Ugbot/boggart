@@ -1,6 +1,6 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local control=require 'control';local Codec=require 'bmux.checkpoint';local J=require 'bmux.journal'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-recovery-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('recovery');local socket=dir..'/sock'
 local name='recovery-'..serve.token(8);local key='bmux.session.v1:'..name;local owner='bmux.owner.v1:'..name
 local store=bog.store;local archives={};local archived_directory=assert(uv.fs_realpath(bog.userdir))..'/bmux-recovery'
 local function bytes(path)local f=assert(io.open(path,'rb'));local raw=f:read('a');f:close();return raw end

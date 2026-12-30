@@ -1,7 +1,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local proc=require 'proc';local json=require 'json'
 local Layout=require 'bmux.client';local Native=require 'terminal.client';local control=require 'control'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-layout-client-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('layout-client');local socket=dir..'/sock'
 local clients={};local daemon
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
 local function await(check)

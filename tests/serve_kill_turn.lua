@@ -9,7 +9,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local proc=require 'proc';local serveloop=require 'serveloop'
 local sched=bog.sched or require 'sched'
-local dir=assert(uv.fs_mkdtemp('/tmp/bog-killturn-XXXXXX'))
+local dir=assert(uv.fs_mkdtemp(sys.tmpdir()..'/bog-killturn-XXXXXX'))
 local fails=0
 local function ck(c,msg)if not c then fails=fails+1;io.write('  FAIL: ',msg,'\n')end;return c end
 local function eq(a,b,msg)return ck(a==b,string.format('%s (got %s, want %s)',msg,tostring(a),tostring(b)))end

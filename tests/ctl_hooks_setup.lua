@@ -19,7 +19,7 @@ local function listing(dir,out,prefix)
   end
   table.sort(out);return out
 end
-local tmp=assert(uv.fs_mkdtemp('/tmp/bmux-ctl-hooks-XXXXXX'))
+local tmp=assert(uv.fs_mkdtemp(sys.tmpdir()..'/bmux-ctl-hooks-XXXXXX'))
 local home,data,real=tmp..'/home',tmp..'/data',tmp..'/real bin'
 for _,d in ipairs{home,home..'/.claude',data,real}do assert(uv.fs_mkdir(d,448))end
 write(home..'/.claude/settings.json','{"user":"owned"}\n',384)
@@ -64,7 +64,7 @@ assert(r.out:find('without registration',1,true) and r.out:find('REAL-CODEX:hi',
 
 -- A Studio's ephemeral set started from such a shell resolves the real agent,
 -- not the persistent wrapper ahead of it on PATH.
-local studio=assert(uv.fs_mkdtemp('/tmp/bmux-ctl-hooks-studio-XXXXXX'))
+local studio=assert(uv.fs_mkdtemp(sys.tmpdir()..'/bmux-ctl-hooks-studio-XXXXXX'))
 local set=assert(hooks.install{directory=studio,executable=exe,path=bin..':'..real..':/usr/bin:/bin',cwd=tmp})
 assert(set.commands.codex==real..'/codex','ephemeral discovery skips persistent wrappers: '..tostring(set.commands.codex))
 set:cleanup();assert(uv.fs_rmdir(studio))

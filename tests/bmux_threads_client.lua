@@ -15,7 +15,7 @@ local function sh(cmd) local p = io.popen(cmd .. ' 2>&1'); local s = p:read('a')
 local function write_file(path, s) local f = assert(io.open(path, 'w')); f:write(s); f:close() end
 local function read_file(path) local f = io.open(path, 'r'); if not f then return nil end; local s = f:read('a'); f:close(); return s end
 
-local SG = dofile('tests/scratch_guard.lua')('thr', '/tmp')
+local SG = dofile('tests/scratch_guard.lua')('thr')
 local dir = SG.root
 local socket = dir .. '/sock'
 local daemon, client

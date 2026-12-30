@@ -2,7 +2,7 @@
 if package.config:sub(1,1)=='\\' then return end
 local uv=require 'uv';local proc=require 'proc';local json=require 'json'
 local function quote(s)return "'"..s:gsub("'","'\\''").."'"end
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-control-XXXXXX'))
+local dir=dofile('tests/scratch_guard.lua').dir('control')
 local path=dir..'/control.sock';local reached=0
 -- Deadlines here bound a hang, not a step's speed: a loaded machine (ctest -j8
 -- beside other work) stretches every request and spawn (BTEST-33).
@@ -31,7 +31,7 @@ assert(request("--request-target /error -o /dev/null -w '%{http_code}'")=='500',
 local cli=quote(uv.exepath())..' ctl --socket '..quote(path)
 local health=proc.run(cli..' health',30);assert(health.code==0 and json.decode(health.out).ok,health.out)
 local collision=serve.listen{socket=path,handler=handler};assert(not collision and uv.fs_stat(path),'live socket is never replaced')
-local public=assert(uv.fs_mkdtemp('/tmp/bmux-public-XXXXXX'));assert(uv.fs_chmod(public,493))
+local public=dofile('tests/scratch_guard.lua').dir('public');assert(uv.fs_chmod(public,493))
 assert(not serve.listen{socket=public..'/unsafe.sock',handler=handler},'public parent refused')
 assert(uv.fs_rmdir(public))
 assert(not serve.listen{socket='relative.sock',handler=handler},'relative socket refused')

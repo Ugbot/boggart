@@ -22,7 +22,7 @@ if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local json=require 'json';local Native=require 'terminal.client';local control=require 'control'
 local log=assert(os.getenv('FOREIGN_STUB_LOG'),'FOREIGN_STUB_LOG must be set')
 local stubs=assert(uv.fs_realpath('tests/fixtures/foreign'))
-local dir=assert(uv.fs_mkdtemp('/tmp/t15-s8-fleetfs-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('fleetfs');local socket=dir..'/sock'
 local work=dir..'/work';assert(uv.fs_mkdir(work,448))
 local f=io.open(log,'w');if f then f:close()end
 local clients={}

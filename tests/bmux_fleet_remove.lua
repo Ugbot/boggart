@@ -5,7 +5,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local proc=require 'proc';local json=require 'json';local terminal=require 'terminal'
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
-local dir=assert(uv.fs_realpath(assert(uv.fs_mkdtemp('/tmp/bmux-remove-XXXXXX'))));local socket=dir..'/sock'
+local dir=assert(uv.fs_realpath(dofile('tests/scratch_guard.lua').dir('remove')));local socket=dir..'/sock'
 local exe=uv.exepath();for _,d in ipairs{'/home','/mine'}do assert(uv.fs_mkdir(dir..d,448))end
 local clean='env -u BOGGART_SOCKET -u BOGGART_PANE_ID -u BOGGART_PANE_TOKEN -u BOGGART_TERMINAL_ID HOME='..q(dir)
 local prefix=clean..' BOGGART_HOME='..q(dir..'/mine')..' BOGGART_SERVE_SOCKET='..q(socket)..' '..q(exe)..' ctl '

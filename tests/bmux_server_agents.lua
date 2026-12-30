@@ -1,6 +1,6 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local json=require 'json';local proc=require 'proc';local Native=require 'terminal.client';local control=require 'control'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-server-agents-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('server-agents');local socket=dir..'/sock'
 local clients={};local daemon;local streams={};local terminal_session
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
 -- The client's own 5 s deadline is for an interactive surface. Here the
@@ -206,7 +206,7 @@ local ok,why=xpcall(function()
   request(b,'POST','/fleet/commands',{host_id=host,client_id='foreign',command_seq=3,agent_id=foreign.agent_id,generation=foreign.generation,action='stop'})
   -- An agent launched in the jail (BSWARM-36): the row says so, and where the
   -- OS has a jail its shell cannot write into another thread's worktree.
-  -- tmp=false: these trees are under /tmp, which the jail otherwise leaves open.
+  -- tmp=false: these trees are in the temp directory, which the jail otherwise leaves open.
   local wsA,wsB=dir..'/threadA',dir..'/threadB'
   assert(uv.fs_mkdir(wsA,448));assert(uv.fs_mkdir(wsB,448))
   local jailed_ok=sys.caps().jail~=nil

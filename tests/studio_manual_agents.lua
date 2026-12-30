@@ -34,7 +34,7 @@ local function server_variant()
   end
   local ok,why=xpcall(function()
     core.project_dir=system.absolute_path('.')
-    SG=dofile('tests/scratch_guard.lua')('msrv','/tmp');dir=SG.root;local socket=dir..'/sock'
+    SG=dofile('tests/scratch_guard.lua')('msrv');dir=SG.root;local socket=dir..'/sock'
     assert(uv.fs_mkdir(dir..'/home',448));assert(uv.fs_mkdir(dir..'/work',448))
     daemon=proc.start('exec env HOME='..q(dir..'/home')..' BOGGART_HOME='..q(dir..'/home/.boggart')
       ..' SHELL=/bin/sh '..q(launcher.boggart_command())..' serve --socket '..q(socket),90)
@@ -118,7 +118,7 @@ local ok,err=xpcall(function()
     for _,rec in ipairs(registry:records())do if rec.manual and rec.name==name then return rec end end
   end
   local exe=require('core.agentlauncher').boggart_command()
-  local dir=assert(uv.fs_mkdtemp('/tmp/bmux-manual-fixture-XXXXXX'))
+  local dir=assert(uv.fs_mkdtemp(sys.tmpdir()..'/bmux-manual-fixture-XXXXXX'))
   shell.switch('bmux');local first=core.active_view
   assert(first.terminal and not first.spawn_error,tostring(first.spawn_error))
   local manual=require 'core.manualagents';local socket=manual.socket

@@ -115,7 +115,7 @@ end
 
 -- ---- a verb that only talks to a serve: no probe, nothing on stderr (BMUX-279) --
 do
-  local SG = dofile("tests/scratch_guard.lua")("gol", "/tmp")
+  local SG = dofile("tests/scratch_guard.lua")("gol")
   local home, sock, errs = SG.root .. "/home", SG.root .. "/s", SG.root .. "/err"
   uv.fs_mkdir(home, 448)
   local base = "env -i PATH=" .. q(os.getenv("PATH") or "/usr/bin:/bin") .. " HOME=" .. q(home)

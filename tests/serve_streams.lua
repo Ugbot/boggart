@@ -1,6 +1,6 @@
 if package.config:sub(1,1)=='\\'then return end
 local uv=require 'uv'
-local directory=assert(uv.fs_mkdtemp('/tmp/bmux-streams-XXXXXX'));local path=directory..'/control.sock'
+local directory=dofile('tests/scratch_guard.lua').dir('streams');local path=directory..'/control.sock'
 local server=coroutine.wrap(function()return assert(serve.listen{socket=path,handler=function(req)
   if req.path=='/global'then return 'stream'end
   if req.path=='/private'then return 'stream','private','{"initial":true}'end

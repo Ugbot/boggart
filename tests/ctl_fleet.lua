@@ -6,7 +6,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local proc=require 'proc';local json=require 'json'
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
-local dir=assert(uv.fs_realpath(assert(uv.fs_mkdtemp('/tmp/bmux-ctlfleet-XXXXXX'))));local socket=dir..'/control.sock'
+local dir=assert(uv.fs_realpath(dofile('tests/scratch_guard.lua').dir('ctlfleet')));local socket=dir..'/control.sock'
 local exe=uv.exepath();local home=dir..'/home';local mine=dir..'/mine'
 assert(uv.fs_mkdir(home,448));assert(uv.fs_mkdir(mine,448))
 -- ctl runs as an outside script would, with a state directory of its own

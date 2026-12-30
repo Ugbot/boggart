@@ -19,7 +19,7 @@ local log=assert(os.getenv('FOREIGN_STUB_LOG'),'FOREIGN_STUB_LOG must be set')
 local stubs=assert(uv.fs_realpath('tests/fixtures/foreign'))
 -- resume runs the provider's own CLI, never a saved command: point it at the stub
 uv.os_setenv('BOGGART_CLAUDE_BIN',stubs..'/claude')
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-resume-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('resume');local socket=dir..'/sock'
 local work=assert(uv.fs_realpath(dir))..'/work';assert(uv.fs_mkdir(work,448))
 local name='resume-test-'..serve.token(8)
 local f=io.open(log,'w');if f then f:close()end

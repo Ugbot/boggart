@@ -30,7 +30,7 @@ do
   end
 end
 
-local dir = assert(uv.fs_mkdtemp('/tmp/t15-ctui-title-XXXXXX'))
+local dir = assert(uv.fs_mkdtemp(sys.tmpdir()..'/t15-ctui-title-XXXXXX'))
 assert(uv.fs_mkdir(dir .. '/home', 448)); assert(uv.fs_mkdir(dir .. '/work', 448))
 local function q(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
 local f = assert(io.open(dir .. '/script.json', 'w'))

@@ -199,6 +199,7 @@ Every registered Lua suite gets:
 |  | `live` for probes that need a network, a key or an installed program; these are in neither `quick` nor `gate` |
 |  | `slow` for suites that take minutes (`testrun_exec_slow`, `testrun_control_long_suite`, about two each); in neither `quick` nor `gate` |
 | `TMPDIR` | `/tmp/bt-<build>/<name>`, a directory of its own, short enough for a Unix socket whatever `TMPDIR` ctest was started with. `os.tmpname()` makes its files there |
+| `BOGGART_TEST_SHORT_TMP` | `/tmp/bt-<build>/<number>`, a second directory of its own with a shorter path, for the sockets of a server (`tests/scratch_guard.lua`) |
 | `FIXTURES_REQUIRED` | `leftovers`: see below |
 | `ENVIRONMENT` | not `live`: `HOME=<build>/testhome/<name>` (unless the suite sets `HOME` itself) and `CLAUDE_CONFIG_DIR=` empty, so no suite reads the host's MCP servers or plugins; `ANTHROPIC_BASE_URL` unset (unless the suite sets it), so no suite follows the shell to another endpoint; `BOGGART_HOME` unset the same way, so an exported one does not put every suite in one data directory |
 
@@ -226,9 +227,15 @@ Live probes, each skipping with 77 when its precondition is missing:
 
 Every run ends with the test `leftovers` (`tests/leftovers.lua`), whatever was selected: ctest starts
 `leftovers_begin` first and `leftovers` last. It fails when a test left a process running, naming the test, the
-process and its command, and stops it. Then it removes the run's temporary directories. A suite that starts a server
-or needs a short socket path when run by hand uses `tests/scratch_guard.lua`; new suites do not name a path in `/tmp`
-themselves. `ctest -V -R '^NAME$'` also lists what `NAME` made directly in `/tmp`.
+process and its command, and stops it. It also fails when a checkpoint's throwaway index (`bog-snap-*`) is still in a
+test's `TMPDIR`. Then it removes the run's temporary directories.
+
+No test makes a path in `/tmp` itself. A file goes under `sys.tmpdir()` or `HOME`. A Unix socket needs a path of at
+most 91 bytes, so a suite asks `tests/scratch_guard.lua` for its directory: `.dir("name")` makes one under `TMPDIR`, or
+in a shorter place when `TMPDIR` is too long, and calling it (`("name")`) also stops the servers the suite starts, even
+when the suite is killed. `tests/test_registration.lua` fails a test that names a path in `/tmp`; text that is only
+data, such as a path given to a parser or a policy, is listed there by file. `ctest -V -R '^NAME$'` lists what
+appeared in `/tmp` while `NAME` ran.
 
 `tests/test_registration.lua` checks all of this: it reads the build tree with `ctest --show-only=json-v1`, and it
 configures a scratch project that includes the same module to show that an unlisted file fails configure and that

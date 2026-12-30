@@ -236,7 +236,7 @@ do -- kitty t=f and t=t: images read from files
   t:feed(kitty("a=T,t=t,f=100,i=3", b64.encode(path)))
   check(t:replies():find("EPERM", 1, true) and io.open(path, "rb") ~= nil, "t=t without the protocol's name refused, file kept")
   os.remove(path)
-  local temp = "/tmp/tty-graphics-protocol-boggart-" .. tostring(os.time()) .. "-" .. tostring(math.random(1 << 30))
+  local temp = sys.tmpdir() .. "/tty-graphics-protocol-boggart-" .. tostring(os.time()) .. "-" .. tostring(math.random(1 << 30))
   f = assert(io.open(temp, "wb")); f:write(PNG); f:close()
   t:feed(kitty("a=T,t=t,f=100,i=4", b64.encode(temp)))
   check(t:replies() == ESC .. "_Gi=4;OK" .. ST and t:image_data(t:images()[3].serial) == PNG, "t=t reads a temp file")

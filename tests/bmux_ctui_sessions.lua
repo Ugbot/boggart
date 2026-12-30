@@ -1,7 +1,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local terminal=require 'terminal';local control=require 'control';local Codec=require 'bmux.checkpoint'
 local Native=require 'terminal.client';local Layout=require 'bmux.client';local Files=require 'bmux.sessionfiles';local proc=require 'proc'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-session-ui-XXXXXX'));assert(uv.fs_mkdir(dir..'/home',448))
+local dir=dofile('tests/scratch_guard.lua').dir('session-ui');assert(uv.fs_mkdir(dir..'/home',448))
 -- The serve daemon gets this HOME too: an inherited one can be the developer's,
 -- whose ~/.claude.json MCP servers it would connect before binding (BMUX-124).
 local home=dir..'/home'

@@ -26,7 +26,7 @@ local T = require("threadops")
 local json = require("json")
 local sched = (bog and bog.sched) or require("sched")
 
-local sdir = assert(uv.fs_mkdtemp("/tmp/bog-mr-XXXXXX"))
+local sdir = dofile("tests/scratch_guard.lua").dir("mr")
 local sock = sdir .. "/s"
 local control_up = false
 local children = {}

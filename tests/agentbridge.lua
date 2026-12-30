@@ -77,7 +77,7 @@ st.running=false;bridge:poll()
 -- BMUX-157: a pending write publishes the hunk it would make, capped, so the
 -- person approving from Fleet reads the change and not only 'B.txt +1 -0'
 do
-  local perm=require 'perm';local dir=assert(require('uv').fs_mkdtemp('/tmp/agentbridge-XXXXXX'))
+  local perm=require 'perm';local dir=assert(require('uv').fs_mkdtemp(sys.tmpdir()..'/agentbridge-XXXXXX'))
   local raw={};channel.send=function(_,s)raw[#raw+1]=s;sent[#sent+1]=json.decode(s);return true end
   st.pending=perm.request('write',{path=dir..'/B.txt',content='hello from \27[31mmock\n'});bridge:poll()
   local request=sent[#sent].request

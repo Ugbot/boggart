@@ -1,7 +1,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local setup=[[
   local uv=require 'uv';local T=require 'terminal.transport'
-  local dir=assert(uv.fs_mkdtemp('/tmp/bmux-worker-exit-XXXXXX'));local socket=dir..'/sock'
+  local dir=dofile('tests/scratch_guard.lua').dir('worker-exit');local socket=dir..'/sock'
   local listener=uv.new_pipe(false);assert(listener:bind(socket));assert(listener:listen(8,function()end))
 ]]
 local pending=worker.spawn(setup..[[

@@ -56,7 +56,7 @@ local function sh(cmd) local p = io.popen(cmd .. " 2>&1"); local s = p:read("a")
 local function sleep(s) os.execute("sleep " .. s) end
 
 local cwd = (io.popen("pwd"):read("l"))
-local root = string.format("/tmp/gd-tcli-%d", math.random(1, 1e8))
+local root = dofile("tests/scratch_guard.lua").dir("tcli")
 sys.mkdir_p(root .. "/home"); sys.mkdir_p(root .. "/bh"); sys.mkdir_p(root .. "/s")
 os.execute(string.format("chmod 700 %q %q %q %q", root, root .. "/home", root .. "/bh", root .. "/s"))
 local env = string.format("env -u BOGGART_SERVE_TOKEN -u BOGGART_SERVE_SOCKET -u BOGGART_SERVE_URL "

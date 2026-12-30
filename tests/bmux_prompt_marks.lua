@@ -91,7 +91,7 @@ end
 
 -- ---- the real cTUI ---------------------------------------------------------
 local Client=require 'terminal.client';local Layout=require 'bmux.client'
-local dir=assert(uv.fs_mkdtemp('/tmp/t15-prompts-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('prompts');local socket=dir..'/sock'
 assert(uv.fs_mkdir(dir..'/home',448))
 local child,admin,layout;local ended=false
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end

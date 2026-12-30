@@ -107,7 +107,7 @@ local result_ok, err = xpcall(function()
   eq(s, 202, "a prompt with attachments [" .. F.oneline(json.encode(b)) .. "]")
   local atts = type(b) == "table" and b.attachments or {}
   eq(#atts, 2, "two attachments in the reply")
-  local function canon(p) return (tostring(p):gsub("^/private/tmp/", "/tmp/")) end
+  local function canon(p) return (tostring(p):gsub("^/private/", "/")) end
   local tdir = canon(F.root .. "/bh/threads/" .. C.id .. "/attachments/")
   local p1 = atts[1] and atts[1].path or ""
   local bhome = p1:match("^(.*)/threads/") or (F.root .. "/bh")

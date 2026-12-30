@@ -4,7 +4,7 @@ application.add_thread(function()
   local core=require 'core';local uv=require 'uv';local proc=require 'proc';local Native=require 'terminal.client'
   local ws=require 'shell.workspaces.bmux';local Codec=require 'bmux.checkpoint';local Files=require 'bmux.sessionfiles'
   local daemon,admin,joined,second,other;local name='studio-'..serve.token(8);local imported=name..'-imported';local archives={}
-  local dir=assert(uv.fs_mkdtemp('/tmp/bmux-studio-sessions-XXXXXX'));local socket=dir..'/sock';local path=dir..'/é👩‍💻🇬🇧.json'
+  local dir=dofile('tests/scratch_guard.lua').dir('studio-sessions');local socket=dir..'/sock';local path=dir..'/é👩‍💻🇬🇧.json'
   local marker=dir..'/marker';local marker_shell=dir..'/marker-shell';assert(uv.fs_mkdir(dir..'/home',448))
   local executable=require('core.agentlauncher').boggart_command()
   local function q(s)return "'"..s:gsub("'","'\\''").."'"end

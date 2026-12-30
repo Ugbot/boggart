@@ -7,7 +7,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local json=require 'json';local proc=require 'proc'
 local perm=require 'perm';local control=require 'control'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-perm-mode-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('perm-mode');local socket=dir..'/sock'
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
 local function get(path,method)
   local r=proc.run('curl -sS --max-time 5 --unix-socket '..q(socket)..' -X '..(method or 'GET')

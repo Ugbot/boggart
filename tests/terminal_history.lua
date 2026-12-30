@@ -9,7 +9,7 @@
 if package.config:sub(1,1)=='\\'then return end
 local uv=require 'uv';local proc=require 'proc';local json=require 'json';local control=require 'control'
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-hist-XXXXXX'));local socket=dir..'/control.sock'
+local dir=dofile('tests/scratch_guard.lua').dir('hist');local socket=dir..'/control.sock'
 local input=dir..'/request.json'
 local function request(method,path,body)
   local file=assert(io.open(input,'w'));file:write(type(body)=='string' and body or json.encode(body or {}));file:close()

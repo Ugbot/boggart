@@ -6,7 +6,7 @@ if not claude or claude=='' then
   print('provider_claude_loader: skipped (set BMUX_CLAUDE_PROBE to the installed Claude executable)');os.exit(77)
 end
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
-local root=assert(uv.fs_mkdtemp('/tmp/bmux-claude-loader-XXXXXX'))
+local root=dofile('tests/scratch_guard.lua').dir('claude-loader')
 assert(uv.fs_mkdir(root..'/home',448));assert(uv.fs_mkdir(root..'/project',448))
 local registry=require('fleet').new{prefix='loader',max_records=4}
 local service=require('manualfleet').new{registry=registry,clock=function()return uv.hrtime()/1e9 end,ttl=60}

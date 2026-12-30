@@ -26,7 +26,7 @@ if not py or py == "" then io.write("provider_accounts: skipped (no python3)\n")
 local uv, json, proc = require("uv"), require("json"), require("proc")
 local sched = require("sched")
 local function q(s) return "'" .. s:gsub("'", "'\\''") .. "'" end
-local root = assert(uv.fs_mkdtemp("/tmp/accounts-XXXXXX"))
+local root = assert(uv.fs_mkdtemp(sys.tmpdir() .. "/accounts-XXXXXX"))
 bog.userdir = root .. "/home"
 sys.mkdir_p(bog.userdir)
 if bog.db then bog.db:close() end

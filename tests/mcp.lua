@@ -273,7 +273,7 @@ do
   if sys.caps().jail then
     local T = bog.userdir .. "/mcp-jail"
     sys.mkdir_p(T)
-    local escape = "/tmp/gd-mcp-escape"
+    local escape = sys.tmpdir() .. "/gd-mcp-escape"
     os.remove(escape)
     names, err = H.add{ name = "jailed", command = "python3", args = { "tests/mock_mcp.py", "--writer" },
       sandbox = { write_roots = { T }, network = "deny" } }

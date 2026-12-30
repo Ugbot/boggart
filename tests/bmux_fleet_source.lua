@@ -1,7 +1,7 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local Fleet=require 'bmux.fleetclient';local Source=require 'bmux.fleetsource';local control=require 'control'
 local json=require 'json'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-fleet-source-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('fleet-source');local socket=dir..'/sock'
 local client,source;local registry=require('fleet').default
 local function await(check)
   local until_at=uv.hrtime()+30e9 -- bounds a hang

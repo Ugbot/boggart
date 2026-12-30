@@ -3,10 +3,11 @@
 -- ctest runs this file twice around every run, whatever was selected (fixture
 -- `leftovers`, end of CMakeLists.txt). Each test has a TMPDIR of its own,
 -- BOGGART_LEFTOVERS_ROOT/<test>, short enough for a Unix socket however long
--- the TMPDIR ctest was started with is.
+-- the TMPDIR ctest was started with is, and a shorter one with a number.
 --   leftovers_begin  makes those directories (BOGGART_LEFTOVERS=begin)
 --   leftovers        after the last test: fails on a process a test left
---                    running, names it and stops it; then removes the
+--                    running, names it and stops it, and on the throwaway
+--                    index of a checkpoint (src/lgit.c); then removes the
 --                    directories, with whatever is in them, and empties those
 --                    of the suites that have theirs in the build tree
 -- A process is one of the run's when its command line or environment names the
@@ -15,10 +16,10 @@
 -- Two runs of one build at once share the root: the last one out cleans up,
 -- and processes are only checked when a run had the build to itself.
 --
--- A suite whose socket must stay under 104 bytes when it is run by hand too
--- asks tests/scratch_guard.lua for a directory under "/tmp"; no new suite
--- should name a path in /tmp itself. What suites still leave there is listed
--- in the output, but not failed on: another build's tests may have made it.
+-- A suite that needs a directory for a Unix socket asks tests/scratch_guard.lua
+-- for one; none names a path in /tmp itself (tests/test_registration.lua). What
+-- appeared there during the run is listed in the output, but not failed on:
+-- another build's tests may have made it.
 local uv = require("uv")
 local root, names, bin = os.getenv("BOGGART_LEFTOVERS_ROOT"), os.getenv("BOGGART_LEFTOVERS_NAMES"), os.getenv("BOGGART_LEFTOVERS_BIN")
 if not (root and names and bin) then io.write("leftovers: skipped (ctest sets it up)\n"); os.exit(77) end
@@ -102,6 +103,17 @@ for pid, cmd in pairs(left) do
   io.write("FAIL: ", test, " left process ", pid, " running: ", (cmd:sub(1, 200):gsub("%c", " ")), "\n")
   uv.kill(pid, "sigterm")
 end
+local inbuild = os.getenv("BOGGART_LEFTOVERS_TESTTMP")
+for _, base in ipairs({ root, inbuild }) do
+  for _, test in ipairs(entries(base)) do
+    for _, n in ipairs(entries(base .. "/" .. test)) do
+      if n:find("^bog%-idx%-") or n:find("^bog%-snap%-") then
+        count = count + 1
+        io.write("FAIL: ", test, " left a checkpoint's index: ", base, "/", test, "/", n, "\n")
+      end
+    end
+  end
+end
 local tmp, note = "/tmp", {}
 for _, n in ipairs(entries(tmp)) do
   local st = uv.fs_lstat(tmp .. "/" .. n)
@@ -110,7 +122,6 @@ end
 table.sort(note)
 if #note > 0 then io.write("made directly in /tmp meanwhile (", #note, "): ", table.concat(note, " "), "\n") end
 -- the suites that need their TMPDIR in the build tree (git discovery capped there)
-local inbuild = os.getenv("BOGGART_LEFTOVERS_TESTTMP")
 for _, d in ipairs(inbuild and entries(inbuild) or {}) do
   for _, n in ipairs(entries(inbuild .. "/" .. d)) do sys.rmtree(inbuild .. "/" .. d .. "/" .. n) end
 end

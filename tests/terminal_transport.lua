@@ -36,7 +36,7 @@ rejects('HTTP/1.1 200 OK\r\nX: '..string.rep('x',T.MAX_HEADERS))
 rejects('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 99999999\r\n\r\n')
 rejects('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: '..string.rep('x',T.MAX_BODY+4097),true)
 if package.config:sub(1,1)=='\\'then return 0 end
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-transport-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('transport');local socket=dir..'/sock'
 local listener=uv.new_pipe(false);assert(listener:bind(socket));local peers={}
 assert(listener:listen(16,function(error)
   assert(not error);local peer=uv.new_pipe(false);listener:accept(peer);peers[#peers+1]=peer

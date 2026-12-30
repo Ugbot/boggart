@@ -29,7 +29,7 @@ local function oneline(s) return (tostring(s or ""):gsub("\n", " | "):sub(1, 400
 
 local GOOD, BAD = "ghp_goodTOKENvalue1234567890", "ghp_badTOKENvalue0987654321"
 math.randomseed(os.time() + math.floor(os.clock() * 1e6))
-local root = string.format("/tmp/ghauth-%d", math.random(1, 1e8))
+local root = dofile("tests/scratch_guard.lua").dir("ghauth")
 sys.mkdir_p(root .. "/home"); sys.mkdir_p(root .. "/bh")
 os.execute(string.format("chmod 700 %q %q %q", root, root .. "/home", root .. "/bh"))
 local cwd = io.popen("pwd"):read("l")

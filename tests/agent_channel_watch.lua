@@ -75,7 +75,7 @@ local ok,why=xpcall(function()
   end
   uv.run('nowait')
   local function q(s)return "'"..s:gsub("'","'\\''").."'"end
-  local directory=assert(uv.fs_mkdtemp('/tmp/bmux-channel-watch-XXXXXX'));local marker=directory..'/callback'
+  local directory=assert(uv.fs_mkdtemp(sys.tmpdir()..'/bmux-channel-watch-XXXXXX'));local marker=directory..'/callback'
   local result=proc.run(q(uv.exepath())..' --eval tests/fixtures/agent_channel_watch_shutdown.lua -- '..q(marker),5)
   assert(result.code==0,result.out)
   assert(not uv.fs_lstat(marker),'interpreter teardown must not enter a pending Lua callback')

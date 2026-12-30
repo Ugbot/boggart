@@ -1,7 +1,7 @@
 if package.config:sub(1,1)=='\\' then return end
 local uv=require 'uv';local hooks=require 'agenthooks';local proc=require 'proc'
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-hooks-XXXXXX'));local originals=dir..'/original bin'
+local dir=assert(uv.fs_mkdtemp(sys.tmpdir()..'/bmux-hooks-XXXXXX'));local originals=dir..'/original bin'
 assert(uv.fs_mkdir(originals,448))
 local function executable(path,text)
   local f=assert(io.open(path,'w'));assert(f:write('#!/bin/sh\n'..text));assert(f:close());assert(uv.fs_chmod(path,448))
@@ -22,7 +22,7 @@ assert(r.code==125 and r.out:find('REAL_FALLBACK',1,true) and r.out:find('withou
 r=proc.run(native..'-- /bin/sh -c '..q('printf SHOULD_NOT_RUN'),120)
 assert(r.code==125 and not r.out:find('SHOULD_NOT_RUN',1,true),'explicit registration remains required')
 assert(not hooks.install{directory=dir,executable=client,path=originals,cwd=dir},'a second setup never overwrites a live wrapper set')
-local nested=assert(uv.fs_mkdtemp('/tmp/bmux-hooks-nested-XXXXXX'))
+local nested=assert(uv.fs_mkdtemp(sys.tmpdir()..'/bmux-hooks-nested-XXXXXX'))
 local inner=assert(hooks.install{directory=nested,executable="native 'client",path=set.path..':'..dir,cwd=dir,previous_bin=set.bin})
 assert(inner.commands.codex==originals..'/codex' and not inner.path:find(set.bin,1,true),'nested Studio removes inherited wrappers')
 inner:cleanup();assert(uv.fs_rmdir(nested))

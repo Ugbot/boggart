@@ -36,7 +36,7 @@ application.add_thread(function()
     for _,l in ipairs(ws.sidebar and ws.sidebar.lines or {})do if l.text:find(text,1,true)then return l end end
   end
   local ok,err=xpcall(function()
-    local dir=uv.fs_realpath(assert(uv.fs_mkdtemp('/tmp/studio-side-XXXXXX')));local socket=dir..'/sock'
+    local dir=uv.fs_realpath(dofile('tests/scratch_guard.lua').dir('studio-side'));local socket=dir..'/sock'
     assert(uv.fs_mkdir(dir..'/home',448))
     local repo=dir..'/checkout';assert(uv.fs_mkdir(repo,448))
     must(repo,{'init','-q'});write(repo..'/a.txt','one\n');must(repo,{'add','a.txt'})

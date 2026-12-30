@@ -39,7 +39,7 @@ application.add_thread(function()
     click(hit.x+hit.w/2,hit.y+hit.h/2);tick()
   end
   local ok,err=xpcall(function()
-    local dir=assert(uv.fs_mkdtemp('/tmp/bmux-studio-layout-XXXXXX'));local socket=dir..'/sock'
+    local dir=dofile('tests/scratch_guard.lua').dir('studio-layout');local socket=dir..'/sock'
     assert(uv.fs_mkdir(dir..'/home',448))
     daemon=proc.start('exec env HOME='..q(dir..'/home')..' BOGGART_HOME='..q(dir..'/home/.boggart')..' '
       ..q(require('core.agentlauncher').boggart_command())..' serve --socket '..q(socket),60)

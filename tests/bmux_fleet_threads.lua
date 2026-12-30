@@ -21,7 +21,7 @@ if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local json=require 'json';local Native=require 'terminal.client';local control=require 'control'
 local Shape=require 'bmux.agentcommands';local Agents=require 'bmux.agents';local Fleet=require 'fleet'
 local TS=require 'threadstore'
-local dir=assert(uv.fs_mkdtemp('/tmp/bmux-fleet-threads-XXXXXX'));local socket=dir..'/sock'
+local dir=dofile('tests/scratch_guard.lua').dir('fleet-threads');local socket=dir..'/sock'
 local name='fleet-threads-'..serve.token(8)
 local clients={}
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end

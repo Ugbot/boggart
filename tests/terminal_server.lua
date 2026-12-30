@@ -2,7 +2,7 @@ if package.config:sub(1,1)=='\\'then return end
 local uv=require 'uv';local proc=require 'proc';local json=require 'json';local control=require 'control'
 local Stream=dofile('tests/fixtures/terminal_stream_client.lua')
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
-local SG=dofile('tests/scratch_guard.lua')('tsrv','/tmp');local dir=SG.root;local socket=dir..'/control.sock'
+local SG=dofile('tests/scratch_guard.lua')('tsrv');local dir=SG.root;local socket=dir..'/control.sock'
 local input=dir..'/request.json'
 -- Deadlines here bound a hang, not a step's speed: a loaded machine (ctest -j8
 -- beside other work) stretches every request and spawn (BTEST-33).
