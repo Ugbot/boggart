@@ -30,6 +30,11 @@ static unsigned char *pixels(size_t *bytes) {
   *bytes=(size_t)surface->pitch*(size_t)surface->h;
   unsigned char *copy=malloc(*bytes);CHECK(copy);memcpy(copy,surface->pixels,*bytes);SDL_DestroySurface(surface);return copy;
 }
+/* By field: a RenGlyph has padding, which a copy need not carry over. */
+static bool same_glyph(const RenGlyph *a,const RenGlyph *b) {
+  return a->texture==b->texture && a->tw==b->tw && a->th==b->th && a->x0==b->x0 && a->y0==b->y0 && a->x1==b->x1 &&
+    a->y1==b->y1 && a->xoff==b->xoff && a->yoff==b->yoff && a->xadvance==b->xadvance && a->colored==b->colored;
+}
 int main(int argc,char **argv) {
   CHECK(argc==2);CHECK(SDL_Init(SDL_INIT_VIDEO));
   SDL_Window *win=SDL_CreateWindow("atlas test",640,240,SDL_WINDOW_HIDDEN);CHECK(win);ren_init(win);
@@ -93,7 +98,7 @@ int main(int argc,char **argv) {
   CHECK(!glyphcache_find(ids,0,&glyph) && !glyphcache_bytes());
   CHECK(glyphcache_insert(ids,0,&image,0,0,1,false,&glyph));old_glyph=glyph;
   update_count=0;fail_update=1;CHECK(!glyphcache_insert(ids,1,&image,0,0,1,false,&glyph));fail_update=0;
-  CHECK(glyphcache_find(ids,0,&glyph) && !memcmp(&glyph,&old_glyph,sizeof glyph));
+  CHECK(glyphcache_find(ids,0,&glyph) && same_glyph(&glyph,&old_glyph));
   CHECK(!glyphcache_find(ids,1,&glyph));
   ren_draw_glyph(glyph,0,0,1,(RenColor){.r=255,.a=255});CHECK(glyph_batch_n>0);
   for(uint64_t key=1;key<=7168;key++)CHECK(glyphcache_insert(ids,key,&image,0,0,1,false,&glyph));
