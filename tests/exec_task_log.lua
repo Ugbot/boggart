@@ -8,6 +8,7 @@
 --             outcome, feedback
 --   caller    who asked is on the run, its log rows and its refusals; one
 --             caller's notifications/cancelled does not reach another's run
+--   deadline  over HTTP a run ends at its deadline with nobody asking
 --   no db     with no evidence database the runs still work
 -- Run: boggart --eval tests/exec_task_log.lua
 local json = require("json")
@@ -98,6 +99,28 @@ do
   eq(bad.kind, "not_found", "an ended task cannot be ended again")
   local typed = call(ctx, "end_task", { task_id = other.task_id, outcome = 5 })
   eq(typed.kind, "validation_error", "outcome must be a string")
+end
+
+-- over HTTP a run ends at its deadline with nobody asking, also when the loop
+-- had not turned for a while before the request: a timer counts from that turn
+do
+  local http, uv = S.context({ code_mode = true, config_allow = false, transport = "http" }), require("uv")
+  http.caller = { token = "tok_late" }
+  bog.tools.register("_stuck", { description = "never answers", effect = "pure",
+    input_schema = { type = "object", properties = {} },
+    run = function() while true do coroutine.yield("io") end end })
+  local ended = {}
+  local h = bog.events.on("run:end", function(_, e) ended[e.run_id] = e.status end)
+  uv.run("nowait")
+  local t0 = uv.hrtime()
+  while uv.hrtime() - t0 < 80e6 do end
+  local v = call(http, "exec", { program = "tools.call('_stuck', {})", intent = "a tool that never answers",
+                                 run_timeout_ms = 300, wait_ms = 0 })
+  local until_ = os.time() + 20
+  while not ended[v.run_id] and os.time() < until_ do bog.sched.step(false) end
+  eq(ended[v.run_id], "timeout", "deadline: a run nobody asks about is stopped at it")
+  if not ended[v.run_id] then call(http, "wait", { run_id = v.run_id, wait_ms = 0 }) end
+  bog.events.off(h)
 end
 
 -- the caller (BBONE-182): over HTTP the host says who sent each request
