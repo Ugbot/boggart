@@ -61,6 +61,38 @@ end
 for _,case in ipairs{{'GET','/a b'},{'GET','/a\r\nX: y'},{'GET','/a#frag'},{'GET','/a\0'},{'PUT','/threads'},{'GET','relative'}}do
   assert(not pcall(T.request,{socket=socket,path=case[2],method=case[1]},function()end),case[1]..' '..case[2]..' refused')
 end
+-- a serve named by its host name: looked up without holding the loop, every
+-- address tried (localhost is often ::1 first, where nothing listens here)
+do
+  local asked,peer=''
+  local tcp=uv.new_tcp();assert(tcp:bind('127.0.0.1',0));local port=tcp:getsockname().port
+  assert(tcp:listen(8,function(error)
+    assert(not error);peer=uv.new_tcp();tcp:accept(peer)
+    peer:read_start(function(_,data)
+      asked=asked..(data or '')
+      if asked:find('\r\n\r\n',1,true)then peer:write(response('{"ok":true}'))end
+    end)
+  end))
+  local why,body,status
+  local named=T.request({tcp={host='localhost',port=port},path='/x',method='GET',timeout_ms=20000},function(e,b,s)why,body,status=e,b,s end)
+  assert(not named.done and body==nil,'the request returns before the name is looked up')
+  await(function()return named.done end)
+  assert(why==nil and status==200 and body=='{"ok":true}','a host name reaches the serve: '..tostring(why and why.message))
+  assert(asked:find('Host: localhost:'..port..'\r\n',1,true),'the Host header is the name asked for')
+  peer:close();tcp:close()
+  local lookup,answer=uv.getaddrinfo
+  uv.getaddrinfo=function(host,_,_,cb)assert(host=='build-host.example');answer=cb;return {} end
+  local lost=T.request({tcp={host='build-host.example',port=port},path='/x',method='GET'},function(e)why=e end)
+  answer('EAI_NONAME')
+  assert(lost.done and why.kind=='transport' and why.message:find('cannot find the host build-host.example',1,true),'an unknown name says so')
+  local dropped=T.request({tcp={host='build-host.example',port=port},path='/x',method='GET'},function(e)why=e end)
+  dropped:cancel();answer(nil,{{addr='127.0.0.1'}})
+  assert(why.kind=='cancelled' and dropped.pipe:is_closing(),'a cancel during the lookup is final')
+  uv.getaddrinfo=lookup
+  for _,host in ipairs{'','a b','a/b','-a','a\r\nX: y',('a'):rep(254)}do
+    assert(not pcall(T.request,{tcp={host=host,port=port},path='/x',method='GET'},function()end),'not a host: '..host)
+  end
+end
 local replacement
 local pending=T.request({socket=socket,path='/idle',method='GET'},function(why)
   assert(why.kind=='closed');calls=calls+1

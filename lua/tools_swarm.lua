@@ -95,6 +95,36 @@ local function stash_claim(id, pending)
   return out
 end
 
+-- given_out(id): what to say about an agent that has ended and whose result is
+-- neither in the mailbox nor in the stash, or nil while one may still come. It
+-- was handed out by an earlier await, or the agent was stopped with the turn
+-- that started it. Waiting for it again would last until the deadline.
+-- An agent here leaves live_recs only after its result is sent, and a placed
+-- one's status is written together with it, so nothing in flight is missed.
+local ENDED = { done = true, error = true, killed = true }
+local function given_out(id)
+  if (bog.thread and bog.thread.live_recs or {})[id] or not bog.db then return nil end
+  local ok, rows = pcall(bog.db.query, bog.db, "SELECT status, title FROM sessions WHERE id=?", { id })
+  local r = ok and rows and rows[1]
+  if not (r and ENDED[r.status]) then return nil end
+  local last
+  local okt, t = pcall(bog.store.thread_load, id)
+  local msgs = okt and t and type(t.messages) == "table" and t.messages or {}
+  for i = #msgs, 1, -1 do
+    local c = msgs[i].role == "assistant" and msgs[i].content
+    if type(c) == "string" then last = c
+    elseif type(c) == "table" then
+      local parts = {}
+      for _, b in ipairs(c) do if type(b) == "table" and b.type == "text" then parts[#parts + 1] = b.text end end
+      if #parts > 0 then last = table.concat(parts, "\n") end
+    end
+    if last then break end
+  end
+  return { kind = "result", from = id, agent = r.title, ok = r.status == "done",
+    text = "(it had already ended, " .. r.status .. ", and has nothing new to report. Its last message:)\n"
+      .. (last or "(none)") }
+end
+
 -- A single child's result can be long; N of them concatenated into the
 -- coordinator's transcript floods its window (and then compaction summarizes the
 -- results away). Bound each child to a head+tail slice so a wide fan-in stays
@@ -462,7 +492,7 @@ defs.await = {
       -- pending); in a serve the listener keeps the loop turning and it fires
       if uv.unref then pcall(uv.unref, timer) end
     end
-    local timed_out, looked = false, nil
+    local timed_out, looked, first = false, nil, true
     while next(pending) do
       if looked ~= (stashes[self] or 0) then
         looked = stashes[self] or 0
@@ -482,6 +512,13 @@ defs.await = {
         else
           keep(self, payload) -- for `inbox`, or for the await it answers
           if jid then swarm.mark_processed(jid) end
+        end
+      end
+      if first then
+        first = false
+        for id in pairs(pending) do
+          local m = given_out(id)
+          if m then pending[id] = nil; results[#results + 1] = m end
         end
       end
       if next(pending) and (due or os.time() >= deadline) then timed_out = true; break end

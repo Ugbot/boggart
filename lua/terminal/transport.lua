@@ -87,6 +87,7 @@ function Operation:finish(why,body,status)
   active[self]=nil
   if self.parser then self.parser.done=true;self.parser.buffer='';self.parser.data={}end
   close(self.timer);close(self.pipe)
+  if self.lookup then pcall(uv.cancel,self.lookup);self.lookup=nil end
   local callback=self.callback;self.callback=nil
   if callback then local ok,err=pcall(callback,why,body,status);if not ok then self.callback_error=tostring(err):sub(1,256)end end
 end
@@ -104,13 +105,39 @@ local function guarded(op,fn,...)
   local ok,why=pcall(fn,...)
   if not ok then op:finish({kind='protocol',message=tostring(why):sub(1,256)})end
 end
+local function literal(host)return host:match('^%d+%.%d+%.%d+%.%d+$') or host:match('^[%x:]*:[%x:]*$')end
+-- connect to a host by name: looked up by the loop's own threads, so nothing
+-- here waits for a name server, then each address the name has in turn (a name
+-- often has an IPv6 address the serve does not listen on). The request's
+-- deadline covers all of it.
+local function connect_named(op,host,port,connected)
+  op.lookup=assert(uv.getaddrinfo(host,nil,{socktype='stream'},function(why,found)
+    op.lookup=nil
+    if op.done then return end
+    if why or #found==0 then
+      op:finish({kind='transport',message='cannot find the host '..host..(why and ' ('..tostring(why)..')' or '')});return
+    end
+    local at=0
+    local function next_address(last)
+      if op.done then return end
+      at=at+1
+      if not found[at] then connected(last);return end
+      if at>1 then close(op.pipe);op.pipe=uv.new_tcp()end
+      local ok,started,refused=pcall(op.pipe.connect,op.pipe,found[at].addr,port,function(failed)
+        if failed then next_address(failed)else connected()end
+      end)
+      if not ok or not started then next_address(refused or started or 'connect failed')end
+    end
+    guarded(op,next_address)
+  end))
+end
 function M.request(opts,callback)
   assert(type(callback)=='function','request callback required')
-  -- A private UDS, or (opts.tcp={host,port}) a loopback-or-literal IP and
+  -- A private UDS, or (opts.tcp={host,port}) an IP address or host name and
   -- port for a TCP serve that carries a bearer token (lua/threadcli.lua).
   local tcp=opts.tcp
   if tcp then
-    assert(type(tcp)=='table' and type(tcp.host)=='string' and (tcp.host:match('^%d+%.%d+%.%d+%.%d+$') or tcp.host:match('^[%x:]+$'))
+    assert(type(tcp)=='table' and type(tcp.host)=='string' and (literal(tcp.host) or #tcp.host<=253 and tcp.host:match('^%w[%w.-]*$'))
       and math.type(tcp.port)=='integer' and tcp.port>0 and tcp.port<65536,'invalid TCP address')
   else
     assert(type(opts.socket)=='string' and opts.socket:sub(1,1)=='/' and #opts.socket<=91 and not opts.socket:find('%z'),'invalid UDS path')
@@ -175,7 +202,8 @@ function M.request(opts,callback)
         end))
       end)
     end
-    if tcp then op.pipe:connect(tcp.host,tcp.port,connected) else op.pipe:connect(opts.socket,connected) end
+    if tcp and not literal(tcp.host) then connect_named(op,tcp.host,tcp.port,connected)
+    elseif tcp then op.pipe:connect(tcp.host,tcp.port,connected) else op.pipe:connect(opts.socket,connected) end
   end)
   return op
 end

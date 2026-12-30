@@ -346,6 +346,39 @@ do
   bog.sched.run()
   ok(tostring(told):find("result of: delta", 1, true), "the specialist answers (" .. tostring(told) .. ")")
   has(first, 9501, "and an earlier child's result is still there to await")
+
+  -- the same agent awaited twice: the second call has nothing to wait for and
+  -- used to sit until its deadline
+  bog.sched.actors, bog.sched.by_id = {}, {}
+  local took
+  actor(boss, function()
+    local id = tonumber(bog.tools.run("spawn", { task = "twice" }):match('"spawned":%s*(%d+)'))
+    first = await(id)
+    local t0 = os.time()
+    second = await(id, 20)
+    took = os.time() - t0
+  end)
+  second = nil
+  local began = os.time()
+  while not took and os.time() - began < 60 do
+    bog.sched.resume_ready()
+    require("uv").run("nowait"); require("uv").sleep(1)
+  end
+  ok(tostring(first):find("result of: twice", 1, true), "the first await has the result")
+  ok(tostring(second):find("already ended, done", 1, true) and tostring(second):find("result of: twice", 1, true),
+    "the second says it was given out, with the agent's last message (" .. tostring(second) .. ")")
+  ok(took and took < 10, "and does not wait for its deadline (" .. tostring(took) .. " s)")
+
+  -- a serve's turn hands a request to a specialist: its actor is not a number
+  bog.sched.actors, bog.sched.by_id = {}, {}
+  told = nil
+  bog.session = { id = boss, messages = {}, model = "m" }
+  actor("serve:turn:d", function()
+    local dok, text, why = pcall(function() return require("dispatch").delegate("epsilon", {}) end)
+    told = dok and (text or why) or text
+  end)
+  bog.sched.run()
+  ok(tostring(told):find("result of: epsilon", 1, true), "a serve's turn gets its specialist's answer (" .. tostring(told) .. ")")
   bog.thread.max_agents = cap0
 
   -- a deadline that is not whole seconds ends the wait too, with no other mail

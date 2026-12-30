@@ -117,12 +117,18 @@ end
 -- duration, so the child (and anyone else) will not re-dispatch mid-flight.
 function M.delegate(request, skills, on_text)
   if not (bog.thread and bog.sched and swarm) then return nil, "swarm unavailable" end
-  local self = bog.sched.current()
-  if not self then return nil, "no current agent" end
+  local actor = bog.sched.current()
+  if not actor then return nil, "no current agent" end
+  -- a serve's turn runs as "serve:turn:<job>", which is no mailbox: the
+  -- answer goes to its session's (tools_swarm.mailbox), and it looks there
+  -- itself, since mail wakes only the actor a mailbox is named after
+  local ts = require("tools_swarm")
+  local self, own = ts.mailbox()
 
   M.depth = M.depth + 1
+  -- the child's deadline is what bounds this wait: it reports when it ends
   local ok, child = pcall(bog.thread.spawn,
-    { task = request, skills = skills, parent_id = self })
+    { task = request, skills = skills, parent_id = actor, mailbox = self, deadline_s = ts.await_timeout() })
   if not ok or not child then
     M.depth = M.depth - 1
     return nil, "spawn failed: " .. tostring(child)
@@ -137,14 +143,14 @@ function M.delegate(request, skills, on_text)
       if dok and type(m) == "table" and m.kind == "result" and m.from == child then
         result = m
       else
-        require("tools_swarm").keep(self, payload) -- another child's result, or mail
+        ts.keep(self, payload) -- another child's result, or mail
       end
       if jid then swarm.mark_processed(jid) end
     end
     if not result then
       guard = guard + 1
       if guard > 1000000 then break end
-      coroutine.yield("recv")
+      if own then coroutine.yield("recv") else require("proc").sleep(0.1) end
     end
   end
   M.depth = M.depth - 1

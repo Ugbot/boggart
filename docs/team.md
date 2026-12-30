@@ -276,8 +276,11 @@ only and sees `eng`'s role and skills, not `ops`' and not ana's own.
    boggart team hub invite bo --team eng                 # prints bo's link
    ```
 
-   ADDR is an IP address bo's machine can reach. A link with a host name in it
-   is refused when bo joins.
+   ADDR is an IP address bo's machine can reach. The link may name the machine
+   instead (`http://build-host.example:N/#join=...`): the name is looked up
+   when bo joins. For that the serve has to listen on every address
+   (`--host 0.0.0.0`), as one bound to a single address answers to that address
+   only.
 
 2. Bo, in a clone of the repository:
 
