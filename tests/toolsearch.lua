@@ -152,7 +152,9 @@ end
 -- As a run has it: the swarm and story tools registered too. Every byte here
 -- is sent with every request, so the bound is what it costs today: a change
 -- that grows a core tool's schema past it has to be a decision. The aim is
--- 12,000; spawn's schema alone is over half of that.
+-- 12,000. The core tools are offered with their short texts (lua/toolbrief.lua);
+-- of what is left, about 4,900 bytes are names, types and enums, and about 700
+-- the names of the deferred tools.
 do
   local saved = ts.mode
   ts.mode = function() return "select" end
@@ -163,7 +165,47 @@ do
   local fresh, bytes = ts.offer(list, s2), 0
   for _, t in ipairs(fresh) do bytes = bytes + #json.encode(t) end
   ok(names(fresh).spawn and names(fresh).tool_search, "a fresh offer has spawn and tool_search")
-  ok(bytes <= 20000, "a fresh session is offered at most 20,000 bytes of tools (" .. bytes .. ")")
+  ok(bytes <= 13300, "a fresh session is offered at most 13,300 bytes of tools (" .. bytes .. ")")
+
+  -- the short texts change words, never what can be called: without its
+  -- descriptions an offered schema is the registry's
+  local B, reg = require("toolbrief"), bog.tools.registry
+  local function bare(v)
+    if type(v) ~= "table" or v == json.array then return v end
+    local r = {}
+    for k, x in pairs(v) do if not (k == "description" and type(x) == "string") then r[k] = bare(x) end end
+    return r
+  end
+  for name, brief in pairs(B.TEXT) do
+    local d, t = reg[name], names(fresh)[name]
+    ok(d and t, name .. " has a short text and is offered")
+    if d and t then
+      ok(brief.of == B.of(d), name .. "'s definition is the one its short text is for; if it was changed, check the text in "
+        .. "lua/toolbrief.lua and set of = \"" .. B.of(d) .. "\"")
+      ok(json.encode(bare(t.input_schema)) == json.encode(bare(d.input_schema)), name .. " is offered with every parameter it has")
+      ok(t.description == brief[1] and d.description ~= brief[1], name .. ": short in the offer, whole in the registry")
+      for path in pairs(brief.params or {}) do ok(B.at(d.input_schema, path), name .. " has a parameter " .. path) end
+    end
+  end
+  for p, node in pairs(names(fresh).spawn.input_schema.properties) do
+    ok(type(node.description) == "string" and #node.description > 8, "spawn's offer says what " .. p .. " takes")
+  end
+  -- the whole text is one call away, and there when nothing is deferred
+  local whole = reg.spawn.input_schema.properties.backend.description
+  ok(not json.encode(names(fresh).spawn):find("codex -s read-only", 1, true), "spawn's offer leaves the finer points out")
+  ok(ts.run({ query = "select:spawn" }):find(json.encode(whole), 1, true), "tool_search select:spawn gives them")
+  ok(names(fresh).spawn.description:find('tool_search "select:spawn"', 1, true), "and spawn says so")
+  ts.mode = function() return false end
+  ok(names(ts.offer(list, s2)).spawn.input_schema.properties.backend.description == whole,
+    "with no tool_search in the offer the whole text is in it")
+  ts.mode = function() return "select" end
+  ok(names(ts.offer(list, s2)).spawn == names(fresh).spawn, "the short schema is made once")
+  -- a tool of the user's under a core name is offered in its own words
+  local own = { name = "history", description = "Look things up in the ledger.", input_schema = reg.history.input_schema }
+  ok(B.schema(own) == own, "a redefined tool is not given the built-in's short text")
+  own = { name = "history", description = reg.history.description, input_schema = { type = "object",
+    properties = { day = { type = "string", description = "which day" } } } }
+  ok(B.schema(own) == own, "nor is one that takes something else")
   ok(not names(fresh).story, "story is not among them")
   local found = ts.run({ query = "story" })
   ok(found:find('"story"', 1, true) ~= nil, "tool_search('story') finds the story tool")

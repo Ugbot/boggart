@@ -85,6 +85,19 @@ which cannot leave its process. The pool is `lua/execpool.lua`; the test is
 
 ---
 
+### What a request carries
+
+Every offered tool's schema goes out with every request, so what a new session
+is offered is held to a cap (`tests/toolsearch.lua`; 26 tools, 13,217 bytes on
+2026-12-30). A tool outside the core set is offered by name, inside
+`tool_search`. A core tool is offered whole in its parameters, types and enums,
+with the short texts in `lua/toolbrief.lua` for descriptions; the long ones stay
+in the tool's own definition, and `tool_search "select:NAME"` returns them. A
+short text belongs to one definition: a tool of yours under a core name, or a
+core tool edited since, is offered as it is written. With
+`BOGGART_TOOL_SEARCH=off`, or for an agent with few tools, there is no
+`tool_search` and the long texts are sent.
+
 ## Skill template (`define_skill` / a `lua/skills/<name>.lua` file)
 
 ```lua

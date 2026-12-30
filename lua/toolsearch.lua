@@ -369,10 +369,10 @@ local function index_schema(deferred)
     end
   end
   local lines = {
-    "Load tools that exist but are not in your tool list yet. Query with keywords "
-      .. "for what you need done (\"create github issue\", \"render blender scene\"), or "
-      .. "\"select:name1,name2\" for exact names; their schemas come back and they are "
-      .. "callable from then on. Available:",
+    "Load tools that are not in your tool list yet: query with keywords for what you "
+      .. "need done, or \"select:name1,name2\". Their full schemas come back and they are "
+      .. "callable from then on. \"select:\" also gives the full notes on a tool you have. "
+      .. "Available:",
   }
   if #builtins > 0 then lines[#lines + 1] = "- built-in: " .. table.concat(builtins, ", ") end
   for _, srv in ipairs(order) do
@@ -388,8 +388,8 @@ local function index_schema(deferred)
     input_schema = {
       type = "object",
       properties = {
-        query = { type = "string", description = "keywords for the task, or \"select:a,b\"" },
-        max_results = { type = "integer", description = "keyword results (default 5)" },
+        query = { type = "string", description = "keywords, or \"select:a,b\"" },
+        max_results = { type = "integer", description = "default 5" },
       },
       required = { "query" },
     },
@@ -403,7 +403,8 @@ local function stub_schema(deferred)
       .. "one such tool. Query with \"select:name1,name2\" for exact names, or with "
       .. "keywords (\"+prefix words\" requires the name to contain prefix). The "
       .. "matching tools' full schemas come back and they are callable from then on. "
-      .. "Load before calling one so you know its arguments.",
+      .. "Load before calling one so you know its arguments. \"select:\" also gives the "
+      .. "full notes on a tool you have.",
     "",
   }
   for _, t in ipairs(deferred) do
@@ -425,6 +426,13 @@ local function stub_schema(deferred)
 end
 
 
+-- With tool_search in the offer the core tools carry their short texts
+-- (lua/toolbrief.lua): the whole ones are one "select:NAME" away.
+local function briefly(keep)
+  local B = require("toolbrief")
+  for i, t in ipairs(keep) do keep[i] = B.schema(t) end
+end
+
 -- The per-request tool offer: `list` (the schemas this agent may use) narrowed
 -- to the core, whatever the transcript has loaded, and a tool_search carrying
 -- stubs for the rest. Order follows `list`, so the offer only changes when a
@@ -445,7 +453,10 @@ function M.offer(list, sess)
         end
       end
     end
-    if #deferred > 0 then keep[#keep + 1] = index_schema(deferred) end
+    if #deferred > 0 then
+      briefly(keep)
+      keep[#keep + 1] = index_schema(deferred)
+    end
     return keep
   end
   local defer = mode and mode ~= "select" and #list > M.THRESHOLD
@@ -461,6 +472,7 @@ function M.offer(list, sess)
     end
   end
   if #deferred == 0 then return keep end
+  briefly(keep)
   keep[#keep + 1] = stub_schema(deferred)
   return keep
 end
