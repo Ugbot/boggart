@@ -188,6 +188,22 @@ function M.valid_mode(id, thread)
   return thread == true and id == "plan"
 end
 
+-- The mode that lets the least run: what a value nobody can read comes to.
+M.STRICTEST = "chat"
+
+-- bad_mode(from, v) -> what to say about a value that is not a mode: where it
+-- was given, what it is and what it could be. v may be a repository's text,
+-- so it is cut and holds no control bytes.
+function M.bad_mode(from, v)
+  return string.format('%s: "%s" is not a permission mode (%s)', from,
+    (M.printable(tostring(v):sub(1, 60)):gsub("%c", "?")), M.mode_names("|"))
+end
+function M.mode_names(sep)
+  local ids = {}
+  for i, m in ipairs(M.MODES) do ids[i] = m.id end
+  return table.concat(ids, sep)
+end
+
 -- The less permissive of two modes; nil when neither is a mode.
 function M.cap_mode(a, b)
   local ra, rb = M.MODE_RANK[a or ""], M.MODE_RANK[b or ""]
@@ -208,12 +224,14 @@ end
 -- without anyone choosing that.
 M.MODE_KEY = "config.perm.mode"
 
+-- -> mode | nil, what is wrong with the one there is
 local function stored_mode()
   local store = type(bog) == "table" and bog.store
   if not (store and store.kv_get) then return nil end
   local ok, v = pcall(store.kv_get, M.MODE_KEY)
-  if ok and type(v) == "string" and BY_ID[v] then return v end
-  return nil
+  if not ok or v == nil or v == "" then return nil end
+  if BY_ID[v] then return v end
+  return nil, M.bad_mode("the saved mode (" .. M.MODE_KEY .. ")", v)
 end
 
 -- Runs with nobody at a terminal (serve, -p, --headless, a worker, the
@@ -235,10 +253,57 @@ function M.noninteractive()
   return false
 end
 
-local function env_mode()
-  local v = os.getenv(M.PERM_ENV)
-  if v and BY_ID[v] then return v end
-  return nil
+-- asked_mode(any) -> mode | nil, what is wrong with it: the mode this process
+-- was started with, --perm before the variable. An interactive session takes
+-- the flag only (any: judge the variable all the same); the variable is for
+-- runs with nobody at a terminal, and for the sessions of `boggart acp`.
+local function asked_mode(any)
+  local B = rawget(_G, "boggart")
+  local v, from = type(B) == "table" and B.perm or nil, "--perm"
+  if v == nil then
+    if not (any or M.noninteractive() or bog.mode == "acp") then return nil end
+    v, from = os.getenv(M.PERM_ENV), M.PERM_ENV
+    if v == nil or v == "" then return nil end
+  end
+  if not BY_ID[v] then return nil, M.bad_mode(from, v) end
+  return v
+end
+
+-- Said once: on stderr, and by the TUI and Studio, which draw over stderr
+-- (st.notice).
+local function strictest(st, why)
+  st.mode = M.STRICTEST
+  st.notice = why .. "; no tool runs until you pick one (/mode)"
+  io.stderr:write("boggart: ", st.notice, "\n")
+end
+
+-- check_start(mode) -> true | nil, why. Boot asks once the store is open and
+-- before anything is started: a mode nobody knows would otherwise run as the
+-- default, looser than a mistyped `manual` was meant. The one the person last
+-- picked in the TUI or Studio is not an unattended run's to use, but when it
+-- cannot be read and the run was given no other, the run stops as well; a
+-- person is let in, in the strictest mode (state). `boggart thread` lists and
+-- shows as before, and a turn it runs itself has the strictest mode too.
+local RUNS = { headless = true, oneshot = true, swarm = true, repl = true, serve = true, mcp = true,
+  thread = true, acp = true, review = true, build = true, extension = true }
+function M.check_start(mode)
+  if not RUNS[mode] then return true end
+  local _, wrong = asked_mode(true)
+  if wrong then return nil, wrong end
+  local asked = asked_mode()
+  if not M.noninteractive() then
+    M.state() -- says so now, not at the first tool call
+  elseif asked then
+    -- the flag is as good as the variable: worker states and children read that
+    pcall(function() require("uv").os_setenv(M.PERM_ENV, asked) end)
+  else
+    local _, bad = stored_mode()
+    if bad and mode == "thread" then strictest(M.state(), bad)
+    elseif bad then
+      return nil, bad .. "; pick one with /mode in a session, or give this run one with --perm or " .. M.PERM_ENV
+    end
+  end
+  return true
 end
 
 function M.state()
@@ -255,7 +320,9 @@ function M.state()
   if not st.hydrated then
     if M.noninteractive() then
       st.hydrated, st.process_local = true, true
-      st.mode = env_mode() or "smart"
+      local asked, wrong = asked_mode()
+      st.mode = asked or "smart"
+      if wrong then strictest(st, wrong) end
       local store = bog.store
       if store and store.kv_get and (not store.is_open or store.is_open()) then
         local m = stored_mode()
@@ -267,10 +334,15 @@ function M.state()
       end
     else
       local store = bog.store
-      if store and store.kv_get and (not store.is_open or store.is_open()) then
+      local asked, wrong = asked_mode()
+      if asked or wrong then
+        st.hydrated, st.mode = true, asked
+        if wrong then strictest(st, wrong) end
+      elseif store and store.kv_get and (not store.is_open or store.is_open()) then
         st.hydrated = true
-        local m = stored_mode()
-        if m then st.mode = m end
+        local m, bad = stored_mode()
+        if m then st.mode = m
+        elseif bad then strictest(st, bad) end
       end
     end
   end
@@ -294,7 +366,7 @@ function M.set_mode(id)
   local st = M.state()
   if BY_ID[id or ""] then
     st.mode = m.id
-    st.approve_all = false
+    st.approve_all, st.notice = false, nil
     -- a non-interactive process keeps its mode to itself (BSWARM-29)
     local store = bog and bog.store
     if store and store.kv_set and not st.process_local then pcall(store.kv_set, M.MODE_KEY, m.id) end
@@ -309,8 +381,9 @@ end
 -- asks when it is missing. effect is optional too (see smart_policy).
 function M.policy_for(name, st, input, effect)
   st = st or M.state()
-  local mode = st.mode or "smart"
-  if mode == "chat" then return "deny" end
+  local mode = st.mode
+  if mode == nil then mode = "smart" end
+  if mode == "chat" or not M.MODE_RANK[mode] then return "deny" end
   -- plan mode reads; not even an explicit allow widens it
   if mode == "plan" then return M.PLAN_TOOLS[name] and "allow" or "deny" end
   local explicit = M.explicit_entry(st, name)
@@ -2294,6 +2367,7 @@ end
 function decide_one(name, input, st, effect)
   st = st or M.state()
   if st.mode == "chat" then return "deny", "chat mode does not permit tools" end
+  if st.mode ~= nil and not M.MODE_RANK[st.mode] then return "deny", M.bad_mode("mode", st.mode) end
   if st.mode == "plan" and not M.PLAN_TOOLS[name] then
     return "deny", "plan mode is read-only: put the change in your plan instead"
   end

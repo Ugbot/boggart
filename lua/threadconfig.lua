@@ -180,6 +180,26 @@ function M.project(key, repo)
   return nil
 end
 
+-- mode_problem(repo) -> text | nil: a permission mode in the repository's
+-- project.json or in the user's settings that no thread can open in. Every
+-- other value that is not valid is passed over; this one would leave a thread
+-- looser than it was meant, so opening one stops (threadops.open, attach)
+-- unless the client names the mode.
+function M.mode_problem(repo)
+  local P = require("perm")
+  local function set(v) return v ~= nil and v ~= json.null end
+  local doc = M.manifest(repo) or {}
+  local t = type(doc.thread) == "table" and doc.thread or {}
+  local v, name = t.perm_mode, "thread.perm_mode"
+  if not set(v) then v, name = doc.perm_mode, "perm_mode" end
+  if set(v) and not valid_mode(v) then return P.bad_mode(name .. " in .boggart/project.json", v) end
+  local ok, u = pcall(function() return bog.store.kv_get("config.thread.perm_mode") end)
+  if ok and u ~= nil and u ~= "" and not valid_mode(u) then
+    return P.bad_mode("thread.perm_mode in your settings (boggart config set)", u)
+  end
+  return nil
+end
+
 -- ---- last used (BMUX-336) ---------------------------------------------------------
 -- kv `thread.last.<what>:<repo>`, repo in threadstore's canonical form so a
 -- link and its target are one repository.
@@ -220,8 +240,8 @@ function M.last(repo, what)
     if type(v) ~= "table" or not valid_text(v.model) then return nil end
     return { model = v.model, provider = type(v.provider) == "string" and v.provider ~= "" and v.provider or nil }
   end
-  if not valid_mode(v) or v == "plan" then return nil end
-  return v
+  if v == "plan" or type(v) ~= "string" then return nil end
+  return valid_mode(v) and v or require("perm").STRICTEST -- one this build does not know
 end
 
 -- ---- resolve -------------------------------------------------------------------
@@ -233,13 +253,14 @@ function M.resolve(key, repo)
 end
 
 -- explain(key, repo) -> {key, value, layer, layers = {default, user, project},
--- spelling?, requested?, capped_by?}
+-- spelling?, requested?, capped_by?, problem?}
 function M.explain(key, repo)
   local spec = M.KEYS[key]
   if not spec then return nil, "unknown key " .. tostring(key) .. " (one of " .. table.concat(M.keys(), ", ") .. ")" end
   local d, u = spec.default, M.user(key)
   local p, spelling = M.project(key, repo)
   local res = { key = key, layers = { default = d, user = u, project = p }, spelling = spelling }
+  if key == "thread.perm_mode" then res.problem = M.mode_problem(repo) end
   if p ~= nil and key == "thread.perm_mode" then
     -- a repository's mode only narrows: capped at the process's mode and at
     -- the user's default, whichever is lower (threadmode.project_default)
@@ -342,6 +363,7 @@ function M.cli(args)
     elseif e.layer == "user" then
       lines[#lines + 1] = "  from the user store (boggart config set " .. key .. ")"
     end
+    if e.problem then lines[#lines + 1] = "  no thread opens here without a mode of its own: " .. e.problem end
     if e.requested and e.capped_by then
       lines[#lines + 1] = string.format("  the project asks for %s; capped at the %s mode (a project's mode only narrows)",
         e.requested, e.capped_by)

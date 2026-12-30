@@ -160,7 +160,7 @@ static const struct { const char *name; const char *arity; } CORE_FLAGS[] = {
   { "--max-output", "value" }, { "--memory", "value" }, { "--port", "value" },
   { "--host", "value" }, { "--token", "value" }, { "--socket", "value" },
   { "--bmux-session", "value" }, { "--output-format", "value" }, { "--tui", "none" },
-  { "--role", "value" }, { "--deadline", "value" }, { "--sandbox", "value" },
+  { "--role", "value" }, { "--deadline", "value" }, { "--perm", "value" }, { "--sandbox", "value" },
   { "--sandbox-network", "value" }, { "--safe", "none" }, { "--plain", "none" }, { "--no-color", "none" },
   { "--background", "none" }, { "--help", "none" }, { "-h", "none" }, { NULL, NULL }
 };
@@ -391,6 +391,11 @@ static void configure(lua_State *L, int argc, char **argv) {
        * whether it is a number of seconds. */
       lua_pushstring(L, argv[++i]);
       lua_setfield(L, -2, "deadline");
+    } else if (strcmp(a, "--perm") == 0 && i + 1 < argc) {
+      /* The permission mode of this run: a raw word on boggart.perm;
+       * lua/perm.lua says whether it is one. */
+      lua_pushstring(L, argv[++i]);
+      lua_setfield(L, -2, "perm");
     } else if (strcmp(a, "--role") == 0 && i + 1 < argc) {
       /* Run the session as a role bundle (BTEAM-69): a raw word on
        * boggart.role; lua/roles.lua says whether there is one. */
@@ -616,6 +621,8 @@ static void print_core_help(void) {
         "      --max-output <n>       longest reply in tokens (default: the model's, else 16000)\n"
         "      --memory <tier>        compaction memory: summary (default) | local (graph in the\n"
         "                             local store) | <name> (a graph backend an extension installs)\n"
+        "      --perm <mode>          permission mode: auto | edits | smart | manual | chat;\n"
+        "                             any other name stops the run (exit 2)\n"
         "      --sandbox <mode>       OS jail for bash and sys.exec: off | workspace-write |\n"
         "                             read-only (default: workspace-write for serve, -p and\n"
         "                             --headless where the OS has a jail, else off)\n"
@@ -665,9 +672,9 @@ static void print_core_help(void) {
         "                             them in GET /approvals; elsewhere exit 3);\n"
         "                             unset refuses them\n"
         "  BOGGART_PERM_MODE          permission mode for runs with nobody at a\n"
-        "                             terminal (serve, -p, --headless): auto | edits\n"
-        "                             | smart | manual | chat (default smart; the mode\n"
-        "                             saved by the TUI is not used)\n"
+         "                             terminal (serve, -p, --headless), as --perm:\n"
+         "                             auto | edits | smart | manual | chat (default\n"
+         "                             smart; the mode saved by the TUI is not used)\n"
         "  BOGGART_SKILL_TRUST        full: model-written skill code runs unsandboxed\n"
         "  BOGGART_SANDBOX            off | workspace-write | read-only: OS jail for bash\n"
         "                             and sys.exec (as --sandbox; docs/sandbox.md)\n"
@@ -718,7 +725,9 @@ static void print_serve_help(void) {
     "  --socket <path>        listen on a private Unix-domain socket instead of\n"
     "                         TCP; no token is generated (the file mode guards it)\n"
     "  --bmux-session <name>  the saved Bmux session to restore and journal\n"
-    "                         (default: the socket path)\n\n"
+    "                         (default: the socket path)\n"
+    "  --perm <mode>          permission mode of its turns (default smart):\n"
+    "                         auto | edits | smart | manual | chat\n\n"
     "token file:\n"
     "  A generated token is printed and written to $BOGGART_HOME/serve/<port>.token\n"
     "  (0600, deleted on stop) so a local `boggart connect` can find it. A token\n"

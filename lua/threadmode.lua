@@ -76,11 +76,12 @@ local function meta_of(row)
   return type(row) == "table" and type(row.meta) == "table" and row.meta or {}
 end
 
--- The thread's own mode, or nil when it follows the process.
+-- The thread's own mode, or nil when it follows the process. A stored one this
+-- build does not know (another version wrote it) is the strictest there is.
 function M.get(row)
   local m = meta_of(row).perm_mode
   if perm().valid_mode(m, true) then return m end
-  return nil
+  return type(m) == "string" and perm().STRICTEST or nil
 end
 
 -- The mode its turns run in: its own, else the process's. A mode from the

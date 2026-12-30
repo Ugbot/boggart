@@ -1465,10 +1465,10 @@ local function handle_command(line)
     if id == "" then
       local m = bog.perm.mode_at(bog.perm.state().mode)
       io.write("mode: ", m.id, " (", m.label, ") -- ", m.help, "\n")
-      io.write("  /mode auto | smart | manual | chat\n")
+      io.write("  /mode ", bog.perm.mode_names(" | "), "\n")
     else
       local m, okm = bog.perm.set_mode(id)
-      if not okm then io.write("unknown mode: ", id, "  (auto|smart|manual|chat)\n")
+      if not okm then io.write("unknown mode: ", id, "  (", bog.perm.mode_names("|"), ")\n")
       else io.write("mode: ", m.label, " -- ", m.help, "\n") end
     end
   else
@@ -2185,6 +2185,17 @@ if bog.store.state and bog.store.state.first_run
    and bog.mode ~= "servetokens" and bog.mode ~= "service" and bog.mode ~= "mcpconfig"
    and bog.mode ~= "hooks" and bog.mode ~= "export" and bog.mode ~= "role" and bog.mode ~= "team" and bog.mode ~= "authcli" and bog.mode ~= "review" and bog.mode ~= "build" and bog.mode ~= "keys" and bog.mode ~= "extension" and bog.mode ~= "ssh" then
   io.stderr:write(bog.lifecycle.welcome(), "\n")
+end
+
+-- The permission mode this run was given: a name nobody knows stops it here,
+-- before a server starts or a model is asked (perm.check_start).
+do
+  local okm, merr = bog.perm.check_start(bog.mode)
+  if not okm then
+    io.stderr:write("boggart: ", merr, "\n")
+    require("turnevents").early_failure(output_format, merr, 2)
+    return 2
+  end
 end
 
 -- "Update available", for an interactive start of an install made by

@@ -537,7 +537,8 @@ function M.import(o)
   -- a repository's (BMUX-296)
   if m.perm_mode ~= nil then
     local perm = require("perm")
-    m.perm_mode = perm.valid_mode(m.perm_mode, true) and perm.cap_mode(m.perm_mode, perm.state().mode or "smart") or nil
+    m.perm_mode = perm.valid_mode(m.perm_mode, true) and perm.cap_mode(m.perm_mode, perm.state().mode or "smart")
+      or (type(m.perm_mode) == "string" and perm.STRICTEST or nil) -- a mode this serve does not know
   end
   m.moved_from = { thread = man.thread_id, sha256 = o.sha256, head = man.head, at = os.time() }
   m.turns = 0

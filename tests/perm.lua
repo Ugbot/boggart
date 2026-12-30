@@ -332,7 +332,8 @@ do
   eq(perm.state().mode, "auto", "a new state reads the persisted mode")
   eq(perm.state().approve_all, false, "always-allow does not carry across")
   kv[perm.MODE_KEY] = "bogus"; bog.perm_state = nil
-  eq(perm.state().mode, "smart", "an unknown stored mode falls back to smart")
+  eq(perm.state().mode, "chat", "an unknown stored mode is the strictest, not the default")
+  eq(tostring(perm.state().notice):find("bogus", 1, true) ~= nil, true, "and the front ends have something to say about it")
   -- state() before the store exists must not pin the default forever
   bog.store = nil; bog.perm_state = nil
   eq(perm.state().mode, "smart", "no store yet: default")

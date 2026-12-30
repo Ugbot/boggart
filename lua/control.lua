@@ -600,6 +600,7 @@ M.route("POST", "/permissions", function(req)
   local perm = require "perm"
   local body = body_table(req)
   local st = perm.state()
+  if body.mode ~= nil and not perm.valid_mode(body.mode) then return err(400, perm.bad_mode("mode", body.mode)) end
   if body.mode then perm.set_mode(body.mode) end
   if type(body.rules) == "table" then st.rules = body.rules end
   if type(body.tool_policy) == "table" then st.tool_policy = body.tool_policy end

@@ -274,6 +274,126 @@ end
 
 bog.approve = real_approve
 set_global("smart", false)
+
+-- ---- 7. a mode nobody knows never runs looser than it was meant ---------------
+-- "manul" for "manual" used to run as smart, without a word. Asked for on the
+-- command line, in the environment or in a repository's or the user's
+-- settings it stops the run (exit 2) and the modes are named; one that got
+-- into the store lets a person in, in the strictest mode, and says so.
+local NAMES = "auto|edits|smart|manual|chat"
+do
+  local st = { mode = "manul", approve_all = true, tool_policy = { read = "allow" }, rules = {} }
+  ck(perm.policy_for("read", st) == "deny", "a state in an unknown mode allows nothing, not even what is listed")
+  local v, why = perm.decide("read", { path = W .. "/a" }, st)
+  ck(v == "deny" and tostring(why):find(NAMES, 1, true), "and the refusal names the modes: " .. tostring(why))
+  local okn, err = pcall(bog.thread.new_agent, { title = "typo", perm_base = { mode = "manul" } })
+  ck(not okn and tostring(err):find(NAMES, 1, true), "an agent profile in an unknown mode is refused: " .. tostring(err))
+  okn, err = pcall(bog.thread.new_agent, { title = "typo", perm_base = { mode = false } })
+  ck(not okn and tostring(err):find(NAMES, 1, true), "and one whose mode is no text at all: " .. tostring(err))
+
+  local TM, C = require("threadmode"), require("threadconfig")
+  ck(TM.effective({ id = "t_x", meta = { perm_mode = "manul" } }) == "chat",
+    "a thread row in a mode this build does not know runs in chat, not in the process's mode")
+  ck(TM.effective({ id = "t_x", meta = {} }) == perm.state().mode, "a row without one follows the process")
+  local repo = base_dir .. "/repo"
+  sys.mkdir_p(repo .. "/.boggart")
+  local function project(s)
+    local f = assert(io.open(repo .. "/.boggart/project.json", "w")); f:write(s); f:close()
+  end
+  for _, c in ipairs({ { '{"perm_mode":"manul"}', true }, { '{"thread":{"perm_mode":"manul"}}', true },
+    { '{"thread":{"perm_mode":7}}', true }, { '{"thread":{"perm_mode":"plan"}}', true },
+    { '{"thread":{"perm_mode":null}}', false }, { '{"thread":{"perm_mode":"chat"}}', false },
+    { '{"thread":{"perm_mode":"chat"},"perm_mode":"manul"}', false }, { '{}', false } }) do
+    project(c[1])
+    local p = C.mode_problem(repo)
+    ck((p ~= nil) == c[2], c[1] .. ": " .. tostring(p))
+    ck(p == nil or (p:find("project.json", 1, true) and p:find(NAMES, 1, true)), "the file and the modes are named: " .. tostring(p))
+  end
+  project('{"perm_mode":"ma\\u001b[2Jnul"}')
+  ck(not C.mode_problem(repo):find("%c"), "a repository's text drives no terminal")
+  project("{}")
+  bog.store.kv_set("config.thread.perm_mode", "manul")
+  local p = C.mode_problem(repo)
+  ck(p and p:find("thread.perm_mode", 1, true) and p:find(NAMES, 1, true), "the user's own default is judged too: " .. tostring(p))
+  bog.store.kv_del("config.thread.perm_mode")
+end
+
+-- the program itself
+local bin = require("uv").exepath()
+if package.config:sub(1, 1) == "/" and bin then
+  local function q(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
+  local home = base_dir .. "/home"
+  sys.mkdir_p(home)
+  local function run(env, args, input)
+    local p = io.popen(string.format("cd %s && printf %%s %s | env -u BOGGART_PERM_MODE -u ANTHROPIC_API_KEY "
+      .. "HOME=%s BOGGART_HOME=%s NO_COLOR=1 %s %s %s 2>&1; echo \"EXIT=$?\"",
+      q(W), q(input or ""), q(home), q(home .. "/bh"), env or "", q(bin), args), "r")
+    local out = p:read("a"); p:close()
+    return out, tonumber(out:match("EXIT=(%d+)%s*$"))
+  end
+  local function refused(env, args, from, input)
+    local out, code = run(env, args, input)
+    ck(code == 2, (env or "") .. " " .. args .. ": exit 2, got " .. tostring(code) .. ": " .. out)
+    ck(out:find(from, 1, true) and out:find(NAMES, 1, true), args .. " says where and which modes there are: " .. out)
+  end
+  local E = "BOGGART_PERM_MODE=manul"
+  for _, args in ipairs({ "-p hi", "--headless", "swarm 'do it'", "serve --port 0", "" }) do
+    refused(E, args, "BOGGART_PERM_MODE", "hi")
+    refused(nil, args .. " --perm manul", "--perm", "hi")
+  end
+  -- these read their own words: the variable is theirs, and no flag is passed over
+  for _, args in ipairs({ "mcp", "thread list", "acp" }) do
+    refused(E, args, "BOGGART_PERM_MODE")
+    local out, code = run(nil, args .. " --perm chat")
+    ck(code == 2, args .. " knows no --perm and says so (" .. tostring(code) .. ": " .. out .. ")")
+  end
+  refused("BOGGART_PERM_MODE=plan", "-p hi", "BOGGART_PERM_MODE")
+  refused(nil, "-p hi --perm ''", "--perm")
+  refused(E, "-p hi --output-format json", "BOGGART_PERM_MODE")
+  local out, code = run("BOGGART_PERM_MODE=chat", "mcp")
+  ck(code == 0, "a mode there is: `mcp` runs until its input ends (" .. tostring(code) .. ": " .. out .. ")")
+  out, code = run(E, "--perm chat", "/mode\n/exit\n")
+  ck(code == 0 and out:find("mode: chat", 1, true), "a flag beats the variable (" .. tostring(code) .. ": " .. out .. ")")
+
+  -- what the store holds
+  local function lua(src)
+    local f = assert(io.open(base_dir .. "/x.lua", "w")); f:write(src); f:close()
+    local o = run(nil, "--eval " .. q(base_dir .. "/x.lua"))
+    return o
+  end
+  lua("bog.store.kv_set('config.perm.mode', 'manul')")
+  refused(nil, "-p hi", "config.perm.mode")
+  refused(nil, "serve --port 0", "config.perm.mode")
+  out, code = run("BOGGART_PERM_MODE=smart", "mcp")
+  ck(code == 0, "a run that is told its mode does not need the saved one (" .. tostring(code) .. ": " .. out .. ")")
+  out, code = run(nil, "", "/mode\n/exit\n")
+  ck(code == 0 and out:find("mode: chat", 1, true), "a person gets in, in the strictest mode: " .. out)
+  ck(out:find("config.perm.mode", 1, true) and out:find(NAMES, 1, true) and out:find("/mode", 1, true),
+    "and is told why and how to change it: " .. out)
+  out, code = run(nil, "", "/mode manual\n/exit\n")
+  ck(lua("io.write('M=', bog.store.kv_get('config.perm.mode'))"):find("M=manual", 1, true), "picking a mode mends the store")
+  out = run(nil, "", "/mode\n/exit\n")
+  ck(out:find("mode: manual", 1, true) and not out:find("config.perm.mode", 1, true), "and the next start has nothing to say: " .. out)
+  out = run(nil, "--perm chat", "/mode\n/exit\n")
+  ck(out:find("mode: chat", 1, true), "--perm applies to a session as well: " .. out)
+  ck(lua("io.write('M=', bog.store.kv_get('config.perm.mode'))"):find("M=manual", 1, true), "and is not saved")
+  lua("bog.store.kv_del('config.perm.mode')")
+
+  -- a repository's project.json
+  local R = base_dir .. "/proj"
+  sys.mkdir_p(R .. "/.boggart")
+  local f = assert(io.open(R .. "/.boggart/project.json", "w")); f:write('{"thread":{"perm_mode":"manul"}}'); f:close()
+  os.execute(string.format("cd %s && git init -q . && git -c user.name=t -c user.email=t@example.invalid "
+    .. "-c commit.gpgsign=false commit -q --allow-empty -m one", q(R)))
+  refused(nil, "thread open --repo " .. q(R) .. " --title x", "project.json")
+  out, code = run(nil, "thread list")
+  ck(code == 0 and not out:find("t_", 1, true), "no thread was made: " .. out)
+  out, code = run(nil, "thread open --repo " .. q(R) .. " --title x --mode manual")
+  ck(code == 0, "a mode a person names is the thread's own (" .. tostring(code) .. ": " .. out .. ")")
+  out, code = run(nil, "config explain thread.perm_mode --repo " .. q(R))
+  ck(code == 0 and out:find("manul", 1, true) and out:find(NAMES, 1, true), "`config explain` says what is wrong: " .. out)
+end
+
 if bog.db then bog.db:close() end
 pcall(sys.rmtree, base_dir)
 pcall(sys.rmtree, bog.userdir)

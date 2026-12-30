@@ -367,4 +367,7 @@ Runs with nobody at a terminal (serve, `-p`, `--headless`, workers, the
 in-process thread CLI, a swarm without its dashboard) do not take the mode the
 TUI or Studio saved (`config.perm.mode`, BSWARM-29). They use
 `BOGGART_PERM_MODE` (default `smart`) and say once on stderr when the saved
-mode differs. `POST /permissions` changes the serve process's mode only.
+mode differs. `--perm MODE` does the same on the command line and beats the
+variable. An unknown mode stops the run
+([policy](policy.md#a-mode-nobody-knows)). `POST /permissions` changes the
+serve process's mode only.

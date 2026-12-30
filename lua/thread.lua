@@ -560,6 +560,10 @@ function M.new_agent(p)
   -- parent's profile; a profile supplied for that child as well may only
   -- narrow it, so it becomes an extra restriction rather than a replacement.
   local perm_base, perm_narrow
+  if type(p.perm_base) == "table" and p.perm_base.mode ~= nil then
+    local P = require("perm")
+    if not P.valid_mode(p.perm_base.mode) then error(P.bad_mode("perm_base.mode", p.perm_base.mode), 0) end
+  end
   if prec and prec.perm_base then
     perm_base = deep_copy(prec.perm_base)
     if prec.perm_narrow then perm_narrow = deep_copy(prec.perm_narrow) end

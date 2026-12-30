@@ -188,6 +188,10 @@ function M.open(o)
   if o.perm_mode ~= nil and not require("perm").valid_mode(o.perm_mode, true) then
     return nil, "bad_request", "unknown mode " .. tostring(o.perm_mode)
   end
+  -- a mode nobody knows in the repository's or the user's settings is not
+  -- passed over: the thread would open looser than somebody meant it to
+  local mwrong = o.perm_mode == nil and require("threadconfig").mode_problem(o.repo) or nil
+  if mwrong then return nil, "bad_request", mwrong end
   if (o.pr ~= nil or o.issue ~= nil) and not coroutine.isyieldable() and uv.loop_mode() ~= nil then
     return nil, "internal", "threadops.open from a pull request or issue runs gh: call it from an actor"
   end
@@ -477,6 +481,8 @@ function M.attach(o)
     local br = git_out(real, { "symbolic-ref", "--short", "-q", "HEAD" })
     if br and br ~= "" then fields.base = br end
   end
+  local mwrong = fields.repo and require("threadconfig").mode_problem(fields.repo) or nil
+  if mwrong then return nil, "bad_request", mwrong end
   local row, why = ts().create(fields)
   if not row then return nil, "internal", tostring(why) end
   -- a mode from project.json narrows, exactly as for an opened thread

@@ -937,7 +937,8 @@ it still asks, a credentials file is still refused, and `bash`, `commit` and
 `push` still ask. A thread with no mode of its own (`perm_mode: null`)
 follows the serve's mode, as every thread did before. A new thread starts in
 the `mode` it is opened with, else the `perm_mode` of its repository's
-`.boggart/project.json` (`plan` and unknown values are ignored there), else
+`.boggart/project.json` (a value that is not a mode, or `plan`, opens no thread:
+400 `bad_request`, naming the modes, unless the request has a `mode`), else
 none. `POST /threads/:id/mode {mode}` sets it (`process` clears it, and a
 running turn then continues at the serve's mode) and `PATCH {mode}` does the
 same; a running turn sees the change at its next tool call.
@@ -1803,8 +1804,11 @@ and at the user's default, and the thread keeps `perm_mode_source: "project"`,
 so its turns stay capped (an older top-level `perm_mode` reads the same). A
 user's default mode is a person's choice and applies as the thread's own. A
 repository's `setup` runs only once a person says yes (as before); a user's
-own `setup` runs without asking. Values that are not valid (an unknown mode,
-a prefix with `..`) are ignored.
+own `setup` runs without asking. Values that are not valid (a prefix with
+`..`, a model that is no text) are ignored, except a `perm_mode` that is not a
+mode, the repository's or the user's: a thread opened without a `mode` of its
+own is then refused (400 `bad_request`, exit 2 from `boggart thread`), since
+passing it over would run the thread looser than somebody meant.
 
 Between the user's default and the repository's sits what was chosen last
 in the same repository (BMUX-336): after `POST /threads/:id/model` to model X

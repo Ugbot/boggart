@@ -138,7 +138,7 @@ neutral; the real inherited/global scopes enforce the restrictions.
 `serve`, `-p`, `--headless`, `mcp serve` and worker states have nobody at a
 terminal. They do not use the mode the TUI saved: the mode is `--perm` or
 `BOGGART_PERM_MODE`, else `smart`, and a saved mode that differs is mentioned
-once on stderr. What happens to a call that asks is `BOGGART_HEADLESS_POLICY`:
+once on stderr. A name that is not a mode stops the run ([below](#a-mode-nobody-knows)). What happens to a call that asks is `BOGGART_HEADLESS_POLICY`:
 
 | value | a call that asks |
 |---|---|
@@ -149,6 +149,24 @@ once on stderr. What happens to a call that asks is `BOGGART_HEADLESS_POLICY`:
 
 Their commands also run in the OS jail by default (below). ctests: `perm`,
 `headless`.
+
+### A mode nobody knows
+
+A mistyped `manual` must not run as `smart`, so a name that is not a mode is
+never passed over (`perm.check_start`, ctest `perm_base`):
+
+| where it is | what happens |
+|---|---|
+| `--perm`, `BOGGART_PERM_MODE` | the program stops with exit 2 and names the modes |
+| `POST /permissions`, a thread's `mode` | 400 naming the modes; nothing of the request is taken |
+| `perm_mode` in `.boggart/project.json`, `boggart config` `thread.perm_mode` | a thread opened without a mode of its own is refused (400, exit 2); `boggart config explain thread.perm_mode` says what is wrong |
+| an agent's `perm_base.mode` | the agent is not made |
+| the mode the TUI or Studio saved | an unattended run that was given no mode stops with exit 2; a session opens in `chat`, says so, and any mode you pick replaces the bad one; `boggart thread` works, and a turn it runs itself has `chat` |
+| a mode stored on a thread | the thread is in `chat` |
+
+`--perm` is for this run only, in an interactive session as well: it is not
+saved. The REPL, the TUI, `-p`, `--headless`, `swarm` and `serve` take it;
+`mcp`, `acp`, `thread`, `review` and `build` read the variable.
 
 ### Modes and decision order
 

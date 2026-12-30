@@ -152,10 +152,13 @@ local result_ok, err = xpcall(function()
   eq(l.perm_mode, "chat", "a top-level perm_mode is still the project's")
   eq((life.config(legacy) or {}).setup, "true", "worktree.setup is still the project's setup")
   -- invalid project values are ignored, the user's apply
-  local bd = assert(T.open({ repo = bad, title = "bad values" }))
+  local bd, bcode, bwhy = T.open({ repo = bad, title = "bad values" })
+  ok(bd == nil and bcode == "bad_request" and tostring(bwhy):find('"root" is not a permission mode', 1, true),
+    "but an unknown mode opens no thread: " .. tostring(bwhy))
+  bd = assert(T.open({ repo = bad, title = "bad values", perm_mode = "smart" }))
   ok(bd.branch:find("^me/") ~= nil, "an unsafe project prefix is ignored: " .. tostring(bd.branch))
   eq(bd.model, "claude-user", "a non-string project model is ignored")
-  eq(bd.perm_mode, "smart", "an unknown project mode is ignored (the user's edits, capped at smart)")
+  eq(bd.perm_mode, "smart", "a client that names the mode gets it")
 
   -- a client's choices beat both layers
   local c = assert(T.open({ repo = proj, title = "client", model = "claude-client", perm_mode = "manual",

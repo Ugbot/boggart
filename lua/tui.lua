@@ -1142,6 +1142,8 @@ function M.run(opts)
   gate.sync(st)
   gate.install_approve(st)
   st.entries[1] = { role = "art", text = require("logo").art } -- the mascot, on launch
+  local pnote = require("perm").state().notice -- a saved permission mode nobody can read
+  if pnote then st.entries[2] = { role = "error", text = pnote } end
   -- Show a resumed transcript so the window opens on the prior conversation.
   if resume_id and coord.session and #(coord.session.messages or {}) > 0 then
     local function msg_text(c)

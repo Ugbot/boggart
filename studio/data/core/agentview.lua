@@ -190,6 +190,8 @@ function AgentView:new()
   self:push("system", "boggart " .. (bog and bog.version or "?")
     .. "   model " .. self:model())
   self:push("system", AgentView.KEY_HINT)
+  local pnote = perm.state().notice -- a saved permission mode nobody can read
+  if pnote then self:push("error", pnote) end
   if bog and not self:has_creds() then
     -- Tag these so welcomeview can retract them once credentials arrive without
     -- matching on their English text (which drifts the moment the copy changes).
