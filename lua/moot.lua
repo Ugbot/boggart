@@ -232,6 +232,29 @@ local function list_dirs(p)
   return out
 end
 
+-- read_file(path, kind, id) -> art, signed | nil, why: one version file, checked
+-- against the folder and the name it has, and its signature (check_sig).
+function M.read_file(path, kind, id)
+  local st, _, size = sys.stat(path)
+  if st ~= "file" then return nil, "not a file" end
+  if (size or 0) > M.MAX_BYTES then return nil, "larger than " .. M.MAX_BYTES .. " bytes" end
+  local ok, a = pcall(json.decode, require("util").read_file(path) or "")
+  if not ok or type(a) ~= "table" then return nil, "not a JSON object" end
+  -- A hand-written null means absent, as the spec's example shows.
+  for k, x in pairs(a) do if x == json.null then a[k] = nil end end
+  local why = M.validate(a)
+  if why then return nil, why end
+  if a.kind ~= kind or a.id ~= id then return nil, "kind/id do not match its folder" end
+  if M.ref(a) .. ".json" ~= path:match("[^/]+$") then return nil, "file name is not its hlc-site" end
+  local signed, serr = M.check_sig(a)
+  if not signed then return nil, serr end
+  return a, signed
+end
+
+-- digest(a) -> sha256 of what the version says and its signature: the same on
+-- every machine, however the file is laid out.
+function M.digest(a) return require("hash_c").sha256(M.sig_message(a) .. "\n" .. (a.sig or "")) end
+
 -- scan(root) -> versions, errors. A version: { art, scope, path }. A file
 -- that is not a valid artifact, or whose name or folder disagrees with what
 -- it says, is an error and is ignored: a file may not claim a team it was
@@ -245,30 +268,9 @@ function M.scan(root)
           local dir = table.concat({ root, scope, kind, id }, "/")
           for _, f in ipairs(sys.listdir(dir) or {}) do
             local path = dir .. "/" .. f
-            local name = f:match("^(.+)%.json$")
-            if name then
-              local kind_f, _, size = sys.stat(path)
-              local why, art
-              if kind_f ~= "file" then why = "not a file"
-              elseif (size or 0) > M.MAX_BYTES then why = "larger than " .. M.MAX_BYTES .. " bytes"
-              else
-                local raw = require("util").read_file(path)
-                local ok, a = pcall(json.decode, raw or "")
-                if not ok or type(a) ~= "table" then why = "not a JSON object" else
-                  -- A hand-written null means absent, as the spec's example shows.
-                  for k, x in pairs(a) do if x == json.null then a[k] = nil end end
-                  art = a
-                  why = M.validate(a)
-                  if not why and (a.kind ~= kind or a.id ~= id) then why = "kind/id do not match its folder" end
-                  if not why and M.ref(a) ~= name then why = "file name is not its hlc-site" end
-                end
-              end
-              local signed
-              if not why then
-                local st, serr = M.check_sig(art)
-                if st then signed = st else why = serr end
-              end
-              if why then errors[#errors + 1] = { path = path, error = why }
+            if f:match("^.+%.json$") then
+              local art, signed = M.read_file(path, kind, id)
+              if not art then errors[#errors + 1] = { path = path, error = signed }
               else versions[#versions + 1] = { art = art, scope = scope, path = path, signed = signed } end
             end
           end
@@ -351,7 +353,7 @@ function M.merge(versions)
         local a = win.art
         out[key] = { kind = a.kind, id = a.id, from = a.from, to = a.to, owner = a.from, body = a.body,
                      version = M.ref(a), teams = teams, private = private, conflicts = conflicts,
-                     versions = #vs, path = win.path, signed = win.signed }
+                     versions = #vs, path = win.path, signed = win.signed, scope = win.scope, art = a }
       end
     end
   end
@@ -512,7 +514,27 @@ function M.skill(name, opts)
   if not (okm and m) then return nil end
   local s = M.skill_of(m.body)
   if not s then return nil end
-  return s, { source = "team", teams = m.teams, from = m.from, version = m.version }
+  return s, { source = "team", teams = m.teams, from = m.from, version = m.version,
+              signed = m.signed, hash = M.digest(m.art), root = M.root(opts), scope = m.scope }
+end
+
+-- pinned_skill(name, pin) -> skill, provenance | nil, why: the version a run
+-- started on, pin = { root, scope, version, hash } from the provenance above.
+-- Versions are kept, so the file is still there when a newer one arrives. One
+-- that is gone, or no longer says what it said, is refused by name: a run is
+-- never moved to another version. The pin is the grant (as for a pack), so
+-- whoever may see the skill now is not asked again.
+function M.pinned_skill(name, pin)
+  local what = name .. "@" .. pin.version .. ", the version this run started with, "
+  local path = table.concat({ pin.root, pin.scope, "skill", name, pin.version .. ".json" }, "/")
+  if not sys.stat(path) then return nil, what .. "is no longer in the team folder" end
+  local art, signed = M.read_file(path, "skill", name)
+  if not art then return nil, what .. "is refused: " .. signed end
+  if M.digest(art) ~= pin.hash then return nil, what .. "has been changed" end
+  local s, why = M.skill_of(art.body)
+  if not s then return nil, what .. "is refused: " .. why end
+  return s, { source = "team", teams = pin.scope ~= M.PRIVATE and { pin.scope } or {}, from = art.from,
+              version = pin.version, signed = signed, hash = pin.hash, root = pin.root, scope = pin.scope }
 end
 
 -- The body to share a local skill as. A function, a provided tool or a

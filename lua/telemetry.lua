@@ -51,7 +51,9 @@ function M.decision(ctx, d) emit("decision", ctx, d) end
 -- One ladder decision (lua/ladder.lua): { site, tier, escalated, confidence, ms,
 -- tried, agree }. A separate kind so it never mixes with permission decisions.
 function M.ladder(ctx, d) emit("ladder", ctx, d) end
--- An agent's exit-contract outcome: { delivered, verified, checker, reason, stop }.
+-- An agent's exit-contract outcome: { delivered, verified, checker, reason, stop,
+-- skill_sources = { [name] = { source, version, hash, ... } } for skills from a
+-- pack or a team }.
 function M.agent_exit(ctx, d) emit("agent:exit", ctx, d) end
 -- Graph memory (lua/ctxgraph.lua): { event = compacted|expand|recall|note, ... }.
 -- compacted: compaction, steps, spans, records, outline_bytes, outline_lines,

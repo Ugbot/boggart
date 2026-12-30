@@ -1048,7 +1048,7 @@ end
 -- worker has no active set of its own, and an agent it runs must start on the
 -- revisions the agent that spawned it was on.
 function M.pin()
-  if inherited then return { root = inherited.root, packs = copy(inherited.packs) } end
+  if inherited then return copy(inherited) end
   local packs = {}
   for id, v in pairs(active) do packs[id] = { version = v, hash = versions[id][v].hash } end
   return { packs = packs }
@@ -1180,7 +1180,7 @@ function M.share(pin)
       and require("packtrust").authority(subject_of(id, p.version, pack)) == "full"
     packs[id] = { version = p.version, hash = p.hash, full = full or nil }
   end
-  return json.encode({ root = pin.root or M.root(), packs = packs })
+  return json.encode({ root = pin.root or M.root(), packs = packs, team = pin.team })
 end
 
 -- adopt(text) -> pin | nil, err. Refuses anything that is not a pin, so a
@@ -1203,7 +1203,21 @@ function M.adopt(text)
     packs[id] = { version = p.version, hash = p.hash }
     if p.full == true then require("packtrust").hand_over(p.hash) end
   end
-  return { root = t.root, packs = packs }
+  local team
+  if t.team ~= nil then
+    local moot = require("moot")
+    if type(t.team) ~= "table" then return E("pin_invalid", "bad team skills") end
+    team = {}
+    for n, p in pairs(t.team) do
+      if not moot.valid_id(n) or type(p) ~= "table" or type(p.root) ~= "string" or not moot.valid_scope(p.scope)
+         or type(p.version) ~= "string" or not p.version:match("^%d+%.%d+%-%x+$")
+         or type(p.hash) ~= "string" or not p.hash:match("^%x+$") then
+        return E("pin_invalid", "bad team skill " .. tostring(n))
+      end
+      team[n] = { root = p.root, scope = p.scope, version = p.version, hash = p.hash }
+    end
+  end
+  return { root = t.root, packs = packs, team = team }
 end
 
 -- inherit(text) -> pin | nil, err. Called first thing in a worker thread that
@@ -1231,7 +1245,7 @@ function M.handover()
     local rec = id and th and type(th.live_recs) == "table" and th.live_recs[id]
     pin = rec and rec.skill_pin
   end
-  if not (pin and pin.packs) then return nil end
+  if not (pin and (pin.packs or pin.team)) then return nil end
   return M.share(pin)
 end
 

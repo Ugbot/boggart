@@ -766,7 +766,8 @@ end, "adopt a directory (body `path`, default the serve's cwd) as a root of the 
 
 -- The scheduler's agents: the swarm rows of the Fleet roster (GET /fleet,
 -- lua/roster.lua, BMUX-161), under the same ids. Each row: id (the actor id),
--- fleet_id (its GET /fleet row), thread_id, parent_id (the parent's thread).
+-- fleet_id (its GET /fleet row), thread_id, parent_id (the parent's thread),
+-- skills, and skill_sources: for those from a pack or a team, which version.
 M.route("GET", "/agents", function()
   local out = {}
   local by = {}
@@ -775,12 +776,15 @@ M.route("GET", "/agents", function()
   local reg = M.fleet and M.fleet.registry
   local okr, recs = pcall(function() return reg and reg.sources.swarm and reg.sources.swarm() or {} end)
   if okr then rows = recs end
+  local live = bog.thread and bog.thread.live_recs or {}
   for _, r in ipairs(rows) do
     local a = by[r.id] or {}
+    local rec = live[a.id] or {}
     out[#out + 1] = {
       id = a.id, fleet_id = r.id, name = a.name or a.spec or r.name,
       state = r.state, thread_id = r.thread_id, parent_id = r.parent_id,
-      skills = a.skills, turns = a.turns,
+      skills = rec.skills and #rec.skills > 0 and rec.skills or nil,
+      skill_sources = bog.skills and bog.skills.sources(rec.skill_provenance), turns = a.turns,
     }
   end
   return ok({ agents = #out > 0 and out or json.array })

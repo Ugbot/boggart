@@ -43,9 +43,13 @@ local function pack_skill(name, pin)
 end
 
 -- load(name, pin?) -> skill, provenance | nil[, err]. err is set when a pinned
--- pack revision was refused (missing, or no longer the pinned bytes) and no
--- other source had the skill.
+-- revision was refused (missing, or no longer the pinned bytes) and, for a
+-- pack's, no other source had the skill.
 function M.load(name, pin)
+  -- A team skill the run started with: that version, or none.
+  local ext = package.loaded["extensions.loader"]
+  local team = (pin or (ext and ext.inherited()) or {}).team
+  if team and team[name] then return require("moot").pinned_skill(name, team[name]) end
   local ok, mod = pcall(require, "skills." .. name)
   if ok and type(mod) == "table" then return mod, { source = "local" } end
   local ps, prov = pack_skill(name, pin)
@@ -85,6 +89,34 @@ function M.load(name, pin)
     if sk then return sk, { source = "claude" } end
   end
   return nil, refusal
+end
+
+-- pin_team(pin, provenance) -> pin with the version of every team skill in
+-- `provenance` (resolve's fourth value) added, so what loads them again under
+-- it gets the versions this run started with. Unchanged when there is none.
+function M.pin_team(pin, provenance)
+  for n, p in pairs(provenance or {}) do
+    if p.source == "team" then
+      pin = pin or require("extensions.loader").pin()   -- what carries it to tool calls and workers
+      pin.team = pin.team or {}
+      pin.team[n] = { root = p.root, scope = p.scope, version = p.version, hash = p.hash }
+    end
+  end
+  return pin
+end
+
+-- sources(provenance) -> { [name] = where it came from } for the skills that are
+-- not this machine's own, or nil: what a record or a listing of a run says.
+function M.sources(provenance)
+  local out
+  for n, p in pairs(provenance or {}) do
+    if p.source ~= "local" then
+      out = out or {}
+      out[n] = { source = p.source, pack = p.pack, teams = p.teams and #p.teams > 0 and p.teams or nil,
+                 from = p.from, version = p.version, signed = p.signed, hash = p.hash }
+    end
+  end
+  return out
 end
 
 -- The Claude skills on offer, by the name they are listed under.
@@ -317,7 +349,7 @@ function M.list()
       if not seen[m.id] then
         out[#out + 1] = { name = m.id, source = "team:" .. (#m.teams > 0 and table.concat(m.teams, ",") or "private"),
                           description = type(m.body) == "table" and type(m.body.description) == "string"
-                            and m.body.description or nil, from = m.from }
+                            and m.body.description or nil, from = m.from, version = m.version, signed = m.signed }
         seen[m.id] = #out
       end
     end
@@ -872,12 +904,22 @@ M.tools = {
         return table.concat(out, "\n")
       end
       if type(a.name) == "string" and a.name ~= "" then
-        local s = M.load(a.name)
-        if not s then return "Tool error: [tool_not_found] no skill named '" .. a.name .. "'" end
+        -- at the version the calling run started with, if it has the skill
+        local ext = package.loaded["extensions.loader"]
+        local pin = ext and ext.current_pin()
+        local s, prov = M.load(a.name, pin)
+        if not s and pin and not prov then s, prov = M.load(a.name) end
+        if not s then return "Tool error: [tool_not_found] " .. (prov or "no skill named '" .. a.name .. "'") end
         local it = s.instructions
         if type(it) == "function" then it = "(computed at resolve time)" end
-        return string.format("%s\n%s\n\ntools: %s\n\n%s", a.name,
-          s.description or "", table.concat(s.tools or {}, ", "), tostring(it or ""))
+        local src = (M.sources({ [a.name] = prov }) or {})[a.name]
+        if src then
+          src = string.format("\nfrom: %s %s, version %s%s", src.source,
+            src.pack or (src.teams and table.concat(src.teams, ", ")) or "", tostring(src.version),
+            src.from and (", by " .. src.from .. " (" .. tostring(src.signed) .. ")") or "")
+        end
+        return string.format("%s\n%s%s\n\ntools: %s\n\n%s", a.name,
+          s.description or "", src or "", table.concat(s.tools or {}, ", "), tostring(it or ""))
       end
       local rows = M.list()
       if #rows == 0 then return "(no skills)" end
@@ -1194,7 +1236,9 @@ end
 -- are skipped (new_agent has already refused them). opts.resumed: the child
 -- is in the middle of its work, so a before gathers its facts again and no
 -- longer answers in its place ("nothing to do" was judged when it started).
+-- opts.pin: the child's; a skill whose pinned version is refused fails it.
 function M.unit(names, body, opts)
+  local pin = opts and opts.pin
   local function setup(fn)
     if not (fn and opts and opts.resumed) then return fn end
     return function(ctx)
@@ -1209,7 +1253,10 @@ function M.unit(names, body, opts)
   node:attach(unit_scope(set))
   local any = false
   for _, n in ipairs(names or {}) do
-    local sk = M.load(n)
+    local sk, why = M.load(n, pin)
+    if not sk and type(why) == "string" then   -- refused since the child was made: its checks would be missing
+      node:attach({ name = n, before = function() error(why, 0) end }); any = true
+    end
     if sk then
       if sk.before or sk.finally then
         node:attach({ name = n, before = setup(sk.before), finally = sk.finally }); any = true

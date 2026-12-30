@@ -330,6 +330,10 @@ return 0
     "each inbox holds its own machine's ask: " .. tostring(ask_a.summary) .. " / " .. tostring(ask_b.summary))
   local sent = asked("bo", "BO-HELPER")
   ck(sent and json.encode(sent.system):find("CHECKLIST-FIVE", 1, true), "and that agent works from ana's update")
+  local _, roster = http("bo", serve.bo.token, "GET", "/agents")
+  local src = ((roster.agents or {})[1] or {}).skill_sources or {}
+  ck(src.checklist and src.checklist.from == "human:ana" and tostring(src.checklist.version):find("-", 1, true),
+    "bo's serve says whose skill it runs and which version: " .. json.encode(roster))
 
   -- ---- 6. who may answer ---------------------------------------------------------------
   local bokey = decoded(sh("bo", "cat " .. shq(base .. "/bo/team/hub.json")).out).token

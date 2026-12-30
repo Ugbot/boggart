@@ -258,6 +258,10 @@ Errors come back as `nil, "<code>: <reason>"`, with code one of
   take a pin when they start and keep `skill_pin` and `skill_provenance` on
   their record, so a refresh mid-run changes agents started after it, and
   every tool grant names the revision that made it.
+- An agent that starts on a skill from a team ([team.md](team.md#versions-of-a-shared-skill))
+  has its version in the pin as well: `pin.team = { [skill] = { root, scope,
+  version, hash } }`, added by `skills.pin_team` and carried to workers by
+  `share`. Its provenance has `teams`, `from`, `version`, `signed` and `hash`.
 - Tool calls resolve through the pin too. An agent's calls run under its pin
   (`with_pin(pin, fn, ...)`, applied by `thread.agent_opts` and the REPL's
   own tool runner), and the tool registry's lookup gives a pack tool at the

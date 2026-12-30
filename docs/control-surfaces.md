@@ -187,7 +187,7 @@ Plus the two rules that must not be Lua:
 | `POST /models/default` | `{model}` for new sessions, agents and threads; the active session keeps its own (`POST /model` changes both) |
 | `GET,POST /permissions` | read or set the mode **and the rule table**, over the wire |
 | `GET,POST,PUT /permissions/tools` | read, set one entry of, or replace the persisted per-tool Allow/Ask/Block table |
-| `GET /agents`, `POST /cancel` | the live fleet; stop it |
+| `GET /agents`, `POST /cancel` | the live fleet, each agent with its `skills` and, for those from a pack or a team, `skill_sources`; stop it |
 | `POST /prompt` | queue a turn (async — watch `/events`); `thread` runs it in a thread, `sid` in a session (`"new"` starts one) |
 | `/threads…` | the thread loop every client shares: open, prompt, approve, cancel, diff, commit, push, archive, remove; contract in [serve-threads-api.md](serve-threads-api.md) (threads/1) |
 | `POST /hooks/<name>` | **an outside event becomes `hook:<name>`**; a GitHub delivery also becomes `hook:github.<event>` |

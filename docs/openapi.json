@@ -2790,7 +2790,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "pull: the artifact versions the caller may see that arrived after ?since= (a watermark); ?limit= -> {versions:[{seq, scope, art}], watermark, more}",
+        "summary": "pull: the artifact versions the caller may see that arrived after ?since= (a watermark); ?limit= -> {versions:[{seq, scope, art}], watermark, more, withheld?:[{seq, scope, kind, id, ref, error}]}; withheld are ones whose file on the hub is refused, such as one changed since it was signed",
         "tags": [
           "team"
         ]

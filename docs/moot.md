@@ -53,7 +53,7 @@ without `sig`, keys sorted. The key is the principal's signing key, the same
 one [signed skill packs](extensions.md) use, kept sealed in the credential
 store; `sig` carries the public key and the signature.
 
-At read, and when a hub takes a push:
+At read, when a hub takes a push, and again before it hands a version out:
 
 - a `sig` that does not verify (the version changed after signing) is
   refused, and the file is reported like any malformed one;

@@ -59,7 +59,7 @@ M.PERM_BASE_KEYS = { "mode", "rules", "headless", "tool_policy", "guards" }
 -- Its skills resolve at these versions, and the pin and the provenance stay
 -- on the agent's record, so a pack upgraded mid-run changes later agents only
 -- and every grant names the revision that made it. nil when no pack loader
--- has been loaded: then every skill is local and there is nothing to pin.
+-- has been loaded. skills.pin_team adds the team skills it resolved.
 local function skill_pin()
   local ext = package.loaded["extensions.loader"]
   return ext and ext.pin() or nil
@@ -70,6 +70,16 @@ local function deep_copy(t)
   local r = {}
   for k, v in pairs(t) do r[k] = deep_copy(v) end
   return r
+end
+
+-- ": why" for the first unknown name a source gave a reason for (a revision that
+-- is refused), else "".
+local function refusal(unknown, pin)
+  for _, n in ipairs(unknown) do
+    local s, why = bog.skills.load(n, pin)
+    if not s and type(why) == "string" then return ": " .. why end
+  end
+  return ""
 end
 
 -- Run a tool call under the agent's pin, so a pack tool it calls by name is
@@ -299,7 +309,7 @@ function M.session_agent(sess, skills, text)
   local instructions, allow, unknown, provenance = bog.skills.resolve(skills, { pin = pin })
   if #unknown > 0 then
     if not routed then
-      error("unknown skill(s): " .. table.concat(unknown, ", ")
+      error("unknown skill(s): " .. table.concat(unknown, ", ") .. refusal(unknown, pin)
         .. " (see the `skills` tool for what exists)", 0)
     end
     -- A routed pick named a skill that has since gone (an overlay deleted
@@ -320,7 +330,7 @@ function M.session_agent(sess, skills, text)
   if M.live < 1 then M.live = 1 end
   local rec = {
     id = sess.id, skills = skills, allow = allow, instructions = instructions,
-    skill_pin = pin, skill_provenance = provenance,
+    skill_pin = bog.skills.pin_team(pin, provenance), skill_provenance = provenance,
     may_spawn = not M.at_capacity(), session = sess, routed = routed ~= nil, root = true,
     -- An embedder may pin the session's agent to a profile of its own (see
     -- new_agent's perm_base); it then stops following the live global state.
@@ -350,9 +360,11 @@ function M.role_agent(sess)
     error("role '" .. role.name .. "' is " .. tostring(why) .. " (/role off, or boggart role list)", 0)
   end
   local skills, allow, prefix = R.resolve(role)
-  local instructions, _, unknown = bog.skills.resolve(skills)
+  local pin = skill_pin()
+  local instructions, _, unknown, provenance = bog.skills.resolve(skills, { pin = pin })
   if #unknown > 0 then
-    error("role '" .. role.name .. "' names unknown skill(s): " .. table.concat(unknown, ", "), 0)
+    error("role '" .. role.name .. "' names unknown skill(s): " .. table.concat(unknown, ", ")
+      .. refusal(unknown, pin), 0)
   end
   if prefix and prefix ~= "" then
     instructions = prefix .. (instructions ~= "" and ("\n\n" .. instructions) or "")
@@ -361,6 +373,7 @@ function M.role_agent(sess)
   if M.live < 1 then M.live = 1 end
   local rec = {
     id = sess.id, skills = skills, allow = allow, instructions = instructions,
+    skill_pin = bog.skills.pin_team(pin, provenance), skill_provenance = provenance,
     may_spawn = not M.at_capacity(), session = sess, routed = false, root = true,
     role = role.name, role_version = role.version,
     perm_base = type(sess.perm_base) == "table" and deep_copy(sess.perm_base) or nil,
@@ -445,9 +458,10 @@ function M.new_agent(p)
   end
   local instructions, allow, unknown, provenance = bog.skills.resolve(skills, { pin = pin })
   if #unknown > 0 then
-    error("unknown skill(s): " .. table.concat(unknown, ", ")
+    error("unknown skill(s): " .. table.concat(unknown, ", ") .. refusal(unknown, pin)
       .. " (see the `skills` tool for what exists)", 0)
   end
+  pin = bog.skills.pin_team(pin, provenance)
 
   -- Every agent is an actor: guarantee it can communicate on the bus. This grant
   -- ADDS the comms tools; it must never narrow. An empty allow set means "the
@@ -1149,7 +1163,11 @@ end
 -- with the ctx their befores filled, so the first turn starts holding what
 -- the code already gathered instead of the prose that says how to gather it.
 local function rerender(rec, ctx)
-  local instr = bog.skills.resolve(rec.unit_skills, { ctx = ctx, pin = rec.skill_pin })
+  local instr, _, unknown = bog.skills.resolve(rec.unit_skills, { ctx = ctx, pin = rec.skill_pin })
+  -- it had them when it started: go on without one, or on another version, never
+  if #unknown > 0 then
+    error("skill " .. table.concat(unknown, ", ") .. " cannot be read again" .. refusal(unknown, rec.skill_pin), 0)
+  end
   if rec.comms_tail then
     instr = (instr ~= "" and (instr .. "\n\n") or "") .. rec.comms_tail
   end
@@ -1174,7 +1192,7 @@ local function unit_attempts(rec, task)
     turn = table.pack(attempts(rec, task))
     if not turn[1] then error(turn[3] or "the agent failed", 0) end
     return turn[2]
-  end, { resumed = task == nil })
+  end, { resumed = task == nil, pin = rec.skill_pin })
   -- Code compiled for this shape and promoted (lua/costledger.lua) answers
   -- ahead of the model as a prefer before: an answer it declines, raises on
   -- or that fails a skill's verify still reaches the model.
@@ -1268,7 +1286,7 @@ function M._run(rec, task)
     bog.telemetry.agent_exit(
       { run_id = rec.run_id or rec.id, agent_id = rec.id, parent_id = rec.parent_id },
       { delivered = delivered, verified = verified, reason = why, stop = stop,
-        testrun = rec.testrun })
+        testrun = rec.testrun, skill_sources = bog.skills.sources(rec.skill_provenance) })
   end
   bog.store.thread_save(rec.id, { messages = rec.session.messages, status = status })
   if bog.sessionlog then pcall(bog.sessionlog.sync, rec.id, rec.id, rec.session.messages) end

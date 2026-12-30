@@ -1207,6 +1207,10 @@ set_tests_properties(team_roles_drill PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRE
 # process, connected to the model alone
 add_test(NAME swarm_alone COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/swarm_alone BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/swarm_alone.lua)
 set_tests_properties(swarm_alone PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 600 SKIP_RETURN_CODE 77)
+# team_skill_pin: a skill from a hub keeps its version while a run uses it, says
+# where it came from, and is refused when it is not what its author published
+add_test(NAME team_skill_pin COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/team_skill_pin BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/team_skill_pin.lua)
+set_tests_properties(team_skill_pin PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 600 SKIP_RETURN_CODE 77)
 # team_handoffs: a handoff travels between two machines through a hub as a
 # team artifact; the answer comes back; forged answers are ignored (BTEAM-78)
 add_test(NAME team_handoffs COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/team_handoffs BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/team_handoffs.lua)

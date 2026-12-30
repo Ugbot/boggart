@@ -31,6 +31,7 @@ carries all of it between machines over HTTP. Team artifacts and the
 | the hub: `/team` routes, invitations, watermark sync | `lua/teamhub.lua` | `tests/teamhub.lua`, `tests/teamhub_drill.lua` | BTEAM-22 done |
 | a role and its skills shared with one team, seen by its members only | the [team quickstart](#team-quickstart-a-shared-role) | `tests/team_roles_drill.lua` | BTEAM-77 done, on two machines on 2026-12-30 |
 | two people, each with a serve of their own: who may answer an ask, the hub gone and back, a key taken away | [two people at work](#two-people-at-work) | `tests/team_roles_drill.lua` | done, on two machines on 2026-12-30 |
+| a skill from the hub: pinned while a run uses it, its source readable, a changed one refused | [versions of a shared skill](#versions-of-a-shared-skill) | `tests/team_skill_pin.lua` | done |
 | a swarm with no hub and no daemon | [without a hub](#without-a-hub) | `tests/swarm_alone.lua` | done |
 | session shares and followers | `lua/teamhub.lua` | `tests/teamhub.lua` | BTEAM-31 done |
 | a share read along with, live, in bmux and Studio | `lua/teamhub.lua`, `lua/readalong.lua` | `tests/team_readalong.lua`, `tests/bmux_ctui_follow.lua`, `tests/studio_readalong.lua` | BTEAM-32 done |
@@ -420,7 +421,8 @@ and one hub.
   `decided_by` on the answer names the token it came with, and
   `boggart serve tokens rm ID` takes a pairing back at once.
 - **An update of a skill** is there from the next sync. An agent started after it
-  works from the new text.
+  works from the new text; one already running keeps the version it started
+  with ([versions of a shared skill](#versions-of-a-shared-skill)).
 - **With the hub gone** a sync says it cannot reach it, and everything else goes on:
   sessions, serves, swarms, and the skills already pulled. What is written
   meanwhile goes up once, on the first sync after it is back.
@@ -428,6 +430,25 @@ and one hub.
   person's syncs. Nothing made afterwards reaches them. It cannot recall what
   they already pulled: those are files on their machine, and their own serve
   and agents go on working.
+
+### Versions of a shared skill
+
+A run that uses a team's skill keeps the version it started with until it ends,
+however often the skill is published in between. That holds for what the run
+reads again, for the `skills` tool and for the worker threads it starts. A
+session starts a new run at every prompt, and an agent it spawns starts on the
+newest version. If the file of the version a run started with is changed or
+taken away, the run fails and names it; it is never moved to another version.
+
+Where the skill came from can be read:
+
+- the `skills` tool with a name: team, version, author, and whether the
+  signature is by the key recorded for them;
+- `skill_sources` of an agent in `GET /agents`, while it runs;
+- `skill_sources` in the `agent:exit` record it leaves in the store: the same,
+  with a hash of what the version says, equal on every machine that has it.
+
+`tests/team_skill_pin.lua` shows this through a hub.
 
 ### Without a hub
 
@@ -473,6 +494,13 @@ skill they cannot see, and the hub's register lists its people and teams.
 - `team sync` pushes only this principal's own versions that did not come
   from the hub, and keeps both watermarks per repository in
   `$BOGGART_HOME/team/hub.json` (0600, with the key).
+- **A version that is refused** ([signatures](moot.md#signatures)) is not
+  written here. The hub checks the signature of what it hands out, so a file
+  changed on its disk goes to nobody and is named in `withheld`; the member's
+  machine checks again, by its own keys and its own `team.require_signed`. `team
+  sync` lists what it did not take and why, and exits 1. The next sync asks for
+  it again, so it comes once the file or the recorded key is put right, and it
+  is no longer listed once a newer version that is good has replaced it.
 
 | route | who | |
 |---|---|---|
@@ -481,7 +509,7 @@ skill they cannot see, and the hub's register lists its people and teams.
 | `POST /team/principals` | owner | `{id, name?, email?, teams?, suspended?, expires_at?}` |
 | `POST /team/invites` | owner | `{principal, teams?, ttl_s?, url?}` -> `{code, url, expires_at}` |
 | `POST /team/join` | an invitation | -> `{token, id, principal, teams}`, once |
-| `GET /team/artifacts` | any key | `?since= ?limit=` -> `{versions:[{seq, scope, art}], watermark, more}` |
+| `GET /team/artifacts` | any key | `?since= ?limit=` -> `{versions:[{seq, scope, art}], watermark, more, withheld?}` |
 | `POST /team/artifacts` | any key | `{versions:[{scope, art}]}` -> `{accepted, have, rejected}` |
 | `POST /team/secrets` | any key | `{box_key}` -> `{secrets:[{name, teams, blob}]}`, each sealed to that key |
 

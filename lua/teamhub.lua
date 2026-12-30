@@ -152,12 +152,15 @@ local function put(root, scope, art, origin)
   return "added"
 end
 
--- index(root) -> n: give every version under root that the log has not seen
+-- index(root) -> n, read: give every version under root that the log has not seen
 -- an arrival number. Versions that came by git, or were written by `boggart
 -- team share`, enter the log here, as origin "local".
+-- read(row) -> art | nil[, why] is the version of a log row as this scan found
+-- it. why: its file is there and is refused, such as one changed since it was
+-- signed.
 function M.index(root)
   root = root or moot.root()
-  local versions = moot.scan(root)
+  local versions, errors = moot.scan(root)
   local c = db()
   local n = 0
   for _, v in ipairs(versions) do
@@ -165,17 +168,13 @@ function M.index(root)
       .. "VALUES(?,?,?,?,?,?,?,?)", { root, v.scope, v.art.kind, v.art.id, moot.ref(v.art), v.art.from, "local", os.time() })
     if type(r) == "table" and (r.changes or 0) > 0 then n = n + 1 end
   end
-  return n
-end
-
-local function read_version(root, row)
-  local path = table.concat({ root, row.scope, row.kind, row.id, row.ref .. ".json" }, "/")
-  local raw = require("util").read_file(path)
-  local okj, a = pcall(json.decode, raw or "")
-  if not okj or type(a) ~= "table" then return nil end
-  strip_nulls(a)
-  if moot.validate(a) or moot.ref(a) ~= row.ref then return nil end
-  return a
+  local good, bad = {}, {}
+  for _, v in ipairs(versions) do good[v.path] = v.art end
+  for _, e in ipairs(errors) do bad[e.path] = e.error end
+  return n, function(row)
+    local path = table.concat({ root, row.scope, row.kind, row.id, row.ref .. ".json" }, "/")
+    return good[path], bad[path]
+  end
 end
 
 -- ---- who may see and write a raw version ---------------------------------------------
@@ -196,27 +195,32 @@ end
 
 -- ---- hub side: pull and push ------------------------------------------------------------
 
--- since(principal, watermark, limit, root) -> { versions, watermark, more }.
--- The watermark moves past every row looked at, seen or not, so a puller does
--- not ask again for what it may not have.
+-- since(principal, watermark, limit, root) -> { versions, watermark, more,
+-- withheld? }. The watermark moves past every row looked at, seen or not, so a
+-- puller does not ask again for what it may not have. withheld names the
+-- versions it may have whose file here is refused: { seq, scope, kind, id, ref,
+-- error }.
 function M.since(pid, since, limit, root)
   root = root or moot.root()
-  M.index(root)
+  local _, read = M.index(root)
   since = math.max(0, math.tointeger(tonumber(since) or 0) or 0)
   if P.refused(pid) then return { versions = {}, watermark = since, more = false } end
   limit = math.min(math.max(1, math.tointeger(tonumber(limit) or M.PULL_LIMIT) or M.PULL_LIMIT), M.PULL_LIMIT_MAX)
   local rows = db():query("SELECT seq,scope,kind,id,ref,from_principal FROM team_log WHERE root=? AND seq>? "
     .. "ORDER BY seq LIMIT ?", { root, since, limit })
   local teams = team_set(pid)
-  local out, mark = {}, since
+  local out, mark, withheld = {}, since, {}
   for _, r in ipairs(rows) do
     mark = r.seq
     if may_see(pid, teams, r.scope, r.from_principal) then
-      local a = read_version(root, r)
-      if a then out[#out + 1] = { seq = r.seq, scope = r.scope, art = a } end
+      local a, why = read(r)
+      if a then out[#out + 1] = { seq = r.seq, scope = r.scope, art = a }
+      elseif why then
+        withheld[#withheld + 1] = { seq = r.seq, scope = r.scope, kind = r.kind, id = r.id, ref = r.ref, error = why }
+      end
     end
   end
-  return { versions = out, watermark = mark, more = #rows == limit }
+  return { versions = out, watermark = mark, more = #rows == limit, withheld = #withheld > 0 and withheld or nil }
 end
 
 -- accept(principal, list, root) -> { accepted, have, rejected }. A principal
@@ -758,7 +762,8 @@ function M.install(C)
     r.versions = arr(r.versions)
     return respond(200, r)
   end, "pull: the artifact versions the caller may see that arrived after ?since= (a watermark); "
-    .. "?limit= -> {versions:[{seq, scope, art}], watermark, more}")
+    .. "?limit= -> {versions:[{seq, scope, art}], watermark, more, withheld?:[{seq, scope, kind, id, ref, error}]}; "
+    .. "withheld are ones whose file on the hub is refused, such as one changed since it was signed")
 
   C.route("POST", "/team/artifacts", function(req)
     local pid = caller(req)
@@ -990,11 +995,29 @@ function M.join_hub(u, label)
   end)
 end
 
--- sync(root?) -> { pushed, have, rejected, pulled, watermark }. Push first:
+-- sync(root?) -> { pushed, have, rejected, pulled, refused, watermark }. Push first:
 -- this site's own new versions, by local arrival number; then pull from the
 -- hub's watermark until it has nothing more. A version that came from the
 -- hub is logged as such and never sent back; a version someone else wrote
 -- (it came by git) is theirs to push.
+--
+-- A version refused here (check above) or withheld by the hub is listed in
+-- `refused` and asked for again by the next sync: a key recorded since, or a
+-- file put back, lets it in. One that a newer version here has replaced no
+-- longer matters and is left out. At most REFUSED_MAX are remembered.
+M.REFUSED_MAX = 50
+
+-- Whether this folder has a newer version than the refused one, that reads.
+local function replaced(root, r)
+  if not (moot.valid_scope(r.scope) and moot.KINDS[r.kind or 0] and moot.valid_id(r.id) and type(r.ref) == "string") then return false end
+  local dir = table.concat({ root, r.scope, r.kind, r.id }, "/")
+  for _, f in ipairs(sys.stat(dir) == "dir" and sys.listdir(dir) or {}) do
+    local ref = f:match("^(.+)%.json$")
+    if ref and ref > r.ref and moot.read_file(dir .. "/" .. f, r.kind, r.id) then return true end
+  end
+  return false
+end
+
 function M.sync(root)
   root = root or moot.root()
   local st = M.state()
@@ -1003,13 +1026,42 @@ function M.sync(root)
   return run_sched(function()
     local c, cerr = conn(st.url, st.token)
     if not c then return nil, cerr end
-    local out = { pushed = 0, have = 0, rejected = {}, pulled = 0 }
+    local out = { pushed = 0, have = 0, rejected = {}, pulled = 0, refused = {} }
+    local refused = {}
+    -- a page of the hub's answer: keep what is good, note what is not
+    local function take(res)
+      for _, w in ipairs(type(res.withheld) == "table" and res.withheld or {}) do
+        if type(w) ~= "table" then w = {} end
+        refused[#refused + 1] = { scope = w.scope, kind = w.kind, id = w.id, ref = w.ref, seq = w.seq,
+          error = "the hub refuses its own copy: " .. tostring(w.error) }
+      end
+      for _, v in ipairs(res.versions or {}) do
+        if type(v) ~= "table" then v = {} end
+        local art = v.art
+        local why, got = check(v.scope, art), nil
+        if not why then got, why = put(root, v.scope, art, "hub") end
+        if got == "added" then out.pulled = out.pulled + 1
+        elseif not got then
+          local a = type(art) == "table" and art or {}
+          refused[#refused + 1] = { scope = v.scope, kind = a.kind, id = a.id,
+            ref = tostring(a.hlc) .. "-" .. tostring(a.site), seq = v.seq, error = why }
+        end
+      end
+      local left, again = {}, {}
+      for _, r in ipairs(refused) do
+        if not replaced(root, r) then
+          left[#left + 1] = r
+          if #again < M.REFUSED_MAX then again[#again + 1] = math.tointeger(r.seq) end
+        end
+      end
+      refused, mark.refused = left, arr(again)
+    end
     local me, merr = call(c, "GET", "/team/whoami")
     if not me then return nil, merr end
     mirror_teams(st, st.principal, me.teams)
     M.save_state(st)
     out.teams = arr(st.teams)
-    M.index(root)
+    local _, read = M.index(root)
     local push_from = math.tointeger(mark.push or 0) or 0
     while true do
       local rows = db():query("SELECT seq,scope,kind,id,ref,from_principal FROM team_log WHERE root=? AND seq>? "
@@ -1018,8 +1070,11 @@ function M.sync(root)
       local batch = {}
       for _, r in ipairs(rows) do
         if r.from_principal == st.principal then
-          local a = read_version(root, r)
-          if a then batch[#batch + 1] = { scope = r.scope, art = a } end
+          local a, why = read(r)
+          if a then batch[#batch + 1] = { scope = r.scope, art = a }
+          elseif why then
+            out.refused[#out.refused + 1] = { scope = r.scope, kind = r.kind, id = r.id, ref = r.ref, error = "not sent: " .. why }
+          end
         end
       end
       if #batch > 0 then
@@ -1034,17 +1089,17 @@ function M.sync(root)
       st.marks[root] = mark
       M.save_state(st)
     end
+    for _, seq in ipairs(type(mark.refused) == "table" and mark.refused or {}) do
+      seq = math.tointeger(seq) or 1
+      local res, why = call(c, "GET", "/team/artifacts?since=" .. (seq - 1) .. "&limit=1")
+      if not res then return nil, why end
+      take(res)
+    end
     local since = math.tointeger(mark.pull or 0) or 0
     for _ = 1, 10000 do
       local res, why = call(c, "GET", "/team/artifacts?since=" .. since .. "&limit=" .. M.PULL_LIMIT)
       if not res then return nil, why end
-      for _, v in ipairs(res.versions or {}) do
-        local art = v.art
-        if not check(v.scope, art) then
-          local got = put(root, v.scope, art, "hub")
-          if got == "added" then out.pulled = out.pulled + 1 end
-        end
-      end
+      take(res)
       since = math.tointeger(res.watermark) or since
       mark.pull = since
       st.marks[root] = mark
@@ -1053,6 +1108,13 @@ function M.sync(root)
     end
     moot.invalidate()
     out.watermark = since
+    -- what the hub sent is shown to a person: no control bytes, nothing long
+    local function clean(x) return (tostring(x):gsub("%c", " "):sub(1, 200)) end
+    for i, r in ipairs(refused) do
+      if i > M.REFUSED_MAX then out.refused_more = #refused - M.REFUSED_MAX; break end
+      out.refused[#out.refused + 1] = { scope = clean(r.scope), kind = clean(r.kind), id = clean(r.id),
+        ref = clean(r.ref), error = clean(r.error) }
+    end
     -- handoffs that arrived, and answers to ours, reach the inbox now rather
     -- than at its next read
     local okh, hres = pcall(require("handoff").import, { root = root })
@@ -1206,12 +1268,16 @@ function M.cli(verb, rest, flags)
     local res, why = M.sync()
     if not res then return "team sync: " .. tostring(why), 1 end
     if flags.json then
-      res.rejected = arr(res.rejected)
+      res.rejected, res.refused = arr(res.rejected), arr(res.refused)
       return json.encode(res), 0
     end
     local lines = { string.format("pushed %d (%d already there), pulled %d; watermark %d",
       res.pushed, res.have, res.pulled, res.watermark or 0) }
     for _, r in ipairs(res.rejected) do lines[#lines + 1] = "  rejected " .. tostring(r.ref) .. ": " .. tostring(r.error) end
+    for _, r in ipairs(res.refused) do
+      lines[#lines + 1] = "  refused " .. r.scope .. "/" .. r.kind .. "/" .. r.id .. " " .. r.ref .. ": " .. r.error
+    end
+    if res.refused_more then lines[#lines + 1] = "  and " .. res.refused_more .. " more refused, which the next sync will not ask for" end
     local ho = res.handoffs or {}
     if ho.error then lines[#lines + 1] = "handoffs not read: " .. tostring(ho.error)
     elseif (ho.added or 0) + (ho.answered or 0) > 0 then
@@ -1222,7 +1288,7 @@ function M.cli(verb, rest, flags)
     if sec.error then lines[#lines + 1] = "team secrets not delivered: " .. tostring(sec.error)
     elseif sec.names and #sec.names > 0 then lines[#lines + 1] = "team secrets: " .. table.concat(sec.names, ", ") end
     for _, f in ipairs(sec.failed or {}) do lines[#lines + 1] = "  secret " .. tostring(f.name) .. ": " .. tostring(f.error) end
-    return table.concat(lines, "\n"), #res.rejected > 0 and 1 or 0
+    return table.concat(lines, "\n"), #res.rejected + #res.refused > 0 and 1 or 0
   elseif verb == "share-session" then
     local inv, why = M.share({ session_id = rest[1], from_now = flags["from-now"], ttl_s = flags.ttl,
                                url = flags.url or require("servetokens").listener_url() })
