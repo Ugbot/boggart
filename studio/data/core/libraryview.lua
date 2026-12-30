@@ -28,10 +28,10 @@ local widgets = require "core.widgets"
 
 local LibraryView = View:extend()
 
-local SECTIONS = { "tools", "skills", "memory", "mcp", "workflows", "roles", "teams" }
+local SECTIONS = { "tools", "skills", "memory", "mcp", "workflows", "roles", "teams", "packs" }
 local LABEL = {
   tools = "Tools", skills = "Skills", memory = "Memory", mcp = "MCP",
-  workflows = "Workflows", roles = "Roles", teams = "Teams",
+  workflows = "Workflows", roles = "Roles", teams = "Teams", packs = "Packs",
 }
 
 -- What each section is, said once. This is the signpost the owner could not find
@@ -71,7 +71,16 @@ local EXPLAIN = {
     "A team is a set of people and agents. A role or a shared artifact that names "
     .. "teams is seen only by their members. Change one with "
     .. "`boggart team add|remove TEAM PRINCIPAL`.",
+  packs =
+    "A pack is skills, tools, workflows and hooks from one author, installed as one "
+    .. "version with `boggart pack install DIR`. Until you trust a pack you did not sign, "
+    .. "it may use only what it asks for. What is already running keeps the version it "
+    .. "started with.",
 }
+-- Said as well when this Studio has joined a server: that server runs its own packs,
+-- and none of its routes lists them (docs/openapi.json).
+local EXPLAIN_JOINED = " These are the packs of this Studio. The server it has joined "
+  .. "has its own and does not list them here: use `boggart pack` on that machine."
 
 -- How long a snapshot is trusted. The data behind this view is SQLite queries
 -- and directory scans; update() runs ~60 times a second and must return
@@ -292,6 +301,140 @@ local function team_entries(roles)
   return out
 end
 
+-- Installed packs (BSTUD-102): the rows `boggart pack list` prints. What a pack
+-- says about itself (its description, the names it asks for) is its author's text:
+-- hidden and control characters are spelled out, and it is held to one line.
+local PACK_NAMES = 100          -- names shown of a list a pack asks for
+local PACK_REVIEW_ROWS = 20000  -- a longer review is read in a terminal
+local function pack_text(s, cells)
+  s = require("packtrust").visible(s):gsub("%s+", " ")
+  if sys.cell_width(s) > cells then s = sys.cell_take(s, cells - 3) .. "..." end
+  return s
+end
+local function pack_key(r) return r.id .. " " .. tostring(r.version) .. (r.project and (" (" .. r.project .. ")") or "") end
+local function pack_trusted(r) return r.trust ~= nil and r.trust.authority == "full" end
+
+-- pack_asks(capabilities) -> { { label, text, wide }, ... }: what a manifest asks
+-- for. The three switches come first, so no list of names can push them away.
+local function pack_asks(c)
+  c = c or {}
+  local out = {}
+  for _, f in ipairs({ { "programs", c.exec, "may run programs", "may not run programs" },
+                       { "files", c.write, "may write files", "may not write files" },
+                       { "network", c.network, "may use the network", "may not use the network" } }) do
+    out[#out + 1] = { f[1], f[2] == true and f[3] or f[4], f[2] == true }
+  end
+  for _, l in ipairs({ { "tools", c.tools }, { "MCP", c.mcp } }) do
+    local names = {}
+    for i, n in ipairs(l[2] or {}) do
+      if i > PACK_NAMES then names[#names + 1] = "and " .. (#l[2] - PACK_NAMES) .. " more"; break end
+      names[#names + 1] = pack_text(n, 60)
+    end
+    out[#out + 1] = { l[1], #names > 0 and table.concat(names, ", ") or "none beyond its own", #names > 0 }
+  end
+  return out
+end
+
+local function pack_entries(rows)
+  local out = {}
+  for _, r in ipairs(rows) do
+    local about = r.description and pack_text(r.description, 400) or ""
+    out[#out + 1] = { key = pack_key(r), row = r, about = about, trusted = pack_trusted(r),
+      bad = r.error or r.problem, sub = about .. " " .. (r.signature and r.signature.principal or "unsigned") }
+  end
+  return out
+end
+
+-- Every signature is checked again and every file read, so this runs on a studio
+-- thread and lets a frame go by after each pack.
+function LibraryView:load_packs()
+  if self.packs_loading then self.packs_again = true; return end
+  self.packs_loading, self.packs_again = true, nil
+  core.add_thread(function()
+    local ok, rows = pcall(function() return require("packcli").rows(function() coroutine.yield(0) end) end)
+    self.packs = ok and pack_entries(rows) or {}
+    self.packs_error = not ok and pack_text(rows, 300) or nil
+    self.data.packs = self.packs
+    self.packs_loading = false
+    self.rev = self.rev + 1
+    core.redraw = true
+    if self.packs_again then self:load_packs() end
+  end)
+end
+
+-- What a review or a blessing is about: the pack the row names.
+local function pack_subject(r)
+  if r.name then return require("domainpack").subject(r.name, { project = r.project }) end
+  return require("extensions.loader").subject(r.id, r.version)
+end
+
+function LibraryView:pack_result(ok, said, err)
+  self.notice = { text = ok and said or pack_text(err, 300), bad = not ok }
+  self.pack_ask, self.pack_review = nil, nil
+  self.rev = self.rev + 1
+  self:load_packs()
+  core.redraw = true
+end
+
+function LibraryView:pack_activate(e)
+  local r = e.row
+  local rec, err = require("extensions.loader").activate(r.id, r.version)
+  self:pack_result(rec, "switched on " .. e.key .. "; what is running keeps the version it started with", err)
+end
+
+function LibraryView:pack_disable(e)
+  local ok, err = require("extensions.loader").disable(e.row.id)
+  self:pack_result(ok, "switched off " .. e.row.id .. "; what is running keeps the version it started with", err)
+end
+
+-- Switch a version on. When that would start any pack nobody here trusts, this one
+-- or one it needs, what each asks for is shown first and it takes a second click.
+-- shown: the ask that click answers; if the packs are no longer those, it asks again.
+function LibraryView:pack_switch(e, shown)
+  local plan, err = require("extensions.loader").plan(e.row.id, e.row.version)
+  if not plan then return self:pack_result(false, nil, err) end
+  local held, names = {}, {}
+  for _, p in ipairs(plan) do
+    if not p.active and p.trust.authority ~= "full" then
+      held[#held + 1], names[#names + 1] = p, p.id .. "@" .. p.version
+    end
+  end
+  names = table.concat(names, " ")
+  if names == (shown and shown.names or "") then return self:pack_activate(e) end
+  self:select(e.key)
+  self.pack_ask = { key = e.key, held = held, names = names }
+  self.notice = nil
+end
+
+-- The review `boggart pack review` prints, with the token that says it was shown.
+-- Trusting is offered under its last line, and only to the person packtrust says
+-- may do it (packtrust.person, asked again by bless).
+function LibraryView:pack_read(e)
+  local T = require("packtrust")
+  local s, err = pack_subject(e.row)
+  local r
+  if s then r, err = T.review(s) end
+  if not r then return self:pack_result(false, nil, err) end
+  local who, why = T.person()
+  self.pack_ask = nil
+  self.pack_review = { key = e.key, subject = s, text = r.text, token = r.token, refused = not who and why or nil }
+  self.notice = nil
+  self.rev = self.rev + 1
+  core.redraw = true
+end
+
+function LibraryView:pack_trust(e, review)
+  local rec, err = require("packtrust").bless(review.subject, { reviewed = review.token })
+  self:pack_result(rec, "you trust " .. e.key .. ": it now has the authority of your own tools", err)
+end
+
+function LibraryView:pack_untrust(e)
+  local s, err = pack_subject(e.row)
+  local rec
+  if s then rec, err = require("packtrust").unbless(s) end
+  self:pack_result(rec, "took back your trust in " .. e.key .. ": it is held to what it asks for", err)
+end
+
 -- Switch a server off or on for this project (.boggart/project.json): a
 -- turn here then neither sees nor calls its tools (lua/thread.lua).
 function LibraryView:toggle_mcp(e)
@@ -321,7 +464,10 @@ function LibraryView:new()
   self.searching = false
   self.sel = {}          -- section -> selected key, so going back returns you
   self.hits = {}
-  self.data = { tools = {}, skills = {}, memory = {}, mcp = {}, workflows = {}, roles = {}, teams = {} }
+  self.data = { tools = {}, skills = {}, memory = {}, mcp = {}, workflows = {}, roles = {}, teams = {}, packs = {} }
+  self.packs = {}        -- the last list of packs read (load_packs)
+  self.pack_ask = nil    -- { key, held, names }: a switch waiting for its second click
+  self.pack_review = nil -- { key, subject, text, token }: the review on screen
   self.test_result = nil -- tool name -> {ok, text, ms} from the last Test
   self.compare = nil     -- workflow key whose detail shows a diff, not source
   self.jumped = nil      -- { key, line, end_line }: the outline entry last jumped to
@@ -371,7 +517,9 @@ function LibraryView:refresh(force)
     workflows = workflow_entries(),
     roles = roles,
     teams = team_entries(roles),
+    packs = self.packs,
   }
+  if force or self.section == "packs" then self:load_packs() end
   self.rev = self.rev + 1
   core.redraw = true
 end
@@ -390,6 +538,7 @@ function LibraryView:set_section(s)
   if self.section == s then return end
   self.section = s
   self.confirm = nil
+  self.pack_ask, self.pack_review = nil, nil
   -- The notice belongs to the thing you just did, not the session; it was only
   -- ever set and never cleared, so a deletion banner stayed up for good and
   -- cost a row of the list below it for good too.
@@ -408,6 +557,7 @@ end
 function LibraryView:select(key)
   self.sel[self.section] = key
   self.confirm = nil
+  self.pack_ask, self.pack_review = nil, nil
   core.redraw = true
 end
 
@@ -743,6 +893,7 @@ local function wrap(out, text, color, cols, hard)
     local s = line:gsub("\t", "  ")
     while #s > cols do
       local cut = cols
+      while cut > 1 and common.is_utf8_cont(s:sub(cut + 1, cut + 1)) do cut = cut - 1 end
       if not hard then
         local sp = s:sub(1, cols + 1):match("^.*()%s")
         if sp and sp > cols / 2 then cut = sp - 1 end
@@ -970,6 +1121,71 @@ function LibraryView:team_detail(e, cols, head, body)
   for _, m in ipairs(e.members) do body[#body + 1] = seg(style.text, m) end
 end
 
+function LibraryView:pack_detail(e, cols, head, body)
+  local r = e.row
+  field(head, cols, "pack", r.id, style.accent)
+  field(head, cols, "version", tostring(r.version))
+  if r.project then field(head, cols, "project", r.project) end
+  local on
+  for _, x in ipairs(self.packs) do if x.row.id == r.id and x.row.project == r.project and x.row.active then on = x.row end end
+  field(head, cols, "state", r.active and "on" or (on and ("off; " .. on.version .. " is on") or "off"),
+    r.active and style.good or style.dim)
+  local sig = r.signature
+  field(head, cols, "author", sig and (sig.principal .. (sig.trusted and "" or " (their key is not recorded here)"))
+    or "unknown: it is not signed", sig and sig.trusted and style.text or style.warn)
+  if e.bad then
+    field(head, cols, "refused", pack_text(e.bad, 400), style.error)
+    return
+  end
+  local t = r.trust
+  if e.trusted then
+    field(head, cols, "trust", t.blessed_by and ("trusted by " .. t.blessed_by .. ", " .. when(t.blessed_at))
+      or "trusted: you signed it", style.good)
+  else
+    field(head, cols, "trust", "not trusted: it is held to what it asks for", style.warn)
+  end
+  local n = r.brings or {}
+  local brings = {}
+  for _, k in ipairs({ "skills", "tools", "workflows", "hooks" }) do
+    if (n[k] or 0) > 0 then brings[#brings + 1] = n[k] .. " " .. (n[k] == 1 and k:sub(1, -2) or k) end
+  end
+  field(head, cols, "brings", #brings > 0 and table.concat(brings, ", ") or "nothing to switch on")
+  if e.about ~= "" then blank(head); wrap(head, e.about, style.text, cols) end
+  blank(head)
+  head[#head + 1] = seg(style.dim, r.capabilities and "-- it asks for --"
+    or (e.trusted and "-- it does not say what it asks for --" or "-- it asks for nothing beyond its own tools --"))
+  if r.capabilities then
+    for _, a in ipairs(pack_asks(r.capabilities)) do
+      field(head, cols, a[1], a[2], a[3] and style.keyword or style.dim)
+    end
+  end
+
+  local v = self.pack_review
+  if v and v.key == e.key then
+    blank(body)
+    local rows = {}
+    for line in (v.text .. "\n"):gmatch("(.-)\n") do
+      local c = line:sub(1, 1)
+      wrap(rows, line, c == "+" and style.good or (c == "-" and style.error or style.text), cols, true)
+      if #rows > PACK_REVIEW_ROWS then break end
+    end
+    v.long = #rows > PACK_REVIEW_ROWS
+    if v.long then
+      wrap(body, "It is too long to read here. In a terminal: boggart pack review "
+        .. (r.name and (r.id .. " --project " .. r.project) or (r.id .. "@" .. r.version)), style.warn, cols)
+    else
+      body[#body + 1] = seg(style.dim, "-- what it holds --")
+      for _, row in ipairs(rows) do body[#body + 1] = row end
+      blank(body)
+      if v.refused then wrap(body, "You cannot trust it from here. " .. pack_text(v.refused, 300), style.warn, cols)
+      elseif not e.trusted then
+        wrap(body, "Trusting it gives it the authority of your own tools: your permission rules, and no longer "
+          .. "only what it asks for. It covers this version and no other.", style.text, cols)
+      end
+    end
+  end
+end
+
 local function cost_line(c)
   if c.verdict == "not evaluated" then return "not evaluated" end
   local num = require("learning.inspect").num
@@ -1138,7 +1354,8 @@ function LibraryView:detail(cols)
 
   local head, body = {}, {}
   if not e then
-    head[#head + 1] = seg(style.dim, "nothing here yet")
+    head[#head + 1] = seg(style.dim, self.section == "packs" and self.packs_error
+      or (self.section == "packs" and self.packs_loading and "reading the packs" or "nothing here yet"))
   elseif self.section == "tools" then
     self:tool_detail(e, cols, head, body)
   elseif self.section == "skills" then
@@ -1151,6 +1368,8 @@ function LibraryView:detail(cols)
     self:role_detail(e, cols, head, body)
   elseif self.section == "teams" then
     self:team_detail(e, cols, head, body)
+  elseif self.section == "packs" then
+    self:pack_detail(e, cols, head, body)
   else
     self:mcp_detail(e, cols, head, body)
   end
@@ -1221,7 +1440,9 @@ function LibraryView:draw()
   -- not scroll away the moment you look at one.
   local ex_cols = math.max(20, math.floor(full / charw))
   local ex_rows = {}
-  wrap(ex_rows, EXPLAIN[self.section] or "", style.dim, ex_cols)
+  local explain = EXPLAIN[self.section] or ""
+  if self.section == "packs" and require("core.threadstore").session() then explain = explain .. EXPLAIN_JOINED end
+  wrap(ex_rows, explain, style.dim, ex_cols)
 
   local tabs = {}
   for _, s in ipairs(SECTIONS) do
@@ -1304,6 +1525,8 @@ function LibraryView:draw()
   renderer.draw_rect(dx - pad / 2, body_top, 1, body_bottom - body_top, style.divider)
 
   local function visible(yy) return yy + lh > body_top and yy < body_bottom end
+  -- a row that is half scrolled out is cut at the header, not drawn over it
+  core.push_clip_rect(self.position.x, body_top, self.size.x, math.max(0, body_bottom - body_top))
 
   -- ---- the list ------------------------------------------------------------
   local list = self:list()
@@ -1336,6 +1559,8 @@ function LibraryView:draw()
         tag = "v" .. e.role.version
       elseif self.section == "teams" then
         tag = tostring(#e.members)
+      elseif self.section == "packs" then
+        tag = e.bad and "refused" or (e.row.active and "on" or "off")
       elseif self.section == "mcp" then
         tag = e.off and "off here" or (e.state == "connected" and tostring(#e.tools) or e.state)
       end
@@ -1349,6 +1574,8 @@ function LibraryView:draw()
         if e.stale then col = style.warn
         elseif e.kind == "built-in" then col = style.dim
         elseif e.kind == "mcp" then col = style.keyword end
+      elseif self.section == "packs" then
+        if e.bad then col = style.error elseif not e.trusted then col = style.warn end
       end
       common.draw_text(font, is_sel and style.accent or col, label, "left",
         lx + pad / 4, y, list_w, lh)
@@ -1564,7 +1791,61 @@ function LibraryView:draw()
     dy = dy + bh + vpad
   end
 
+  -- A pack: on, off, back a version, and what it holds (BSTUD-102). Each button
+  -- acts on the row it was drawn for.
+  if e and self.section == "packs" and not e.bad then
+    dy = dy + vpad
+    local r, acts, older = e.row, {}, nil
+    if not r.project then
+      if r.active then
+        for _, x in ipairs(self.packs) do
+          if x.row.id == r.id and not x.row.project and not x.bad and x ~= e then
+            if require("extensions.loader").compare(x.row.version, r.version) < 0 then older = x end
+          end
+        end
+        acts[#acts + 1] = { label = "Switch off", id = "pack-off", tone = style.warn }
+        if older then acts[#acts + 1] = { label = "Back to " .. older.row.version, id = "pack-back" } end
+      else
+        acts[#acts + 1] = { label = "Switch on " .. r.version, id = "pack-on" }
+      end
+    end
+    if not e.trusted then acts[#acts + 1] = { label = "Read what it holds", id = "pack-read" }
+    elseif r.trust.blessed_by then acts[#acts + 1] = { label = "Take back trust", id = "pack-untrust", tone = style.warn } end
+    local ask = self.pack_ask
+    if ask and ask.key == e.key then
+      for _, p in ipairs(ask.held) do
+        local rows = {}
+        wrap(rows, p.id .. " " .. p.version .. " is not trusted. Once on, it is held to what it asks for:", style.warn, dcols)
+        for _, a in ipairs(pack_asks(p.capabilities)) do field(rows, dcols, a[1], a[2], a[3] and style.keyword or style.dim) end
+        dy = draw_rows(rows, dy)
+      end
+      dy = dy + vpad / 2
+      acts = { { label = "Switch it on", id = "pack-on-held", tone = style.warn }, { label = "Cancel", id = "pack-cancel" } }
+    end
+    buttons(acts, function(id)
+      if id == "pack-off" then self:pack_disable(e)
+      elseif id == "pack-back" then self:pack_switch(older)
+      elseif id == "pack-on" then self:pack_switch(e)
+      elseif id == "pack-on-held" then self:pack_switch(e, ask)
+      elseif id == "pack-read" then self:pack_read(e)
+      elseif id == "pack-untrust" then self:pack_untrust(e)
+      else self.pack_ask = nil end
+    end)
+    dy = dy + vpad
+  end
+
   dy = draw_rows(body, dy)
+
+  -- Under the last line of the review, so it is reached by going past all of it.
+  local review = self.pack_review
+  if e and review and review.key == e.key and not (e.trusted or review.long or review.refused) then
+    dy = dy + vpad
+    buttons({ { label = "Trust " .. e.row.id .. " " .. e.row.version, id = "pack-trust", tone = style.warn } },
+      function() self:pack_trust(e, review) end)
+    dy = dy + vpad
+  end
+
+  core.pop_clip_rect()
 
   -- ---- notice --------------------------------------------------------------
   if self.notice then

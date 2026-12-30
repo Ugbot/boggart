@@ -923,9 +923,33 @@ local function register(id, version, art)
 end
 
 local function state_path() return M.root() .. "/active.json" end
-local function save_state()
+local function saved_state()
+  local ok, saved = pcall(json.decode, util.read_file(state_path()) or "")
+  return ok and type(saved) == "table" and saved or nil
+end
+-- save_state(ids): write what this change made of the packs in `ids`. The rest of
+-- the file stays as it is: another process (a shell beside an open Studio) may
+-- have switched those since this one read it.
+local function save_state(ids)
   sys.mkdir_p(M.root())
-  util.write_file(state_path(), next(active) and json.encode(active) or "{}")
+  local saved = saved_state() or M.active()
+  for id in pairs(ids) do saved[id] = active[id] end
+  util.write_file(state_path(), next(saved) and json.encode(saved) or "{}")
+end
+
+-- plan(id, version) -> { { id, version, active, trust }, ... } | nil, err: every
+-- pack activating this version switches on, the ones it depends on first, for
+-- showing what that would be before doing it.
+function M.plan(id, version)
+  local order, err = plan_for(id, version)
+  if not order then return nil, err end
+  local out = {}
+  for _, p in ipairs(order) do
+    local s = subject_of(p.id, p.version, p.pack)
+    out[#out + 1] = { id = p.id, version = p.version, active = active[p.id] == p.version,
+                      capabilities = s.capabilities, trust = require("packtrust").status(s) }
+  end
+  return out
 end
 
 -- activate(id, version) -> record | nil, err. Activates the dependencies the
@@ -973,14 +997,18 @@ function M.activate(id, version)
     end
     return E("activate_failed", tostring(cerr))
   end
-  save_state()
+  save_state(in_plan)
   return record_of(id, version, versions[id][version])
 end
 
 -- disable(id) -> true | nil, err. Its versions stay installed and runs that
 -- pinned it keep their workflow versions.
 function M.disable(id)
-  if not active[id] then return E("not_active", tostring(id)) end
+  if not active[id] then
+    -- on for the next start, but refused at this one: switching it off stops that
+    if (saved_state() or {})[id] then save_state({ [id] = true }); return true end
+    return E("not_active", tostring(id))
+  end
   for aid, aver in pairs(active) do
     if aid ~= id and (versions[aid][aver].manifest.depends or {})[id] then
       return E("dependents_active", aid .. "@" .. aver .. " depends on " .. id)
@@ -988,7 +1016,7 @@ function M.disable(id)
   end
   unregister(id)
   active[id] = nil
-  save_state()
+  save_state({ [id] = true })
   return true
 end
 
@@ -1003,6 +1031,7 @@ function M.remove(id, version)
   if sys.stat(dir) ~= "dir" then return E("not_installed", id .. "@" .. version) end
   sys.rmtree(dir)
   if versions[id] then versions[id][version] = nil end
+  if (saved_state() or {})[id] == version then save_state({ [id] = true }) end
   return true
 end
 

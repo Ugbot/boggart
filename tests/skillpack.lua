@@ -221,6 +221,29 @@ local lj = select(2, pcall(require("json").decode, text)) or {}
 local seen
 for _, r in ipairs(type(lj) == "table" and lj or {}) do if r.id == "lint" and r.version == "0.3.0" then seen = r end end
 ck(seen and seen.signature and seen.signature.trusted == true, "pack list shows it with its signer: " .. tostring(text))
+-- switched on, back a version and off from a shell, as Studio's Library does it
+bog.store.kv_del("skill:lint"); S._dbcache = nil   -- the local skill of that name would clash
+local function saved() return require("json").decode(read(L.root() .. "/active.json") or "{}") end
+text, code = CLI.main({ "activate", "lint" })
+ck(code == 0 and tostring(text):find("switched on lint@0.3.0", 1, true) and L.active().lint == "0.3.0", "pack activate: " .. tostring(text))
+eq(saved().lint, "0.3.0", "and it is on at the next start")
+text = CLI.main({ "list" })
+ck(tostring(text):find("lint%s+0%.3%.0%s+active"), "pack list says so: " .. tostring(text))
+text, code = CLI.main({ "activate", "lint@9.0.0" })
+ck(code == 1 and tostring(text):find("not_installed", 1, true) and L.active().lint == "0.3.0", "a version that is not here changes nothing: " .. tostring(text))
+-- another process switched a pack of its own meanwhile: this one's change leaves it
+local both = saved(); both.other = "2.0.0"
+write(L.root() .. "/active.json", require("json").encode(both))
+text, code = CLI.main({ "disable", "lint" })
+ck(code == 0 and L.active().lint == nil, "pack disable: " .. tostring(text))
+ck(saved().lint == nil and saved().other == "2.0.0", "what another process switched on stays on")
+text, code = CLI.main({ "disable", "other" })
+ck(code == 0 and saved().other == nil, "one that is only on for the next start can be switched off too: " .. tostring(text))
+eq(select(2, CLI.main({ "disable", "lint" })), 1, "one that is off is not switched off again")
+local rows = CLI.rows()
+for _, r in ipairs(rows) do if r.id == "lint" then
+  ck(r.brings.skills == 1 and type(r.capabilities) == "table" and r.description == "Lint", "a row says what the pack brings and asks for")
+end end
 -- tampered after signing: verify and install both refuse
 local tl = base .. "/cli/lint-t"
 copy_dir(base .. "/cli/lint", tl)

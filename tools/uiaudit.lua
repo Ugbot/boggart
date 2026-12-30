@@ -172,6 +172,56 @@ core.add_thread(function()
     check(narrowed == "code_search,read" and every ~= narrowed, "roles: the next turn was offered " .. narrowed)
     bog.api.run_on, bog.session.role = real_run, role_before
     R.delete(name)
+
+    -- 7. packs: one nobody signed, from an author who wants a lot. It is not on
+    -- after the first click, and the button that trusts it is under its review.
+    -- The packs are in a home of their own, so nobody's installed ones are touched.
+    local L, home = require "extensions.loader", bog.userdir
+    bog.userdir = os.tmpname() .. "-uiaudit-packs"
+    local dir = bog.userdir .. "/src"
+    sys.mkdir_p(dir)
+    local util = require "util"
+    util.write_file(dir .. "/lint.lua", 'return { description = "Lint one file", body = "return sys.exec(\'lint \' .. args.path).out" }\n')
+    for _, version in ipairs({ "1.0.0", "1.1.0" }) do
+      util.write_file(dir .. "/pack.lua", 'return { format = 1, id = "acme.review", version = "' .. version .. '", host = "^1.0",\n'
+        .. '  description = "Reads a change the way Acme does and says what to fix first.",\n'
+        .. '  tools = { acme_lint = "lint.lua" },\n'
+        .. '  capabilities = { tools = { "read", "grep", "glob", "bash" }, mcp = { "github" }, exec = true, network = true } }\n')
+      check(L.install(dir), "packs: could not install one")
+    end
+    lib = studio.open_library("packs")
+    lib:load_packs()
+    for _ = 1, 100 do frame(1); if not lib.packs_loading and #lib.data.packs == 2 then break end end
+    check(#lib.data.packs == 2, "packs: the Library lists " .. #lib.data.packs)
+    -- scrolled to, as a person would, until all of the button is on screen
+    local function button(id)
+      for at = 0, 2000, 40 do
+        lib.scroll.y, lib.scroll.to.y = at, at
+        frame(1)
+        for _, h in ipairs(lib.hits) do
+          if h.item.id == id and h.y + h.h <= lib.position.y + lib.size.y then
+            check(h.x + h.w <= lib.position.x + lib.size.x, "packs: '" .. id .. "' is cut off")
+            return h
+          end
+        end
+      end
+      check(false, "packs: no " .. id .. " button")
+    end
+    local function press(id) local h = button(id); if h then h.item.action(); frame(6) end end
+    lib:select("acme.review 1.1.0")
+    shot("packs-library")
+    press("pack-on")
+    check(L.active()["acme.review"] == nil, "packs: one click switched on a pack nobody trusts")
+    button("pack-on-held")
+    shot("packs-asks")
+    press("pack-on-held")
+    check(L.active()["acme.review"] == "1.1.0", "packs: the second click did not switch it on")
+    press("pack-read")
+    button("pack-trust")
+    shot("packs-review")
+    L.disable("acme.review")
+    bog.userdir = home
+    lib:load_packs()
   end)
   check(ok, "audit raised: " .. tostring(err))
 

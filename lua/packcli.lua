@@ -17,6 +17,8 @@ usage: boggart pack export SKILL [--dir DIR] [--id ID] [--pack-version V] [--no-
        boggart pack review ID[@VERSION] | domain:NAME | DIR [--json]
        boggart pack bless ID[@VERSION] | domain:NAME | DIR [--reviewed TOKEN] [--json]
        boggart pack unbless ID[@VERSION] | domain:NAME | DIR
+       boggart pack activate ID[@VERSION] [--json]
+       boggart pack disable ID
        boggart pack uninstall ID@VERSION | domain:NAME [--project P]
        boggart pack list [--json]
        boggart pack key [--json]
@@ -36,6 +38,10 @@ usage: boggart pack export SKILL [--dir DIR] [--id ID] [--pack-version V] [--no-
            pack you did not sign may use only what its manifest declares. One
            whose signer's key is not recorded here needs --reviewed TOKEN
   unbless  take a blessing back
+  activate  switch a version on, the newest installed if none is named, with
+           the packs it needs. An older one is the way back. What is already
+           running keeps the version it started with
+  disable  switch a pack off; its versions stay installed
   uninstall  remove an installed version, or a project's domain-pack
   list     installed packs, their versions, signers and trust
   key      your public signing key, to give to whoever installs your packs
@@ -92,15 +98,71 @@ local function subject(ref, flags)
   return L.subject(id or ref, version)
 end
 
-local function subject_trust(id, version)
-  local s = require("extensions.loader").subject(id, version)
-  return s and require("packtrust").status(s) or nil
-end
-
 local function trust_text(t)
   if not t then return "" end
   if t.authority == "full" then return t.blessed_by and ("blessed by " .. t.blessed_by) or "full authority" end
   return "sandboxed (" .. t.tier .. ")"
+end
+
+local function size(t) local n = 0; for _ in pairs(t or {}) do n = n + 1 end; return n end
+
+-- rows(step?) -> what `list` prints and Studio's Library shows: one row for each
+-- installed version, and for each domain-pack a project got from someone else.
+--   { id, version, active, signature, error, trust, problem, description,
+--     capabilities, brings, project?, name? }
+-- error: its signature does not check. problem: the loader refuses it, and why.
+-- brings: how many skills, tools, workflows and hooks it holds. Every signature is
+-- checked again, so step, when given, is called after each row and may yield.
+-- description and capabilities are the pack's own words.
+function M.rows(step)
+  local L, SP = require("extensions.loader"), require("skillpack")
+  local rows, active = {}, L.active()
+  local function add(row)
+    rows[#rows + 1] = row
+    if step then step() end
+  end
+  for _, id in ipairs(sys.listdir(L.root()) or {}) do
+    if not id:match("^%.") and sys.stat(L.root() .. "/" .. id) == "dir" then
+      for _, ver in ipairs(L.installed(id)) do
+        local dir = L.root() .. "/" .. id .. "/" .. ver
+        -- checked again here, not read from install's record: a key
+        -- trusted since then makes the pack trusted now
+        local sig, why = SP.verify(dir)
+        local m = L.read_manifest(dir) or {}
+        local row = { id = id, version = ver, signature = sig,
+                      error = (not sig and why ~= "unsigned") and why or nil, active = active[id] == ver,
+                      description = m.description, capabilities = m.capabilities,
+                      brings = { skills = size(m.skills), tools = size(m.tools), workflows = size(m.workflows),
+                                 hooks = size(m.hooks) } }
+        if not row.error then
+          local s, serr = L.subject(id, ver)
+          row.trust = s and require("packtrust").status(s) or nil
+          row.problem = serr
+        end
+        add(row)
+      end
+    end
+  end
+  for _, p in ipairs(require("project").list()) do
+    for _, d in ipairs(require("domainpack").list(p.name)) do
+      if d.trust then
+        local rec = require("domainpack").get(p.name, d.name)
+        local s = rec.origin
+        add({ id = s.id, version = s.version, project = p.name, name = d.name, active = true, trust = d.trust,
+          description = d.description, capabilities = rec.manifest.capabilities,
+          brings = { skills = d.skills, tools = d.tools, workflows = 0, hooks = 0 },
+          signature = { principal = s.signature.principal, key = s.signature.key,
+                        trusted = SP.key_of(s.signature.principal) == s.signature.key } })
+      end
+    end
+  end
+  table.sort(rows, function(a, b)
+    if a.id ~= b.id then return a.id < b.id end
+    if a.project ~= b.project then return tostring(a.project) < tostring(b.project) end
+    if L.parse_version(a.version) and L.parse_version(b.version) then return L.compare(a.version, b.version) < 0 end
+    return tostring(a.version) < tostring(b.version)
+  end)
+  return rows
 end
 
 -- main(argv) -> text, code. argv starts after the word "pack".
@@ -168,7 +230,7 @@ function M.main(argv)
     end
     return "installed " .. tostring(rec.id) .. "@" .. tostring(rec.version) .. ", " .. signer_text(rec.signature)
       .. ", " .. trust_text(rec.trust)
-      .. "\nactivate it: require('extensions.loader').activate('" .. tostring(rec.id) .. "')", 0
+      .. "\nswitch it on: boggart pack activate " .. tostring(rec.id) .. "@" .. tostring(rec.version), 0
 
   elseif verb == "review" or verb == "bless" or verb == "unbless" then
     if not pos[2] then return M.USAGE, 2 end
@@ -193,6 +255,21 @@ function M.main(argv)
     return (verb == "bless" and "blessed " or "took back the blessing of ") .. s.id .. "@" .. tostring(s.version)
       .. " as " .. rec.by, 0
 
+  elseif verb == "activate" or verb == "disable" then
+    local ref = pos[2]
+    if not ref or ref:find("[/:]") then return M.USAGE, 2 end
+    if verb == "disable" then
+      local ok, err = L.disable(ref)
+      if not ok then return "pack disable: " .. tostring(err), 1 end
+      return "switched off " .. ref, 0
+    end
+    local id, version = ref:match("^(.-)@(.+)$")
+    local rec, err = L.activate(id or ref, version)
+    if not rec then return "pack activate: " .. tostring(err), 1 end
+    if flags.json then return json.encode({ id = rec.id, version = rec.version, trust = rec.trust }), 0 end
+    return "switched on " .. rec.id .. "@" .. rec.version .. ", " .. trust_text(rec.trust)
+      .. (rec.trust.authority ~= "full" and ("\nread and bless it: boggart pack review " .. rec.id) or ""), 0
+
   elseif verb == "uninstall" then
     local ref = pos[2]
     if not ref then return M.USAGE, 2 end
@@ -212,32 +289,7 @@ function M.main(argv)
     return "uninstalled " .. ref, 0
 
   elseif verb == "list" then
-    local rows = {}
-    local active = L.active()
-    for _, id in ipairs(sys.listdir(L.root()) or {}) do
-      if not id:match("^%.") and sys.stat(L.root() .. "/" .. id) == "dir" then
-        for _, ver in ipairs(L.installed(id)) do
-          -- checked again here, not read from install's record: a key
-          -- trusted since then makes the pack trusted now
-          local sig, why = SP.verify(L.root() .. "/" .. id .. "/" .. ver)
-          rows[#rows + 1] = { id = id, version = ver, signature = sig,
-                              error = (not sig and why ~= "unsigned") and why or nil,
-                              trust = (sig or why == "unsigned") and subject_trust(id, ver) or nil,
-                              active = active[id] == ver }
-        end
-      end
-    end
-    for _, p in ipairs(require("project").list()) do
-      for _, d in ipairs(require("domainpack").list(p.name)) do
-        if d.trust then
-          local s = require("domainpack").get(p.name, d.name).origin
-          rows[#rows + 1] = { id = s.id, version = s.version, project = p.name, active = true, trust = d.trust,
-            signature = { principal = s.signature.principal, key = s.signature.key,
-                          trusted = SP.key_of(s.signature.principal) == s.signature.key } }
-        end
-      end
-    end
-    table.sort(rows, function(a, b) if a.id ~= b.id then return a.id < b.id end return tostring(a.version) < tostring(b.version) end)
+    local rows = M.rows()
     if flags.json then return json.encode(#rows == 0 and json.array or rows), 0 end
     if #rows == 0 then return "no packs installed", 0 end
     local out = {}

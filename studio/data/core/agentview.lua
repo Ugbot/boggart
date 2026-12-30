@@ -727,13 +727,13 @@ function AgentView:submit(text, shown)
   self.read_token = spk and spk.settings().enabled and spk.stream_begin() or nil
 
   local fn = function()
-    local extra, role_rec = {}, nil
+    local extra, role_rec, agent_rec = {}, nil, nil
     -- Same agent record the cTUI/REPL build: skills filter the tool set and
     -- agent_system lands in the prompt. Empty skills still means the whole
     -- registry, including studio-only drawing tools.
     if bog.thread and bog.thread.session_agent then
       local okag, rec = pcall(bog.thread.session_agent, bog.session, nil, text)
-      if okag and rec and rec.opts then extra = rec.opts end
+      if okag and rec and rec.opts then extra, agent_rec = rec.opts, rec end
       if bog.session.role then
         -- A role narrows: when its record cannot be built (the role is gone, or
         -- is for other teams) the turn stops rather than run with every tool.
@@ -842,7 +842,11 @@ function AgentView:submit(text, shown)
             on_done=function() self.pending=nil; self:clear_announce() end,
             on_deny=function(n) self:push("system", "blocked: " .. n) end,
           })
-          local ok, out = pcall(gated, name, input)
+          -- at the pack versions this turn started with: one switched in the
+          -- Library while it runs is for the next turn (lua/thread.lua under_pin)
+          local ok, out
+          if agent_rec then ok, out = pcall(bog.thread.under_pin, agent_rec, gated, name, input)
+          else ok, out = pcall(gated, name, input) end
           if not ok then out = "Tool error: " .. tostring(out) end
           if self.live_tool then
             self.live_tool.output = type(out) == "string" and out or tostring(out)

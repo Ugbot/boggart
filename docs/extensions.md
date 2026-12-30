@@ -93,6 +93,8 @@ From a shell (`lua/packcli.lua`):
     boggart pack review ID                       # what it holds, as a diff
     boggart pack bless ID [--reviewed TOKEN]     # lift it out of its sandbox
     boggart pack unbless ID
+    boggart pack activate ID[@VERSION]           # switch it on; an older version is the way back
+    boggart pack disable ID                      # switch it off; it stays installed
     boggart pack uninstall ID@VERSION
     boggart pack list | keys | sign DIR
 
@@ -232,14 +234,42 @@ were checked, not from what is on disk by then.
 - **remove** deletes an installed version. It is refused while that version
   is active or a live run holds it.
 - The active set is saved to `<BOGGART_HOME>/packs/active.json` and restored
-  at boot (not in `--eval` or a worker). An installed file that no longer
-  matches its recorded hash is refused (`hash_mismatch`).
+  at boot (not in `--eval` or a worker). Each change writes only the packs it
+  switched, so a shell and an open Studio do not undo each other; a Boggart that
+  is already running takes up another one's change when it next starts. An
+  installed file that no longer matches its recorded hash is refused
+  (`hash_mismatch`).
 
 Errors come back as `nil, "<code>: <reason>"`, with code one of
 `manifest_invalid`, `version_exists`, `not_installed`, `hash_mismatch`,
 `host_unsupported`, `dependency_cycle`, `dependency_missing`,
 `dependency_conflict`, `dependents_active`, `name_conflict`, `stage_failed`,
 `in_use`, `not_active`, `activate_failed`.
+
+`plan(id, version)` answers what activating a version would switch on, its
+dependencies first, each with its trust and capabilities, and changes nothing.
+
+## In Studio
+
+The Library's **Packs** section lists what `boggart pack list` prints: each
+installed version with its author, whether it is trusted and whether it is on, and
+the domain-packs a project got from someone else. The pane beside it says what the
+pack brings and what it asks for.
+
+- **Switch on**, **Switch off** and **Back to VERSION** are `activate` and `disable`.
+  When switching on would start a pack that is not trusted, that one or one it
+  needs, what each asks for is shown first and it takes a second click.
+- **Read what it holds** is `pack review`. **Trust** is `pack bless` with the token of
+  the review on screen; its button is under the review's last line. **Take back
+  trust** is `pack unbless`. Only this machine's own person can do either: there is no
+  command or route for it, and in a Studio that an agent's shell started the button
+  is not there.
+- A pack that changed after it was installed or signed shows why it is refused, and
+  has no buttons.
+
+These are the packs of the Studio you are looking at. When it has joined a server
+(`boggart serve`), that server runs its own, which no route lists; the section says
+so. Use `boggart pack` on that machine.
 
 ## Pins: runs keep the version they started on
 
@@ -263,9 +293,9 @@ Errors come back as `nil, "<code>: <reason>"`, with code one of
   version, hash } }`, added by `skills.pin_team` and carried to workers by
   `share`. Its provenance has `teams`, `from`, `version`, `signed` and `hash`.
 - Tool calls resolve through the pin too. An agent's calls run under its pin
-  (`with_pin(pin, fn, ...)`, applied by `thread.agent_opts` and the REPL's
-  own tool runner), and the tool registry's lookup gives a pack tool at the
-  version the pin holds. An agent that started on v1 and calls `acme_lint`
+  (`with_pin(pin, fn, ...)`, applied by `thread.agent_opts` and by the tool
+  runners of the REPL and of a Studio chat), and the tool registry's lookup
+  gives a pack tool at the version the pin holds. An agent that started on v1 and calls `acme_lint`
   after v2 went live runs v1's `acme_lint`. A pinned version that is no
   longer installed, or that has no tool of that name, fails the call rather
   than running the active one. Tools from packs the pin does not name, and
@@ -340,8 +370,7 @@ as it is. [extending.md](extending.md) has the extension side.
 
 ## Not built yet
 
-- No Studio surface, and no CLI verb to activate a version (activation is
-  `require('extensions.loader').activate(id)`).
+- A server's packs cannot be listed or switched over its HTTP routes.
 - An agent's pin is not retained: removing a version an agent pinned makes
   that agent's calls to its tools fail (closed) rather than blocking removal.
 - There is no pack registry to install from. The registry tier is what a pack
