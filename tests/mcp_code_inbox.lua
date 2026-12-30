@@ -84,6 +84,19 @@ local function body()
   ck(tostring(v.output):find("permission_error", 1, true) ~= nil, "which it sees as a permission_error")
   eq(sys.stat(two), nil, "nothing was written")
 
+  -- what is left of its own time after the answer still ends it, with nobody asking
+  run = call("exec", { program = "pcall(function() " .. writes(two)
+    .. " end) local i = 0; while true do i = i + 1; tools.search('q' .. i) end",
+    intent = "runs on", run_timeout_ms = 1500, wait_ms = 30000 })
+  ask = type(run.approvals) == "table" and run.approvals[1] or {}
+  F.sleep(2)
+  F.http("POST", "/approvals/" .. tostring(ask.id), { decision = "deny" })
+  F.sleep(12)
+  local _, late = F.http("GET", "/runs/" .. tostring(run.run_id))
+  late = type(late) == "table" and late.run or {}
+  eq(late.status, "timeout", "a run that waited for a person keeps a deadline")
+  ck((tonumber(late.elapsed_ms) or math.huge) < 11000, "and meets it by itself [" .. F.oneline(json.encode(late)) .. "]")
+
   -- cancel
   run = call("exec", { program = writes(two), intent = "cancelled", wait_ms = 30000 })
   eq(#inbox(), 1, "a third ask")

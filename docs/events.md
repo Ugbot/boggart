@@ -45,6 +45,13 @@ and then everything still held. `missed` is present when the count is known.
 A client that sees `gap` should re-read the state it cares about (`/threads`,
 `/fleet`) rather than trust its incremental view.
 
+## Read-scoped tokens
+
+A read-scoped token gets every event except `tool:output` and `run:output`, the
+text a command or a code-mode program prints as it runs. It still gets
+`tool:result` with its 2 KB preview, and `GET /runs/<id>` shows it the first
+2 KB of a run's output.
+
 ## Control routes stay quiet
 
 Every HTTP route runs as an invocation named `control:<METHOD>:<path>`, so
@@ -59,7 +66,7 @@ do not ride `tool:*` events.
 ## The vocabulary
 
 The harness events, with their payload fields, are listed in
-`lua/events.lua` (`M.EVENTS`): `session:*`, `turn:*`, `tool:*`,
+`lua/events.lua` (`M.EVENTS`): `session:*`, `turn:*`, `tool:*`, `run:*`,
 `permission:*`, `context:*`, `graph:*`, `file:*`, `swarm:*`, `notify`. The
 serve adds:
 

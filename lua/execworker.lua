@@ -11,10 +11,10 @@
 -- file, socket or child on the program's behalf.
 --
 -- stdin/stdout carry u32-framed values (lua/execwire.lua); stderr is for
--- diagnostics. Frames from the parent: {t="run", code, timeout_ms} and, while
+-- diagnostics. Frames from the parent: {t="run", code, timeout_ms, live} and, while
 -- a call is out, {t="reply", result|err|raise}. Frames to it: {t="ready"}
 -- once, {t="call", name, args, string} per crossing, {t="done", text, retire}
--- per run. EOF on stdin means the parent is gone: the worker exits.
+-- per run, and between them, for a live run, {t="out", text}: what it printed. EOF on stdin means the parent is gone: the worker exits.
 local wire = require("execwire")
 local M = {}
 
@@ -49,6 +49,27 @@ function M.main()
   local tools = require("tools")
   local invoke = require("invoke")
 
+  -- What a live run prints, on its way to the parent: a frame when 4 KB or
+  -- 100 ms have gathered, and before each crossing, so it stays in order with
+  -- the calls. There is no timer (this process blocks on its pipe): a program
+  -- that prints and then spins sends its last lines with the next print, call
+  -- or its end. The first LIVE_MAX bytes only; "done" has the whole text.
+  local LIVE_MAX = 64 * 1024
+  local live
+  local function flush_live()
+    if not live or #live.parts == 0 then return end
+    local text = table.concat(live.parts, "\n")
+    live.parts, live.held, live.at = {}, 0, uv.hrtime()
+    send({ t = "out", text = text })
+  end
+  local function on_print(text)
+    if not live or live.sent >= LIVE_MAX then return end
+    text = text:sub(1, LIVE_MAX - live.sent)
+    live.sent, live.held = live.sent + #text + 1, live.held + #text
+    live.parts[#live.parts + 1] = text
+    if live.held >= 4096 or uv.hrtime() - live.at >= 100e6 then flush_live() end
+  end
+
   -- One crossing, answered by the parent. -> what invoke.call returns
   local function forward(name, args, options)
     local msg = { t = "call", name = tostring(name), args = args,
@@ -58,6 +79,7 @@ function M.main()
       return nil, { code = "validation_error", retryable = false,
                     message = "arguments cannot leave the program: " .. tostring(why) }
     end
+    flush_live()
     local t0 = uv.hrtime()
     if not out:write(f) or not out:flush() then os.exit(0) end
     local reply = read()
@@ -88,7 +110,8 @@ function M.main()
       -- raises (its reply carries `raise`); ours only lets a raised typed
       -- error come back as itself rather than wrapped in another
       local token = "exec-worker:" .. seq
-      tools.open_report(token, { declared_only = false })
+      live = msg.live and { parts = {}, held = 0, sent = 0, at = 0 } or nil
+      tools.open_report(token, { declared_only = false, on_print = live and on_print or nil })
       invoke.forward = forward
       local co = coroutine.create(function()
         return lua_tool({ code = msg.code, timeout_ms = msg.timeout_ms, _report = token })
@@ -102,6 +125,8 @@ function M.main()
         -- it goes straight on (its budgets keep counting)
       end
       invoke.forward = nil
+      flush_live()
+      live = nil
       tools.close_report(token)
       text = type(text) == "string" and text or tostring(text)
       local retire = text:find("^Tool error: %[timeout%]") ~= nil

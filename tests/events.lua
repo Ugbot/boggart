@@ -905,6 +905,26 @@ do
 end
 
 -- ==========================================================================
+-- run:*: a code-mode program that prints and calls a tool (BBONE-175)
+-- ==========================================================================
+do
+  reset()
+  local S = require "mcpserve"
+  local got = {}
+  events.on("run:*", function(name, d) got[name] = d end)
+  bog.tools.register("_events_run_echo", { effect = "pure", run = function() return "ok" end })
+  local r = S.dispatch({ jsonrpc = "2.0", id = 1, method = "tools/call", params = { name = "exec",
+    arguments = { intent = "look", program = "print('hello'); return tools.call('_events_run_echo', {})" } } },
+    S.context({ code_mode = true, config_allow = false }))
+  local v = json.decode(json.encode(r)).result.structuredContent
+  eq(v.status, "done", "the program ran")
+  for _, name in ipairs({ "run:start", "run:output", "run:tool_call", "run:end" }) do
+    ok(got[name] and got[name].run_id == v.run_id, name .. " names its run")
+  end
+  ok(got["run:end"] and got["run:end"].status == "done", "run:end carries the status")
+end
+
+-- ==========================================================================
 -- Coverage: everything events.EVENTS documents was emitted for real above
 -- ==========================================================================
 do
@@ -917,7 +937,7 @@ do
   end
   ok(#missing == 0, "every documented event is emitted by a real code path"
     .. (#missing > 0 and (" -- never saw: " .. table.concat(missing, ", ")) or ""))
-  eq(#names, 43, "the documented event list is the one this suite drove")
+  eq(#names, 47, "the documented event list is the one this suite drove")
 end
 
 -- ---- the fabric bridge (events -> src/lbus.c `bus`) ------------------------

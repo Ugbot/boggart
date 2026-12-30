@@ -20,6 +20,8 @@
 --      resume on start the next prompt sent goes behind them); a restart with
 --      resume_on_start continues the first thread and then runs its
 --      follow-up, and runs the second thread's prompt as its turn.
+--   F. a code-mode run (POST /mcp/code) is going when SIGTERM comes: it is
+--      stopped with the serve, which does not wait for its deadline (BBONE-175).
 --   C. a second signal during the drain exits at once and still kills the
 --      turn's bash child (it would outlive the serve otherwise).
 --
@@ -274,6 +276,17 @@ local function body()
     if not first and l:find("newer E2 prompt", 1, true) then first = l:find("older E2 prompt", 1, true) and "older" or "newer" end
   end
   F.eq(first, "older", "the stored prompt reached the model before the newer one")
+
+  -- F: a code-mode run nobody cancels does not keep the process up
+  local r
+  s, r = F.http("POST", "/mcp/code", { jsonrpc = "2.0", id = 1, method = "tools/call", params = { name = "exec",
+    arguments = { program = "local i = 0; while true do i = i + 1; tools.search('q' .. i) end", intent = "spin",
+      wait_ms = 0, run_timeout_ms = 300000 } } })
+  r = type(r) == "table" and type(r.result) == "table" and r.result.structuredContent or {}
+  F.eq(r.status, "running", "a code-mode run is going")
+  secs = term_and_time()
+  F.ck(secs and secs < 25, "the serve went with the run still going [" .. tostring(secs) .. " s]")
+  if not restart("BOGGART_SERVE_DRAIN_GRACE=10") then return end
 
   -- C: a second signal while draining exits at once, children killed
   s, b = F.http("POST", "/threads", { repo = F.repo, title = "C" })

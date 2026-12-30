@@ -41,6 +41,11 @@
 -- same after the serve restarts. The run, its refusals and every row it writes
 -- to the invocation log carry it.
 --
+-- A run can be watched (BBONE-175): run:start, run:output, run:tool_call and
+-- run:end on the bus, and serve's GET /runs, GET /runs/<id> and
+-- POST /runs/<id>/cancel (M.install). Watchers get heads of the intent and the
+-- program, never the program itself, all through the credential scanner.
+--
 -- Output is paged by bytes: each reply carries at most page_bytes of the
 -- run's output from its cursor, with has_more and next_cursor; the run's
 -- error (when it failed) rides on the last page only, so a client reading
@@ -68,6 +73,11 @@ M.PAGE_BYTES = 16 * 1024         -- default bytes of output per reply
 M.MAX_PAGE_BYTES = 64 * 1024
 M.MAX_PARKED = 32               -- calls that may wait in the inbox at once, all runs
 M.KEEP_DONE = 64                 -- finished runs kept for wait before the oldest go
+M.HEAD_BYTES = 200               -- of the intent, goal and program a watcher is shown
+M.LIVE_MAX = 60 * 1024           -- output of a running program kept for watchers
+M.LIVE_MS = 150                  -- run:output events of one run are at least this far apart
+M.EVENTS_MAX = 500               -- run:output and run:tool_call events one run may emit
+M.PREVIEW_BYTES = 2048           -- output a read-scoped token is shown
 
 M.NAMES = { "exec", "wait", "cancel", "end_task", "show_required_actions" }
 
@@ -161,6 +171,66 @@ local function task_of(st, task_id, a)
   return t
 end
 
+-- Cut `text` at most `max` bytes from `from`, never inside a UTF-8 sequence.
+local function slice(text, from, max)
+  local last = math.min(#text, from + max - 1)
+  if last < #text then
+    while last >= from and (text:byte(last + 1) or 0) >= 0x80 and (text:byte(last + 1) or 0) < 0xC0 do
+      last = last - 1
+    end
+    if last < from then last = math.min(#text, from + max - 1) end -- one huge sequence: cut anyway
+  end
+  return text:sub(from, last), last
+end
+
+-- Client text as a watcher sees it: credentials out, control bytes out, short.
+-- Scanned before it is cut, so a credential across the cut is still seen.
+local function head(text)
+  if type(text) ~= "string" then return nil end
+  local clean = require("secretscan").redact((slice(text, 1, 4096)))
+  return (slice((clean:gsub("[%z\1-\8\11-\31\127]", "?")), 1, M.HEAD_BYTES))
+end
+
+local function emit(name, run, data)
+  if not (bog and bog.events and bog.events.emit) then return end
+  data.run_id, data.task_id, data.caller = run.id, head(run.task_id), run.caller.id
+  pcall(bog.events.emit, name, data)
+end
+
+-- run:output and run:tool_call: a program may print and call in a loop, so
+-- past EVENTS_MAX the run goes on unannounced until its run:end.
+local function progress(run, name, data)
+  if run.events >= M.EVENTS_MAX then return end
+  run.events = run.events + 1
+  emit(name, run, data)
+end
+
+-- What the program printed since the last run:output.
+local function flush_output(run)
+  if #run.pending == 0 then return end
+  local text = table.concat(run.pending, "\n")
+  run.pending, run.flushed_ms = {}, now_ms()
+  progress(run, "run:output", { text = (require("secretscan").redact(text)) })
+end
+
+local function on_print(run, text)
+  if terminal(run) or run.live_full then return end
+  local room = M.LIVE_MAX - #run.live
+  if #text >= room then text = slice(text, 1, math.max(room, 0)); run.live_full = true end
+  run.live = run.live == "" and text or run.live .. "\n" .. text
+  run.pending[#run.pending + 1] = text
+  if now_ms() - run.flushed_ms >= M.LIVE_MS then flush_output(run) end
+end
+
+local function on_call(run, name, result)
+  run.calls = run.calls + 1
+  if not run.pooled then return end
+  flush_output(run)
+  local bad = type(result) == "string" and result:sub(1, 11) == "Tool error:"
+  progress(run, "run:tool_call", { tool = tostring(name):sub(1, 128), n = run.calls, ok = not bad,
+    kind = bad and TR.parse(result).kind or nil })
+end
+
 -- Close a run's OTLP span (lua/otlp.lua) once, with its final status.
 local function finish_span(run)
   if not run.span then return end
@@ -183,6 +253,7 @@ local function finalize(run)
   end
   run.asks = nil
   if run.park_timer then pcall(function() run.park_timer:stop(); run.park_timer:close() end); run.park_timer = nil end
+  if run.timer then pcall(function() run.timer:stop(); run.timer:close() end); run.timer = nil end
   if run.report_token then
     local T = require("tools")
     local rep = T.program_reports[run.report_token]
@@ -197,9 +268,10 @@ local function finalize(run)
     end
   end
   finish_span(run)
-  if bog and bog.events and bog.events.emit then
-    pcall(bog.events.emit, "mcpcode:run_end", { run_id = run.id, status = run.status })
-  end
+  flush_output(run)
+  emit("run:end", run, { status = run.status, kind = run.error and run.error.kind or nil,
+    elapsed_ms = math.floor(run.ended_ms - run.started_ms), calls = run.calls,
+    refused = run.refused and #run.refused or 0, output_bytes = #(run.output or "") })
 end
 
 -- Stop a running run's actor and everything it started.
@@ -309,18 +381,6 @@ local function pump(st, run, wait_ms, request)
   M.tick(st)
 end
 
--- Cut `text` at most `max` bytes from `from`, never inside a UTF-8 sequence.
-local function slice(text, from, max)
-  local last = math.min(#text, from + max - 1)
-  if last < #text then
-    while last >= from and (text:byte(last + 1) or 0) >= 0x80 and (text:byte(last + 1) or 0) < 0xC0 do
-      last = last - 1
-    end
-    if last < from then last = math.min(#text, from + max - 1) end -- one huge sequence: cut anyway
-  end
-  return text:sub(from, last), last
-end
-
 local function cursor_of(run, offset) return run.id .. "@" .. tostring(offset) end
 
 -- A gated call on serve's /mcp/code is asked, not refused (BBONE-173): the ask
@@ -386,7 +446,10 @@ local function park_hooks(run, program)
       for i, r in ipairs(run.asks or {}) do
         if r == rec then
           table.remove(run.asks, i)
-          if #run.asks == 0 then run.deadline_ms = run.deadline_ms + (now_ms() - run.parked_ms) end
+          if #run.asks == 0 then
+            run.deadline_ms = run.deadline_ms + (now_ms() - run.parked_ms)
+            if run.arm_deadline then run.arm_deadline() end
+          end
           break
         end
       end
@@ -440,7 +503,9 @@ local function start(ctx, st, a)
   local run = { id = id, task_id = task_id, intent = a.intent,
                 goal = type(a.goal) == "string" and a.goal or nil, caller = caller_of(ctx),
                 status = "running", started_ms = t0, run_ms = run_ms, deadline_ms = t0 + run_ms,
-                actor = "exec:" .. id .. ":" .. tostring({}), output = "" }
+                actor = "exec:" .. id .. ":" .. tostring({}), output = "",
+                started_at = os.time(), program_head = head(a.program), pooled = M.use_pool(),
+                live = "", pending = {}, flushed_ms = 0, calls = 0, events = 0 }
   st.runs[id] = run
   st.order[#st.order + 1] = id
   -- The run as an OTLP span in its task's trace; the program's tool calls
@@ -455,7 +520,9 @@ local function start(ctx, st, a)
   -- The program's report (lua/tools.lua open_report): declared successes
   -- only, its results logged for shapes, its refusals noted.
   run.report_token = "exec:" .. id .. ":" .. tostring(run)
-  require("tools").open_report(run.report_token, { declared_only = true, pool = M.use_pool() })
+  require("tools").open_report(run.report_token, { declared_only = true, pool = run.pooled,
+    on_call = function(name, r) on_call(run, name, r) end,
+    on_print = run.pooled and function(text) on_print(run, text) end or nil })
   -- The code-mode floor (BBONE-119) rides in the run's authority, so every
   -- call the program makes -- through a coroutine or a nested lua run too --
   -- is refused a shell, an agent start or a full-authority skill body before
@@ -490,6 +557,18 @@ local function start(ctx, st, a)
   end)
   bog.sched = bog.sched or require("sched")
   bog.sched.add(run.actor, co)
+  emit("run:start", run, { intent = head(run.intent), program_head = run.program_head, run_timeout_ms = run_ms })
+  -- On serve nobody turns this module's clock between requests, so the run's
+  -- deadline is a timer there; stdio polls (M.poll).
+  if ctx.transport == "http" then
+    run.timer = require("uv").new_timer()
+    -- set again when an ask is answered: the wait moved the deadline
+    function run.arm_deadline()
+      if not run.timer then return end
+      run.timer:start(math.max(1, math.ceil(run.deadline_ms - now_ms()) + 1), 0, function() reap(st) end)
+    end
+    run.arm_deadline()
+  end
   return run
 end
 
@@ -769,7 +848,7 @@ function M.http_hold(ctx, msg, r, send)
     refresh()
     pcall(send, r)
   end
-  sub = bog.events.on("mcpcode:run_end", function(_, d)
+  sub = bog.events.on("run:end", function(_, d)
     if type(d) == "table" and d.run_id == run.id then finish() end
   end, { desc = "POST /mcp/code holds " .. run.id, source = "mcpcode.lua" })
   -- a call that parks now is news; one already parked was reported, and this
@@ -782,6 +861,109 @@ function M.http_hold(ctx, msg, r, send)
     or math.min(wait_ms, math.max(1, math.ceil(run.deadline_ms - now_ms()) + 1))
   uv.timer_start(timer, math.max(1, left), 0, finish)
   return true
+end
+
+-- ---- serve's /runs (BBONE-175) ---------------------------------------------
+M.API = "runs/1"
+local STATUSES = { running = true, done = true, failed = true, cancelled = true, timeout = true }
+
+-- What there is to show of a run's output: the program's answer once it has
+-- one, else what it printed before it was stopped or failed, or so far. The
+-- answer went through the credential scanner with the tool call; the rest did
+-- not.
+local function shown_output(run)
+  if run.output ~= "" then return run.output end
+  return (require("secretscan").redact(run.live))
+end
+
+-- A run as a watcher sees it: no program, no output.
+local function row(run)
+  local e = run.error
+  local T = package.loaded["tools"]
+  local rep = run.report_token and T and T.program_reports[run.report_token] or nil
+  local refused = rep and rep.refused or run.refused or {}
+  local t = now_ms()
+  return { run_id = run.id, task_id = head(run.task_id), caller = run.caller.id, caller_token = run.caller.token,
+    intent = head(run.intent), goal = head(run.goal), program_head = run.program_head, status = run.status,
+    started_at = run.started_at, elapsed_ms = math.floor((run.ended_ms or t) - run.started_ms),
+    run_timeout_ms = run.run_ms,
+    remaining_ms = not terminal(run) and math.max(0, math.floor(run.deadline_ms - t)) or nil,
+    calls = run.calls, refused = #refused,
+    output_bytes = #shown_output(run),
+    cancelled_by = run.cancelled_by, error = e and { kind = e.kind, message = head(tostring(e.message)) } or nil }
+end
+
+-- install(C, contexts): contexts() -> the code-mode contexts this serve has.
+function M.install(C, contexts)
+  local JSON = { content_type = "application/json" }
+  local function answer_json(status, v) v.api = M.API; return status, json.encode(v), JSON end
+  local function find(id)
+    for _, ctx in ipairs(contexts()) do
+      local st = ctx.code
+      if st then reap(st) end
+      if st and st.runs[id] then return st.runs[id] end
+    end
+  end
+
+  -- The serve is ending (lua/serveloop.lua). A run is an actor of its own: one
+  -- left going would keep the process up until its deadline.
+  function C.stop_runs()
+    for _, ctx in ipairs(contexts()) do M.shutdown(ctx) end
+  end
+
+  C.route("GET", "/runs", function(req)
+    local q = C.parse_query(req.query) or {}
+    if q.status ~= nil and not STATUSES[q.status] then
+      return answer_json(400, { error = "status is running, done, failed, cancelled or timeout" })
+    end
+    local out, live = {}, 0
+    for _, ctx in ipairs(contexts()) do
+      local st = ctx.code
+      if st then
+        reap(st)
+        for i = #st.order, 1, -1 do
+          local run = st.runs[st.order[i]]
+          if run then
+            if not terminal(run) then live = live + 1 end
+            if (q.status == nil or run.status == q.status) and (q.task_id == nil or run.task_id == q.task_id) then
+              out[#out + 1] = row(run)
+            end
+          end
+        end
+      end
+    end
+    return answer_json(200, { runs = #out > 0 and out or json.array, running = live })
+  end, "code-mode runs, newest first: ?status=running|done|failed|cancelled|timeout&task_id=")
+
+  C.route("GET", "/runs/([^/]+)", function(req, id)
+    local run = find(id)
+    if not run then return answer_json(404, { error = "no such run" }) end
+    local q = C.parse_query(req.query) or {}
+    local shown = setmetatable({ output = shown_output(run) }, { __index = run })
+    local offset, page = 0, clamp(q.page_bytes, 1, M.MAX_PAGE_BYTES, M.PAGE_BYTES)
+    local reader = req.scope == "read"
+    if reader then page = math.min(page, M.PREVIEW_BYTES)
+    else
+      local bad
+      offset, bad = cursor_offset(shown, q.cursor)
+      if not offset then return answer_json(400, { error = bad.structuredContent.message }) end
+    end
+    local v, r = view(shown, offset, page), row(run)
+    r.output, r.offset, r.total_bytes, r.has_more = v.output, v.offset, v.total_bytes, v.has_more
+    if reader then r.preview = true else r.next_cursor = v.next_cursor end
+    return answer_json(200, { run = r })
+  end, "one code-mode run with a page of its output (what it has printed, until it answers): ?cursor=&page_bytes=; "
+    .. "a read-scoped token gets the first 2 KB")
+
+  C.route("POST", "/runs/([^/]+)/cancel", function(req, id)
+    local run = find(id)
+    if not run then return answer_json(404, { error = "no such run" }) end
+    local by = require("approvals").decider(req)
+    if not terminal(run) then run.cancelled_by = by end
+    local stopped = stop(run, "cancelled", { kind = "cancelled", status = 499,
+      message = "cancelled by " .. tostring(by.principal or ("token:" .. tostring(by.token))) })
+    return answer_json(200, { cancelled = stopped, run = row(run) })
+  end, "stop a running code-mode run; one that had ended is left as it was (cancelled: false)")
 end
 
 -- Stop every running run (the server is going away).

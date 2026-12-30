@@ -374,7 +374,7 @@ end
 function M.drain_allowed(req)
   local p = req.path or ""
   if p == "/shutdown" or p == "/cancel" then return true end
-  if p:match("^/threads/[^/]+/cancel$") then return true end
+  if p:match("^/threads/[^/]+/cancel$") or p:match("^/runs/[^/]+/cancel$") then return true end
   if p:match("^/threads/[^/]+/approvals/[^/]+$") or p:match("^/approvals/[^/]+$") then return true end
   if p:match("^/threads/[^/]+/questions/[^/]+$") or p:match("^/questions/[^/]+$") then return true end
   return false
@@ -1281,6 +1281,14 @@ M.route("POST", "/mcp/code", function(req)
   return mcp_code_post(req, mcp_code_context())
 end, "MCP code mode (Streamable HTTP): exec, wait, cancel, end_task, show_required_actions")
 
+-- those runs, listed, read and stopped: GET /runs, GET /runs/:id,
+-- POST /runs/:id/cancel (BBONE-175)
+require("mcpcode").install(M, function()
+  local out = { mcp_code_ctx }
+  if mcp_ctx and mcp_ctx.code_mode then out[#out + 1] = mcp_ctx end
+  return out
+end)
+
 M.route("POST", "/mcp", function(req)
   local ctx = mcp_context()
   if ctx.code_mode then return mcp_code_post(req, ctx) end
@@ -1377,7 +1385,7 @@ local ring, ring_seq, ring_bytes, epoch = {}, 0, 0, nil
 local filtered = {}            -- channel -> { rx = {patterns}|nil, pending = bool, read = bool }
 -- Events a read-scoped token never gets, live or replayed: a command's whole
 -- output as it runs. It still gets tool:result with its preview (BMUX-306).
-M.WITHHELD_READ = { ["tool:output"] = true }
+M.WITHHELD_READ = { ["tool:output"] = true, ["run:output"] = true }
 local next_channel = 0
 
 local function topics_rx(spec)

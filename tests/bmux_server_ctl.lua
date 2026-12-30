@@ -58,7 +58,7 @@ local ok,failure=xpcall(function()
   send('"$B" ctl run --provider claude --name t -- sleep 3 & P=$!\n')
   local listed
   await(function()
-    send('"$B" ctl agents > list.json\n')
+    send('"$B" ctl agents > list.tmp && mv list.tmp list.json\n')
     local text=read(dir..'/work/list.json');local good,page=pcall(json.decode,text or '')
     if good and type(page)=='table' and page.total==1 then listed=page.agents[1];return true end
     uv.sleep(100)

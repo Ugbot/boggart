@@ -355,6 +355,8 @@ function M.start(opts)
     -- Stopping: a thread push still talking to its remote dies with the
     -- daemon instead of outliving it in its own process group.
     pcall(require("threadops").shutdown)
+    -- so does a code-mode run (POST /mcp/code), which would hold the process
+    if control.stop_runs then pcall(control.stop_runs) end
     for _, s in ipairs(subs) do pcall(bog.events.off, s) end
     h.ended = true
   end)

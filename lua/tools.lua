@@ -1137,6 +1137,7 @@ local function deliver(run,name,r)
   local rep=run.report
   if not rep then return r end
   if rep.results then rep.results:add(name,r) end
+  if rep.on_call then pcall(rep.on_call,name,r) end
   if type(r)=="string" and r:sub(1,11)=="Tool error:" then
     if r:find("^Tool error:%s*%[permission_error%]") and #rep.refused<32 then
       rep.refused[#rep.refused+1]={tool=tostring(name),message=r:sub(1,300)}
@@ -1212,11 +1213,14 @@ M.new_run=new_run
 -- report under a token and passes the token as the lua tool's `_report`
 -- argument. Only a host opens one, so a model naming a token gets nothing:
 -- an unknown token is ignored. opts.declared_only raises tool failures into
--- the program (see deliver). The host closes the report when it is done.
+-- the program (see deliver). opts.on_call(name, result) hears each tools.call
+-- as it is delivered and opts.on_print(text) each piece the program prints, as
+-- it prints it. The host closes the report when it is done.
 M.program_reports=M.program_reports or {}
 function M.open_report(token,opts)
   opts=opts or {}
   local rep={declared_only=opts.declared_only and true or false,pool=opts.pool and true or false,
+    on_call=opts.on_call,on_print=opts.on_print,
     results=require("resultshape").recorder(),refused={}}
   M.program_reports[token]=rep
   return rep
@@ -3268,7 +3272,7 @@ local function pooled_lua(code, a, rep)
     local result,err=require("invoke").call(nil,msg.name,msg.args)
     return {t="reply",result=result,err=err}
   end
-  local text,why=pool.run({code=code,timeout_ms=M.deadline_ms(a.timeout_ms)},function(msg)
+  local text,why=pool.run({code=code,timeout_ms=M.deadline_ms(a.timeout_ms),on_print=rep and rep.on_print},function(msg)
     local co=coroutine.running()
     local prev=run_scopes[co]
     run_scopes[co]=run
@@ -3301,6 +3305,7 @@ local function tool_lua(a)
     output_bytes=output_bytes+#value
     if output_bytes>M.LIMITS.result_bytes then native_limit("printed output bound exceeded") end
     out[#out+1]=value
+    if rep and rep.on_print then pcall(rep.on_print,value) end
   end
   env.print = function(...)
     local n, parts = select("#", ...), {}

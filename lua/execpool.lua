@@ -27,6 +27,8 @@
 --   M.run({ code=, timeout_ms= }, admit) -> text | nil, why
 --     admit(msg) -> reply: called for each crossing, on the calling coroutine
 --     (it may yield, like any tool call).
+--     spec.on_print(text): what the program prints, as it arrives (the first
+--     64 KB; the returned text has all of it).
 --   M.stats() -> { live, idle, busy, spawned, killed, max }
 --   M.shutdown()  close every worker (they exit on EOF)
 local wire = require("execwire")
@@ -257,7 +259,8 @@ function M.run(spec, admit)
     owned[owner][w] = true
   end
   refill()
-  local ok, err = send(w, { t = "run", code = spec.code, timeout_ms = spec.timeout_ms })
+  local ok, err = send(w, { t = "run", code = spec.code, timeout_ms = spec.timeout_ms,
+    live = spec.on_print and true or nil })
   if not ok then kill(w); return nil, err end
   while true do
     local msg, werr = await(w)
@@ -266,6 +269,8 @@ function M.run(spec, admit)
       local reply = admit(msg)
       if w.dead then return nil, died_why(w) end
       send(w, reply)
+    elseif msg.t == "out" and type(msg.text) == "string" then
+      if spec.on_print then pcall(spec.on_print, msg.text) end
     elseif msg.t == "done" then
       if owner and owned[owner] then
         owned[owner][w] = nil

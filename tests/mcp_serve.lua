@@ -11,6 +11,8 @@
 --     structuredContent carries ok, answer and session_id (#6045)
 --   * boggart_sessions lists that session; boggart_transcript returns its
 --     messages (#6046)
+--   * serve: GET /runs, GET /runs/:id, POST /runs/:id/cancel and the run:*
+--     events over code-mode runs; a read token looks and gets a preview (BBONE-175)
 --   * serve: POST /mcp with the bearer lists the same tools; without it 401;
 --     /routes names POST /mcp; an allowed bash is still refused there (#6047)
 --
@@ -262,6 +264,129 @@ local function body()
   eq(xsc.status, "failed", "wait over HTTP: a failed read fails the run [" .. F.oneline(json.encode(b)) .. "]")
   ck(type(xsc.error) == "table" and xsc.error.kind ~= "runtime_error",
      "wait over HTTP: with the read's own kind [" .. F.oneline(json.encode(xsc.error)) .. "]")
+  -- BBONE-175: the same runs over /runs, and their events on GET /events
+  do
+    local ev = root .. "/runs.sse"
+    local rtok
+    do
+      local code = F.shc(string.format("cd %q && %s %q serve pair --scope read </dev/null", root, F.env, F.bin)):match("#pair=(%x+)")
+      local raw = F.sh(string.format("curl -s --max-time 60 -X POST -H %s %s", F.q("Authorization: Bearer " .. tostring(code)), F.q(F.base .. "/pair")))
+      local okj, v = pcall(json.decode, raw)
+      rtok = okj and type(v) == "table" and v.token
+      ck(rtok, "a read token for /runs")
+    end
+    local function as_reader(method, path)
+      local raw = F.sh(string.format("curl -s --max-time 60 -X %s -H %s -w '\\n%%{http_code}' %s", method,
+        F.q("Authorization: Bearer " .. tostring(rtok)), F.q(F.base .. path)))
+      local text, code = raw:match("^(.*)\n(%d%d%d)$")
+      local okj, v = pcall(json.decode, text or "")
+      return tonumber(code), okj and v or text
+    end
+    local pids = {}
+    for name, tok in pairs({ [ev] = F.token, [ev .. ".read"] = rtok }) do
+      local p = io.popen(string.format("curl -sN --max-time 300 -H %s %s >%s 2>/dev/null & echo $!",
+        F.q("Authorization: Bearer " .. tostring(tok)), F.q(F.base .. "/events?topics=run:*"), F.q(name)))
+      pids[#pids + 1] = p:read("l"); p:close()
+      ck(F.wait_for(function() return (F.read(name) or "") ~= "" end), "a run:* stream opened")
+    end
+    local function events(run_id, path)
+      local out = {}
+      for l in (F.read(path or ev) or ""):gmatch("data: ([^\n]+)") do
+        local okj, e = pcall(json.decode, l)
+        if okj and type(e) == "table" and type(e.data) == "table" and e.data.run_id == run_id then out[#out + 1] = e end
+      end
+      return out
+    end
+    local function exec(args)
+      local _, x = F.http("POST", "/mcp/code", { jsonrpc = "2.0", id = 16, method = "tools/call",
+        params = { name = "exec", arguments = args } }, 60)
+      return type(x) == "table" and x.result and x.result.structuredContent or {}
+    end
+    -- a program that prints, calls a tool and goes on until it is stopped
+    local secret = "ghp_" .. string.rep("Ab1", 12)
+    local spin = "-- the head " .. secret .. "\nprint('line one')\ntools.search('read')\n"
+      .. "pcall(tools.call, 'read', { path = 'no/such' })\nprint('" .. secret .. "')\nprint('line two')\n"
+      .. "pcall(tools.call, 'read', { path = 'no/such' })\nlocal i = 0; while true do i = i + 1; tools.search('q' .. i) end"
+    local r = exec({ program = spin, intent = "watch me", goal = "a goal", wait_ms = 0, task_id = "seen" })
+    eq(r.status, "running", "/runs: the run goes on")
+    local row
+    ck(F.wait_for(function()
+      local _, l = F.http("GET", "/runs?status=running")
+      for _, x in ipairs(type(l) == "table" and type(l.runs) == "table" and l.runs or {}) do if x.run_id == r.run_id then row = x end end
+      return row and row.calls == 2
+    end), "/runs lists it with its calls [" .. F.oneline(json.encode(row)) .. "]")
+    row = row or {}
+    eq(row.status, "running", "/runs: running")
+    eq(row.caller, r.caller, "/runs: the caller")
+    eq(row.intent, "watch me", "/runs: the intent")
+    ck(tostring(row.program_head):find("^%-%- the head"), "/runs: the head of the program")
+    eq(row.run_timeout_ms, 300000, "/runs: its time budget")
+    ck((tonumber(row.remaining_ms) or 0) > 0 and row.remaining_ms <= 300000, "/runs: what is left of it")
+    ck(math.type(row.started_at) == "integer" and (tonumber(row.elapsed_ms) or -1) >= 0, "/runs: when it started")
+    ck(row.output == nil, "/runs: the list carries no output")
+    local s1, one = F.http("GET", "/runs/" .. r.run_id)
+    eq(s1, 200, "GET /runs/:id")
+    ck(type(one) == "table" and one.run and tostring(one.run.output):find("line one\n.*line two"),
+      "GET /runs/:id shows what a running program printed [" .. F.oneline(json.encode(one)) .. "]")
+    ck(F.wait_for(function() return #events(r.run_id) >= 4 end), "run events reach GET /events")
+    local kinds, printed = {}, {}
+    for _, e in ipairs(events(r.run_id)) do
+      kinds[#kinds + 1] = e.event
+      if e.event == "run:output" then printed[#printed + 1] = e.data.text end
+      if e.event == "run:tool_call" then
+        eq(e.data.tool, "read", "run:tool_call names the tool"); eq(e.data.ok, false, "...and that it failed")
+      end
+    end
+    eq(kinds[1], "run:start", "run:start comes first")
+    ck(table.concat(kinds, " "):find("run:output.*run:tool_call.*run:output"), "output and calls in order [" .. table.concat(kinds, " ") .. "]")
+    ck(table.concat(printed):find("line one", 1, true) and table.concat(printed):find("line two", 1, true), "run:output carries the text")
+    -- a reader sees the run, a preview, and cannot stop it
+    local s2, seen = as_reader("GET", "/runs/" .. r.run_id)
+    eq(s2, 200, "a read token can look at a run")
+    eq((as_reader("POST", "/runs/" .. r.run_id .. "/cancel")), 403, "...and cannot cancel it")
+    ck(F.wait_for(function() return #events(r.run_id, ev .. ".read") >= 3 end), "a read token gets run events")
+    for _, e in ipairs(events(r.run_id, ev .. ".read")) do ck(e.event ~= "run:output", "...without run:output") end
+    -- cancel
+    local s3, gone = F.http("POST", "/runs/" .. r.run_id .. "/cancel", {})
+    eq(s3, 200, "POST /runs/:id/cancel")
+    eq(type(gone) == "table" and gone.cancelled, true, "cancel: it was running")
+    eq(type(gone) == "table" and gone.run and gone.run.status, "cancelled", "cancel: the run is cancelled")
+    eq(type(gone) == "table" and gone.run and type(gone.run.cancelled_by) == "table" and gone.run.cancelled_by.principal, r.caller, "cancel: by whom")
+    ck(F.wait_for(function() local es = events(r.run_id); return es[#es] and es[#es].event == "run:end" end), "run:end comes last")
+    local es = events(r.run_id)
+    eq(es[#es].data.status, "cancelled", "run:end: the status")
+    _, one = F.http("GET", "/runs/" .. r.run_id)
+    ck(type(one) == "table" and one.run and tostring(one.run.output):find("line two", 1, true), "a cancelled run keeps what it had printed")
+    s3, gone = F.http("POST", "/runs/" .. r.run_id .. "/cancel", {})
+    eq(type(gone) == "table" and gone.cancelled, false, "cancel again: it had ended")
+    -- output is paged, and a reader gets its first 2 KB only
+    local big = exec({ program = "return string.rep('x', 9000)", intent = "big" })
+    local _, p1 = F.http("GET", "/runs/" .. tostring(big.run_id) .. "?page_bytes=5000")
+    p1 = type(p1) == "table" and p1.run or {}
+    eq(#tostring(p1.output), 5000, "a page of the output"); eq(p1.has_more, true, "...with more")
+    local _, p2 = F.http("GET", "/runs/" .. tostring(big.run_id) .. "?cursor=" .. tostring(p1.next_cursor))
+    p2 = type(p2) == "table" and p2.run or {}
+    eq(#tostring(p2.output), 4000, "...and the rest from its cursor")
+    _, seen = as_reader("GET", "/runs/" .. tostring(big.run_id) .. "?page_bytes=60000&cursor=" .. tostring(p1.next_cursor))
+    seen = type(seen) == "table" and seen.run or {}
+    eq(#tostring(seen.output), 2048, "a read token gets a preview")
+    eq(seen.offset, 0, "...the start of it, whatever cursor it asks for"); eq(seen.next_cursor, nil, "...and no cursor")
+    -- a run nobody follows still ends at its deadline
+    local late = exec({ program = "local i = 0; while true do i = i + 1; tools.search('q' .. i) end", intent = "late", run_timeout_ms = 1500, wait_ms = 0 })
+    ck(F.wait_for(function() local x = events(late.run_id); return x[#x] and x[#x].event == "run:end" end), "a run past its deadline ends with nobody asking")
+    local x = events(late.run_id)
+    eq(x[#x] and x[#x].data.status, "timeout", "...as a timeout")
+    -- the secret in the program and its output is in no row, page or event
+    local _, all = F.http("GET", "/runs")
+    local _, page = F.http("GET", "/runs/" .. r.run_id)
+    for what, v in pairs({ list = json.encode(all), page = json.encode(page), events = F.read(ev) or "" }) do
+      ck(not v:find(secret, 1, true), "a credential is redacted in the " .. what)
+    end
+    eq((F.http("GET", "/runs/run-nope")), 404, "an unknown run is 404")
+    eq((F.http("GET", "/runs?status=odd")), 400, "an unknown status is 400")
+    eq((F.http("GET", "/runs/" .. tostring(big.run_id) .. "?cursor=" .. r.run_id .. "@0")), 400, "another run's cursor is 400")
+    for _, pid in ipairs(pids) do os.execute("kill " .. pid .. " 2>/dev/null") end
+  end
   s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", id = 15, method = "tools/list" })
   local still = {}
   for _, t in ipairs(type(b) == "table" and b.result and b.result.tools or {}) do still[t.name] = true end

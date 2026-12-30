@@ -25,7 +25,7 @@ local PARAM_AFTER = {
   workflows = "name", gc = "op", open = "op", integrate = "op", ops = "op",
   queue = "item_id", commits = "sha", turns = "turn", comments = "comment_id",
   files = "path", approvals = "request_id", questions = "question_id",
-  tasks = "key", servers = "name", terminals = "terminal_id",
+  tasks = "key", runs = "run_id", servers = "name", terminals = "terminal_id",
   attachments = "attachment_id", checkpoints = "host_id",
 }
 

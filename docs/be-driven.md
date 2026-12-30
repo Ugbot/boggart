@@ -246,6 +246,37 @@ When an `exec` or `wait` finds its run still going, the reply is held off the
 loop until the run ends or `wait_ms` passes, so `wait_ms` means the same over
 HTTP as it does over stdio.
 
+### Watching runs: `/runs` (BBONE-175)
+
+Anyone with a token of the serve can see its code-mode runs, whoever started
+them:
+
+| route | what |
+|---|---|
+| `GET /runs` | `{api: "runs/1", running, runs}`, newest first. `?status=` (`running`, `done`, `failed`, `cancelled`, `timeout`) and `?task_id=` narrow it |
+| `GET /runs/<run_id>` | `{run}`: the row with a page of its output. `?cursor=` and `?page_bytes=` page it as `wait` does. Until the program answers, its output is what it has printed so far, and a run that failed or was stopped keeps that |
+| `POST /runs/<run_id>/cancel` | `{cancelled, run}`. Stops a running run. `cancelled` is false when it had already ended |
+
+A row has `run_id`, `task_id`, `caller`, `caller_token`, `intent`, `goal`,
+`program_head`, `status`, `started_at`, `elapsed_ms`, `run_timeout_ms`,
+`remaining_ms` while it runs, `calls`, `refused`, `output_bytes`, `error`
+(`{kind, message}`) and, when it was stopped here, `cancelled_by`. The
+intent, goal and program are shown to their first 200 bytes, with credentials
+redacted. A read-scoped token may look, gets the first 2 KB of an output and no
+cursor, and cannot cancel. The runs are the ones `wait` still knows: `end_task`
+forgets its task's runs here too, the oldest finished runs go past 64, and a
+restart starts empty. A serve that stops (SIGTERM, `POST /shutdown`) stops its
+runs with it: a held `exec` or `wait` is answered `cancelled`. The invocation log keeps what the runs did.
+
+`GET /events?topics=run:*` follows them: `run:start`, `run:output` (what the
+program printed, batched, the first 60 KB; not sent to a read-scoped token),
+`run:tool_call` (the tool's name and whether it failed, never its arguments or
+result) and `run:end`, all with `run_id`, `task_id` and `caller`. A run emits
+at most 500 output and call events, then goes on without them to its `run:end`.
+A program that prints and then computes without printing or calling a tool
+shows its last lines when it next does either. With `BOGGART_EXEC_POOL=0` there
+are only `run:start` and `run:end`.
+
 The serve loop cannot run a whole turn inside a request, so there
 `boggart_run` queues the turn (as `POST /prompt` does) and the reply waits
 for it, off the loop, up to `wait_s` seconds (default 50,
