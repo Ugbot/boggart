@@ -40,14 +40,15 @@ M.NET_TIMEOUT_S = 120  -- git push and ls-remote (the old /push used 120 too)
 -- timeout bounds it.
 --
 -- net (push, ls-remote) adds the network child's environment and an optional
--- tag: net = { tag = "..." }. See M.net_env.
-function M.run_git(dir, args, timeout_s, net)
+-- tag: net = { tag = "..." }. See M.net_env. raw keeps stderr out of the
+-- output of a git that succeeded.
+function M.run_git(dir, args, timeout_s, net, raw)
   local argv = { "git" }
   for _, v in ipairs(args) do argv[#argv + 1] = v end
   local timeout = tonumber(timeout_s) or M.TIMEOUT_S
   -- never the serve's GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE: a child that
   -- inherits them acts on another repository (BMUX-130, BMUX-237)
-  local spec = { argv = argv, cwd = dir, timeout_s = timeout, env = M.git_env() }
+  local spec = { argv = argv, cwd = dir, timeout_s = timeout, env = M.git_env(), split_err = raw or nil }
   if net then spec.env, spec.tag = M.net_env(dir), net.tag end
   local okp, r = pcall(require("proc").run, spec)
   if not okp then return nil, "git could not start: " .. tostring(r) end
@@ -68,7 +69,7 @@ end
 -- (lua/work.lua), and inline again inside work.atomic, which a turn's
 -- begin/end use because they must not let another turn in between.
 -- A git that did not finish comes back as (reason, -1). raw keeps the output's
--- last line ends, which a patch needs.
+-- last line ends, which a patch needs, and leaves git's warnings out of it.
 local offloop = setmetatable({}, { __mode = "k" })
 
 -- offloop(fn, ...) -> fn's results. Runs fn with git_any off the loop for
@@ -91,7 +92,7 @@ end
 
 function M.git_any(dir, args, timeout_s, raw)
   if M.is_offloop() then
-    local out, code = M.run_git(dir, args, timeout_s)
+    local out, code = M.run_git(dir, args, timeout_s, nil, raw)
     if out == nil then return tostring(code or "git did not finish"), -1 end
     -- the C git.run's shape exactly: trailing newlines dropped
     return raw and out or (out:gsub("[\r\n]+$", "")), code

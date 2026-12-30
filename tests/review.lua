@@ -232,6 +232,17 @@ do
   local function check(label)
     applies(label .. ", blank context last", (review.file(view, "tail.txt") or {}).patch, "tail.txt", "one\nTWO\n\n\n\n")
     applies(label .. ", CRLF last", (review.file(view, "crlf.txt") or {}).patch, "crlf.txt", "one\r\ntwo\r\n")
+    -- what git says on stderr (a warning; here its trace) stays out of a patch,
+    -- and is still there when git fails
+    local uv, ship = require("uv"), require("ship")
+    uv.os_setenv("GIT_TRACE", "1")
+    local out, code = ship.git_any(wt2, { "diff" }, 30, true)
+    local bad, bcode = ship.git_any(wt2, { "diff", "no-such-revision" }, 30, true)
+    uv.os_unsetenv("GIT_TRACE")
+    eq(code, 0, label .. ": git diff ran")
+    eq(out:sub(1, 11), "diff --git ", label .. ": the patch starts the output")
+    eq(out:find("trace:", 1, true), nil, label .. ": git's own messages are not in it")
+    ok(bcode ~= 0 and bad:find("no-such-revision", 1, true), label .. ": a failure still says why")
     applies(label .. ", the whole thread", (review.thread(view) or {}).patch, "tail.txt", "one\nTWO\n\n\n\n")
   end
   check("inline")

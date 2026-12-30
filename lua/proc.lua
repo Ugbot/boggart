@@ -14,7 +14,8 @@
 --   local h = proc.start(cmd, timeout_sec)      -- shell, inherited env
 --   local h = proc.start{ argv = {...} | cmd = "...", cwd = dir,
 --                         env = { NAME = value }, timeout_s = n, grace_s = n,
---                         out_path = file, out_cap = bytes, tag = "owner:..." }
+--                         out_path = file, out_cap = bytes, tag = "owner:...",
+--                         split_err = true }
 --   h:poll()    -> "running" | "done"      (never blocks)
 --   h:wait()    -> result                  (blocks; drives the loop itself)
 --   h:result()  -> { out=, code=, timed_out=, truncated=,
@@ -40,6 +41,7 @@ local caps = sys.caps()
 local M = {}
 
 M.MAX_OUTPUT = 16 * 1024 * 1024 -- match the old sys.exec cap
+M.MAX_ERR = 64 * 1024   -- of a stderr kept apart (split_err)
 
 -- Live children started with spec.tag, so their owner can find and stop them
 -- without holding the handle (a caller several layers down started them).
@@ -147,6 +149,10 @@ function Proc:result()
     timed_out = self.timed_out or false,
     truncated = self.truncated or false,
   }
+  if self.err_chunks then
+    r.err = table.concat(self.err_chunks)
+    if r.code ~= 0 then r.out = r.out .. r.err end
+  end
   if self.out_cap then
     r.out_path, r.out_bytes = self.out_path, self.nbytes
   end
@@ -236,10 +242,18 @@ local function spool(self, chunk)
   self.spooled = self.spooled + #chunk
 end
 
-local function on_read(self)
+-- err_chunks: where the stderr of a child started with split_err goes
+local function on_read(self, err_chunks)
   return function(err, chunk)
     if err then self.read_err = err; self.eofs = self.eofs + 1; return end
     if not chunk then self.eofs = self.eofs + 1; return end -- EOF
+    if err_chunks then
+      -- diagnostics: the first of them are enough, and never end the child
+      if err_chunks.n < M.MAX_ERR then
+        err_chunks[#err_chunks + 1] = chunk; err_chunks.n = err_chunks.n + #chunk
+      end
+      return
+    end
     if self.out_cap then spool(self, chunk); return end
     if self.nbytes >= M.MAX_OUTPUT then
       if not self.truncated then self.truncated = true; self:kill("sigkill") end
@@ -384,9 +398,12 @@ function M.start(cmd, timeout_sec)
   self.owner = sched and sched.current and sched.current() or nil
   if type(spec.tag) == "string" and spec.tag ~= "" then tagged[self] = spec.tag end
   -- stderr folds into the same buffer, as sys.exec did: the model wants the
-  -- diagnostics interleaved with the output, not separated.
+  -- diagnostics interleaved with the output, not separated. spec.split_err
+  -- keeps it apart, for output that is data (a patch): result().err, and at
+  -- the end of result().out when the child failed.
+  if spec.split_err then self.err_chunks = { n = 0 } end
   uv.read_start(self.stdout, on_read(self))
-  uv.read_start(self.stderr, on_read(self))
+  uv.read_start(self.stderr, on_read(self, self.err_chunks))
 
   if timeout_sec and timeout_sec > 0 then
     self.timer = uv.new_timer()

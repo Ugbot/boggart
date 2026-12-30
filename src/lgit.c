@@ -333,7 +333,7 @@ static int git_spawn(const char *cwd, char *const *argv, const gitopts *o,
  * single extra environment entry (used for GIT_INDEX_FILE; it is the only way a
  * repo-redirecting variable reaches the child, see git_scrub_vars). */
 static int git_exec_with(const char *cwd, const char *const *set, char *const *argv,
-                         const char *extra_env, gbuf *out, long *code) {
+                         const char *extra_env, int split, gbuf *out, long *code) {
   size_t n = 0, m = 0;
   while (argv[n]) n++;
   while (set[m]) m++;
@@ -343,7 +343,7 @@ static int git_exec_with(const char *cwd, const char *const *set, char *const *a
   memcpy(a + 1, set, m * sizeof(char *));
   memcpy(a + 1 + m, argv + 1, n * sizeof(char *));   /* the NULL too */
   const char *env[] = { extra_env, NULL };
-  gitopts o = { env, 0, 0 };
+  gitopts o = { env, 0, split };
   int r = git_spawn(cwd, a, &o, out, code);
   free(a);
   return r;
@@ -352,13 +352,13 @@ static int git_exec_with(const char *cwd, const char *const *set, char *const *a
 static int git_exec(const char *cwd, char *const *argv, const char *extra_env,
                     gbuf *out, long *code) {
   static const char *const set[] = { NO_FSMONITOR, NO_HOOKS, NULL };
-  return git_exec_with(cwd, set, argv, extra_env, out, code);
+  return git_exec_with(cwd, set, argv, extra_env, 0, out, code);
 }
 
 /* git on somebody's behalf (git.run, a worktree added): its hooks run. */
-static int git_exec_user(const char *cwd, char *const *argv, gbuf *out, long *code) {
+static int git_exec_user(const char *cwd, char *const *argv, int split, gbuf *out, long *code) {
   static const char *const set[] = { NO_FSMONITOR, NULL };
-  return git_exec_with(cwd, set, argv, NULL, out, code);
+  return git_exec_with(cwd, set, argv, NULL, split, out, code);
 }
 
 /* Trim one trailing newline, the common git-output shape. */
@@ -990,7 +990,8 @@ static void gitjob_run(void *p) {
     if (!argv) { j->rc = UV_ENOMEM; return; }
     argv[0] = "git";
     for (int i = 0; i < j->nargs; i++) argv[i + 1] = j->args[i];
-    j->rc = git_exec_user(j->dir, argv, &j->out, &j->code);
+    /* raw output is a patch to apply: a warning of git's must not land in it */
+    j->rc = git_exec_user(j->dir, argv, j->raw, &j->out, &j->code);
     free(argv);
     return; }
   case GJ_READ:
@@ -1042,7 +1043,7 @@ static void gitjob_run(void *p) {
     char *argv_b[] = { "git", "worktree", "add", "-b", j->branch, j->path, j->ref, NULL };
     char *argv_d[] = { "git", "worktree", "add", j->path, j->ref, NULL };
     gbuf out; long code = -1; memset(&out, 0, sizeof out);
-    if (git_exec_user(j->dir, j->branch ? argv_b : argv_d, &out, &code) != 0 || code != 0)
+    if (git_exec_user(j->dir, j->branch ? argv_b : argv_d, 0, &out, &code) != 0 || code != 0)
       gj_fail(j, "worktree add failed: %s", out.data);
     free(out.data);
     /* Killed at the deadline, it may leave the worktree registered (locked,
