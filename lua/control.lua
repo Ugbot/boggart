@@ -251,6 +251,9 @@ function M.mode_changing(req)
   -- Trusting a repository's project command (BMUX-53) lets that text run
   -- again without asking: the same lasting widening.
   if method == "POST" and path:match("^/threads/[^/]+/commands/run$") then return body_table(req).trust == true end
+  -- A trigger that runs a command (lua/triggerrun.lua) carries that command
+  -- into every later delivery, a build's verify command included.
+  if method == "POST" and path == "/triggers" then return type(body_table(req).run) == "table" end
   if (method == "POST" and path == "/threads") or (method == "PATCH" and path:match("^/threads/[^/]+$")) then
     local b = body_table(req)
     return b.mode ~= nil
@@ -1012,17 +1015,26 @@ M.route("POST", "/triggers", function(req)
     if not tg then return err(400, why) end
     if tg.thread and not require("threadstore").get(tg.thread) then return err(404, "no thread " .. tg.thread) end
   end
+  if type(body.run) == "table" then
+    local spec, why = require("triggerrun").check(body.run, body.when)
+    if not spec then return err(400, why) end
+    if body.target ~= nil then return err(400, "a command runs in run.repo and takes no `target`") end
+    if sys.stat(spec.repo) ~= "dir" then return err(400, "run.repo is not a directory on this machine") end
+  end
   local t = T.add(body.name, body.when, body.run, { enabled = body.enabled ~= false,
     authority_binding=client_binding, restrictions=deferred.capture(client_binding), target = body.target })
   return ok({ trigger = { name = t.name, when = t.when, enabled = t.enabled,
                           next_at = t.next_at, target = t.target } }, 201)
 end, "create or replace a trigger: {name, when, run, enabled?, target?={thread=id}|{new_thread={repo, title?, "
-  .. "base?, model?}}}; no target runs in the trigger's own thread-less session")
+  .. "base?, model?}}}; no target runs in the trigger's own thread-less session; run={command=\"review\"|\"build\", "
+  .. "repo, github=\"owner/name\", args?, label?, forks?, timeout_s?} starts that command on a signed GitHub delivery")
 
 M.route("POST", "/triggers/([%w_%-%.]+)/fire", function(req, name)
   local T = require "triggers"
   if not T.list[name] then return err(404, "no trigger called " .. name) end
-  T.fire(name, deferred.attach({ manual = true },client_binding))
+  local t = T.list[name]
+  local fired, why = T.fire(name, deferred.attach({ manual = true },client_binding))
+  if not fired and type(t.run) == "table" then return err(409, name .. ": " .. tostring(why or t.last_error or "it is turned off")) end
   return ok({ fired = name })
 end, "fire a trigger now, by hand")
 

@@ -625,6 +625,18 @@ function M.review(o)
     pcall(uv.fs_rmdir, scratch)
   end
 
+  -- the same when the process is told to stop (lua/boot.lua), where nothing
+  -- can wait on the loop
+  M.abandon = function()
+    local g = "git -C '" .. repo:gsub("'", "'\\''") .. "' "
+    if added_wt then os.execute(g .. "worktree remove --force '" .. wt:gsub("'", "'\\''") .. "' >/dev/null 2>&1") end
+    for _, ref in ipairs({ "/head", "/base" }) do
+      os.execute(g .. "update-ref -d " .. refbase .. ref .. " >/dev/null 2>&1")
+    end
+    os.remove(scratch .. "/review.json")
+    pcall(uv.fs_rmdir, scratch)
+  end
+
   local ok, res, info = xpcall(function()
     local _, ef = git(repo, { "fetch", "--quiet", "--no-tags", "--end-of-options", o.remote,
       "+refs/heads/" .. pr.base .. ":" .. refbase .. "/base",
@@ -746,6 +758,7 @@ function M.review(o)
     return artifact, inf
   end, debug.traceback)
   cleanup()
+  M.abandon = nil
   if not ok then return nil, "review failed: " .. redact(tostring(res)) end
   return res, info
 end

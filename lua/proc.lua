@@ -472,6 +472,27 @@ function M.start(cmd, timeout_sec)
   return self
 end
 
+-- For a command that has children of its own (`boggart review`, `boggart
+-- build`): each runs in its own process group, so whoever stops the command
+-- would leave them running. On TERM or INT they are sent TERM too (an agent
+-- child passes it on, lua/runjob.lua), before_exit runs (it cannot wait on the
+-- loop), and the process exits.
+local stop_signals = {}
+function M.stop_with_children(before_exit)
+  for name, code in pairs({ sigterm = 143, sigint = 130 }) do
+    local okn, h = pcall(uv.new_signal)
+    if okn and h then
+      h:start(name, function()
+        pcall(M.kill_all, "sigterm")
+        if before_exit then pcall(before_exit) end
+        os.exit(code)
+      end)
+      h:unref()
+      stop_signals[#stop_signals + 1] = h
+    end
+  end
+end
+
 -- Cooperative sleep. Under a yieldable coroutine this arms a uv timer and
 -- yields "proc" until it fires, so the studio frame loop and the swarm
 -- scheduler keep turning; off a coroutine it is uv.sleep.

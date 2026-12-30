@@ -101,6 +101,13 @@ journals do the same as `boggart-build-<issue>`. A pull request from a fork
 gets no secrets, so it is not reviewed. The ctest `ci_home` checks that the
 file's commands and options are ones this Boggart has.
 
+## On a running serve
+
+`boggart serve` can start a review for each pull request GitHub reports to it
+by webhook, in a clone it already has. See
+[control-surfaces.md](control-surfaces.md#33-the-inbound-control-plane--c-transport--lua-routes),
+"A webhook that starts `boggart review` or `boggart build`".
+
 ## Not built yet
 
 - A review of a later push replies under the comments it no longer makes but

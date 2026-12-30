@@ -77,6 +77,13 @@ closed as it happens, so a build that dies still leaves every step before
 that point. The journal has every input to every decision, so a failed build
 can be read back and its decisions replayed.
 
+## On a running serve
+
+`boggart serve` can start a build when an issue is given a label, from GitHub's
+webhook, in a clone it already has. See
+[control-surfaces.md](control-surfaces.md#33-the-inbound-control-plane--c-transport--lua-routes),
+"A webhook that starts `boggart review` or `boggart build`".
+
 ## In CI
 
 [`examples/ci/boggart.yml`](../examples/ci/boggart.yml) runs a build for each

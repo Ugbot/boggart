@@ -6635,7 +6635,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "create or replace a trigger: {name, when, run, enabled?, target?={thread=id}|{new_thread={repo, title?, base?, model?}}}; no target runs in the trigger's own thread-less session",
+        "summary": "create or replace a trigger: {name, when, run, enabled?, target?={thread=id}|{new_thread={repo, title?, base?, model?}}}; no target runs in the trigger's own thread-less session; run={command=\"review\"|\"build\", repo, github=\"owner/name\", args?, label?, forks?, timeout_s?} starts that command on a signed GitHub delivery",
         "tags": [
           "triggers"
         ]

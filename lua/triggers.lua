@@ -16,6 +16,9 @@
 --   when = { at = "09:00" }              -- local clock, daily
 --   when = { on = "hook:push" }          -- an event, including any webhook
 --   run  = "a prompt to run"             -- or a function(ctx)
+--   run  = { command = "review", ... }   -- `boggart review` or `boggart build`
+--                                        -- on a signed GitHub delivery
+--                                        -- (lua/triggerrun.lua)
 --
 -- and, for a prompt, where it runs (BMUX-214):
 --   target = { thread = "t_..." }        -- posted into that thread (queued
@@ -48,7 +51,7 @@ local function serialise()
   local out = {}
   for name, t in pairs(M.list) do
     -- a function body cannot be persisted; those live only for this process
-    if type(t.run) == "string" then
+    if type(t.run) == "string" or type(t.run) == "table" then
       out[#out + 1] = { name = name, when = t.when, run = t.run, enabled = t.enabled, authority_binding=t.authority_binding, restrictions=t.restrictions,
         target = t.target, sid = t.sid }
     end
@@ -73,9 +76,18 @@ function M.load()
   local n = 0
   for _, t in ipairs(list) do
     if type(t) == "table" and t.name then
-      M.add(t.name, t.when, t.run, { enabled = t.enabled ~= false, quiet = true, authority_binding=t.authority_binding, restrictions=t.restrictions,
-        target = t.target, sid = t.sid })
-      n = n + 1
+      local opts = { enabled = t.enabled ~= false, quiet = true, authority_binding=t.authority_binding, restrictions=t.restrictions,
+        target = t.target, sid = t.sid }
+      if type(t.run) == "table" then
+        -- one that no longer checks (an option this Boggart does not have)
+        -- must not stop the serve from starting
+        local oka, why = pcall(M.add, t.name, t.when, t.run, opts)
+        if oka then n = n + 1
+        else io.stderr:write("boggart: trigger " .. tostring(t.name) .. " not restored: " .. tostring(why) .. "\n") end
+      else
+        M.add(t.name, t.when, t.run, opts)
+        n = n + 1
+      end
     end
   end
   return n
@@ -118,6 +130,12 @@ function M.add(name, when, run, opts)
   if type(when) ~= "table" then error("triggers.add: `when` must be a table", 2) end
   local target, twhy = M.check_target(opts.target)
   if opts.target ~= nil and not target then error("triggers.add: " .. tostring(twhy), 2) end
+  if type(run) == "table" then
+    local spec, why = require("triggerrun").check(run, when)
+    if target then spec, why = nil, "a command runs in run.repo and takes no `target`" end
+    if not spec then error("triggers.add: " .. tostring(why), 2) end
+    run = spec
+  end
   M.remove(name, true)   -- replacing is the common case; do not stack handlers
   local t = {
     name = name, when = when, run = run,
@@ -142,8 +160,10 @@ end
 
 function M.remove(name, quiet)
   if bound[name] then bog.events.off(bound[name]); bound[name] = nil end
-  local had = M.list[name] ~= nil
+  local had = M.list[name]
   M.list[name] = nil
+  if had and type(had.run) == "table" then require("triggerrun").stop(name, "the trigger was removed") end
+  had = had ~= nil
   if had and not quiet then M.save() end
   return had
 end
@@ -152,6 +172,7 @@ function M.enable(name, on)
   local t = M.list[name]
   if not t then return false end
   t.enabled = on ~= false
+  if not t.enabled and type(t.run) == "table" then require("triggerrun").stop(name, "the trigger was turned off") end
   M.save()
   return true
 end
@@ -179,6 +200,21 @@ function M.fire(name, ctx)
     t.last_error="trigger_authority_unavailable"
     bog.events.emit("trigger:error",{name=name,error=t.last_error})
     return false
+  end
+  local ran
+  if type(t.run) == "table" then
+    -- a command for a GitHub delivery: most deliveries ask for nothing, and
+    -- those are not firings
+    local why, code
+    ran, why, code = require("triggerrun").fire(t, ctx)
+    if not ran then
+      if code == "skipped" then t.last_skip = why
+      else
+        t.last_error = tostring(code) .. ": " .. tostring(why)
+        bog.events.emit("trigger:error", { name = name, error = t.last_error })
+      end
+      return false, why
+    end
   end
   t.last_error=nil
   t.fired = t.fired + 1
@@ -324,6 +360,7 @@ end
 -- plenty for anything a person writes a schedule for.
 function M.start()
   if timer then return timer end
+  if package.loaded.triggerrun then package.loaded.triggerrun.stopping = nil end
   local uv = require("uv")
   timer = uv.new_timer()
   uv.timer_start(timer, 1000, 1000, function() M.tick() end)
@@ -332,6 +369,7 @@ function M.start()
 end
 
 function M.stop()
+  if package.loaded.triggerrun then package.loaded.triggerrun.stop() end
   if not timer then return false end
   local uv = require("uv")
   pcall(uv.timer_stop, timer)
@@ -343,12 +381,14 @@ end
 function M.status()
   local out = {}
   for name, t in pairs(M.list) do
+    local command = type(t.run) == "table" and t.run or nil
     out[#out + 1] = {
       name = name, when = t.when, enabled = t.enabled, fired = t.fired,
       last = t.last, next_at = t.next_at, error=t.last_error,
       target = t.target, sid = t.sid, last_thread = t.last_thread,
       available=not t.authority_binding or require("trigger_authority").available(t.authority_binding),
-      run = type(t.run) == "string" and t.run or "<function>",
+      run = command and require("triggerrun").describe(command) or type(t.run) == "string" and t.run or "<function>",
+      command = command, last_skip = t.last_skip, runs = command and require("triggerrun").list(name) or nil,
     }
   end
   table.sort(out, function(a, b) return a.name < b.name end)

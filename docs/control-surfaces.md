@@ -236,6 +236,82 @@ body }` (`repository` is `full_name`, `sender` is the login). So `{ on =
 "hook:github.pull_request" }` binds a trigger to every PR a repository's
 webhook reports.
 
+**A webhook that starts `boggart review` or `boggart build`.** A trigger whose
+`run` is a table runs one of those two commands on the serve's own machine, in
+a clone you name, instead of queueing a prompt (`lua/triggerrun.lua`, test
+`tests/trigger_github.lua`). Nothing is started until you set one:
+
+```sh
+# one secret, given to the serve and typed into GitHub's webhook form
+mkdir -p ~/.boggart/serve/hooks && openssl rand -hex 32 > ~/.boggart/serve/hooks/github.secret
+chmod 600 ~/.boggart/serve/hooks/github.secret
+
+# review every pull request that is opened or pushed to
+curl -X POST -H "Authorization: Bearer $TOKEN" $SERVE/triggers -d '{
+  "name": "reviews", "when": {"on": "hook:github.pull_request"},
+  "run": {"command": "review", "repo": "/src/app", "github": "me/app", "args": ["--swarm"]}}'
+
+# work every issue that is given the label boggart-build
+curl -X POST -H "Authorization: Bearer $TOKEN" $SERVE/triggers -d '{
+  "name": "builds", "when": {"on": "hook:github.issues"},
+  "run": {"command": "build", "repo": "/src/app", "github": "me/app", "args": ["--verify", "make test"]}}'
+```
+
+On GitHub, add a webhook with the payload URL `https://<your serve>/hooks/github`,
+content type `application/json`, that secret, and the events *Pull requests*
+and *Issues*. The serve has to be reachable from GitHub (a tunnel or a proxy
+with TLS), and `gh` has to be signed in as the user the serve runs as.
+
+| Field of `run` | |
+|---|---|
+| `command` | `review` or `build` |
+| `repo` | the clone the command runs in, an absolute path |
+| `github` | `owner/name`: deliveries for any other repository are ignored |
+| `args` | the command's own options ([review](review.md), [build](build.md)); a build needs `--verify`. Name a model with `--model`, or the configured default is used, not the model `boggart serve --model` was given |
+| `label` | build: the label that starts one (default `boggart-build`) |
+| `forks` | review: `true` reviews pull requests from forks too, which lets a stranger spend your model's time |
+| `timeout_s` | 60 to 21600; default 1800 for a review, 7200 for a build |
+
+*What starts one.* A review: a pull request opened, reopened, pushed to or
+marked ready, that is open, not a draft and not from a fork. A build: the label
+being put on an open issue, which on GitHub needs triage rights. The delivery
+must be signed. It decides the number and nothing else. Any other delivery is
+skipped, with the reason in the trigger's `last_skip`.
+
+*What it may do.* The trigger is not a permission. The start is judged as the
+`bash` call an agent would make for the same command, such as `boggart review
+7 --swarm`: in smart, accept edits and manual mode it waits in the approval
+inbox (for `BOGGART_SERVE_PARK_TIMEOUT` seconds, default 600), chat mode
+refuses it, and `BOGGART_HEADLESS_POLICY=deny` refuses it without asking.
+To let it run unattended, name the command in `~/.boggart/lua/permissions.lua`
+and restart the serve:
+
+```lua
+return { bash = {
+  ["boggart review * --swarm"] = "allow",
+  ["boggart build * --verify 'make test'"] = "allow",
+} }
+```
+
+"Always" on such an ask allows that one start only; "block" turns the trigger
+off. A build's agent then works under the fixed permissions a build has from a
+terminal ([build](build.md)). Setting a trigger of this kind needs the
+serve's own token: a paired or scoped token gets a 403. The command does not
+see the hook's secret or the serve's token.
+
+*Bounds.* Two commands run at once and sixteen wait; past that a delivery is
+refused, which `GET /triggers` shows as the trigger's `error`. A pull request
+or issue has one at a time, and a newer push takes the place of a review still
+waiting. A delivery whose run is queued, running or done starts no second one.
+One that failed, was refused or was cut off by the serve stopping
+(`interrupted`) is started again by *Redeliver* on GitHub, not by itself.
+Removing the trigger, or turning it off, stops what it has running.
+
+`GET /triggers` lists the last ten runs of each such trigger with their state,
+exit code and the end of their output. `trigger:delivered {name, run, command,
+number}` says one was queued and `trigger:done {name, run, command, number, ok,
+state, why?, exit?}` that it is over.
+
 ### 3.4 `boggart serve` — the daemon
 
 The always-on mode every comparison study kept naming as the missing piece.

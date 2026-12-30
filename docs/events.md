@@ -83,6 +83,7 @@ serve adds:
 | `hook:<name>` | `{ name, body, raw, remote, verified }`: `POST /hooks/<name>`; `verified` when the hook has a secret and the signature matched |
 | `hook:github.<event>` | `{ name, event, action, ref, repository, sender, delivery, verified, body, remote }`: a delivery carrying `X-GitHub-Event` |
 | `inbox:waiting` | `{ title, body, count, open: "inbox", id?, thread_id? }`: asks nobody has answered after a while; `id` when it is one ask |
+| `trigger:done` | `{ name, run, command, number, ok, state, why?, exit? }`: a review or build a webhook started is over ([control-surfaces.md](control-surfaces.md)) |
 | `gap` | see above; only ever sent to the one client that asked to resume |
 
 Thread events (`thread:*`) have their own streams and contract:

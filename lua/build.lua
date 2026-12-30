@@ -235,7 +235,15 @@ function M.agent_impl(ctx, prompt)
   return { ok = res.ok == true, why = res.why }
 end
 
-function M.sleep_impl(s) require("uv").sleep(math.floor(s * 1000)) end
+-- on the loop, so a TERM between two polls is answered at once
+function M.sleep_impl(s)
+  local uv = require("uv")
+  local t, done = uv.new_timer(), false
+  uv.update_time()
+  t:start(math.floor(s * 1000), 0, function() done = true end)
+  while not done do require("proc").turn("once") end
+  t:close()
+end
 
 -- ---- git and gh ------------------------------------------------------------------------
 local function git(dir, args, timeout, net)
