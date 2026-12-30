@@ -8,6 +8,8 @@
 --   * the wait for a person is not charged to run_timeout_ms; the ask expires
 --     at its own deadline, with no request to notice it
 --   * cancel takes the run's ask out of the inbox
+--   * a client that follows GET /threads/events hears of each ask and of its end,
+--     though the ask belongs to no thread
 --   * the code-mode floor is refused outright, never asked about
 --   * BOGGART_HEADLESS_POLICY=deny refuses without asking, as before
 local json = require("json")
@@ -35,6 +37,15 @@ local function body()
   local function writes(path, extra)
     return string.format("%s return tools.call('write', { path = %q, content = 'hi' })", extra or "", path)
   end
+  -- what the all-threads feed said of an ask, oldest first
+  local function feed(ask_id, since)
+    local _, b = F.http("GET", "/threads/events/log?since=" .. (since or 0))
+    local out = {}
+    for _, e in ipairs(type(b) == "table" and b.events or {}) do
+      if type(e.data) == "table" and e.data.id == ask_id then out[#out + 1] = e end
+    end
+    return out
+  end
   local function ended(run)
     return F.wait_for(function()
       local v = call("wait", { run_id = run.run_id, wait_ms = 5000 })
@@ -61,6 +72,11 @@ local function body()
   ck(not tostring(it.program):find("a1B2a1B2", 1, true), "redacted [" .. F.oneline(it.program) .. "]")
   eq(type(it.args) == "table" and it.args.path, one, "and the call's arguments")
   eq(sys.stat(one), nil, "nothing is written while it waits")
+  local told = feed(ask.id)
+  eq(#told, 1, "the threads feed tells of the ask, once")
+  local new = told[1] or {}
+  eq(new.event, "approval:new", "as approval:new"); eq(new.thread_id, json.null, "of no thread")
+  eq(new.data and type(new.data.item) == "table" and new.data.item.tool, "write", "with the item")
   local acts = call("show_required_actions", { task_id = "tk" }).actions or {}
   eq(acts[1] and acts[1].kind, "approval", "show_required_actions lists the ask")
   eq(acts[1] and acts[1].approval_id, ask.id, "with its id")
@@ -70,6 +86,9 @@ local function body()
   eq(v.approvals, nil, "with nothing waiting")
   eq(F.read(one), "hi", "the approved write ran")
   eq(#inbox(), 0, "and the inbox is empty")
+  told = feed(ask.id, new.seq)
+  eq(#told == 1 and told[1].event, "approval:resolved", "and the feed says it was settled, after what was seen")
+  eq(told[1] and told[1].data.decision, "approve", "and how")
 
   -- deny; a run_timeout_ms shorter than the wait is not what ends it
   local two = F.root .. "/two.txt"
@@ -102,6 +121,9 @@ local function body()
   eq(#inbox(), 1, "a third ask")
   call("cancel", { run_id = run.run_id })
   eq(#inbox(), 0, "cancelling the run takes its ask away")
+  local gone = type(run.approvals) == "table" and run.approvals[1] or {}
+  ck(F.wait_for(function() local t = feed(gone.id); return #t == 2 and t[2].event == "approval:resolved" end),
+    "and the feed says so")
 
   -- nobody answers, and nobody calls
   run = call("exec", { program = writes(two), intent = "ignored", wait_ms = 30000 })

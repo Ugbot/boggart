@@ -282,6 +282,19 @@ do
   eq(note({ paths = { 'c', 'd' }, hunks = {}, safety_ref = 'r' }), 'Discarded 2 file(s); previous state at r', 'files only')
 end
 
+-- an ask that belongs to no thread (a code-mode run's) shows in an open inbox
+do
+  local ui, reads = require('bmux.tuithreads').new({ opts = {} }), 0
+  ui.client = { inbox = function(_, cb) reads = reads + 1; cb(nil, { approvals = {} }) end, close = function() end }
+  local function ask(event) ui:event({ event = event, thread_id = json.null, seq = 1, epoch = 'e', data = { id = 'perm:1' } }) end
+  ask('approval:new')
+  eq(reads, 0, 'a closed inbox is not read')
+  ui.inbox_open = true
+  ask('approval:new'); eq(reads, 1, 'an open inbox is read again for an ask of no thread')
+  ask('approval:resolved'); eq(reads, 2, 'and when it is settled')
+  ask('question:asked'); eq(reads, 2, 'a question is not in it')
+end
+
 -- the New thread form's last line (BMUX-149): a base, then named options
 do
   local fields = require('bmux.tuithreads').new_thread_fields

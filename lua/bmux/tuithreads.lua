@@ -340,7 +340,11 @@ local REFRESH = { ['permission:ask'] = true, ['permission:resolved'] = true, ['t
   ['question:expired'] = true, ['question:resolved'] = true }
 function UI:event(e)
   local id = type(e) == 'table' and e.thread_id
-  if type(id) ~= 'string' then return end
+  if type(id) ~= 'string' then
+    -- an ask of no thread (a code-mode run's, a Fleet agent's) is only in the inbox
+    if self.inbox_open and type(e) == 'table' and tostring(e.event or ''):find('^approval:') then self:load_inbox() end
+    return
+  end
   local log = self.logs[id] or {}; self.logs[id] = log
   log[#log + 1] = e
   if #log > M.LOG_MAX then table.remove(log, 1) end

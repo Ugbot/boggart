@@ -256,10 +256,11 @@ never answers it ([bmux-ctui](bmux-ctui.md)).
 On the bus, and so on `GET /events`: `approval:new {id, thread_id?, item}`
 once per item, and `approval:resolved {id, decision, reason, outcome,
 thread_id?, decided_by?}` once per item, whether it was answered, expired, cancelled or
-answered elsewhere (an agent's own pane). Thread asks also appear on the
-thread's own log (`permission:ask`, `thread:approval_decided`,
-`thread:approval_expired`, `thread:approval_applied`,
-`thread:approval_deferred`).
+answered elsewhere (an agent's own pane). Both are on `GET /threads/events`
+too, replayed with `since`, with `thread_id: null` for an ask that belongs to no
+thread. Thread asks also appear on the thread's own log (`permission:ask`,
+`thread:approval_decided`, `thread:approval_expired`,
+`thread:approval_applied`, `thread:approval_deferred`).
 
 `decided_by` is `{principal?, token?}`: who answered. The serve's own token is
 the person running the serve; a paired token is the principal it is bound to,

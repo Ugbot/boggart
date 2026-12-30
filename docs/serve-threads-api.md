@@ -1923,7 +1923,9 @@ all-threads feed keeps up to 4000. An event is:
 
 `seq` increases across all threads within one serve process. `epoch` changes
 on every serve start, and seq restarts from 1. A client that sees a new epoch
-starts over from `since=0` and refetches the thread list.
+starts over from `since=0` and refetches the thread list. `thread_id` is null
+for an ask that belongs to no thread (below), which only the all-threads feed
+carries.
 
 These bus events are attributed to a thread, by `thread_id`, by the thread
 row, or by the session the thread owns. A client's own HTTP request runs as an
@@ -1950,7 +1952,11 @@ is running.
   the call and its result's 2 KB preview
 - approvals: `permission:ask`, `permission:resolved`,
   `thread:approval_decided` (with `decided_by`, docs/approvals.md),
-  `thread:approval_expired`
+  `thread:approval_expired`, and for every item of the inbox `approval:new` and
+  `approval:resolved`. The ask of a code-mode run, a Fleet agent or a plain
+  serve job has no thread, and neither do a plain job's questions: their
+  `approval:*` and `question:*` events are on the all-threads feed with
+  `thread_id: null`
 - modes, plans, questions: `thread:mode`, `thread:plan`, `question:asked`,
   `question:answered`, `question:expired`, `question:resolved`
 - git: `thread:op_started`, `thread:committed`, `thread:pushed`,

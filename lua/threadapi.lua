@@ -173,28 +173,29 @@ end
 local function read_only(req) return req.scope == "read" end
 local function channel_for(req, channel) return read_only(req) and channel .. ":read" or channel end
 
--- record(thread id, event name, data): number it, keep it, push it to the
--- thread's stream and the all-threads stream.
+-- record(thread id | nil, event name, data): number it, keep it, push it to
+-- the thread's stream and the all-threads stream. nil: what no thread has
+-- (NO_THREAD below), which only the all-threads stream carries.
 local function record(tid, name, data)
   seq = seq + 1
   local now = os.time()
   local okj, enc = pcall(json.encode, { seq = seq, epoch = epoch, at = now, event = name,
-    thread_id = tid, data = type(data) == "table" and data or { value = tostring(data) } })
+    thread_id = tid or json.null, data = type(data) == "table" and data or { value = tostring(data) } })
   if not okj then
-    enc = json.encode({ seq = seq, epoch = epoch, at = now, event = name, thread_id = tid,
+    enc = json.encode({ seq = seq, epoch = epoch, at = now, event = name, thread_id = tid or json.null,
       data = { unencodable = true } })
   end
   local item = { seq = seq, enc = enc, withheld = control and control.WITHHELD_READ[name] }
-  logs[tid] = logs[tid] or {}
-  ring_push(logs[tid], item, M.LOG_PER_THREAD)
   ring_push(global_log, item, M.LOG_GLOBAL)
-  last_activity[tid] = now
-  broadcast("thread:" .. tid, name, enc)
-  broadcast("threads", name, enc)
-  if not item.withheld then
-    broadcast("thread:" .. tid .. ":read", name, enc)
-    broadcast("threads:read", name, enc)
+  if tid then
+    logs[tid] = logs[tid] or {}
+    ring_push(logs[tid], item, M.LOG_PER_THREAD)
+    last_activity[tid] = now
+    broadcast("thread:" .. tid, name, enc)
+    if not item.withheld then broadcast("thread:" .. tid .. ":read", name, enc) end
   end
+  broadcast("threads", name, enc)
+  if not item.withheld then broadcast("threads:read", name, enc) end
 end
 
 -- Events since `since` from a log, as one JSON text. gap is true when an
@@ -230,6 +231,12 @@ local function thread_for_session(sid)
   sid_cache[k] = (okr and row and row.id) or false
   return sid_cache[k] or nil
 end
+
+-- What waits for a person is on the all-threads feed whether or not a thread
+-- asked: a client that follows it shows the inbox, and a code-mode run, a Fleet
+-- agent and a plain serve job ask there too.
+local NO_THREAD = { ["approval:new"] = true, ["approval:resolved"] = true, ["question:asked"] = true,
+  ["question:answered"] = true, ["question:expired"] = true, ["question:resolved"] = true }
 
 -- Which thread an event on the bus belongs to, or nil.
 local SKIP = { ["thread:commit"] = true, ["thread:push"] = true, ["thread:pr"] = true }  -- re-sent as committed/pushed/pr_opened
@@ -3742,7 +3749,7 @@ function M.start(opts)
   handles[#handles + 1] = ev.on("serve:done", on_done, { desc = "threadapi: turn end", source = "threadapi.lua" })
   handles[#handles + 1] = ev.on("*", function(name, data)
     local tid = thread_of(name, data)
-    if tid then record(tid, name, ev.recorded(data)) end
+    if tid or NO_THREAD[name] then record(tid, name, ev.recorded(data)) end
     -- a thread that ended by any path (archive, land cleanup, removal) closes
     -- its idle terminals (BMUX-203); only threads holding one are looked up
     if tid and name:find("^thread:") and name ~= "thread:terminals_closed" and TT().has(tid) then
