@@ -245,7 +245,10 @@ answered in an agent's own pane has none.
 `BOGGART_HEADLESS_POLICY=inbox` (BMUX-165) makes serve park every job's
 gated calls in the inbox, not only a thread turn's; without it, a job that is
 not a `park` thread turn resolves asks through the headless policy (unset:
-deny). The park deadlines apply: an ask expires after
+deny). A code-mode program's gated calls (`POST /mcp/code`) park here with the
+variable unset too, as `agent: "code mode"`; an explicit `deny`, `allow` or
+`queue` decides them instead
+([be-driven.md](be-driven.md)). The park deadlines apply: an ask expires after
 `BOGGART_SERVE_PARK_TIMEOUT` seconds (default 600), or
 `BOGGART_SERVE_PARK_CONTENDED` (default 60) once other work is queued, and an
 expired ask counts as a deny. A timeout that is not a positive finite number

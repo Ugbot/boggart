@@ -140,7 +140,18 @@ allow-list above, `code` is code mode (`--code-mode` is the same thing).
 not apply. The client sends a Lua program instead of picking tools one call at a
 time. The program runs in the same sandbox and under the same budgets as the
 `lua` tool, with `tools.call`, `tools.search`, `tools.describe` and `json` in
-scope. Gated tools inside it follow the headless permission rules.
+scope. Gated tools inside it follow the headless permission rules, except on a
+serve: with `BOGGART_HEADLESS_POLICY` unset or `inbox`, a gated call in a
+program sent to `POST /mcp/code` parks in the [approval inbox](approvals.md)
+(BBONE-173). The held reply comes back when it parks: `status` stays `running`
+and `approvals` lists `{id, tool, summary, deadline}`. Once a person answers,
+the program goes on, and `wait` follows it as usual; a deny is a
+`permission_error` in the program. Time spent waiting for the answer does not
+count against `run_timeout_ms`. An ask nobody answers expires after
+`BOGGART_SERVE_PARK_TIMEOUT` seconds (default 600), a deny. Cancelling the run
+or ending its task takes its asks out of the inbox. At most 32 such calls wait
+at once; one more is a `permission_error`. The asks do not outlive the
+serve. `boggart mcp` over stdio has no inbox and refuses as before.
 
 Under those rules sits a floor that no rule opens (BBONE-119): a program
 reaches no shell (`bash`, `sys.exec`, `sys.shell`, or any tool that declares
@@ -178,7 +189,7 @@ at a time, because the worker waits for each answer.
 | `wait` | `run_id`, `cursor`, `wait_ms`, `page_bytes`. Waits for the run, or returns the output page from `cursor` |
 | `cancel` | `run_id`. Stops a running run |
 | `end_task` | `task_id`, `outcome`, `feedback`. Stops the task's running runs and forgets all of its runs. The task's goal, its tool calls, `outcome` and `feedback` are kept in the invocation log ([invocation](invocation.md)), and the reply names that record (`log_run_id`) |
-| `show_required_actions` | `task_id` (optional). Lists the tool calls the headless permission rules refused, with the run, the task and how to allow the tool |
+| `show_required_actions` | `task_id` (optional). Lists the calls waiting for an approval (`kind: "approval"`, with `approval_id`) and those the permission rules refused (`kind: "permission"`), with the run, the task and what to do about each |
 
 - **Declared successes only.** Inside a run, `tools.call` returns a tool's
   answer only when the tool succeeded. A failure is raised into the program

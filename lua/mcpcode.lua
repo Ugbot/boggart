@@ -40,7 +40,10 @@
 -- error (when it failed) rides on the last page only, so a client reading
 -- pages in order sees it once, after everything the program printed.
 --
--- A program reaches nothing the headless permission rules refuse: the run
+-- A gated call in a program sent to serve parks in its approval inbox and the
+-- run waits for the answer (BBONE-173, park_hooks); its reply lists the asks
+-- under `approvals`. Elsewhere, or under an explicit headless policy, a
+-- program reaches nothing the headless permission rules refuse: the run
 -- goes through perm like any other tools/call, and every tools.call inside it
 -- is admitted one by one (lua/invoke.lua), under the run budgets of BBONE-121.
 -- Under that sits the code-mode floor (BBONE-119, tools.code_mode_refusal): no
@@ -57,6 +60,7 @@ M.MAX_RUN_MS = 900000            -- longest a run may live, wall clock
 M.DEFAULT_RUN_MS = 300000
 M.PAGE_BYTES = 16 * 1024         -- default bytes of output per reply
 M.MAX_PAGE_BYTES = 64 * 1024
+M.MAX_PARKED = 32               -- calls that may wait in the inbox at once, all runs
 M.KEEP_DONE = 64                 -- finished runs kept for wait before the oldest go
 
 M.NAMES = { "exec", "wait", "cancel", "end_task", "show_required_actions" }
@@ -92,7 +96,8 @@ M.INSTRUCTIONS = table.concat({
   "Runs keep going between calls. A failed tools.call raises its typed error in the program;",
   "catch it with pcall to carry on. A failed run's error.data.result_shapes shows the keys and",
   "types its tool calls returned. No shell: bash, sys.exec/sys.shell and agent spawns are refused here.",
-  "Gated tools (write, edit, ...) follow the server's headless permission rules;",
+  "Gated tools (write, edit, ...) follow the server's permission rules: a run whose reply lists",
+  "approvals is waiting for a person to allow a call, so keep calling wait;",
   "show_required_actions lists the refusals and approvals waiting.",
 }, " ")
 
@@ -161,6 +166,13 @@ end
 -- received, which is what a program that crashed on a result needs to fix
 -- itself; a cancelled one does not (nobody is fixing it).
 local function finalize(run)
+  -- an ask it still has parked: nobody will run that call now
+  for _, rec in ipairs(run.asks or {}) do
+    if rec.decision == nil then rec.decision, rec.reason = "reject", "the run ended (" .. run.status .. ")" end
+    pcall(require("perm").settle, rec)
+  end
+  run.asks = nil
+  if run.park_timer then pcall(function() run.park_timer:stop(); run.park_timer:close() end); run.park_timer = nil end
   if run.report_token then
     local T = require("tools")
     local rep = T.program_reports[run.report_token]
@@ -199,7 +211,8 @@ local function reap(st)
   local t = now_ms()
   for _, id in ipairs(st.order) do
     local run = st.runs[id]
-    if run and not terminal(run) and t >= run.deadline_ms then
+    -- a run waiting for a person is bounded by its ask's own deadline (park)
+    if run and not terminal(run) and #(run.asks or {}) == 0 and t >= run.deadline_ms then
       stop(run, "timeout", { kind = "timeout", status = TR.STATUS.timeout,
         message = string.format("run passed its %d ms run_timeout_ms and was stopped", run.run_ms) })
     end
@@ -291,6 +304,77 @@ end
 
 local function cursor_of(run, offset) return run.id .. "@" .. tostring(offset) end
 
+-- A gated call on serve's /mcp/code is asked, not refused (BBONE-173): the ask
+-- parks in the approval inbox (lua/approvals.lua) and the run waits for it,
+-- while wait goes on reporting "running". Only there: `boggart mcp` over stdio
+-- has no inbox. An operator's explicit headless policy other than "inbox"
+-- decides as before.
+local function parks(ctx)
+  if ctx.transport ~= "http" then return false end
+  local hd = require("perm").headless_policy(require("perm").state())
+  return hd == nil or hd == "" or hd == "inbox"
+end
+
+-- The perm hooks that park a run's asks. Time spent waiting for a person is
+-- added to the run's deadline. Each ask has its own, kept by a timer, since
+-- no request may come to notice it; nothing is persisted, because the program
+-- it belongs to does not outlive this process.
+local function park_hooks(run)
+  local perm, uv = require("perm"), require("uv")
+  run.asks = {}
+  local limit = require("serveloop").seconds("BOGGART_SERVE_PARK_TIMEOUT", 600)
+  local arm
+  function arm()
+    if run.park_timer then run.park_timer:stop() end
+    local first
+    for _, rec in ipairs(run.asks or {}) do
+      if rec.decision == nil then first = math.min(first or math.huge, rec.asked_at + limit) end
+    end
+    if not first then return end
+    run.park_timer = run.park_timer or uv.new_timer()
+    run.park_timer:start(math.max(1, math.ceil((first - perm.clock()) * 1000)), 0, function()
+      for _, rec in ipairs(run.asks or {}) do
+        if perm.clock() >= rec.asked_at + limit then perm.expire(rec, "timeout") end
+      end
+      arm() -- the loop's clock lags perm's, so a timer can fire a little early
+    end)
+  end
+  return {
+    before_track = function(rec)
+      -- its own session, so it is never taken for the serve's running turn's
+      rec.serve_job, rec.session = "exec:" .. run.id, "exec:" .. run.id
+      rec.agent_id, rec.agent_name = "exec:" .. run.id, "code mode"
+      rec.deadline = os.time() + math.ceil(limit)
+    end,
+    on_ask = function(rec)
+      local waiting = 0
+      for _, r in pairs(perm.pending) do
+        if r.decision == nil and tostring(r.serve_job):sub(1, 5) == "exec:" then waiting = waiting + 1 end
+      end
+      if waiting > M.MAX_PARKED then
+        rec.decision = "reject"
+        rec.reason = string.format("%d code-mode calls already wait for a person; try again once some are answered", M.MAX_PARKED)
+        return
+      end
+      if #run.asks == 0 then run.parked_ms = now_ms() end
+      run.asks[#run.asks + 1] = rec
+      arm()
+      if bog.events then pcall(bog.events.emit, "mcpcode:run_parked", { run_id = run.id, request_id = rec.request_id }) end
+      while rec.decision == nil do coroutine.yield("block", rec) end
+    end,
+    on_done = function(rec)
+      for i, r in ipairs(run.asks or {}) do
+        if r == rec then
+          table.remove(run.asks, i)
+          if #run.asks == 0 then run.deadline_ms = run.deadline_ms + (now_ms() - run.parked_ms) end
+          break
+        end
+      end
+      if run.asks then arm() end
+    end,
+  }
+end
+
 -- The reply for a run: its state and one page of its output from `offset`.
 local function view(run, offset, page_bytes)
   local out = run.output or ""
@@ -303,6 +387,12 @@ local function view(run, offset, page_bytes)
     output = text, offset = offset, total_bytes = #out, has_more = has_more,
   }
   if has_more then v.next_cursor = cursor_of(run, last) end
+  for _, rec in ipairs(run.asks or {}) do
+    if rec.decision == nil then
+      v.approvals = v.approvals or {}
+      v.approvals[#v.approvals + 1] = { id = rec.request_id, tool = rec.name, summary = rec.summary, deadline = rec.deadline }
+    end
+  end
   -- The terminal data rides on the last page only.
   if terminal(run) and not has_more and run.error then v.error = run.error end
   return v
@@ -348,8 +438,9 @@ local function start(ctx, st, a)
   -- call the program makes -- through a coroutine or a nested lua run too --
   -- is refused a shell, an agent start or a full-authority skill body before
   -- the headless rules are asked.
-  local runner = perm.wrap_run(bog.tools.run, perm.state(),
-    { context = require("invoke").code_mode_context() })
+  local hooks = parks(ctx) and park_hooks(run) or {}
+  hooks.context = require("invoke").code_mode_context()
+  local runner = perm.wrap_run(bog.tools.run, perm.state(), hooks)
   local co = coroutine.create(function()
     if run.span then otlp.push(run.span) end
     -- The lua tool's own running-time deadline is the shorter of its host cap
@@ -532,15 +623,16 @@ local end_task = {
   end,
 }
 
--- What a person has to do before the task can go further. In headless code
--- mode nobody is asked mid-run: a gated tool the rules refuse comes back to
--- the program as a permission_error, and is noted here against its run, so a
--- client can show the operator what to allow rather than retrying blind.
+-- What a person has to do before the task can go further: the asks its runs
+-- have parked in serve's inbox, and the calls that were refused. A gated tool
+-- the rules refuse comes back to the program as a permission_error, and is
+-- noted here against its run, so a client can show the operator what to allow
+-- rather than retrying blind.
 local show_required_actions = {
   name = "show_required_actions",
   direct = true,
-  description = "List what needs a person before runs can go further: tool calls the headless "
-    .. "permission rules refused, by run and task, and how to allow them. Pass task_id to narrow.",
+  description = "List what needs a person before runs can go further: tool calls waiting for an "
+    .. "approval, and those the permission rules refused, by run and task, and how to allow them. Pass task_id to narrow.",
   input_schema = { type = "object", properties = {
     task_id = { type = "string", description = "only this task's runs (optional)" } } },
   run = function(a, env)
@@ -553,6 +645,14 @@ local show_required_actions = {
     for _, id in ipairs(st.order) do
       local run = st.runs[id]
       if run and (a.task_id == nil or run.task_id == a.task_id) then
+        for _, rec in ipairs(run.asks or {}) do
+          if rec.decision == nil then
+            actions[#actions + 1] = { kind = "approval", run_id = run.id, task_id = run.task_id,
+              run_status = run.status, tool = rec.name, message = rec.summary, approval_id = rec.request_id,
+              resolve = "a person answers it in the serve's approval inbox (POST /approvals/<approval_id>); "
+                .. "then call wait on the run" }
+          end
+        end
         -- a live run's refusals are in its open report; an ended one kept them
         local refused = run.refused
         if run.report_token and T.program_reports[run.report_token] then
@@ -633,10 +733,11 @@ function M.http_hold(ctx, msg, r, send)
   end
   if terminal(run) then refresh(); return false end
   local uv = require("uv")
-  local sub, timer, sent = nil, nil, false
+  local sub, parked, timer, sent = nil, nil, nil, false
   local function finish()
     if sent then return end
     sent = true
+    if parked then pcall(bog.events.off, parked); parked = nil end
     if sub then pcall(bog.events.off, sub); sub = nil end
     if timer then pcall(uv.timer_stop, timer); pcall(uv.close, timer); timer = nil end
     refresh()
@@ -645,8 +746,14 @@ function M.http_hold(ctx, msg, r, send)
   sub = bog.events.on("mcpcode:run_end", function(_, d)
     if type(d) == "table" and d.run_id == run.id then finish() end
   end, { desc = "POST /mcp/code holds " .. run.id, source = "mcpcode.lua" })
+  -- a call that parks now is news; one already parked was reported, and this
+  -- wait holds for its answer
+  parked = bog.events.on("mcpcode:run_parked", function(_, d)
+    if type(d) == "table" and d.run_id == run.id then finish() end
+  end, { desc = "POST /mcp/code holds " .. run.id, source = "mcpcode.lua" })
   timer = uv.new_timer()
-  local left = math.min(wait_ms, math.max(1, math.ceil(run.deadline_ms - now_ms()) + 1))
+  local left = #(run.asks or {}) > 0 and wait_ms
+    or math.min(wait_ms, math.max(1, math.ceil(run.deadline_ms - now_ms()) + 1))
   uv.timer_start(timer, math.max(1, left), 0, finish)
   return true
 end

@@ -2635,6 +2635,8 @@ if(NOT WIN32)
   # serve_pair: one-time pairing links, scoped and revocable tokens (BMUX-217)
   # mcp_serve: `boggart mcp` over stdio (allow-list, both eras, pure stdout,
   # boggart_run/sessions/transcript) and serve's bearer-gated /mcp (BTEAM-57/58)
+  # mcp_code_inbox: a gated call of a code-mode program on POST /mcp/code parks
+  # in the approval inbox and the run goes on through wait (BBONE-173)
   # openapi_spec: docs/openapi.json against the route table both ways, GET
   # /openapi.json, and sdk/python driving /prompt and /threads (BTEAM-83)
   # connect: `boggart connect` over a socket and TCP (BTEAM-21)
@@ -2664,7 +2666,7 @@ if(NOT WIN32)
   # serve_sessions: POST /prompt {session: "new"|id}, session_id on the reply and
   # the events, 404 and 400 up front (BMUX-177, BTEAM-63)
   foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
-          thread_resume serve_drain waitpoint_reenter serve_pair mcp_serve openapi_spec connect thread_move service_cli spawn_foreign_backend
+          thread_resume serve_drain waitpoint_reenter serve_pair mcp_serve mcp_code_inbox openapi_spec connect thread_move service_cli spawn_foreign_backend
           spawn_foreign_ask usage_route thread_tool_output thread_commands tracker_routes fleet_actions
           thread_reuse_worktree serve_overlay_rules serve_sessions thread_held_prompt)
     add_test(NAME ${_tfs}

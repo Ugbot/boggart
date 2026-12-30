@@ -142,7 +142,7 @@ once on stderr. What happens to a call that asks is `BOGGART_HEADLESS_POLICY`:
 
 | value | a call that asks |
 |---|---|
-| unset, `deny` or unknown | refused (`-p` and `--headless` exit 3) |
+| unset, `deny` or unknown | refused (`-p` and `--headless` exit 3); unset, a code-mode program on serve's `/mcp/code` parks as under `inbox` |
 | `allow` | runs |
 | `queue` | refused, reported as pending approval |
 | `inbox` | parked in serve's approval inbox (docs/approvals.md); refused elsewhere |
