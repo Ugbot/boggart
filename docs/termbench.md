@@ -242,7 +242,8 @@ a parser-only comparison.
 
 The `termbench` build target runs all five native scenarios with 1 MiB corpora,
 five timed samples, 4096-byte feeds and required feature coverage. It applies
-[`tools/termbench/ci-budgets.json`](../tools/termbench/ci-budgets.json).
+[`tools/termbench/ci-budgets.json`](../tools/termbench/ci-budgets.json), or
+[`ci-budgets-x86_64.json`](../tools/termbench/ci-budgets-x86_64.json) on x86_64.
 The same run is the ctest `termbench_gate` (labels `gate;perf`, run serially),
 so the landing gate's ctest enforces the budgets. It adds `--cpu-clock`, which
 times process CPU instead of the wall clock: the parser is CPU-bound, and on a
@@ -254,8 +255,12 @@ fail: `BOGGART_TERMBENCH_INJECT_DELAY_MS=N` adds N ms to every timed sample
 test passes only when the run fails naming `scroll`. A slowed report records
 `injected_delay`. Both are registered only for non-Debug builds without a
 sanitizer, since the floors assume optimized code. The floors are about five to seven times below the
-recorded 2026-10-13 native C measurements in the development baseline below;
-they are a coarse guard against major throughput regressions, not a cmux or
+recorded 2026-10-13 native C measurements in the development baseline below.
+The x86_64 floors are about five times below a quiet 2013 Mac Pro (Xeon
+E5-2697 v2, macOS 12, 2026-12-30: plain 18.5, dense-sgr 21.3, unicode 18.0,
+scroll 17.3, alt-screen 9.5 MB/s). The CPU clock does not hide other work there:
+two threads share a core, and busy neighbours halved the CPU throughput. All of
+them are a coarse guard against major throughput regressions, not a cmux or
 Ghostty parity claim. The target writes its machine-specific result to
 `build/termbench-ci-report.json`. The local reference capture from 2026-10-17
 is saved as [termbench CI Mac report](benchmarks/2026-10-17-termbench-ci-macos.json).

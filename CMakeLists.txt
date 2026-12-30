@@ -1592,13 +1592,20 @@ add_test(NAME terminal_unicode COMMAND terminal_unicode_test)
 # from a recorded native baseline and intentionally allow a 5-7x slowdown
 # before failing; they catch regressions without treating shared-runner noise
 # as a product performance target.
+# x86_64 has floors of its own, from a 2013 Mac Pro: the others are taken from
+# Apple Silicon and left that machine less than a factor of two, which other
+# work on its shared cores alone uses up.
+set(_termbench_budgets tools/termbench/ci-budgets.json)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+  set(_termbench_budgets tools/termbench/ci-budgets-x86_64.json)
+endif()
 add_custom_target(termbench
   COMMAND ${CMAKE_COMMAND} -E env
     BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/termbench-home
     $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tools/termbench.lua --
       --bytes 1048576 --samples 5 --chunk 4096 --cols 80 --rows 24
       --require-features
-      --budgets ${CMAKE_CURRENT_SOURCE_DIR}/tools/termbench/ci-budgets.json
+      --budgets ${CMAKE_CURRENT_SOURCE_DIR}/${_termbench_budgets}
       --output ${CMAKE_CURRENT_BINARY_DIR}/termbench-ci-report.json
   DEPENDS boggart
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
@@ -1613,7 +1620,7 @@ add_custom_target(termbench
 # floors are for optimized code, so Debug and sanitizer builds skip both.
 if(BOGGART_SANITIZER STREQUAL "none" AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
   set(_termbench_args --eval tools/termbench.lua -- --bytes 1048576 --chunk 4096
-    --cols 80 --rows 24 --require-features --cpu-clock --budgets tools/termbench/ci-budgets.json)
+    --cols 80 --rows 24 --require-features --cpu-clock --budgets ${_termbench_budgets})
   add_test(NAME termbench_gate
     COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/termbench_gate
       $<TARGET_FILE:boggart> ${_termbench_args} --samples 5
