@@ -58,6 +58,9 @@
 #                           of these server-to-client requests (sampling,
 #                           elicitation, roots, ping), waits for the client's
 #                           answer, and echoes the answers back as the result
+#   --ask-after M[,M]       tools/call of "echo" is answered first, and then
+#                           each of these requests is sent, with nobody at the
+#                           client waiting; the answers are in --trace
 import sys, os, json, argparse, threading, queue, time
 
 MODERN = "2026-07-28"
@@ -176,6 +179,10 @@ def tools_call(mid, msg):
         ok(mid, {"content": [{"type": "text", "text": json.dumps(answers, sort_keys=True)}]})
         return
     tools_call_answer(mid, msg)
+    if (msg.get("params") or {}).get("name") == "echo":
+        for n, kind in enumerate(args.ask_after, 1):
+            method, params = ASK[kind]
+            send({"jsonrpc": "2.0", "id": "after-%d" % n, "method": method, "params": params})
     if args.list_changed_after is not None and CALLS == args.list_changed_after:
         CHANGED = True
         send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
@@ -364,6 +371,8 @@ def handle_v2(msg, method, mid):
 
 def dispatch(msg):
     method, mid = msg.get("method"), msg.get("id")
+    if method is None:
+        return  # the client's answer to a request of ours: traced, that is all
     if args.era == "v1":
         handle_v1(msg, method, mid)
     else:
@@ -533,6 +542,7 @@ def main():
     ap.add_argument("--resources", action="store_true")
     ap.add_argument("--prompts", action="store_true")
     ap.add_argument("--ask", default="", help="comma-separated: sampling,elicitation,roots,ping")
+    ap.add_argument("--ask-after", default="", help="like --ask, sent once echo is answered")
     ap.add_argument("--env-out", default=None,
                     help="VAR=FILE: write the environment variable VAR as started to FILE")
     args = ap.parse_args()
@@ -543,6 +553,7 @@ def main():
             fh.write(os.environ.get(var, "<unset>"))
     args.supported = [v for v in args.supported.split(",") if v]
     args.ask = [a for a in args.ask.split(",") if a]
+    args.ask_after = [a for a in args.ask_after.split(",") if a]
 
     if args.sse:
         args.era = "v1"

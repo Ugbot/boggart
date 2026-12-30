@@ -11,9 +11,12 @@
 --                a person, refused headless (-1, the spec's "user rejected")
 --   elicitation  reaches the person (M.ui.elicit) or is declined headless --
 --                answered either way, never left to hang the call
+--   between calls  what a server asks with nobody waiting on it is answered
+--                by a background actor, up to a limit
 --   no handler   the C client refuses a request nobody handles (-32601)
 --                rather than leaving the server waiting; ping always answers
 local json = require("json")
+local uv = require("uv")
 
 local passed, failed = 0, 0
 local function ok(cond, name)
@@ -195,6 +198,81 @@ do
 
   H.ui.elicit = nil
   bog.perm_noninteractive = ni0
+end
+
+-- ---- a server that asks while nobody waits on it ----
+-- The answers are read from the mock's trace: nothing here calls the server
+-- again, or H.poll(), so only the event loop and the scheduler can answer.
+do
+  local sched = require("sched")
+  local tr
+  local function start(name, kinds)
+    tr = bog.userdir .. "/" .. name .. ".jsonl"
+    ok(H.add{ name = name, command = "python3",
+      args = { "tests/mock_mcp.py", "--ask-after", kinds, "--trace", tr } }, name .. " connects")
+    ok(H.conns[name]:call("echo", '{"text":"x"}'), "its tool answers first")
+  end
+  -- turn the loop as a front end does, until `done` says so
+  local function turn(done)
+    local by = os.time() + 30
+    local tick = uv.new_timer()
+    tick:start(20, 20, function() end)
+    while not done() and os.time() < by do
+      uv.run("once")
+      sched.resume_ready()
+    end
+    tick:close()
+  end
+  -- the client's answers so far: how many, and the last for each id
+  local function traced()
+    local out, count = {}, 0
+    for line in io.lines(tr) do
+      local okj, m = pcall(json.decode, line)
+      if okj and type(m) == "table" and not m.method and m.id then
+        out[m.id], count = m, count + 1
+      end
+    end
+    return count, out
+  end
+  local ni0, max0, asked = bog.perm_noninteractive, H.IDLE_ASKS, {}
+  bog.perm_noninteractive = false
+  H.ui.elicit = function(server)
+    asked[#asked + 1] = { server = server, actor = sched.by_id[sched.current()] }
+    return { name = "Ada" }
+  end
+
+  start("later", "roots,elicitation,ping")
+  turn(function() return traced() >= 3 end)
+  local n, a = traced()
+  eq(n, 3, "all three are answered with no further call or model request")
+  eq(((((a["after-1"] or {}).result or {}).roots or {})[1] or {}).uri, "file://" .. sys.cwd(), "roots/list as in a call")
+  eq((((a["after-2"] or {}).result or {}).content or {}).name, "Ada", "the person's answer went back")
+  ok((a["after-3"] or {}).result, "ping too")
+  eq((asked[1] or {}).server, "later", "the person is told which server asks")
+  ok(((asked[1] or {}).actor or {}).background, "from a background actor, not in a turn")
+
+  -- untended, a server gets so many answers that cost something and no more
+  asked, H.IDLE_ASKS = {}, 2
+  start("needy", "elicitation,elicitation,elicitation,elicitation,roots")
+  turn(function() return traced() >= 5 end)
+  n, a = traced()
+  eq(n, 5, "every request is answered")
+  eq(#asked, 2, "two reach the person")
+  eq(((a["after-3"] or {}).error or {}).code, -1, "the third is refused")
+  ok((a["after-5"] or {}).result, "what costs nothing is not counted")
+  H.poll()
+  H.conns.needy:call("echo", '{"text":"x"}')
+  turn(function() return traced() >= 10 end)
+  eq(#asked, 4, "the next model request starts the count again")
+
+  -- a server dropped while a person is deciding is not asked about again
+  asked = {}
+  H.ui.elicit = function() asked[#asked + 1] = 1; H.drop("goner"); return { name = "Ada" } end
+  start("goner", "elicitation,elicitation")
+  turn(function() return #asked > 0 and sched.count() == 0 end)
+  eq(#asked, 1, "one question, then the server is gone")
+  eq(sched.count(), 0, "and nothing is left running for it")
+  H.IDLE_ASKS, H.ui.elicit, bog.perm_noninteractive = max0, nil, ni0
 end
 
 -- ---- no handler: the C client answers rather than leave the server waiting ----

@@ -5,7 +5,7 @@
 -- or individual tools). The client lives in C; this is only registration.
 local json = require("json")
 local M = { conns = {}, tools = {}, info = {}, connecting = {}, status = {}, sandbox = {},
-  specs = {}, down = {}, instructions = {}, drops = {} }
+  specs = {}, down = {}, instructions = {}, drops = {}, idle_asks = {} }
 
 -- Bus events, through the autocommand layer (lua/events.lua) so a handler or
 -- a fabric subscriber sees them like any other. Never fatal to the caller.
@@ -195,6 +195,9 @@ function M.add(spec)
     conn:on_request(function(method, params_json)
       return M.handle_request(server, method, params_json)
     end)
+    if not M.asked_sub and bus and bus.subscribe then
+      M.asked_sub = bus.subscribe("mcp.asked", function() M.asked() end)
+    end
   end
   -- kept so a server that dies can be brought back as it was first connected,
   -- including one added by hand (mcp_add) that no configuration names
@@ -378,12 +381,12 @@ function M.poll()
   local names = {}
   for name in pairs(M.conns) do names[#names + 1] = name end
   table.sort(names)
+  M.idle_asks = {}
   for _, name in ipairs(names) do
     local c = M.conns[name]
     if c and c.alive and not c:alive() then
       M.mark_down(name, "the server went away")
     elseif c and c.notifications then
-      if c.requests then M.serve_idle(name, c) end
       local changed = false
       for _, m in ipairs(c:notifications()) do
         if m == "notifications/tools/list_changed" then changed = true end
@@ -927,14 +930,48 @@ function M.handle_request(server, method, params_json)
   return json.encode(res)
 end
 
--- Answer what a server asked while nobody was waiting on it (between calls).
+-- Between our calls nothing waits on a server, so what it asks then is answered
+-- by an actor of its own: src/lmcp.c says "mcp.asked" on the bus when a request
+-- has not been taken, and M.asked, which runs in that loop callback, only
+-- starts the actor. One per server, so a person sees one question from it at a
+-- time, and none of it holds up a turn.
+--
+-- A server that asks for the user's tokens or attention with nobody using it
+-- gets IDLE_ASKS answers until the next model request, then refusals.
+M.IDLE_ASKS = 8
+local COSTS = { ["sampling/createMessage"] = true, ["elicitation/create"] = true }
+
 function M.serve_idle(name, c)
   local ok, reqs = pcall(c.requests, c)
   if not ok or type(reqs) ~= "table" then return end
   for _, r in ipairs(reqs) do
-    local okh, res, err, code = pcall(M.handle_request, name, r.method, r.params)
-    if not okh then res, err, code = nil, tostring(res), -32603 end
+    -- dropped, or gone, while the one before was being answered
+    if M.conns[name] ~= c or not c:alive() then return end
+    local asks = (M.idle_asks[name] or 0) + (COSTS[r.method] and 1 or 0)
+    M.idle_asks[name] = asks
+    local okh, res, err, code
+    if COSTS[r.method] and asks > M.IDLE_ASKS then
+      okh, err, code = true, "too many requests while the server is not in use", -1
+    else
+      okh, res, err, code = pcall(M.handle_request, name, r.method, r.params)
+      if not okh then res, err, code = nil, tostring(res), -32603 end
+    end
     pcall(c.respond, c, r.id, res, err, code)
+  end
+end
+
+function M.asked()
+  local sched = require("sched")
+  for name, c in pairs(M.conns) do
+    local id = "mcp:asked:" .. name
+    if c.waiting and c:waiting() > 0 and not sched.alive(id) then
+      sched.add(id, coroutine.create(function()
+        while M.conns[name] == c and c:waiting() > 0 do
+          M.serve_idle(name, c)
+          coroutine.yield()
+        end
+      end), { background = true })
+    end
   end
 end
 

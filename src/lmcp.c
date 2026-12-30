@@ -31,7 +31,8 @@
  * buffer, complete lines are framed and parked on a pending-response list, and
  * a caller picks its response off that list by id. HTTP is no different: every
  * POST and the SSE stream run on the loop's curl_multi (src/lhttp.h). Nothing
- * in a libuv callback touches the Lua state.
+ * in a libuv callback touches the Lua state, but for one that only says on the
+ * bus that a server's request is waiting (sreq_arrived).
  *
  * Waiting is therefore a policy, not a mechanic, and there are two:
  *   - inside a coroutine (swarm mode) `conn:call` yields ("io", handle) to the
@@ -58,6 +59,8 @@
  *   conn:on_request(fn | nil)  -> answer server-to-client requests with
  *                                 fn(method, params_json) -> result_json |
  *                                 nil, message[, code]
+ *   conn:waiting()             -> how many of those are queued; the bus topic
+ *                                 "mcp.asked" says when one has waited
  *   conn:requests()            -> { {id=, method=, params=}, ... } queued and
  *                                 unanswered; drains (answer with respond)
  *   conn:respond(id, result_json | nil, message?, code?)
@@ -83,6 +86,7 @@
 #include "lauxlib.h"
 #include "lauth.h"   /* BOGGART_SECRET_MAX */
 #include "lhttp.h"
+#include "lbus.h"
 
 #define API_TYPE_MCP "boggart.mcp"
 #define API_TYPE_CALL "boggart.mcpcall"
@@ -99,6 +103,8 @@
 #define MCP_SLICE_MS 50 /* blocking-wait slice (main thread) */
 #define MCP_YIELD_MS 2  /* loop wait before yielding to the scheduler */
 #define MCP_WAKE_MS 100 /* how often a yielded connect looks at its deadline */
+#define MCP_ASKED_MS 20 /* how long a waiting call has to take a server's request itself */
+#define MCP_ASKED_TOPIC "mcp.asked" /* bus topic: a server's request is waiting */
 #define MCP_MAX_PENDING 128 /* cap on undelivered responses per connection */
 #define MCP_MAX_NOTES 32    /* cap on undelivered server notifications */
 #define MCP_MAX_SREQS 32    /* cap on unanswered server-to-client requests */
@@ -157,6 +163,7 @@ extern uv_loop_t *luv_loop(lua_State *L);
 
 static uv_loop_t *g_loop = NULL;
 static uv_timer_t g_wake;
+static uv_timer_t g_asked; /* see sreq_arrived */
 
 static int loop_ensure(lua_State *L) {
   if (g_loop) return 0;
@@ -170,7 +177,7 @@ static int loop_ensure(lua_State *L) {
 
   uv_loop_t *loop = luv_loop(L);
   if (!loop) return -1;
-  if (uv_timer_init(loop, &g_wake) != 0) return -1;
+  if (uv_timer_init(loop, &g_wake) != 0 || uv_timer_init(loop, &g_asked) != 0) return -1;
   g_loop = loop;
   return 0;
 }
@@ -495,6 +502,23 @@ static void push_sreq(mcpio *io, cJSON *msg /*owned*/) {
   io->sreqs[io->nsreqs++] = msg;
 }
 
+/* A request from a server that nothing here is waiting on (it asks between
+ * our calls) has no call_wait to take it off the queue, so the Lua host is told
+ * on the bus and starts an actor to answer it. Only told: this is the one
+ * place a loop callback of this module reaches Lua, and it is a callback of its
+ * own rather than part of a read, so the connection being read is never in the
+ * middle of a message when Lua runs. A call that is waiting is resumed as soon
+ * as the loop returns and has taken the request long before the timer fires. */
+static void asked_cb(uv_timer_t *t) {
+  (void)t;
+  bus_emit(MCP_ASKED_TOPIC, "", 0);
+}
+
+static void sreq_arrived(void) {
+  if (g_loop && !uv_is_active((uv_handle_t *)&g_asked))
+    uv_timer_start(&g_asked, asked_cb, MCP_ASKED_MS, 0);
+}
+
 static cJSON *take_sreq(mcpio *io) {
   if (!io || io->nsreqs == 0) return NULL;
   cJSON *m = io->sreqs[0];
@@ -513,6 +537,7 @@ static void io_incoming(mcpio *io, cJSON *msg /*owned*/) {
   cJSON *m = cJSON_GetObjectItem(msg, "method");
   if (cJSON_IsString(m) && idf && (cJSON_IsNumber(idf) || cJSON_IsString(idf))) {
     push_sreq(io, msg);
+    sreq_arrived();
     return;
   }
   if (cJSON_IsString(m) && !idf) push_note(io, m->valuestring);
@@ -2309,6 +2334,14 @@ static int l_on_request(lua_State *L) {
   return 0;
 }
 
+/* How many requests from the server are queued. Looks, does not pump: the host
+ * asks from a loop callback, where the loop must not be run again. */
+static int l_waiting(lua_State *L) {
+  mcpconn *c = check_conn(L);
+  lua_pushinteger(L, c->io ? c->io->nsreqs : 0);
+  return 1;
+}
+
 /* Drain the requests the server sent while nobody was waiting on this
  * connection: { {id = <id as JSON text>, method =, params = <JSON text>} }.
  * ping is answered here. The caller answers the rest with conn:respond. */
@@ -2485,6 +2518,7 @@ static const luaL_Reg conn_methods[] = {
   {"call", l_call},
   {"request", l_request},
   {"on_request", l_on_request},
+  {"waiting", l_waiting},
   {"requests", l_requests},
   {"respond", l_respond},
   {"begin", l_begin},

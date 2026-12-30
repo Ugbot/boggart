@@ -53,6 +53,13 @@ hang. `ping` is always answered, and with no handler installed anything else is
 refused at once. The studio has no sampling or elicitation prompts of its own
 yet.
 
+A server may also ask between calls. Its request is answered as soon as it
+arrives, by a background task that holds up no turn, one question per server at
+a time. Eight sampling or elicitation requests are answered this way until the
+next model request; the rest are refused, so a server nobody is using cannot
+spend tokens or attention without end. The plain REPL runs no event loop while
+it waits at its prompt, so there a request waits until a line is entered.
+
 An HTTP server that answers 401 can be signed in to with OAuth 2.1:
 `/mcp auth NAME` opens the browser, or uses the device grant where no browser
 can reach this machine. The token is sealed in the credential store and
