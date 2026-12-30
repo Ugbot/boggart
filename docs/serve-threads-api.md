@@ -619,7 +619,9 @@ not sent deletes the file at once and puts the chip back (BMUX-312).
   widens nothing.
 - `#42` is expanded, when the turn starts, to the pull request's title, state
   and URL through `gh pr view 42` in the thread's worktree (at most 3 per
-  prompt); a number gh does not know is left as typed.
+  prompt, 20 s for all of them together); a number gh does not know is left as
+  typed. The title is quoted as data, not instructions. A number with a leading
+  zero (`#000000`) is no pull request.
 
 ### Triggers into threads (BMUX-214)
 

@@ -169,7 +169,7 @@ local function store(data)
   if not sha then return nil, "unavailable", "no sha256 in this build" end
   local dir = M.dir()
   if not sys.mkdir_p(dir) then return nil, "capability", "cannot create " .. dir end
-  pcall(os.execute, "chmod 700 '" .. dir:gsub("'", "'\\''") .. "' 2>/dev/null")
+  pcall(sys.chmod, dir, 448)   -- 0700, by a syscall: this runs on the serve loop
   local path = dir .. "/" .. sha
   if sys.stat(path) ~= "file" then
     local f = io.open(path .. ".tmp", "wb")

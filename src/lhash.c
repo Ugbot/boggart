@@ -10,6 +10,9 @@
  *   hash_c.sha256_portable(s) -> the same, always via the portable code (tests)
  *   hash_c.hmac_sha256(key, msg) -> 64 hex chars (RFC 2104)
  *   hash_c.equal(a, b) -> boolean, constant time for equal lengths
+ *   hash_c.b64encode(s) -> base64, padded; hash_c.b64decode(s) -> bytes | nil,
+ *     why: lua/b64.lua's two functions, which took over a second for a 5 MB
+ *     image on the serve loop (BMUX-300)
  */
 #include <stdint.h>
 #include <string.h>
@@ -213,9 +216,70 @@ static int l_sha256_portable(lua_State *L) {
   return 1;
 }
 
+static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static int l_b64encode(lua_State *L) {
+  size_t n, o = 0, i = 0;
+  const unsigned char *s = (const unsigned char *)luaL_checklstring(L, 1, &n);
+  if (n > (SIZE_MAX / 4) * 3 - 3) return luaL_error(L, "too large for base64");
+  size_t len = (n + 2) / 3 * 4;
+  luaL_Buffer b;
+  char *d = luaL_buffinitsize(L, &b, len ? len : 1);
+  for (; n - i >= 3; i += 3) {
+    uint32_t v = (uint32_t)s[i] << 16 | (uint32_t)s[i + 1] << 8 | s[i + 2];
+    d[o++] = B64[v >> 18]; d[o++] = B64[v >> 12 & 63]; d[o++] = B64[v >> 6 & 63]; d[o++] = B64[v & 63];
+  }
+  if (n > i) {
+    uint32_t v = (uint32_t)s[i] << 16 | (n - i > 1 ? (uint32_t)s[i + 1] << 8 : 0);
+    d[o++] = B64[v >> 18]; d[o++] = B64[v >> 12 & 63];
+    d[o++] = n - i > 1 ? B64[v >> 6 & 63] : '='; d[o++] = '=';
+  }
+  luaL_pushresultsize(&b, o);
+  return 1;
+}
+
+static int b64_digit(unsigned char c) {
+  if (c >= 'A' && c <= 'Z') return c - 'A';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if (c >= '0' && c <= '9') return c - '0' + 52;
+  return c == '+' ? 62 : c == '/' ? 63 : -1;
+}
+
+/* Whitespace is ignored; anything else that is not base64 is refused. */
+static int l_b64decode(lua_State *L) {
+  if (lua_type(L, 1) != LUA_TSTRING) { lua_pushnil(L); lua_pushliteral(L, "not a string"); return 2; }
+  size_t n, left = 0, o = 0;
+  const unsigned char *s = (const unsigned char *)lua_tolstring(L, 1, &n);
+#define B64_SPACE(c) ((c) == ' ' || ((c) >= '\t' && (c) <= '\r'))
+  for (size_t i = 0; i < n; i++) left += !B64_SPACE(s[i]);
+  if (left % 4) { lua_pushnil(L); lua_pushliteral(L, "base64 length is not a multiple of 4"); return 2; }
+  luaL_Buffer b;
+  char *d = luaL_buffinitsize(L, &b, left / 4 * 3 + 1);
+  uint32_t v = 0;
+  unsigned have = 0, pad = 0;
+  for (size_t i = 0; i < n; i++) {
+    if (B64_SPACE(s[i])) continue;
+    left--;
+    int x = b64_digit(s[i]);
+    /* '=' only as the last one or two characters of all */
+    if (s[i] == '=' && left < 2 && have >= 2) { pad++; x = 0; }
+    else if (x < 0 || pad) { lua_pushnil(L); lua_pushliteral(L, "invalid base64"); return 2; }
+    v = v << 6 | (uint32_t)x;
+    if (++have < 4) continue;
+    d[o++] = (char)(v >> 16 & 255);
+    if (pad < 2) d[o++] = (char)(v >> 8 & 255);
+    if (pad < 1) d[o++] = (char)(v & 255);
+    v = 0; have = 0;
+  }
+#undef B64_SPACE
+  luaL_pushresultsize(&b, o);
+  return 1;
+}
+
 int luaopen_boggart_hash(lua_State *L) {
   static const luaL_Reg f[] = { { "sha256", l_sha256 }, { "sha256_portable", l_sha256_portable },
-    { "hmac_sha256", l_hmac_sha256 }, { "equal", l_equal }, { NULL, NULL } };
+    { "hmac_sha256", l_hmac_sha256 }, { "equal", l_equal },
+    { "b64encode", l_b64encode }, { "b64decode", l_b64decode }, { NULL, NULL } };
   luaL_newlib(L, f);
   return 1;
 }

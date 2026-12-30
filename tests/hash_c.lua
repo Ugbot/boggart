@@ -35,5 +35,34 @@ io.write(string.format("  1 MiB: C %.2f ms, Lua %.0f ms (x%.0f)\n", tc * 1000, t
 local limit = require("uv").os_uname().sysname == "Darwin" and 5 or 20
 ok(tc * 1000 < limit, "1 MiB in under " .. limit .. " ms")
 ok(not pcall(wf.hash, 42), "non-strings still refused")
+-- base64 (BMUX-300): the C and the Lua agree on every length, on bad input,
+-- and on every byte in each place of a group
+do
+  local b64 = require("b64")
+  ok(b64.encode == c.b64encode and b64.decode == c.b64decode, "b64 uses the C version")
+  local agree = true
+  local function both(s)
+    local v, why = c.b64decode(s); local lv, lwhy = b64.lua_decode(s)
+    if v ~= lv or why ~= lwhy then
+      agree = false; io.write(string.format("  decode %q: C %q %s, Lua %q %s\n", s, tostring(v), tostring(why), tostring(lv), tostring(lwhy)))
+    end
+  end
+  for n = 0, 200 do
+    local s = r:sub(n * 211 + 1, n * 212)
+    local e = c.b64encode(s)
+    if e ~= b64.lua_encode(s) or c.b64decode(e) ~= s then agree = false; io.write("  encode len ", #s, "\n") end
+    both(e); both((e:gsub("....", "%0\r\n "))); both(e:sub(1, -2)); both(e .. "=")
+  end
+  for i = 0, 255 do
+    local ch = string.char(i)
+    for _, s in ipairs({ ch .. "AAA", "A" .. ch .. "AA", "AA" .. ch .. "A", "AAA" .. ch, "AA" .. ch .. "=", "QUJD" .. ch .. "===", ch .. "===QUJD" }) do both(s) end
+  end
+  for _, s in ipairs({ "", " ", "====", "=", "A===", "AA=A", "AA==QUJD", "QUI=QUJD", "AB==", "ABC=", "QUJD\0", "QUJ\0" }) do both(s) end
+  both(42); both(nil)
+  ok(agree, "base64: C and Lua agree")
+  local big = string.rep(r:sub(1, 65536), 80)          -- 5 MiB
+  local t = os.clock(); local e = c.b64encode(big); local d = c.b64decode(e); t = os.clock() - t
+  ok(d == big and t < 0.25, string.format("5 MiB there and back in under 250 ms (%.0f ms)", t * 1000))
+end
 io.write(string.format("hash_c: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

@@ -1,7 +1,6 @@
 -- b64.lua -- standard base64 (RFC 4648, with padding) for image blocks on the
 -- wire (BBENCH-29) and binary attachments on a thread prompt (BMUX-219).
--- Pure Lua: the sizes involved are capped (5 MB images, 1 MiB attachments),
--- and the work is done in 3-byte groups with one table.concat per call.
+-- The Lua here works in 3-byte groups with one table.concat per call.
 local M = {}
 
 local ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -60,5 +59,11 @@ function M.decode(s)
   end
   return table.concat(out)
 end
+
+-- In C where the build has it (src/lhash.c): this runs on the serve loop, and
+-- the Lua above takes over a second for a 5 MB image (BMUX-300).
+M.lua_encode, M.lua_decode = M.encode, M.decode
+local okc, C = pcall(require, "hash_c")
+if okc and type(C) == "table" and C.b64encode then M.encode, M.decode = C.b64encode, C.b64decode end
 
 return M
