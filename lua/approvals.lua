@@ -167,6 +167,7 @@ function wp.encode(rec)
     -- where the write lands (each file of a patch), inside the workspace too:
     -- a replay after a restart checks it is still there
     resolved = rec.resolved, targets = rec.targets,
+    credential = rec.credential,   -- the server and account, checked the same way
     thread_id = rec.thread_id, session = rec.session, job = rec.serve_job,
     agent_id = rec.agent_id, created = rec.created or os.time(),
     agent = rec.agent_name, child_thread_id = rec.child_thread,
@@ -254,6 +255,45 @@ end
 
 local function nn(v) if v == nil then return json.null end; return v end
 
+-- args_view(input) -> what an item shows of a call's arguments: control bytes
+-- gone, credentials redacted, bounded. A nested value is its JSON text. A key
+-- named like a secret shows no string value at all. "..." = true says some
+-- arguments are not shown.
+M.ARG_MAX, M.ARGS_MAX = 2000, 8000
+local function args_view(input)
+  if type(input) ~= "table" then return nil end
+  local scan, clean = require("secretscan"), require("threadsource").clean
+  local function mask(v, key, depth)
+    if type(v) == "string" then
+      if type(key) == "string" and scan.secret_name(key) then return "[REDACTED]" end
+      -- cut far past what is shown first, so the scan's own cost is bounded
+      return (scan.redact(clean(v, 8 * M.ARG_MAX)))
+    end
+    if type(v) ~= "table" or (getmetatable(v) and next(v) == nil) then return v end
+    if depth > 8 then return "(not shown)" end -- never unread, so never unredacted
+    local out = {}
+    for k, x in pairs(v) do out[k] = mask(x, k, depth + 1) end
+    return out
+  end
+  local keys, out, left = {}, {}, M.ARGS_MAX
+  for k in pairs(input) do keys[#keys + 1] = k end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  for _, k in ipairs(keys) do
+    local v = mask(input[k], k, 0)
+    if type(v) == "table" and v ~= json.null then
+      local okj, enc = pcall(json.encode, v)
+      v = okj and enc or "(not shown)"
+    end
+    local name = clean(tostring(k), 80)
+    if type(v) == "string" then v = clean(v, math.min(M.ARG_MAX, math.max(0, left - #name))) end
+    left = left - #name - (type(v) == "string" and #v or 8)
+    if left <= 0 then out["..."] = true; break end
+    out[name] = v
+  end
+  return next(out) ~= nil and out or nil
+end
+local function credential_label(c) return type(c) == "table" and type(c.label) == "string" and c.label or nil end
+
 local function fleet_registry()
   local ok, f = pcall(require, "fleet")
   return ok and f and f.default or nil
@@ -281,6 +321,7 @@ local function fleet_items()
         thread_id = nn(thread_of_session(rec.session_id) or rec.thread_id),
         agent_id = rec.id, agent = rec.name, tool = rec.request.name, summary = rec.request.summary,
         diff = type(rec.request.diff) == "table" and rec.request.diff or json.null,
+        args = json.null, credential = json.null,
         why = json.null, created = rec.request.created or rec.reported_at or json.null,
         deadline = json.null, state = "pending",
         decisions = (rec.capabilities and rec.capabilities.approve) and { "allow", "deny" } or json.array,
@@ -325,6 +366,7 @@ local function serve_item(p)
     -- a child thread's ask (BMUX-206): the child's name and thread
     agent = nn(rec.agent_name), child_thread_id = nn(rec.child_thread),
     job = nn(rec.serve_job), tool = p.tool, summary = p.summary, diff = nn(p.diff), why = nn(p.why),
+    args = nn(args_view(rec.input)), credential = nn(credential_label(rec.credential)),
     created = nn(rec.created), deadline = nn(rec.deadline), state = "pending",
     decisions = { "allow", "deny", "always", "block" },
   }
@@ -336,6 +378,7 @@ local function orphan_item(row)
     thread_id = nn(row.thread_id), agent_id = nn(row.agent_id), job = nn(row.job),
     agent = nn(row.agent), child_thread_id = nn(row.child_thread_id),
     tool = row.tool, summary = row.summary, diff = nn(row.diff), why = nn(row.why),
+    args = nn(args_view(row.input)), credential = nn(credential_label(row.credential)),
     created = nn(row.created), deadline = nn(row.deadline), state = row.state or "pending",
     -- a non-thread ask has nowhere to run once its turn is gone
     decisions = row.thread_id and { "allow", "deny" } or { "deny" },

@@ -86,8 +86,10 @@ local ok,why=xpcall(function()
     ck(type(serve_item.diff)=='table'and serve_item.diff.hunk and serve_item.diff.hunk[1]
       and serve_item.diff.hunk[1][1]=='+','the serve ask carries its hunk')
     eq(serve_item.deadline,rec.deadline,'the serve ask carries its deadline')
+    eq(type(serve_item.args)=='table'and serve_item.args.path,dir..'/serve.txt','the serve ask carries its arguments')
+    eq(serve_item.credential,json.null,'a built-in tool uses no server account')
     -- one shape: the same keys on every item
-    for _,k in ipairs{'id','source','thread_id','agent_id','tool','summary','diff','created','deadline','state'}do
+    for _,k in ipairs{'id','source','thread_id','agent_id','tool','summary','diff','args','credential','created','deadline','state'}do
       ck(serve_item[k]~=nil and fleet_item[k]~=nil,'both items have `'..k..'`')
     end
 
@@ -121,6 +123,22 @@ local ok,why=xpcall(function()
     eq(count(news,fleet_item.id),1,'approval:new once for the fleet ask')
     eq(count(resolved,serve_item.id),1,'approval:resolved once for the serve ask')
     eq(count(resolved,fleet_item.id),1,'approval:resolved once for the fleet ask')
+  end
+  do -- what an item shows of the arguments is bounded and redacted (BBONE-146)
+    local big={cmd=('x'):rep(50000),env={API_TOKEN='abc',PATH='/bin'},n=3,note='key ghp_'..('a1B2'):rep(9)}
+    local deep={API_TOKEN='xyzzy'};for _=1,12 do deep={deep}end;big.deep=deep
+    big.list=json.decode('["plain","ghp_'..('c3D4'):rep(9)..'"]')
+    for i=1,40 do big['z'..i]=('y'):rep(1000)end
+    local r=perm.request('bash',big);r.durable=true;perm.track(r)
+    local it;for _,x in ipairs(require('approvals').list())do if x.id==r.request_id then it=x end end
+    local a=it.args
+    ck(#a.cmd<2100 and a.cmd:find('[...]',1,true),'a long argument is cut, and says so')
+    ck(#json.encode(a)<10000 and a['...']==true,'all of them together are bounded ('..#json.encode(a)..')')
+    ck(a.env:find('/bin',1,true)and not a.env:find('abc',1,true),'a nested secret is redacted ('..a.env..')')
+    ck(not a.deep:find('xyzzy',1,true),'however deep it is ('..a.deep..')')
+    ck(a.list:find('plain',1,true)and not a.list:find('c3D4',1,true),'or in a list ('..a.list..')')
+    ck(not a.note:find('a1B2',1,true),'and one in plain text ('..a.note..')');eq(a.n,3,'a number stays one')
+    perm.resolve(r.request_id,'reject');perm.settle(r)
   end
   -- block, and where a rule is kept (BBONE-178)
   local TP,TM=require('toolpolicy'),require('threadmode')

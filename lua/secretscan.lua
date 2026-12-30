@@ -101,6 +101,7 @@ local function secret_name(name)
   for _, w in ipairs(SECRET_NAMES) do if l:find(w, 1, true) then return true end end
   return false
 end
+M.secret_name = secret_name
 
 -- NAME = VALUE / NAME: VALUE / "NAME": "VALUE", the shapes of .env files,
 -- shell exports, YAML and JSON. The match can only begin at a word start, and

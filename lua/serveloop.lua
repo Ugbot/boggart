@@ -576,6 +576,17 @@ function M.replay(job)
             was = was, now = tostring(now), thread_id = row.thread_id })
         end
       end
+      -- nor for another key or account than the one it named (BBONE-146)
+      local as = same and perm.credential_changed({ tool = row.tool, credential = row.credential })
+      if as then
+        same = false
+        rec.reason = "the server or account this call uses changed since it was approved: it is now " .. as
+        if bog.events then
+          pcall(bog.events.emit, "permission:credential_changed", { request_id = row.request_id, tool = row.tool,
+            was = type(row.credential) == "table" and row.credential.label or "not known", now = as,
+            thread_id = row.thread_id })
+        end
+      end
       rec.decision = same and "approve" or "reject"
     end,
   })

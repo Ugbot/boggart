@@ -480,11 +480,37 @@ local function read_current(path)
   return data or ""
 end
 
+-- credential_of(name) -> { label, id } | nil: the server and account a call to
+-- this tool uses, for an MCP server's tools (mcphost.credential). Kept with
+-- the ask, so the approved call can be checked against it (BBONE-146). One
+-- that cannot be worked out matches nothing, not even itself.
+local unreadable = 0
+function M.credential_of(name)
+  local t = bog and bog.tools and bog.tools.registry and bog.tools.registry[name]
+  local server = type(t) == "table" and type(t.mcp) == "table" and t.mcp.server or nil
+  if not server then return nil end
+  local ok, c = pcall(function() return require("mcphost").credential(server) end)
+  if ok then return c end
+  unreadable = unreadable + 1
+  return { label = tostring(server) .. " (its configuration cannot be read)", id = "unreadable:" .. unreadable }
+end
+
+-- credential_changed(ask) -> what the call would use NOW, when that is not
+-- what the ask (a live one, or a stored waitpoint row) was approved for.
+function M.credential_changed(rec)
+  local name = rec.name or rec.tool
+  local was = type(rec.credential) == "table" and rec.credential or nil
+  local now = M.credential_of(name)
+  if (was and was.id) == (now and now.id) then return nil end
+  return now and now.label or "no configured server"
+end
+
 -- Build the record the UI shows and the coroutine waits on. For write/edit
 -- this includes a diff of what would happen, so the user can read it first.
 local build_request
 function M.request(name, input, st)
   local rec = build_request(name, input, st)
+  rec.credential = M.credential_of(name)
   if rec.summary ~= nil then rec.summary = printable(rec.summary) end
   return rec
 end
@@ -2551,6 +2577,17 @@ function M.landed(rec, st)
       tool=rec.name,was=rec.resolved,now=moved,thread_id=rec.thread_id}) end
     return false,"the write's target changed while the ask waited: it was "..tostring(rec.resolved)
       ..", it is now "..tostring(moved).."; nothing was written"
+  end
+  -- and as the account it was for: a server's key or sign-in replaced while
+  -- the ask waited refuses the call (BBONE-146)
+  local as=M.credential_changed(rec)
+  if as then
+    local was=rec.credential and rec.credential.label or "not known"
+    local ev=events_mod()
+    if ev then pcall(ev.emit,"permission:credential_changed",{request_id=rec.request_id,
+      tool=rec.name,was=was,now=as,thread_id=rec.thread_id}) end
+    return false,"the server or account this call uses changed while the ask waited: it was "..was
+      ..", it is now "..as.."; nothing was sent"
   end
   return true
 end

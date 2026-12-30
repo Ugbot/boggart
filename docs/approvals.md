@@ -33,7 +33,7 @@ ask parked in the serve that answers it; elsewhere they are refused the same way
 ## Items
 
 ```
-{ id, source, thread_id, agent_id, job, tool, summary, diff, why,
+{ id, source, thread_id, agent_id, job, tool, summary, diff, why, args, credential,
   created, deadline, state, orphaned?, decisions, scopes? }
 ```
 
@@ -56,6 +56,21 @@ ask parked in the serve that answers it; elsewhere they are refused the same way
   row and is checked the same way when it is replayed, inside the workspace as
   well as outside; a refusal there is the `thread:approval_applied` event with
   `ok: false` and the reason.
+- An approved call to an MCP server's tool runs only against the server and
+  account its ask named (BBONE-146). The ask keeps a digest of the server's
+  configuration (endpoint or command, headers, env) and of its OAuth sign-in,
+  and it is worked out again when the approved call runs, a replay after a
+  restart included. A changed key, a new sign-in or a server no longer
+  configured refuses the call with `permission_error`, and
+  `permission:credential_changed {request_id, tool, was, now, thread_id}`
+  goes out; a refreshed token is the same sign-in. The value behind a
+  `${NAME}` is never read, so replacing it under the same name is not seen.
+  A saved ask that names no account (parked by an older version) is refused.
+- `args` is what the call was given: one entry per argument, a nested value as
+  its JSON text, control bytes stripped, credentials redacted (any string under
+  a name like `password` or `token`), at most 2000 bytes each and 8000 in all;
+  `"...": true` says some are left out. `credential` names the server and how
+  it is signed in to, never a secret. Both are null where they do not apply.
 - `source: "fleet"`: a Fleet agent (`fleet.lua` roster, bmux-launched agents
   included) waiting for approval. The decision goes to the agent's own
   `approve` capability; `thread_id` is the thread the agent's session belongs

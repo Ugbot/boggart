@@ -694,6 +694,9 @@ function M.start_login(name, url, opts, on_done)
   end
   h.cancel = function() finish(nil, "cancelled") end
   local function store(rec, answer)
+    -- which sign-in this is: a refresh keeps it, another sign-in (another
+    -- account, perhaps) does not. An approval is bound to it (mcphost.credential)
+    rec.login_id = random_b64url(9)
     settle(rec, answer)
     local okp, perr = put_record(url, rec)
     if not okp then return finish(nil, "signed in, but cannot write " .. M.meta_path() .. ": " .. tostring(perr)) end

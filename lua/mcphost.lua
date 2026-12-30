@@ -547,6 +547,37 @@ function M.spec_digest(spec)
   return nil   -- no hashing: no cache (never store the spec itself)
 end
 
+local function cfg() return require("mcpconfig") end
+
+-- credential(server) -> { label, id } | nil: which server, as whom, a call to
+-- one of its tools goes. `id` is a digest over the whole spec (endpoint,
+-- command, headers, env) and the OAuth sign-in, so it changes when a key or
+-- the account does and not when a token is refreshed; `label` is for a person
+-- and holds no value of either. nil when no such server is configured. The
+-- secrets a ${NAME} stands for cannot be read here, so changing the value
+-- behind a name does not change the id.
+function M.credential(server)
+  local spec = M.specs[server]
+  if not spec then
+    local C = cfg()
+    local _, by_name = C.collect({ settings = C.settings() })
+    local e = by_name[server]
+    spec = e and e.state == "ready" and e.spec or nil
+  end
+  if not spec then return nil end
+  local label = server .. " (" .. tostring(cfg().describe({ spec = spec }) or "?") .. ")"
+  local who = ""
+  local O = M.oauth_for(spec)
+  if O then
+    local rec = O.record(spec.url) or {}
+    who = canon({ tostring(rec.login_id), tostring(rec.issuer), tostring(rec.client_id) })
+    label = label .. ", signed in" .. (type(rec.issuer) == "string" and (" at " .. cfg().clean(rec.issuer, 120)) or "")
+  elseif has_authorization(spec.headers) then
+    label = label .. ", its own Authorization header"
+  end
+  return { label = label, id = require("hash_c").sha256(tostring(M.spec_digest(spec)) .. "\0" .. who) }
+end
+
 local CACHE = "mcp.toolcache."
 
 function M.cache_put(spec, tools, instructions)
@@ -921,8 +952,6 @@ function M.signed_out(name)
     st.reason = "signed out; sign in with `boggart mcp auth " .. name .. "`"
   end
 end
-
-local function cfg() return require("mcpconfig") end
 
 -- Connect one configured entry (lua/mcpconfig.lua) and record its state.
 -- The connect has a deadline (mcp.connect_timeout_s, default 5 s) so a server

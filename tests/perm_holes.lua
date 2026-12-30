@@ -402,6 +402,85 @@ do
   eq(bog.util.read_file(B), "y\n", "...and lands where the ask said")
 end
 
+-- ---- BBONE-146: the approval is for the server and account the ask named ------
+do
+  local host, O = require("mcphost"), require("mcpoauth")
+  local approvals = require("approvals")
+  local calls = 0
+  bog.tools.register("mcp__acct__send", { description = "sends", input_schema = { type = "object", properties = {} },
+    mcp = { server = "acct", tool = "send" }, run = function() calls = calls + 1; return "sent" end })
+  local function spec(key, cwd) return { name = "acct", transport = "stdio", command = "/bin/acct", env = { KEY = key }, cwd = cwd } end
+  local st = { mode = "smart", tool_policy = { ["mcp__acct__send"] = "ask" } }
+  local item, moved
+  local function go(during)
+    local run = perm.wrap_run(bog.tools.run, st, { on_ask = function(rec)
+      for _, it in ipairs(approvals.list()) do if it.id == rec.request_id then item = it end end
+      if during then during() end
+      rec.decision = "approve"
+    end })
+    local okc, out = coroutine.resume(coroutine.create(function()
+      return run("mcp__acct__send", { to = "bob\27[2J", password = "hunter2" })
+    end))
+    return okc and out
+  end
+  local h = bog.events.on("permission:credential_changed", function(_, d) moved = d end)
+  host.specs.acct = spec("sk-one-secret")
+  local out = go()
+  eq(out, "sent", "an unchanged account runs after approval")
+  ck(item and type(item.credential) == "string" and item.credential:find("acct", 1, true) ~= nil,
+    "the item names the server the call goes to (" .. tostring(item and item.credential) .. ")")
+  local shown = require("json").encode(item or {})
+  ck(not shown:find("sk-one", 1, true), "...and holds none of its secrets")
+  eq(item and item.args and item.args.to, "bob", "the item shows the arguments, control bytes stripped")
+  ck(not shown:find("hunter2", 1, true), "...with a password redacted")
+  out = go(function() host.specs.acct = spec("sk-two-secret") end)
+  ck(denied(out), "a key changed while the ask waited refuses the call (" .. tostring(out) .. ")")
+  eq(calls, 1, "...and nothing was sent")
+  ck(moved and moved.tool == "mcp__acct__send" and not require("json").encode(moved):find("sk-", 1, true),
+    "permission:credential_changed says so, without the key")
+  out = go(function() host.specs.acct = nil end)
+  ck(denied(out), "a server that is no longer configured refuses it too")
+  -- an OAuth sign-in: a refresh keeps the account, another sign-in is another
+  local rec, has = { login_id = "a", issuer = "https://id.example", obtained_at = 1 }, O.has_token
+  local record = O.record
+  O.has_token, O.record = function() return true end, function() return rec end
+  host.specs.acct = { name = "acct", transport = "http", url = "https://mcp.example/x" }
+  calls = 0
+  eq(go(function() rec = { login_id = "a", issuer = "https://id.example", obtained_at = 2 } end), "sent",
+    "a token refreshed while the ask waited is the same account")
+  ck(tostring(item.credential):find("id.example", 1, true) ~= nil, "the item names who signed it in")
+  ck(denied(go(function() rec = { login_id = "b", issuer = "https://id.example", obtained_at = 3 } end)),
+    "a new sign-in while it waited refuses the call")
+  eq(calls, 1, "...and it did not run")
+  O.has_token, O.record = has, record
+  bog.events.off(h)
+  -- a waitpoint keeps the identity, so a replay after a restart can check it
+  host.specs.acct = spec("sk-one-secret")
+  local ask = perm.request("mcp__acct__send", {}, st)
+  ask.request_id = "perm:cred.1"
+  local row = approvals.waitpoints.encode(ask)
+  eq(perm.credential_changed(row), nil, "a parked ask whose server is the same is good")
+  host.specs.acct = spec("sk-two-secret")
+  ck(perm.credential_changed(row) ~= nil, "...and one whose key changed since is not")
+  local TO, SL = require("threadops"), require("serveloop")
+  local begin = TO.begin_turn
+  TO.begin_turn = function() return true end
+  local shared = perm.state()
+  local was_policy = shared.tool_policy
+  shared.tool_policy = { ["mcp__acct__send"] = "ask" }
+  calls = 0
+  local okr, why = pcall(SL.replay, { replay = row })
+  ck(not okr and tostring(why):find("account", 1, true) ~= nil and calls == 0,
+    "...and its replay after a restart is refused (" .. tostring(why) .. ")")
+  host.specs.acct = spec("sk-one-secret")
+  okr, why = pcall(SL.replay, { replay = row })
+  ck(okr and calls == 1, "the same account's replay runs, once (" .. tostring(why) .. ")")
+  TO.begin_turn, shared.tool_policy = begin, was_policy
+  row.credential = nil
+  ck(perm.credential_changed(row) ~= nil, "...nor one that does not say which account it was for")
+  host.specs.acct = nil
+end
+
 uv.chdir(home_cwd)
 if fails == 0 then
   io.write(string.format("ok  perm_holes: %d checks\n", passes))
