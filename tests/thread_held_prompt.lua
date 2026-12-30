@@ -49,7 +49,7 @@ end
 
 local function body()
   local hold = F.root .. "/release"
-  local names, routes = { "one", "two", "three", "four", "five", "six", "seven", "eight" }, {}
+  local names, routes = { "one", "two", "three", "four", "five", "six", "seven", "eight", "nine" }, {}
   for _, n in ipairs(names) do
     routes[#routes + 1] = { match = "seed " .. n, replies = { { text = "seeded" },
       { text = "REPLY-A-" .. n }, { text = "REPLY-B-" .. n } } }
@@ -104,7 +104,7 @@ local function body()
   eq(meta(T.four).queued, nil, "and takes it off the queue")
 
   -- ---- a serve -------------------------------------------------------------------
-  for _, n in ipairs({ "two", "three", "five", "six", "seven", "eight" }) do plant(T[n], "older " .. n, true) end
+  for _, n in ipairs({ "two", "three", "five", "six", "seven", "eight", "nine" }) do plant(T[n], "older " .. n, true) end
   -- a turn that finished before the restart ran the prompt q_40
   local set = F.eval(string.format([[
 local T = require("threadstore")
@@ -116,7 +116,26 @@ io.write(tostring(T.set(%q, { meta = m }) ~= nil))]], T.six, T.six))
   os.rename(F.out, F.out .. ".1")   -- start_serve reads the port from this log
   if not F.start_serve() then return end
 
-  local s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", id = 1, method = "tools/call",
+  -- a plan turn does not take the held prompt with it into plan mode, where
+  -- its answer would become the thread's plan (BMUX-349)
+  local s, b = F.http("POST", "/threads/" .. T.nine .. "/plan", { text = "plan nine" })
+  eq(s, 409, "a plan turn on a thread that holds a prompt [" .. F.oneline(json.encode(b)) .. "]")
+  eq(type(b) == "table" and b.code, "held_prompt", "... held_prompt")
+  local _, n9 = F.http("GET", "/threads/" .. T.nine)
+  n9 = type(n9) == "table" and n9.thread or {}
+  ck((n9.perm_mode == json.null) and n9.queued == 1, "... the mode and the held prompt are as they were ["
+    .. F.oneline(json.encode({ n9.perm_mode, n9.queued })) .. "]")
+  eq((F.http("GET", "/threads/" .. T.nine .. "/plan")), 404, "... and there is no plan")
+  eq((F.http("POST", "/threads/" .. T.nine .. "/resume", {})), 200, "resume runs the held prompt")
+  ck(F.wait_for(function()
+    local _, r = F.http("GET", "/threads/" .. T.nine)
+    r = type(r) == "table" and r.thread or {}
+    return asked("older nine") and (r.active_turn == nil or r.active_turn == json.null)
+  end), "... to its end")
+  eq((F.http("GET", "/threads/" .. T.nine .. "/plan")), 404, "... as an ordinary turn")
+  eq((F.http("POST", "/threads/" .. T.nine .. "/plan", { text = "plan nine" })), 202, "then the plan turn is taken")
+
+  s, b = F.http("POST", "/mcp", { jsonrpc = "2.0", id = 1, method = "tools/call",
     params = { name = "boggart_run", arguments = { prompt = "newer five", session_id = sid.five } } }, 90)
   local sc = type(b) == "table" and type(b.result) == "table" and b.result.structuredContent or {}
   eq(s, 200, "boggart_run")

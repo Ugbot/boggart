@@ -478,6 +478,13 @@ local function stored_turns(row)
   return out
 end
 
+-- The thread holds a prompt whose turn never began (a drain cut it off,
+-- BSWARM-63) and nothing has resumed it.
+local function holds_prompt(row)
+  local intr = type(row.meta) == "table" and row.meta.interrupted or nil
+  return type(intr) == "table" and intr.unstarted and followups[row.id] and followups[row.id][1] ~= nil
+end
+
 -- prompt_thread(row, text, opts) -> status, body, headers. The one way a turn
 -- reaches a thread, shared by POST /threads/:id/prompt and POST /prompt {thread}.
 function M.prompt_thread(row, text, opts)
@@ -519,9 +526,7 @@ function M.prompt_thread(row, text, opts)
   -- caller's prompt and `running` the older one's turn. There is no `id` or
   -- `turn`, which would name a turn that is not the caller's; the turn that
   -- sends the item carries `item`.
-  local intr = type(row.meta) == "table" and row.meta.interrupted or nil
-  if type(intr) == "table" and intr.unstarted and followups[row.id] and followups[row.id][1]
-      and not opts.from_queue and not opts.from_op then
+  if holds_prompt(row) and not opts.from_queue and not opts.from_op then
     if not fu_drain(row.id) then
       return err(409, "conflict", "thread " .. row.id .. " could not start the prompt it holds from before the restart")
     end
@@ -2994,6 +2999,12 @@ local function routes(C)
     if op_of[row.id] then return err(409, "busy", "a " .. op_of[row.id].kind .. " is running for this thread") end
     if row.state == "archived" or row.state == "removed" then
       return err(409, "conflict", "thread " .. row.id .. " is " .. row.state)
+    end
+    -- the held prompt would run first, in plan mode, and its answer become the
+    -- thread's plan (BMUX-349)
+    if holds_prompt(row) then
+      return err(409, "held_prompt", "thread " .. row.id .. " holds a prompt from before the serve stopped; run it "
+        .. "(resume) or drop it from the queue first")
     end
     local entered = false
     if TM().get(row) ~= "plan" then

@@ -85,6 +85,7 @@ breaking change gets a new version string, documented here.
 | 404 | `not_found` | no such thread, turn, ask, operation, repo or project |
 | 409 | `turn_active` | the thread already has a queued or running turn |
 | 409 | `no_active_turn` | cancel with nothing to cancel |
+| 409 | `held_prompt` | a plan turn while the thread holds a prompt whose turn never began: `POST /threads/:id/resume` runs it, `DELETE /threads/:id/queue/:item` drops it |
 | 409 | `busy` | a commit, push or cleanup (gc's and the auto pass's included) is already running for the thread; for revert, the thread's row is `running` (a turn here or elsewhere, or a run job) |
 | 409 | `leased` | revert of a thread whose lease another live process holds |
 | 409 | `conflict` | the thread is archived or removed, its worktree is gone, nothing to commit |
@@ -921,7 +922,9 @@ plan). When that turn cannot be queued (the worktree is gone, the queue
 refuses it) the accept answers the refusal, the plan stays `proposed` and
 the thread stays in plan mode, so a later accept can run it (BMUX-255). `plan/reject` drops it and restores the mode the same way. A plan
 turn that cannot be queued (a bad body, a full queue) leaves the thread in
-the mode it had.
+the mode it had. A thread that still holds a prompt from before a restart
+refuses a plan turn (`409 held_prompt`): the older prompt runs first, and it
+was not asked in plan mode.
 
 **Questions (BMUX-197).** When a serve turn's agent calls `choose`, the
 question is parked for any client: `question:asked {id, thread_id, job,
