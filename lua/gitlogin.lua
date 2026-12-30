@@ -397,8 +397,9 @@ function M.of(name, input)
     local prs = row and ops.prs(row) or {}
     local url = #prs > 0 and str(prs[#prs].url)
     if url then cx.gh("gh pr", row.cwd or row.repo, nil, url:match("^https?://([^/]+)/")) end
-  elseif name == "tracker" and input.noun == "issue" then
-    cx.gh("gh issue", sys.cwd(), str(input.repo))
+  elseif name == "tracker" then
+    local to = require("tracker_core").goes_to(input)
+    if to and to.gh then cx.gh("gh issue", sys.cwd(), str(to.gh)) end
   elseif name == "bash" and str(input.command) and input.command:lower():find("g[ih]") then
     local start = require("tools").bash_dir() or sys.cwd()
     command(cx, input.command, str(input.cwd) and into(start, input.cwd) or start)

@@ -85,7 +85,8 @@ made before ([invocation.md](invocation.md#reading-it-the-trace-bbone-181)).
   a secret is named by where it is, not read. Not told: which key an ssh agent
   offers, whose login a helper such as `osxkeychain` keeps, a token replaced
   under the same account, and anything a script, a makefile or a git alias runs
-  by itself.
+  by itself. A call to a [tracker](tracker.md) an MCP server serves is held to
+  that server's account, like one of its own tools.
 - `args` is what the call was given: one entry per argument, a nested value as
   its JSON text, control bytes stripped, credentials redacted (any string under
   a name like `password` or `token`), at most 2000 bytes each and 8000 in all;

@@ -2,7 +2,8 @@
 -- names it (BBONE-146, lua/gitlogin.lua).
 --
 --   * push, pr_comments/pr_reply, a tracker issue and a bash command that runs
---     git or gh: which address, over what, with which login
+--     git or gh: which address, over what, with which login; a call to a tracker
+--     an MCP server serves names that server
 --   * no secret is shown, or read where a name will do, and nothing is run to
 --     find out: no helper, no gh, no ssh
 --   * a login that changed while the ask waited refuses the approved call
@@ -144,6 +145,24 @@ local function body()
   bash("gh api -R ghe.example.com/o/r x", "ghe.example.com with gh, which has no login there")
   has("tracker", { noun = "issue", action = "create", repo = "o/r" }, "gh issue: github.com with gh's login alice", "a tracker issue")
   eq(label("tracker", { noun = "task", action = "create" }), nil, "a ticket kept here needs none")
+  -- a tracker another MCP server serves goes out as that server, not as gh
+  do
+    local H, tc = require("mcphost"), require("tracker_core")
+    H.specs.trk = { command = "trk-server", args = { "--team" }, env = { TRK_TOKEN = "trk-s3cret" } }
+    bog.store.kv_set(tc.BACKEND_KEY, "mcp"); bog.store.kv_set(tc.MCP_SERVER_KEY, "trk")
+    local t = has("tracker", { noun = "task", action = "create", project = "P" }, "trk (", "a ticket in a server's tracker names the server")
+    local _, id = label("tracker", { noun = "task", action = "create", project = "P" })
+    ok(not t:find("s3cret", 1, true), "...and none of its secrets")
+    has("tracker", { noun = "issue", action = "create", key = "P-1" }, "trk (", "so does an issue made there")
+    has("tracker", { noun = "sync", project = "P", backend = "native" }, "trk (", "and a sync with it")
+    H.specs.trk.env.TRK_TOKEN = "another"
+    local _, after = label("tracker", { noun = "task", action = "create", project = "P" })
+    ok(id and after and id ~= after, "another key there is another account")
+    has("tracker", { noun = "issue", action = "create", repo = "o/r", backend = "native" }, "gh's login alice", "one made from here is gh's")
+    eq(label("tracker", { noun = "task", action = "create", backend = "native" }), nil, "...and a native ticket nobody's")
+    H.specs.trk = nil
+    bog.store.kv_set(tc.BACKEND_KEY, "native")
+  end
 
   -- ---- pr_reply -------------------------------------------------------------------
   local ops, store = require("threadops"), require("threadstore")

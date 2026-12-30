@@ -1379,15 +1379,44 @@ function M.is_read(a)
   return r ~= nil and r[a.action or ""] == true
 end
 
+local function backend_of(a)
+  return (a.backend and M.BACKENDS[a.backend]) and a.backend or M.backend()
+end
+
 -- Whether this call goes to a store outside boggart and changes it. Native
 -- writes are boggart's own working records (the tool's `record` effect); a
--- write to a shared remote tracker is not.
+-- write to a shared remote tracker is not, and neither is a GitHub issue,
+-- which `issue` makes, closes and syncs with whichever store has the ticket.
+-- `issue link` only reads the one it links to.
 function M.remote_write(a)
   if type(a) ~= "table" then return true end
   -- sync writes to its peer whichever backend answers ordinary calls
   if a.noun == "sync" then return not M.is_read(a) end
-  local b = (a.backend and M.BACKENDS[a.backend]) and a.backend or M.backend()
-  return b == "mcp" and not M.is_read(a)
+  if backend_of(a) == "mcp" then return not M.is_read(a) end
+  return a.noun == "issue" and a.action ~= "link"
+end
+
+-- goes_to(a) -> where a call leaves boggart for, for the ask to name the
+-- account (perm.credential_of): { server = } an MCP server (nil: none is set),
+-- { gh = repo | true } GitHub with gh's login, or nil when it does not.
+function M.goes_to(a)
+  if a.noun == "sync" then
+    if a.scheduled == true or a.scheduled == "true" or require("tracker_sync").wants_station(a) then return nil end
+    return { server = (a.server ~= "" and a.server) or M.mcp_server() }
+  end
+  if a.noun == "claim" then return nil end
+  local b = backend_of(a)
+  if b == "mcp" then return { server = M.mcp_server() } end
+  if b ~= "native" or a.noun ~= "issue" then return nil end
+  if a.repo and a.repo ~= "" then return { gh = a.repo } end
+  -- close and sync go to the repository the ticket is linked with
+  local ok, l = pcall(function()
+    if a.action ~= "close" and a.action ~= "sync" or not M.ensure_schema() then return nil end
+    local t = task_row(a.key)
+    return t and issue_link(t)
+  end)
+  local host, name = tostring(ok and l and l.url or ""):match("^https?://([^/]+)/([^/]+/[^/]+)/")
+  return { gh = host and host .. "/" .. name or true }
 end
 
 local function mcp_down(server, why)

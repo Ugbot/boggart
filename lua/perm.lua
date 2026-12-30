@@ -559,14 +559,18 @@ local function read_current(path)
 end
 
 -- credential_of(name, input) -> { label, id } | nil: the server and account a
--- call uses: an MCP server's tool (mcphost.credential), or git's or gh's own
--- login (gitlogin.of). Kept with the ask, so the approved call can be checked
+-- call uses: an MCP server's tool, or the tracker one serves
+-- (mcphost.credential), or git's or gh's own login (gitlogin.of). Kept with the ask, so the approved call can be checked
 -- against it (BBONE-146). One that cannot be worked out has no id, and matches
 -- nothing, not even itself.
 function M.credential_of(name, input)
   local t = bog and bog.tools and bog.tools.registry and bog.tools.registry[name]
   local server = type(t) == "table" and type(t.mcp) == "table" and t.mcp.server or nil
   local ok, c = pcall(function()
+    if name == "tracker" and type(input) == "table" then
+      local to = require("tracker_core").goes_to(input)
+      server = to and to.server or nil
+    end
     if server then return require("mcphost").credential(server) end
     return require("gitlogin").of(name, input)
   end)

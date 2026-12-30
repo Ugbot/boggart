@@ -229,6 +229,20 @@ esac
   T{ noun = "issue", action = "link", key = "GH-3", number = 9 }
   has(T{ noun = "issue", action = "sync", key = "GH-3" }, "DRIFT: acme/widgets#9 is closed on GitHub", "a MERGED pull request counts as closed")
   iserr(T{ noun = "issue", action = "sync", key = "GH-99" }, "unknown ticket")
+  -- what goes to GitHub asks in smart mode; the rest of the native store is boggart's own
+  do
+    local perm = require("perm")
+    local function asks(a) return perm.smart_policy("tracker", a, {}, "record") == "ask" end
+    for _, act in ipairs{ "create", "sync", "close", "reopen" } do
+      ok(asks{ noun = "issue", action = act, key = "GH-1" }, "issue " .. act .. " asks")
+      ok(asks{ noun = "issue", action = act, key = "GH-1", backend = "station" }, "...in station's tracker too")
+    end
+    ok(not asks{ noun = "issue", action = "link", key = "GH-2", number = 7 }, "issue link reads one, and does not")
+    ok(not asks{ noun = "task", action = "create", project = "GH", title = "x" }, "a ticket here does not")
+    ok(tc.goes_to{ noun = "issue", action = "close", key = "GH-1" }.gh == "github.com/acme/widgets", "a close goes where the ticket is linked")
+    ok(tc.goes_to{ noun = "issue", action = "create", key = "GH-2" }.gh == true, "a create to the repository found here")
+    ok(tc.goes_to{ noun = "task", action = "create" } == nil, "a ticket nowhere")
+  end
   has(T{ noun = "query", view = "issues", project = "GH" }, "`GH-1` (done) → acme/widgets#42 CLOSED", "issues view")
   T{ noun = "task", action = "create", project = "GH", title = "fourth, never filed" }
   tc.GH = "/nonexistent/gh"

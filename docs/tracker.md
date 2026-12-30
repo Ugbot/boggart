@@ -215,7 +215,14 @@ That store is shared with whoever else uses it, so in smart mode a call that
 changes it (anything but `query`, `get` and `list`-style reads) asks first,
 like any other outside write, and a headless run whose policy denies asks is
 refused before the server sees the call. Writes to the native store are
-boggart's own working record and still run unasked.
+boggart's own working record and still run unasked, but for `issue`: `create`,
+`sync` and `close` act on GitHub, so they ask whichever store has the ticket.
+`issue link` only reads the issue it links to.
+
+The ask names the account: the MCP server and how it is signed in to, or the
+login `gh` uses for the repository's host. A call approved for one is refused if
+it would go out as another by the time it runs ([approvals.md](approvals.md)).
+What LLM Station signs in with is its own, and is not shown.
 
 ## Reading tickets
 

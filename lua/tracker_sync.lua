@@ -455,6 +455,7 @@ local function wants_station(a)
   if a.peer ~= nil and a.peer ~= "" then return a.peer == "station" end
   return (a.server == nil or a.server == "") and tc.backend() == "station"
 end
+M.wants_station = wants_station
 
 -- ---- the native side -------------------------------------------------------------------
 local function native_tasks(project)
