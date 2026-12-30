@@ -6307,6 +6307,64 @@
         ]
       }
     },
+    "/trace": {
+      "get": {
+        "operationId": "get_trace",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "recorded tool calls as a tree, newest page first: ?thread=&session=&run=&name=&caller=&status=succeeded|failed&since=&limit=&before=",
+        "tags": [
+          "trace"
+        ]
+      }
+    },
+    "/trace/{invocation_id}": {
+      "get": {
+        "operationId": "get_trace_invocation_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "invocation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "one recorded call with its redacted arguments and result; a read-scoped token gets the first 2 KB of each",
+        "tags": [
+          "trace"
+        ]
+      }
+    },
     "/tracker/projects": {
       "get": {
         "operationId": "get_tracker_projects",

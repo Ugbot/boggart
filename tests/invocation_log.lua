@@ -78,6 +78,65 @@ local _,written=log.export_training{run_id=flow.id,path=path}
 local f=assert(io.open(path));local body=f:read('a');f:close();os.remove(path)
 check(written==1 and json.decode(body:match('[^\n]+')).run_id==flow.id,'JSONL file written')
 
+-- The trace (BBONE-181): calls as a tree, narrowed, paged, without the
+-- arguments and results; those are read one call at a time.
+do
+  local events=require('events')
+  local tree=log.trace{run_id=run_id}
+  check(#tree.calls==3 and not tree.next,'every call of the run on one page')
+  check(tree.calls[1].name=='_log_outer' and tree.calls[1].depth==0,'the outer call first, though it ended last')
+  check(tree.calls[2].name=='_log_inner' and tree.calls[2].depth==1 and tree.calls[2].parent_id==tree.calls[1].invocation_id,'its call under it')
+  check(tree.calls[3].status=='failed' and tree.calls[3].depth==0,'the refused call is a root')
+  check(tree.calls[1].args==nil and tree.calls[1].result==nil and tree.calls[1].args_bytes>0,'sizes, not values')
+  local f=log.trace{run_id=run_id,status='failed'}
+  check(#f.calls==1 and f.calls[1].error_code=='permission_error','by status')
+  f=log.trace{run_id=run_id,name='_log_inner'}
+  check(#f.calls==2 and f.calls[1].depth==0,'by tool; a call whose parent is not listed is a root')
+  check(#log.trace{caller='team-a'}.calls==1,'by caller')
+  check(#log.trace{since=now+1}.calls==0,'since')
+  local a=log.trace{run_id=run_id,limit=2};local b=log.trace{run_id=run_id,limit=2,before=a.next}
+  check(#a.calls==2 and a.next and #b.calls==1 and not b.next,'pages, newest first')
+  local seen={};for _,p in ipairs{a,b} do for _,c in ipairs(p.calls) do check(not seen[c.invocation_id],'no call twice');seen[c.invocation_id]=true end end
+  check(not pcall(log.trace,{before="1 OR 1=1"}),'a cursor that is not one is refused')
+  -- a session's calls, and nobody else's
+  local prior=events.bind_session(7001)
+  invoke.with_context(authority,function() tools.run('_log_inner',{text='mine'}) end)
+  events.bind_session(prior)
+  local mine=log.trace{session=7001}
+  check(#mine.calls==1 and mine.calls[1].session=='7001','by session')
+  -- one call: what is configured as a secret since it was stored is cut too
+  local one=log.get(mine.calls[1].invocation_id)
+  check(one.args.text=='mine' and one.result=='inner:mine','one call with its values')
+  assert(evidence.configure{secrets={secret,'inner:mine'}})
+  check(not json.encode(log.get(one.invocation_id).result):find('inner:mine',1,true),'redacted again when read')
+  assert(evidence.configure{secrets={secret}})
+  check(log.get('no-such-call')==nil,'no such call')
+  -- the control plane's own requests are not anybody's calls, and do not
+  -- push the calls off the page
+  for i=1,1100 do log.record{invocation_id='ctl-'..i,run_id='ctl-'..i,call_path='control:GET:/runs',name='control:GET:/runs',status='succeeded',started_at=now+1} end
+  local all=log.trace{}
+  check(#all.calls>=5,'calls are found past the control requests')
+  for _,c in ipairs(all.calls) do check(c.name:sub(1,8)~='control:','no control request listed') end
+  -- a filter looks at a bounded number of calls a page, and says where to go on
+  local early=log.trace{name='_log_outer',limit=1}
+  check(#early.calls==1,'found within the bound')
+  for i=1,log.TRACE_SCAN do log.record{invocation_id='bulk-'..i,run_id='bulk',call_path='x',name='x',status='succeeded',started_at=now+2} end
+  early=log.trace{name='_log_outer'}
+  check(#early.calls==0 and early.next,'nothing in this page, and a cursor')
+  check(#log.trace{name='_log_outer',before=early.next}.calls==1,'the next page has it')
+  assert(db:run("DELETE FROM invocation_log WHERE run_id='bulk' OR run_id LIKE 'ctl-%' OR session='7001'",{}))
+  -- a table from before the session column gains it
+  local old=assert(require('db').open(os.tmpname()))
+  assert(old:exec([[CREATE TABLE invocation_log(invocation_id TEXT PRIMARY KEY,run_id TEXT NOT NULL,scope TEXT,parent_id TEXT,
+    call_path TEXT NOT NULL,name TEXT NOT NULL,account TEXT,args_json TEXT,result_json TEXT,args_bytes INTEGER NOT NULL,
+    result_bytes INTEGER NOT NULL,status TEXT NOT NULL,error_code TEXT,started_at REAL NOT NULL,duration_ns INTEGER NOT NULL,
+    recorded_at REAL NOT NULL)]]))
+  log.configure{db=old}
+  check(log.record{invocation_id='o1',run_id='o',call_path='x',name='x',status='succeeded',session=5}==true,'recorded in an older table')
+  check(#log.trace{session=5}.calls==1,'and found by session')
+  log.configure{db=db}
+end
+
 -- Fixed 30-day retention: hidden once expired, then pruned.
 local before=#log.query{}
 now=now+log.RETENTION_SECONDS+1

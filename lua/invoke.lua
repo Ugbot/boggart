@@ -1013,7 +1013,7 @@ function M.call(context, name, args, options)
   invocation_log.record{invocation_id=id,run_id=span.run_id,scope=span.scope,
     parent_id=prior_evidence and prior_evidence.invocation_id or correlation.parent_id,
     call_path=call_path,name=tostring(name),account=options.account or (prior_evidence and prior_evidence.account) or agent or session_id,
-    args=observed_input,result=(not operator_route) and result or nil,status=receipt.status,error_code=err and err.code,
+    session=session_id,args=observed_input,result=(not operator_route) and result or nil,status=receipt.status,error_code=err and err.code,
     started_at=started_at,duration_ns=evidence.now()-span.started}
   if ospan then
     otlp.finish(ospan,{['boggart.status']=receipt.status and tostring(receipt.status) or nil,

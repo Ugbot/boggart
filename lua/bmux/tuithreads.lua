@@ -505,6 +505,17 @@ function UI:inbox_input(e)
     return
   end
   if e.char == 'R' then self:load_inbox(); return end
+  if e.char == 'Y' and selected then
+    -- the asking thread's calls so far (a child's own); a Fleet agent in no
+    -- thread has its session
+    local tid = type(selected.child_thread_id) == 'string' and selected.child_thread_id
+      or type(selected.thread_id) == 'string' and selected.thread_id
+    local sid = (type(selected.session) == 'number' or type(selected.session) == 'string') and selected.session
+    if tid then self.app.trace:open('thread ' .. tid, { thread = tid })
+    elseif sid then self.app.trace:open('session ' .. tostring(sid), { session = sid })
+    else self:note('That ask has no trace: it names neither a thread nor a session') end
+    return
+  end
   if e.key == 'enter' then
     local item = self.inbox[self.inbox_index]
     if item and type(item.thread_id) == 'string' then
@@ -520,7 +531,7 @@ end
 
 function UI:draw_inbox(tc, w, h)
   label(tc, 0, 0, ' Bmux | Inbox | ' .. #self.inbox .. ' pending', w, '93ddfa', nil, { bold = true })
-  label(tc, 0, h - 1, self.message or 'j/k select | a approve | r deny | A A always | B B block | Enter thread | R refresh | q back', w, COLORS.ask)
+  label(tc, 0, h - 1, self.message or 'j/k select | a approve | r deny | A A always | B B block | Enter thread | Y trace | R refresh | q back', w, COLORS.ask)
   if #self.inbox == 0 then label(tc, 0, 2, 'Nothing needs you.', w, COLORS.meta); return end
   local listh = math.max(1, math.min(#self.inbox, math.floor((h - 3) / 2)))
   local first = math.max(1, self.inbox_index - listh + 1)
@@ -1311,6 +1322,7 @@ function UI:actions(row)
     end
   end
   add('x', 'Remove', function() self:remove(row) end)
+  add('Y', 'Trace', function() self.app.trace:open('thread ' .. row.id, { thread = row.id }) end)
   -- X, not L: L is Plan (BMUX-195)
   add('X', 'Clean up landed', function() self:cleanup(row) end)
   return out

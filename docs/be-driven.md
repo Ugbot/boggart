@@ -257,7 +257,8 @@ them:
 | `GET /runs/<run_id>` | `{run}`: the row with a page of its output. `?cursor=` and `?page_bytes=` page it as `wait` does. Until the program answers, its output is what it has printed so far, and a run that failed or was stopped keeps that |
 | `POST /runs/<run_id>/cancel` | `{cancelled, run}`. Stops a running run. `cancelled` is false when it had already ended |
 
-A row has `run_id`, `task_id`, `caller`, `caller_token`, `intent`, `goal`,
+A row has `run_id`, `task_id`, `log_run_id` (its task's calls in
+[`GET /trace?run=`](invocation.md#reading-it-the-trace-bbone-181)), `caller`, `caller_token`, `intent`, `goal`,
 `program_head`, `status`, `started_at`, `elapsed_ms`, `run_timeout_ms`,
 `remaining_ms` while it runs, `calls`, `refused`, `output_bytes`, `error`
 (`{kind, message}`) and, when it was stopped here, `cancelled_by`. The

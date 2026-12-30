@@ -26,7 +26,7 @@ local PARAM_AFTER = {
   queue = "item_id", commits = "sha", turns = "turn", comments = "comment_id",
   files = "path", approvals = "request_id", questions = "question_id",
   tasks = "key", runs = "run_id", servers = "name", terminals = "terminal_id",
-  attachments = "attachment_id", checkpoints = "host_id",
+  attachments = "attachment_id", trace = "invocation_id", checkpoints = "host_id",
 }
 
 -- template(pattern) -> path, params: pattern is a route's Lua pattern

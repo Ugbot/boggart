@@ -167,6 +167,12 @@ function UI:input(e)
     else self:leave() end
     self:dirty(); return
   end
+  if e.char == 'Y' then
+    -- a task's runs share one record, so this is what all of them called
+    local r = self.view == 'run' and self.run or self.view == 'list' and self:selected() or nil
+    if r and type(r.log_run_id) == 'string' then self.app.trace:open('task ' .. clean(r.task_id), { run = r.log_run_id }) end
+    return
+  end
   local up, down = e.key == 'up' or e.char == 'k', e.key == 'down' or e.char == 'j'
   if self.view == 'list' then
     local r = self:selected()
@@ -204,8 +210,8 @@ function UI:draw(tc, w, h)
   label(tc, 0, 0, ' Bmux | Runs | ' .. (list and (self.running_only and 'running' or 'all') or clean(self.run_id)), w,
     COLORS.title, nil, { bold = true })
   label(tc, 0, h - 1, self.message or self.error and ('Runs unavailable: ' .. clean(self.error))
-    or list and 'j/k select | Enter output | x cancel | o running/all | q close'
-    or 'j/k scroll | Space page | x cancel | q runs', w, self.error and COLORS.error or COLORS.ask)
+    or list and 'j/k select | Enter output | Y trace | x cancel | o running/all | q close'
+    or 'j/k scroll | Space page | Y trace | x cancel | q runs', w, self.error and COLORS.error or COLORS.ask)
   if h < 4 then return end
   local listh = h - 3
   if list then

@@ -71,6 +71,7 @@ M.ACTIONS = {
   { id = 'kill_pane', key = 'X', text = "Kill the pane's terminal or browser session (asks first)" },
   { id = 'detach_pane', key = 'D', text = 'Detach this pane only (others keep streaming); again reattaches' },
   { id = 'runs', key = 'R', text = 'Runs: code-mode programs running on the server, their output, cancel' },
+  { id = 'trace', key = 'Y', text = 'Trace: the tool calls agents and programs made, with what went in and out' },
   { id = 'reload_config', text = 'Reload config (keybindings)' },
 }
 M.BY_ID = {}

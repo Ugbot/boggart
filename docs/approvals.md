@@ -33,10 +33,13 @@ ask parked in the serve that answers it; elsewhere they are refused the same way
 ## Items
 
 ```
-{ id, source, thread_id, agent_id, job, tool, summary, diff, why, args, credential,
+{ id, source, thread_id, session, agent_id, job, tool, summary, diff, why, args, credential,
   scope, run_id, program,
   created, deadline, state, orphaned?, decisions, scopes? }
 ```
+
+`session` is the conversation that asks: `GET /trace?session=` has the calls it
+made before ([invocation.md](invocation.md#reading-it-the-trace-bbone-181)).
 
 - `source: "serve"`: an ask parked by this serve process, from a thread turn,
   a plain serve job (`POST /prompt`), or anything else that parked through

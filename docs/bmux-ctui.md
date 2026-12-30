@@ -22,6 +22,7 @@ Press **Ctrl-B**, release it, then a command:
 | `K` | Open the tracker pane (read-only): projects, tickets, one ticket with its criteria |
 | `F` | Read along with a [shared session](team.md#session-shares): paste a `#follow=` link, or pick a share this machine follows |
 | `R` | Open the Runs view: the server's code-mode runs ([be-driven.md](be-driven.md#watching-runs-runs-bbone-175)), live ones and those it still remembers, with status, elapsed time against the budget, caller and intent. Enter shows one with the head of its program and its output so far, following the end as it grows; `x` asks and then cancels it; `o` leaves only the running ones. The view reads the server once a second while it is open |
+| `Y` | Open [the trace](#the-trace-bbone-181) on every recorded call |
 | `a` | Launch a server agent |
 | `e` | Sessions: status, checkpoint files, saved-session inspection |
 | `t` | New server terminal; initializes an empty host |
@@ -412,6 +413,24 @@ Extensions add their own rows to the Fleet pane with `tuifleet.add_section`
 (see [extending.md](extending.md), core hooks).
 `bmux.agentviews` shares existing-runtime pane lookup with Studio. Fleet painting
 skips the obscured terminal frame and preserves the grapheme under the caret.
+
+### The trace (BBONE-181)
+
+The tool calls the server has recorded, as a tree of what called what, over
+`GET /trace` ([invocation.md](invocation.md#reading-it-the-trace-bbone-181)).
+`Y` opens it on the selected row's calls: in Threads the thread's, in the inbox
+those of the thread (or session) that asks, in Fleet the agent's, in Runs those
+of the run's task. Ctrl-B `Y` opens it on every call. Escape or `q` goes back to
+where it was opened from.
+
+| Trace key | Action |
+| --- | --- |
+| Up/Down or `j`/`k` | Select a call; its status, time, name, error and caller are on the row |
+| Enter | The call's arguments and result, credentials redacted; `q` back |
+| `f` | Only failed calls, and back |
+| `/`, `c` | Only calls of one tool, by one caller |
+| `u` | No filters |
+| `o`, `R` | Older calls, the newest again |
 
 Observation is stream driven; there is no idle screen/layout polling timer.
 SIGWINCH wakes libuv, and incomplete Escape input has a one-shot 30 ms ambiguity

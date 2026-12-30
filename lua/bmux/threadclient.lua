@@ -104,6 +104,20 @@ end
 function Client:run_cancel(id, callback)
   if need_run(id, callback) then return self:request('POST', '/runs/' .. id .. '/cancel', {}, callback) end
 end
+-- recorded calls (BBONE-181): a page narrowed by `query`, and one with its values
+function Client:trace(query, callback)
+  local parts = {}
+  for _, k in ipairs { 'thread', 'session', 'run', 'name', 'caller', 'status', 'before', 'limit' } do
+    if query[k] ~= nil then parts[#parts + 1] = k .. '=' .. qesc(tostring(query[k])) end
+  end
+  return self:request('GET', '/trace?' .. table.concat(parts, '&'), nil, callback)
+end
+function Client:trace_call(id, callback)
+  if type(id) ~= 'string' or #id > 128 or not id:match('^[%w_%-%.:]+$') then
+    callback({ kind = 'request', message = 'invalid call id' }); return
+  end
+  return self:request('GET', '/trace/' .. qesc(id), nil, callback)
+end
 function Client:open_op(op, callback)
   if type(op) ~= 'string' or not op:match('^[%w_]+$') then callback({ kind = 'request', message = 'invalid op id' }); return end
   return self:request('GET', '/threads/open/' .. op, nil, callback)

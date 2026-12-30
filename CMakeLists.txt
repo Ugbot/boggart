@@ -2923,6 +2923,8 @@ list(APPEND BOGGART_BMUX_SUITES bmux_ctui_tracker)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_follow)
 # bmux_ctui_runs: Ctrl-B R, the live code-mode runs over GET /runs, and cancel (BBONE-174)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctui_runs)
+# bmux_trace: the invocation log as a call tree, from Threads, inbox, Fleet and Runs (BBONE-181)
+list(APPEND BOGGART_BMUX_SUITES bmux_trace)
 # bmux_thread_followups: child threads nested under their parent and child-labelled
 # asks in the inbox (BMUX-206); the queue/steer composer, Q, send now and remove (BMUX-196)
 list(APPEND BOGGART_BMUX_SUITES bmux_thread_followups)

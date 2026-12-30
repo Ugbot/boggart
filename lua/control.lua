@@ -1289,6 +1289,9 @@ require("mcpcode").install(M, function()
   return out
 end)
 
+-- the invocation log, read-only: GET /trace, GET /trace/:id (BBONE-181)
+require("invocation_log").install(M)
+
 M.route("POST", "/mcp", function(req)
   local ctx = mcp_context()
   if ctx.code_mode then return mcp_code_post(req, ctx) end

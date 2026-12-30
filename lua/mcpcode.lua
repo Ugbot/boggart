@@ -512,6 +512,7 @@ local function start(ctx, st, a)
   -- nest under it. The intent is client text, so it passes the credential
   -- scanner before it leaves.
   local otlp = require("otlp")
+  run.log_run = task.log_run
   run.span = otlp.start{ name = "exec", trace_key = task.log_run, attrs = {
     ["gen_ai.operation.name"] = "invoke_agent", ["boggart.exec.run_id"] = id,
     ["boggart.exec.task_id"] = task_id, ["boggart.run_id"] = task.log_run,
@@ -883,7 +884,7 @@ local function row(run)
   local rep = run.report_token and T and T.program_reports[run.report_token] or nil
   local refused = rep and rep.refused or run.refused or {}
   local t = now_ms()
-  return { run_id = run.id, task_id = head(run.task_id), caller = run.caller.id, caller_token = run.caller.token,
+  return { run_id = run.id, task_id = head(run.task_id), log_run_id = run.log_run, caller = run.caller.id, caller_token = run.caller.token,
     intent = head(run.intent), goal = head(run.goal), program_head = run.program_head, status = run.status,
     started_at = run.started_at, elapsed_ms = math.floor((run.ended_ms or t) - run.started_ms),
     run_timeout_ms = run.run_ms,

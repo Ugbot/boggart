@@ -18,7 +18,7 @@ end
 local sections={};local open_uis=setmetatable({},{__mode='k'})
 -- keys the modal already answers in Fleet mode; a section taking one would
 -- either never fire or shadow a built-in action
-local reserved={j=1,k=1,q=1,y=1,u=1,['!']=1,n=1,R=1,t=1,Enter=1,p=1,i=1,a=1,r=1,x=1,e=1,d=1,c=1,P=1}
+local reserved={j=1,k=1,q=1,y=1,u=1,['!']=1,n=1,R=1,t=1,Enter=1,p=1,i=1,a=1,r=1,x=1,e=1,d=1,c=1,P=1,Y=1}
 local function ordered()
   local out={};for _,s in pairs(sections)do out[#out+1]=s end
   table.sort(out,function(a,b)if a.order~=b.order then return a.order<b.order end;return a.name<b.name end)
@@ -413,6 +413,11 @@ function UI:actions(row)
   local _,team=self:team(row)
   if team and #team>0 and self.client.live then
     out[#out+1]={key='t',text='Open team ('..#team..')',run=function()self:open_team(row)end}
+  end
+  if row.thread_id or row.session_id then
+    out[#out+1]={key='Y',text='Trace',run=function()
+      self.app.trace:open('agent '..row.name,row.thread_id and{thread=row.thread_id}or{session=row.session_id})
+    end}
   end
   local id,generation=row.remote_id,row.generation
   local function valid()

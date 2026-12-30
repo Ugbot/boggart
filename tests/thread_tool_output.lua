@@ -10,6 +10,8 @@
 --   * tool:output names its call (invocation_id), as tool:before does
 --   * a read-scoped token gets the calls and their results, with the result's
 --     2 KB preview, and no tool:output: not in a log, a replay or a live stream
+--   * GET /trace?thread= has the thread's calls and GET /trace/:id one with
+--     what went in and came out; a read token gets a preview (BBONE-181)
 local json = require("json")
 local View = require("bmux.threadview")
 local F = dofile("tests/serve_fixture.lua")("thread_tool_output")
@@ -98,6 +100,23 @@ local result_ok, err = xpcall(function()
     ck(seen["tool:result"] and tostring(seen["tool:result"].preview):find("first-line", 1, true), "read " .. path .. ": the result's preview")
     ck(seen["tool:output"] == nil, "read " .. path .. ": no tool:output")
   end
+  -- the invocation log over HTTP
+  local s4, tr = F.http("GET", "/trace?thread=" .. tostring(id))
+  eq(s4, 200, "GET /trace?thread= [" .. F.oneline(json.encode(tr)) .. "]")
+  local calls = type(tr) == "table" and tr.calls or {}
+  eq(#calls, 1, "the thread's one call")
+  local c = calls[1] or {}
+  ck(c.name == "bash" and c.invocation_id == before_id and c.depth == 0, "the call the events named")
+  local s5, one = F.http("GET", "/trace/" .. tostring(c.invocation_id))
+  ck(s5 == 200 and tostring(one.call.args.command):find("first-line", 1, true)
+    and tostring(json.encode(one.call.result)):find("second-line", 1, true), "its arguments and result [" .. F.oneline(json.encode(one)) .. "]")
+  local rone = http_as(rtok, "GET", "/trace/" .. tostring(c.invocation_id))
+  ck(type(rone) == "table" and rone.call and rone.call.preview == true and type(rone.call.args) == "string"
+    and #rone.call.args <= 2048, "a read token gets a preview [" .. F.oneline(json.encode(rone)) .. "]")
+  eq((F.http("GET", "/trace?thread=t_nothere")), 404, "no such thread")
+  eq((F.http("GET", "/trace/nothere")), 404, "no such call")
+  eq((F.http("GET", "/trace?before=x")), 400, "a bad cursor")
+  eq((F.http("GET", "/trace?limit=0")), 400, "a bad limit")
   for _, st in ipairs(streams) do if st.pid then os.execute("kill " .. st.pid .. " 2>/dev/null") end end
   eq(result and result.exit_code, 3, "tool:result carries the exit code")
   ck(first_out_at and result_at and first_out_at < result_at, "the output events come before the result")

@@ -143,6 +143,28 @@ are never returned or exported, and recording prunes them at most once an hour
 (`invocation_log.prune(now)` does it directly). Deleting a retention scope
 deletes its rows, and the scope's tombstone refuses late writes.
 
+A row also names its `session`, the conversation the call was made in.
+
+### Reading it: the trace (BBONE-181)
+
+| route | what |
+|---|---|
+| `GET /trace` | `{api: "trace/1", calls, next?}`: a page of calls in tree order, the newest page first. Narrowed by `?thread=`, `?session=`, `?run=` (a code-mode task's `log_run_id`, on its [`/runs`](be-driven.md#watching-runs-runs-bbone-175) row), `?name=`, `?caller=`, `?status=` (`succeeded`, `failed`), `?since=` (seconds). `?limit=` is 200 unless given, 500 at most; `?before=` takes a page's `next` |
+| `GET /trace/<invocation_id>` | `{call}`: one call with its arguments and result |
+
+A call in the list has `invocation_id`, `parent_id`, `depth`, `run_id`,
+`session`, `name`, `call_path`, `caller`, `status`, `error_code`, `started_at`,
+`duration_ms`, `args_bytes` and `result_bytes`, and no values. A call is
+recorded when it ends, so one that is still running is not there yet; a call
+whose parent is not on the page stands at depth 0 and its `call_path` says
+where it was made. A page looks at 1000 calls at most: a filter that matches
+little may answer few or none and a `next` to go on from. Requests to the
+control plane itself are not listed. `?thread=` is the thread's current session
+since the thread was opened. Values are redacted when stored and again when
+read. A read-scoped token gets the first 2 KB of each value as text, with
+`preview: true`. In bmux it is the [trace view](bmux-ctui.md#the-trace-bbone-181).
+Coverage: `tests/invocation_log.lua`, `tests/thread_tool_output.lua`.
+
 `invocation_log.query{run_id, scope, since, limit}` returns live rows.
 `invocation_log.annotate(run_id, {goal, outcome, feedback})` records the task a
 run served. `invocation_log.export_training{run_id, scope, since, path}` returns

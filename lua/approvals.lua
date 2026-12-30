@@ -326,7 +326,7 @@ local function fleet_items()
       out[id] = { rec = rec, item = {
         id = id, source = "fleet",
         -- the thread it was launched on until (and unless) its session names one
-        thread_id = nn(thread_of_session(rec.session_id) or rec.thread_id),
+        thread_id = nn(thread_of_session(rec.session_id) or rec.thread_id), session = nn(rec.session_id),
         agent_id = rec.id, agent = rec.name, tool = rec.request.name, summary = rec.request.summary,
         diff = type(rec.request.diff) == "table" and rec.request.diff or json.null,
         args = json.null, credential = json.null, scope = json.null, run_id = json.null, program = json.null,
@@ -370,7 +370,7 @@ local function serve_item(p)
     -- a call on another machine keeps its rule there (lua/machines.lua)
     scopes = rec.keep and { "thread" } or scopes_for(ask_thread(rec)),
     id = p.request_id, source = "serve",
-    thread_id = nn(rec.thread_id or thread_of_session(p.session)),
+    thread_id = nn(rec.thread_id or thread_of_session(p.session)), session = nn(p.session),
     agent_id = nn(rec.agent_id or (rec.serve_job and "serve") or nil),
     -- a child thread's ask (BMUX-206): the child's name and thread
     agent = nn(rec.agent_name), child_thread_id = nn(rec.child_thread),
@@ -385,7 +385,7 @@ end
 local function orphan_item(row)
   return {
     id = row.request_id, source = "waitpoint", orphaned = true,
-    thread_id = nn(row.thread_id), agent_id = nn(row.agent_id), job = nn(row.job),
+    thread_id = nn(row.thread_id), session = nn(row.session), agent_id = nn(row.agent_id), job = nn(row.job),
     agent = nn(row.agent), child_thread_id = nn(row.child_thread_id),
     tool = row.tool, summary = row.summary, diff = nn(row.diff), why = nn(row.why),
     args = nn(args_view(row.input)), credential = nn(credential_label(row.credential)),
