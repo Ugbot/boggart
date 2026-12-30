@@ -134,10 +134,19 @@ static const char *command_file(const char *command,char resolved[4096]) {
 #endif
   return command;
 }
+/* What a wrapped agent is not given. The serve's API can answer parked
+ * approvals, so a pane's address for it stays with the pane's own shell;
+ * the agent's identity is set afresh (or not at all). `ctl run` needs only the
+ * pane context, which stays. */
+#ifndef _WIN32
+static const char *const withheld[]={"BOGGART_AGENT_ID","BOGGART_AGENT_EVENT_TOKEN","BOGGART_AGENT_PROVIDER",
+  "BOGGART_SERVE_SOCKET","BOGGART_SERVE_URL","BOGGART_SERVE_TOKEN","BOGGART_SERVE_TOKEN_FILE"};
+#define WITHHELD (sizeof withheld/sizeof *withheld)
+#endif
 static int unregistered(char **argv) {
   fputs("bmux: Fleet unavailable; starting agent without registration\n",stderr);
 #ifndef _WIN32
-  uv_os_unsetenv("BOGGART_AGENT_ID");uv_os_unsetenv("BOGGART_AGENT_EVENT_TOKEN");uv_os_unsetenv("BOGGART_AGENT_PROVIDER");
+  for(size_t i=0;i<WITHHELD;i++)uv_os_unsetenv(withheld[i]);
   char resolved[4096];const char *file=command_file(argv[0],resolved);
   if(file)execvp(file,argv);
   fprintf(stderr,"bmux: launch failed: %s\n",file ? strerror(errno) : "command not found");return 127;
@@ -151,8 +160,14 @@ static char **event_environment(char *identity,char *token,char *provider) {
   if(count>SIZE_MAX/sizeof(char *)-4)return NULL;
   char **env=malloc((count+4)*sizeof *env);if(!env)return NULL;
   size_t n=0;
-  for(size_t i=0;i<count;i++)if(strncmp(environ[i],"BOGGART_AGENT_ID=",17)
-    && strncmp(environ[i],"BOGGART_AGENT_EVENT_TOKEN=",26) && strncmp(environ[i],"BOGGART_AGENT_PROVIDER=",23))env[n++]=environ[i];
+  for(size_t i=0;i<count;i++) {
+    int keep=1;
+    for(size_t k=0;k<WITHHELD && keep;k++) {
+      size_t length=strlen(withheld[k]);
+      if(!strncmp(environ[i],withheld[k],length) && environ[i][length]=='=')keep=0;
+    }
+    if(keep)env[n++]=environ[i];
+  }
   env[n++]=identity;env[n++]=token;env[n++]=provider;env[n]=NULL;return env;
 #else
   (void)identity;(void)token;(void)provider;return NULL;

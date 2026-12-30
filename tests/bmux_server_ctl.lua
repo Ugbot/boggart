@@ -70,6 +70,22 @@ local ok,failure=xpcall(function()
   await(function()return screen(term.id):find('DONE=0',1,true)end)
   local finished=json.decode(read(dir..'/work/done.json')).agents[1]
   assert(finished.id==listed.id and finished.state=='exited',json.encode(finished))
+  -- A wrapped agent, registered or not, does not get the serve's own API: it
+  -- can answer parked approvals there (BMUX-291). ctl's pane context stays.
+  local show='sh -c '..q('printf "%s|" "${BOGGART_SERVE_SOCKET-unset}" "${BOGGART_SERVE_URL-unset}" '
+    ..'"${BOGGART_SERVE_TOKEN-unset}" "${BOGGART_SERVE_TOKEN_FILE-unset}" "$BOGGART_PANE_ID"')
+  local lead='BOGGART_SERVE_URL=http://127.0.0.1:1 BOGGART_SERVE_TOKEN=t BOGGART_SERVE_TOKEN_FILE=/f '
+  local want='unset|unset|unset|unset|'..pane..'|'
+  send(lead..'"$B" ctl run --provider custom --name env -- '..show..' > wrapped.env; echo WRAPPED=$?\n')
+  await(function()return screen(term.id):find('WRAPPED=0',1,true)end,'wrapped env shown')
+  assert(read(dir..'/work/wrapped.env')==want,'a wrapped agent has no serve API: '..tostring(read(dir..'/work/wrapped.env')))
+  send(lead..'BOGGART_PANE_TOKEN=bad "$B" ctl run --best-effort --provider custom --name env -- '..show..' > bare.env; echo BARE=$?\n')
+  await(function()return screen(term.id):find('BARE=0',1,true)end,'unregistered env shown')
+  assert(read(dir..'/work/bare.env')==want,'nor does one started without registration: '..tostring(read(dir..'/work/bare.env')))
+  -- a person can still hand it over, by name
+  send('S="$BOGGART_SERVE_SOCKET"; "$B" ctl run --provider custom --name env -- env BOGGART_SERVE_SOCKET="$S" '..show..' > given.env; echo GIVEN=$?\n')
+  await(function()return screen(term.id):find('GIVEN=0',1,true)end,'given env shown')
+  assert(read(dir..'/work/given.env'):sub(1,#socket+1)==socket..'|','an explicit env reaches the agent')
   -- The token is not in any route response or the daemon output.
   local _,_,raw_list=request('GET','/terminals');local _,_,raw_one=request('GET','/terminals/'..term.id)
   assert(not raw_list:find(token,1,true) and not raw_one:find(token,1,true),'terminal metadata never carries the pane token')

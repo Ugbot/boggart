@@ -238,7 +238,16 @@ agent shows in the server's Fleet. The pane also gets the serve's own address
 (`BOGGART_SERVE_SOCKET` for a socket serve, `BOGGART_SERVE_URL` for TCP; the
 token stays in `$BOGGART_HOME/serve/<port>.token`, which `boggart thread`
 already reads), so `boggart thread ...` in the pane talks to the serve that
-owns it. An outer pane's `BOGGART_AGENT_ID`/`BOGGART_AGENT_EVENT_TOKEN` are
+owns it. An agent started through `boggart ctl run` (or a persistent wrapper)
+does not get that address, nor any `BOGGART_SERVE_TOKEN` or
+`BOGGART_SERVE_TOKEN_FILE` of the shell's: over that API it could answer the
+approvals parked for a person. `boggart ctl`'s terminal, layout and browser
+verbs and `boggart thread` therefore need the serve named (`--socket`) inside
+such an agent; to hand it over on purpose, set it in the command:
+`boggart ctl run --provider claude -- env
+BOGGART_SERVE_SOCKET="$BOGGART_SERVE_SOCKET" claude`. This keeps the API out of
+an agent's reach by default; it is not a sandbox, since any process of the same
+user can open the socket. An outer pane's `BOGGART_AGENT_ID`/`BOGGART_AGENT_EVENT_TOKEN` are
 cleared. The pane's own terminal id is `BOGGART_TERMINAL_ID`, the default
 target of the terminal verbs below; a Studio pane clears it.
 
