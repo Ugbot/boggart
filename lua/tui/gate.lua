@@ -68,8 +68,8 @@ function M.install_approve(st)
     perm.settle(rec)
     st.pending = nil
     st.dirty = true
-    if rec.decision ~= "approve" then return false, why end
-    return true
+    if rec.decision ~= "approve" then return false, rec.claim and rec.reason or why end
+    return true, nil, rec.claim and { kind = "provider", name = rec.claim.name, actor = rec.actor } or nil
   end
 end
 
@@ -86,23 +86,23 @@ function M.key(st, ev)
   local rec = st.pending
   if not (rec and rec.decision == nil) then return false end
   local ch = (ev.key == "char" and ev.char) or ""
-  if ev.key == "enter" or ch == "y" then
-    rec.decision = "approve"
+  local function answer(decision, always)
+    local ok, why = perm.answer(rec, decision, { always = always })
+    if ok and always then
+      st.approve_all = true
+      perm.state().approve_all = true
+    end
+    -- a provider decides this one: the bar stays until it has
+    if why then
+      st.entries[#st.entries + 1] = { role = "system",
+        text = ok and "answer sent to " .. rec.claim.name .. ", which decides" or why }
+    end
     st.dirty = true
     return true
   end
-  if ch == "a" then
-    st.approve_all = true
-    perm.state().approve_all = true
-    rec.decision = "approve"
-    st.dirty = true
-    return true
-  end
-  if ev.key == "esc" or ev.key == "escape" or ch == "n" then
-    rec.decision = "reject"
-    st.dirty = true
-    return true
-  end
+  if ev.key == "enter" or ch == "y" then return answer("approve") end
+  if ch == "a" then return answer("approve", true) end
+  if ev.key == "esc" or ev.key == "escape" or ch == "n" then return answer("reject") end
   return true -- swallow everything else while a destructive call is parked
 end
 

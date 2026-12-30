@@ -131,6 +131,26 @@ application.add_thread(function()
     end, 'the agent was told allow')
     F.await(function() return #v:items() == 0 end, 'Nothing needs you')
     bog.approvals = gate
+
+    -- an ask a provider decides (perm.add_provider, claims): the chat's buttons send, they do not decide
+    local perm, AgentView = require 'perm', require 'core.agentview'
+    local sent, note
+    perm.add_provider('board', { claims = function(r) return r.name == 'bash' end, on_ask = function() end,
+      on_answer = function(_, a) sent = a.decision; return true end })
+    local rec, st = perm.request('bash', { command = 'true' }), perm.state()
+    perm.track(rec)
+    local chat = setmetatable({ pending = rec, mode = st.mode, push = function(_, _, t) note = t end }, { __index = AgentView })
+    local mode, all = st.mode, st.approve_all
+    chat:decide('always')
+    assert(note:find('not always', 1, true) and not sent and st.approve_all == all, 'Always allow is refused: ' .. tostring(note))
+    chat:decide('approve')
+    assert(sent == 'approve' and rec.decision == nil, 'Approve goes to the provider')
+    st.mode = 'auto'; chat:reconsider_pending(); st.mode = mode
+    assert(rec.decision == nil, 'a more permissive mode answers nothing')
+    perm.answer(rec, 'approve', { provider = 'board' }); perm.settle(rec); perm.remove_provider('board')
+    assert(rec.decision == 'approve', 'the provider decides')
+    local one = IV.local_items({ list = function() return { { agent_id = 'w8', name = 'bash', claim = {} } } end })[1]
+    assert(table.concat(one.decisions, ',') == 'allow,deny', 'and the Inbox offers no Always for one')
     print('studio_inbox: asks from two agents and a local one in one Inbox; diff detail; Deny and Allow resolve them')
   end)
 end)

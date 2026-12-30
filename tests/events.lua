@@ -924,6 +924,14 @@ do
   ok(got["run:end"] and got["run:end"].status == "done", "run:end carries the status")
 end
 
+-- `/trust full` asks first (tests/perm_claims.lua has what a refusal does)
+do
+  local was, asked = bog.skill_trust, nil
+  events.on("skill:trust", function(_, d) asked = d.trust; seen["skill:trust"] = true; return { deny = true } end)
+  bog.handle_command("/trust full")
+  ok(asked == "full" and bog.skill_trust == was, "/trust full is asked about, and refused")
+end
+
 -- ==========================================================================
 -- Coverage: everything events.EVENTS documents was emitted for real above
 -- ==========================================================================
@@ -937,7 +945,7 @@ do
   end
   ok(#missing == 0, "every documented event is emitted by a real code path"
     .. (#missing > 0 and (" -- never saw: " .. table.concat(missing, ", ")) or ""))
-  eq(#names, 47, "the documented event list is the one this suite drove")
+  eq(#names, 48, "the documented event list is the one this suite drove")
 end
 
 -- ---- the fabric bridge (events -> src/lbus.c `bus`) ------------------------

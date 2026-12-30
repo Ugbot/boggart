@@ -379,7 +379,8 @@ local function serve_item(p)
     args = nn(args_view(rec.input)), credential = nn(credential_label(rec.credential)),
     scope = nn(rec.scope), run_id = nn(rec.run_id), program = nn(program_view(rec.program)),
     created = nn(rec.created), deadline = nn(rec.deadline), state = "pending",
-    decisions = { "allow", "deny", "always", "block" },
+    -- one a provider decides (perm.add_provider, claims) takes an answer, no rule
+    decisions = rec.claim and { "allow", "deny" } or { "allow", "deny", "always", "block" },
   }
 end
 
@@ -638,6 +639,14 @@ function M.decide(id, decision, by, scope)
       local found = false
       for _, s in ipairs(offered) do if s == scope then found = true end end
       if not found then return nil, "bad_request", "`scope` for this ask is one of: " .. table.concat(offered, ", ") end
+    end
+    if rec.claim then
+      if d == "always" or d == "block" then
+        return nil, "unsupported_decision", rec.claim.name .. " decides this approval: it takes allow or deny"
+      end
+      local okr, why = P.answer(rec, d == "deny" and "reject" or "approve", { by = by })
+      if not okr then return nil, "stale_request", tostring(why) end
+      return { id = id, source = "serve", decision = d, outcome = "sent", decided_by = by }
     end
     rec.decided_by = by
     local okr, why = P.resolve(id, (d == "deny" or d == "block") and "reject" or "approve")

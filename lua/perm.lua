@@ -2587,6 +2587,10 @@ end
 -- {path, added, removed, hunk = {{kind, text}, ...}, truncated}; nil for any
 -- other tool, or when no diff was computed.
 local ASK_HUNK_ROWS, ASK_HUNK_COL = 40, 400
+local function name_ask(rec)
+  ask_serial = ask_serial + 1
+  rec.request_id = rec.request_id or ("perm:" .. tag() .. "-" .. ask_serial)
+end
 function M.ask_diff(rec)
   local d = rec and rec.diff
   if type(d) ~= "table" or type(d.hunk) ~= "table" or d.unchanged then return nil end
@@ -2612,9 +2616,9 @@ function M.ask_diff(rec)
 end
 function M.track(rec, opts)
   opts = opts or {}
-  ask_serial = ask_serial + 1
   local ev = events_mod()
-  rec.request_id = rec.request_id or ("perm:" .. tag() .. "-" .. ask_serial)
+  name_ask(rec)
+  M.claimant(rec)
   rec.session = rec.session or opts.session or (ev and ev.session_id())
   rec.asked_at = rec.asked_at or M.clock()
   rec.created = rec.created or os.time()
@@ -2639,10 +2643,12 @@ function M.track(rec, opts)
       tool = rec.name or rec.tool, summary = rec.summary, input = input,
       why = rec.why, agent_id = rec.agent_id, diff = M.ask_diff(rec) })
   end
+  M.put_claim(rec)
   return rec.request_id
 end
 -- The waiter calls this once rec.decision is set (by anyone).
 function M.settle(rec)
+  if rec and rec.claim then M.end_claim(rec) end
   if not rec or not rec.request_id or M.pending[rec.request_id] ~= rec then return end
   M.pending[rec.request_id] = nil
   -- The waitpoint goes with the ask, except when the process is stopping:
@@ -2670,16 +2676,39 @@ function M.expire(rec, reason)
   rec.decision, rec.reason = "expired", reason or "timeout"
   return true
 end
--- Resolve a parked approval from anywhere (a remote client). decision is
--- approve | reject | expired (expired counts as reject).
-function M.resolve(request_id, decision)
+-- Answer a parked ask. decision is approve | reject | expired (expired counts
+-- as reject). -> true | true, "sent" | nil, why. An ask a provider has claimed
+-- (add_provider's `claims`) is not decided here: the answer goes to that
+-- provider ("sent"), and the ask stays open until it decides.
+-- opts: always (the caller is about to widen the state with this yes; a claimed
+-- ask refuses it, so ask first, then widen), reason, by (who answered),
+-- provider (the claiming provider's name: this is its own decision).
+function M.answer(rec, decision, opts)
   if decision ~= "approve" and decision ~= "reject" and decision ~= "expired" then
     return nil, "invalid decision"
   end
-  local rec = M.pending[request_id]
   if not rec or rec.decision ~= nil then return nil, "stale approval request" end
+  opts = opts or {}
+  local c = rec.claim
+  if c and opts.provider == c.name then
+    c.decided = true
+  elseif c and decision ~= "expired" then
+    if opts.always then
+      return nil, c.name .. " decides this approval: it takes yes or no, not always"
+    end
+    local ok, took, why = pcall(c.provider.on_answer, rec,
+      { decision = decision, reason = opts.reason, by = opts.by })
+    if not ok then return nil, "approval provider " .. c.name .. " failed: " .. tostring(took) end
+    if not took then return nil, why and tostring(why) or c.name .. " did not take the answer" end
+    return true, "sent"
+  end
+  if opts.reason ~= nil then rec.reason = opts.reason end
   rec.decision = decision
   return true
+end
+-- The same from anywhere (a remote client), by request id.
+function M.resolve(request_id, decision, opts)
+  return M.answer(M.pending[request_id], decision, opts)
 end
 function M.pending_list()
   local out = {}
@@ -2759,7 +2788,7 @@ end
 -- fall straight to the headless policy, so an extension that wanted to answer
 -- asks (a chat bridge, a remote reviewer, a policy service) had to patch core.
 -- A provider is that answerer: it is consulted only where no explicit hook
--- exists, so explicit hooks always win.
+-- exists, so explicit hooks win, unless the provider claims the ask (below).
 --
 --   perm.add_provider(name, {
 --     applies  = function(rec) -> bool   -- optional; default: every ask
@@ -2769,6 +2798,9 @@ end
 --     priority = number                  -- higher first; default 0
 --     timeout  = seconds                 -- default BOGGART_APPROVAL_TIMEOUT
 --     base     = true                    -- also answer profile agents' asks
+--     claims   = function(rec) -> bool   -- optional: decide this ask even
+--                                        -- where a front end would
+--     on_answer = function(rec, answer) -> true | nil, why  -- with claims
 --   })
 --
 -- on_ask may answer at once, by returning {decision=, reason=, actor=} (or a
@@ -2784,6 +2816,17 @@ end
 --
 -- Profile agents (perm_base) are hermetic by design: their own headless
 -- policy answers their asks. A provider reaches them only with base = true.
+--
+-- `claims` is for a policy under which only the provider may decide (a second
+-- person, an approval service), whoever is at the keyboard. A claimed ask gets
+-- on_ask like any other, and the front end still shows it, but what is
+-- answered there reaches on_answer(rec, {decision, reason, by}) instead of
+-- deciding: the provider takes it (true) or not (nil, why), and decides when it
+-- is ready, with perm.answer(rec, decision, {provider = name}) or by returning
+-- a decision from on_ask. "Always" and "block" are refused, and an approve that did not
+-- come from the provider is a refusal. on_done runs when the ask is over. It
+-- has no timeout of its own: the front end's applies. A `claims` that raises
+-- refuses the call.
 M.providers = {}
 local provider_seq = 0
 -- A unique "no provider took this ask" answer, so the caller falls back to
@@ -2795,10 +2838,13 @@ function M.add_provider(name, spec)
   if type(spec) ~= "table" or type(spec.on_ask) ~= "function" then
     error("perm.add_provider: spec.on_ask must be a function", 2)
   end
-  for _, k in ipairs({ "applies", "on_done", "on_deny" }) do
+  for _, k in ipairs({ "applies", "on_done", "on_deny", "claims", "on_answer" }) do
     if spec[k] ~= nil and type(spec[k]) ~= "function" then
       error("perm.add_provider: spec." .. k .. " must be a function", 2)
     end
+  end
+  if spec.claims and not spec.on_answer then
+    error("perm.add_provider: spec.claims needs spec.on_answer", 2)
   end
   provider_seq = provider_seq + 1
   local p = {}
@@ -2848,6 +2894,56 @@ local function apply_answer(rec, ans)
   if ans.actor ~= nil then rec.actor = tostring(ans.actor) end
 end
 
+-- claimant(rec) -> rec.claim | nil: the provider that decides this ask although
+-- a front end would (`claims`), highest priority first. perm.track asks; an
+-- approver that does not track its asks calls perm.claim, then perm.settle.
+function M.claimant(rec)
+  if rec.claim or rec.provider then return rec.claim end
+  for _, p in ipairs(M.provider_list()) do
+    if p.claims then
+      local ok, yes = pcall(p.claims, rec)
+      if not ok or yes then
+        rec.claim, rec.provider = { name = p.name, provider = p }, p.name
+        if not ok then
+          rec.claim.over = true
+          rec.decision, rec.reason = "reject", "approval provider " .. p.name .. " failed: " .. tostring(yes)
+        end
+        return rec.claim
+      end
+    end
+  end
+end
+-- Put a claimed ask to its provider, once.
+function M.put_claim(rec)
+  local c = rec.claim
+  if not c or c.put or rec.decision ~= nil then return end
+  c.put = true
+  local ok, ans = pcall(c.provider.on_ask, rec)
+  if rec.decision ~= nil then return end
+  if not ok then
+    rec.decision, rec.reason = "reject", "approval provider " .. c.name .. " failed: " .. tostring(ans)
+  elseif ans ~= nil then
+    c.decided = true
+    apply_answer(rec, ans)
+  end
+end
+function M.claim(rec)
+  if not M.claimant(rec) then return false end
+  name_ask(rec)
+  M.put_claim(rec)
+  return true
+end
+-- The waiter has its decision (perm.settle). Only the provider's own yes is one.
+function M.end_claim(rec)
+  local c = rec.claim
+  if c.over then return end
+  c.over = true
+  if rec.decision == "approve" and not c.decided then
+    rec.decision, rec.reason = "reject", c.name .. " decides this approval, and has not approved it"
+  end
+  if c.put and c.provider.on_done then pcall(c.provider.on_done, rec) end
+end
+
 -- tool_call(rec, opts): stamp an ask with the model tool call it came from
 -- (rec.tool_use_id, and rec.thread_id when the record has none), so an
 -- answerer outside the process can key its own record of the ask by the call
@@ -2876,8 +2972,9 @@ function M.ask_providers(name, input, why, st, opts)
   local rec = M.request(name, input, st) or { tool = name, input = input }
   rec.why, rec.base = why, opts.base == true or nil
   M.tool_call(rec, opts)
-  local chosen
-  for _, p in ipairs(M.provider_list()) do
+  local claim = not rec.base and M.claimant(rec) or nil
+  local chosen = claim and claim.provider
+  for _, p in ipairs(chosen and {} or M.provider_list()) do
     if not rec.base or p.base == true then
       local ok, yes = true, true
       if p.applies then ok, yes = pcall(p.applies, rec) end
@@ -2889,7 +2986,8 @@ function M.ask_providers(name, input, why, st, opts)
   if st ~= M.state() then rec.perm_state = st end
   M.track(rec)
   local deadline = M.clock() + (tonumber(chosen.timeout) or M.approval_timeout())
-  local ok, ans = pcall(chosen.on_ask, rec)
+  local ok, ans = true, nil
+  if not claim then ok, ans = pcall(chosen.on_ask, rec) end   -- perm.track put a claimed one
   if not ok then
     if rec.decision == nil then
       rec.decision, rec.reason = "reject", "approval provider " .. chosen.name .. " failed: " .. tostring(ans)
@@ -2908,7 +3006,7 @@ function M.ask_providers(name, input, why, st, opts)
     end
   end
   M.settle(rec)
-  if chosen.on_done then pcall(chosen.on_done, rec) end
+  if not claim and chosen.on_done then pcall(chosen.on_done, rec) end
   local approved, reason = M.landed(rec, st)
   if not approved then
     if chosen.on_deny then pcall(chosen.on_deny, rec) end
@@ -2924,7 +3022,8 @@ function M.wrap_run(run, st, hooks)
   local function landed(rec)
     local yes,why=M.landed(rec,st)
     if not yes then return false,why end
-    return true,nil,rec.approval or {kind="person",actor=rec.actor}
+    return true,nil,rec.approval or rec.claim and {kind="provider",name=rec.claim.name,actor=rec.actor}
+      or {kind="person",actor=rec.actor}
   end
   local function approve(name,input,why)
     if not hooks.on_ask then return false end
@@ -2940,6 +3039,9 @@ function M.wrap_run(run, st, hooks)
     -- call a human already approved), so it is never parked, listed or
     -- announced on the bus
     if hooks.untracked then
+      -- what was approved then was not approved by who decides it now
+      local c=M.claimant(rec)
+      if c then return false,c.name.." decides this approval now: ask for the call again" end
       local asked,ask_error=pcall(hooks.on_ask,rec)
       if not asked then error(ask_error,0) end
       if hooks.on_done then hooks.on_done(rec) end
@@ -2950,7 +3052,8 @@ function M.wrap_run(run, st, hooks)
     -- over a restart: the child asks again there, and nothing here could run it
     if rec.keep then rec.durable = nil end
     M.track(rec)
-    local asked,ask_error=pcall(hooks.on_ask,rec)
+    local asked,ask_error=true,nil
+    if rec.decision==nil then asked,ask_error=pcall(hooks.on_ask,rec) end
     if not asked then
       if rec.decision==nil then rec.decision="reject" end
       M.settle(rec);error(ask_error,0)

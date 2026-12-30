@@ -569,7 +569,11 @@ local function handle_command(line)
     end
   elseif cmd == "trust" then
     -- /trust [sandboxed|full] -- how model-authored skill code runs.
-    if rest == "full" or rest == "sandboxed" then
+    local no = rest == "full" and bog.events and bog.events.ask("skill:trust", { trust = rest }, { fail_closed = true })
+    if no == "deny" or type(no) == "table" and no.deny then
+      io.write(COL.err, "skill trust stays ", bog.skill_trust, COL.reset, ": ",
+        tostring(type(no) == "table" and no.reason or "refused by a handler"), "\n")
+    elseif rest == "full" or rest == "sandboxed" then
       bog.skill_trust = rest
       pcall(function() require("tools").materialize_skills() end) -- recompile at the new trust
       if rest == "full" then
@@ -1651,13 +1655,14 @@ local function run_one_turn(text)
       io.write("[y]es  [n]o  [a]lways: ")
       io.flush()
       local ans = (sys.readline("approve") or "n"):gsub("^%s+", ""):gsub("%s+$", ""):lower()
-      if ans == "a" or ans == "always" then
-        st.approve_all = true
-        rec.decision = "approve"
-      elseif ans:sub(1, 1) == "n" then
-        rec.decision = "reject"
-      else
-        rec.decision = "approve"
+      local always = ans == "a" or ans == "always"
+      local ok, why = perm.answer(rec, ans:sub(1, 1) == "n" and "reject" or "approve", { always = always })
+      if ok and always then st.approve_all = true end
+      if not ok then   -- only a provider that decides this ask says no: nobody asks here again
+        io.write(COL.err, tostring(why), COL.reset, "\n")
+        perm.answer(rec, "expired", { reason = why })
+      elseif why == "sent" then
+        io.write("sent to ", rec.claim.name, ", which decides\n")
       end
     end,
   } or {})

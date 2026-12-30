@@ -79,13 +79,11 @@ function M.install()
     decide = function(id, decision)
       local rec = pending[id]
       if not rec then return end
-      if decision == "always" then
-        allow_all[id] = true
-        rec.decision = "approve"
-      else
-        rec.decision = decision
-      end
+      local always = decision == "always"
+      local ok, why = perm.answer(rec, always and "approve" or decision, { always = always })
+      if ok and always then allow_all[id] = true end
       poke_redraw()
+      return ok, why
     end,
   }
 
@@ -133,19 +131,23 @@ function M.install()
       summary = summarise(name, input), ts = os.time(), decision = nil,
     }
     pending[agent_id] = rec
+    perm.claim(rec)   -- a provider that decides this ask, whoever answers here
     poke_redraw()
 
     local deadline = os.time() + APPROVAL_TIMEOUT
     while rec.decision == nil do
       if os.time() >= deadline then
         pending[agent_id] = nil
+        perm.expire(rec, "timeout")
+        perm.settle(rec)
         return refuse()   -- fallback: never leave the worker silently stuck
       end
       coroutine.yield("approve")
     end
     pending[agent_id] = nil
-    if rec.decision == "reject" then return refuse() end
-    return true
+    perm.settle(rec)
+    if rec.decision ~= "approve" then return refuse() end
+    return true, nil, rec.claim and { kind = "provider", name = rec.claim.name, actor = rec.actor } or nil
   end
 end
 

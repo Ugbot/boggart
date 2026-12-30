@@ -125,6 +125,7 @@ overlay file → embedded → database (a file/builtin of the same name shadows 
 - **`/trust full`** (or `BOGGART_SKILL_TRUST=full`) compiles model bodies against the full
   `_G` with no budget; `/trust sandboxed` restores it. The current mode shows in `doctor`.
   An explicit, loud opt-in — in `full`, model-written Lua has unrestricted io/os/network.
+  An extension can refuse `/trust full` (`skill:trust`, [extending.md](extending.md)).
 
 ## Lifecycle
 

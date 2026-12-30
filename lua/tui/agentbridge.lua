@@ -104,7 +104,9 @@ function Bridge:command(cmd)
   elseif cmd.action=='approve' then
     if not self.pending or cmd.request_id~=self.request_id then return nil,'stale approval request' end
     if cmd.decision~='approve' and cmd.decision~='reject' then return nil,'invalid approval decision' end
-    self.pending.decision=cmd.decision;st.dirty=true;return true
+    local ok,why=require('perm').answer(self.pending,cmd.decision);st.dirty=true
+    if not ok then return nil,why end
+    return true
   end
   return nil,'unsupported command'
 end

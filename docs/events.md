@@ -111,9 +111,10 @@ Patterns are **globs, not Lua patterns**: `*` is the only metacharacter
 
 Every event and its payload is listed in `events.EVENTS` (`lua/events.lua`).
 They cover the store, sessions, turns, tool calls, model requests, approvals,
-compaction, files, the swarm, MCP servers and `serve`. Two of them can stop what
-they announce: a `tool:authorize` handler can deny a call, and a
-`model:request` handler can refuse a request.
+compaction, files, the swarm, MCP servers and `serve`. Three of them can stop
+what they announce: a `tool:authorize` handler can deny a call, a
+`model:request` handler can refuse a request, and a `skill:trust` handler can
+refuse `/trust full`.
 
 Payloads carry identifiers and sizes, never transcripts or file contents: an
 event nobody can afford to subscribe to is an event nobody subscribes to.

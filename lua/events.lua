@@ -152,6 +152,7 @@ M.EVENTS = {
   ["model:request"]    = "{ session, model, provider, route, url, wire, est_input_tokens }  ask (fail-closed): return false[, reason] or {deny=true, reason} to stop the request unsent",
   ["model:usage"]      = "{ session, model, provider, route, attempt, stop, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens }  one per model response; nil = not reported",
   ["tool:refused"]     = "{ session, name, reason }  a permission gate refused the call; it never ran",
+  ["skill:trust"]      = "{ trust }  `/trust full` was typed; return deny to refuse it",
   ["permission:ask"]   = "{ session, request_id, tool, summary, input, why, agent_id, diff? }  a gated call is parked on an approval",
   ["permission:resolved"] = "{ session, request_id, decision, decided_by? }  decision = approve | reject | expired",
   ["context:compacted"] = "{ session, before, after, mode, outline_bytes }  chars before/after; mode = summary|graph",

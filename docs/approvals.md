@@ -279,6 +279,14 @@ provider that keeps its own record of the ask elsewhere can key it by the
 call. An ask a sub-agent's actor relays to the main thread keeps its id. An ask a provider leaves
 unanswered expires after `BOGGART_APPROVAL_TIMEOUT` seconds (default 900).
 
+A provider can also claim asks that a person here would answer (`claims`, the
+same section). The ask is listed with `decisions: ["allow", "deny"]`; an answer
+to it goes to the provider and has the outcome `sent`, and the ask stays listed
+until the provider decides. `always` and `block` are refused with
+`400 unsupported_decision`, and a second answer the provider does not take with
+`409 stale_request`. An ask parked before a restart and allowed after it is not
+run if a provider claims it: the call has to be asked for again.
+
 ## Waitpoints: asks survive a restart
 
 Every serve ask is written to the store (`kv` key `approval:<id>`) before it

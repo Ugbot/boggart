@@ -478,9 +478,10 @@ function AgentView:reconsider_pending()
   -- decide, not policy_for: the mode alone would wave through a call that a
   -- guard (outside the workspace) or a rule still wants a human to see.
   local verdict = perm.decide(p.name, p.input)
-  -- a yes from the mode is not a person's (invoke.approval)
-  if verdict == "allow" then p.decision, p.approval = "approve", { kind = "policy" }
-  elseif verdict == "deny" then p.decision = "reject" end
+  -- a yes from the mode is not a person's (invoke.approval), and a mode is no
+  -- answer to an ask that a provider decides (perm.answer)
+  if verdict == "allow" and not p.claim then p.decision, p.approval = "approve", { kind = "policy" }
+  elseif verdict == "deny" then perm.answer(p, "reject") end
 end
 
 -- Mode, "always allow" and per-tool policy live in perm.state() and are shared
@@ -507,12 +508,14 @@ function AgentView:decide(decision)
   -- "always" is about what the agent does. A server asking for a model call
   -- does not get everything else allowed with it.
   if decision == "always" and self.pending.server_ask then return end
-  if decision == "always" then
+  local always = decision == "always"
+  local ok, why = perm.answer(self.pending, always and "approve" or decision, { always = always })
+  if ok and always then
     self.approve_all = true
     perm.state().approve_all = true
-    self.pending.decision = "approve"
-  else
-    self.pending.decision = decision
+  end
+  if why and self.pending.claim then
+    self:push("system", ok and "answer sent to " .. self.pending.claim.name .. ", which decides" or why)
   end
   core.redraw = true
 end

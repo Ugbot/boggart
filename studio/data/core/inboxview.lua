@@ -62,7 +62,7 @@ function InboxView.local_items(approvals)
         id = "studio:" .. tostring(rec.agent_id), source = "studio", agent_id = rec.agent_id,
         tool = rec.name, summary = rec.summary, created = rec.ts,
         -- "always" here is the gate's own: this one sub-agent, for its life
-        decisions = { "allow", "deny", "always" }, gate = rec,
+        decisions = rec.claim and { "allow", "deny" } or { "allow", "deny", "always" }, gate = rec,
       }
     end
   end
@@ -174,8 +174,9 @@ function InboxView:decide(item, decision)
   if item.source == "studio" then
     local a = bog and bog.approvals
     if not (a and a.decide) then done({ message = "the local approval gate is not running" }); return end
-    a.decide(item.agent_id, decision == "deny" and "reject" or decision == "always" and "always" or "approve")
-    done(nil)
+    local ok, why = a.decide(item.agent_id, decision == "deny" and "reject" or decision == "always" and "always" or "approve")
+    if ok and why then self:note("Answer sent; an approval provider decides"); self:load(); return end
+    done(why and { message = why } or nil)
     return
   end
   local c = store.client()

@@ -411,8 +411,8 @@ Generic places an extension can attach without patching core files:
 - **Approval providers**: `perm.add_provider(name, {applies, on_ask, on_done,
   on_deny, priority, timeout, base})` answers permission asks for a turn that
   has no explicit approval hook (a serve job that is not parked, `-p`, an
-  agent with no interactive approver). Explicit hooks always win; with no
-  provider applying, the headless policy decides as before. Providers are
+  agent with no interactive approver). Explicit hooks win unless the provider
+  claims the ask (next item); with no provider applying, the headless policy decides as before. Providers are
   asked highest `priority` first, then in registration order, and the first
   whose `applies(rec)` is true takes the ask. `on_ask(rec)` returns
   `{decision, reason, actor}` (decision approve|allow|reject|deny) or answers
@@ -427,6 +427,24 @@ Generic places an extension can attach without patching core files:
   The approved tool sees the provider's name and `actor` through
   `invoke.approval()` (below).
   `perm.remove_provider(name)` undoes it. See [approvals.md](approvals.md).
+- **Claimed approvals**: where only the provider may decide, whoever is at the
+  keyboard (a second person, an approval service), add `claims(rec)` and
+  `on_answer(rec, answer)` to that provider. An ask for which `claims` returns
+  true is put to its `on_ask`, and the terminal, Studio or serve still shows it.
+  An answer given there does not decide: `on_answer` gets `{decision, reason,
+  by}` and returns true if it took it, or nil and why not. The provider decides
+  when it is ready, with `perm.answer(rec, "approve"|"reject", {provider =
+  name})`, and the call waits until then. "Always" and "block" are refused for
+  such an ask, `GET /approvals` lists it with `decisions: ["allow", "deny"]`, and
+  answering it there has the outcome `sent`. It fails closed: a `claims` or
+  `on_ask` that raises refuses the call, and so does an approve that did not
+  come from the provider, or a yes given before a restart. A front end of your
+  own answers with `perm.answer(rec, decision, {always = ...})` and widens its
+  state only when that returns true.
+- **Full skill trust**: `/trust full` asks `skill:trust` `{trust}`
+  (`events.ask`) first. Return `{deny = true, reason = ...}` to refuse it. A
+  handler that throws refuses too. `BOGGART_SKILL_TRUST=full` is read before any
+  extension loads, so check `bog.skill_trust` when yours starts.
 - **Who approved a call**: inside a tool's `run`,
   `require("invoke").approval()` returns `{kind, asked, name, actor}` for the
   call being run: `kind` is `person` (an interactive approver said yes),

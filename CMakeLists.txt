@@ -2148,6 +2148,9 @@ list(APPEND BOGGART_LUA_SUITES perm_hardening)
 # perm_providers: approval providers for hookless turns, perm.gate/ungate,
 # and prompt frame contributors (BBONE-66, BBONE-184)
 list(APPEND BOGGART_LUA_SUITES perm_providers)
+# perm_claims: a provider that decides asks a front end shows, and a handler
+# that refuses `/trust full`
+list(APPEND BOGGART_LUA_SUITES perm_claims)
 # BBENCH-28: multi_edit and apply_patch are all or nothing, judged as edits
 # path by path, and ask once with every hunk
 list(APPEND BOGGART_LUA_SUITES multi_edit)

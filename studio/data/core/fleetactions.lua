@@ -49,7 +49,8 @@ function M.approvals(view,rec,pend)
   for _,entry in ipairs{{'Approve','approve',style.good},{'Reject','reject',style.error},{'Approve all','always'}}do
     items[#items+1]={key=json.encode{rec.id,tostring(pend),entry[2]},label=entry[1],tone=entry[3],action=function()
       if view.selected~=rec.id or view:pending_for(rec.id)~=pend then view:note('approval request expired',true);return end
-      bog.approvals.decide(rec.id,entry[2]);core.redraw=true
+      local ok,why=bog.approvals.decide(rec.id,entry[2]);core.redraw=true
+      if why then view:note(ok and 'Answer sent; an approval provider decides' or why,not ok)end
     end}
   end
   return items
