@@ -78,6 +78,10 @@ A file in a clone that names a command is code execution. A server from
 and that exact spec (sha256 of its JSON): a changed spec asks again, and an
 approval in one clone is not one in another. Until then start-up logs
 
+An entry can hold a secret as it is, so nothing of it is stored but a digest
+salted with a value of the store's own (`mcpconfig.salted`). The same goes for
+the tool lists Boggart keeps to offer a server before it connects.
+
 ```
 mcp: 'name' needs approval: approve with `boggart mcp approve name` or /mcp approve name (...)
 ```

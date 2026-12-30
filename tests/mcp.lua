@@ -500,8 +500,19 @@ do
   local H = require("mcphost")
   -- an in-memory kv for this block (the suite runs without an open store)
   local kv, real_store = {}, bog.store
-  bog.store = setmetatable({ kv_get = function(k) return kv[k] end,
-    kv_set = function(k, v) kv[k] = v end }, { __index = real_store })
+  local real_repo = bog.repo
+  local function fresh()
+    kv, bog.repo = {}, {}
+    bog.store = setmetatable({ kv_get = function(k) return kv[k] end,
+      kv_set = function(k, v) kv[k] = v; return true end, kv_del = function(k) kv[k] = nil; return true end,
+      kv_compare_set = function(k, was, v) if kv[k] ~= was then return false end kv[k] = v; return true end,
+      kv_list = function(prefix)
+        local out = {}
+        for k, v in pairs(kv) do if k:sub(1, #prefix) == prefix then out[#out + 1] = { key = k, value = v } end end
+        return out
+      end }, { __index = real_store })
+  end
+  fresh()
   local spec = { name = "lazyprobe", command = "/bin/echo", args = { "x" }, env = { TOKEN = "s3cret-value" } }
   local d1 = H.spec_digest(spec)
   ok(type(d1) == "string" and #d1 == 64, "spec digest is a sha256")
@@ -514,6 +525,31 @@ do
   H.cache_put(spec, tools)
   local raw = kv["mcp.toolcache.lazyprobe"] or ""
   ok(raw ~= "" and not raw:find("s3cret", 1, true), "the cache keeps a digest, never the spec's secrets")
+  -- no digest in the store is one a value can be tried against: another store
+  -- keeps another for the same spec, and an older record is salted at the start
+  do
+    local C, sha = require("mcpconfig"), require("hash_c").sha256
+    local mine = json.decode(raw).salted
+    local text = "{args={1=string:x},command=string:/bin/echo,env={TOKEN=string:s3cret-value},name=string:lazyprobe}"
+    ok(mine and not raw:find(sha(text), 1, true), "not the spec's plain digest")
+    fresh()
+    ok(H.spec_digest(spec) ~= mine, "another store's is another")
+    local root, entry = "/repo", { command = "/bin/x", env = { K = "v" } }
+    local old = sha(root .. "\0one\0" .. '{"command":"/bin/x","env":{"K":"v"}}')
+    fresh()
+    kv["mcp.approval." .. old] = json.encode({ decision = "approved", root = root, name = "one" })
+    kv["mcp.toolcache.lazyprobe"] = json.encode({ digest = sha(text), at = 1, tools = { { name = "ping" } } })
+    eq(C.approval(C.approval_key(root, "one", entry)), "approved", "an approval from before the salt still holds")
+    ok(H.cache_get(spec) ~= nil, "so does a tool list")
+    local all = json.encode(kv)
+    ok(not all:find(old, 1, true) and not all:find(sha(text), 1, true), "and neither plain digest is left")
+    ok(C.approval(C.approval_key(root, "one", { command = "/bin/x", env = { K = "w" } })) == nil, "another value is not approved")
+    kv["mcp.salt"], bog.repo = "short", {}
+    eq(C.approval_key(root, "one", entry), nil, "with no salt there is no key to approve under")
+    ok(not C.decide(nil, "approved", root, "one"), "...and none is written")
+    fresh()
+    H.cache_put(spec, tools)
+  end
   local got = H.cache_get(spec)
   ok(got and got[1] and got[1].name == "ping", "cache round-trips the tool list")
   ok(H.cache_get({ name = "lazyprobe", command = "/bin/echo", args = { "changed" } }) == nil,
@@ -555,7 +591,7 @@ do
   ok(H.lazy_mode({ lazy = "on" }) == true, "mcp.lazy=on forces lazy")
   bog.mode = "oneshot";  ok(H.lazy_mode({ lazy = "off" }) == false, "mcp.lazy=off forces eager")
   bog.mode = mode
-  bog.store = real_store
+  bog.store, bog.repo = real_store, real_repo
 end
 
 io.write(string.format("\n%d passed, %d failed\n", passed, failed))

@@ -539,10 +539,11 @@ function M.register_tools(server, tools)
 end
 
 -- ---- the tool cache ------------------------------------------------------------
--- What a server offered last time it connected, keyed by a digest of its spec
+-- What a server offered last time it connected, with a digest of its spec
 -- (command, args, url, env, headers): a changed spec is a different server and
--- connects. Only the digest is stored, never the spec, so a token in an env or
--- header value does not land in the store.
+-- connects. Only the digest is stored, and salted (mcpconfig.salted), never the
+-- spec, so a token in an env or header value does not land in the store and
+-- cannot be guessed back from what does.
 local function canon(v)
   local t = type(v)
   if t ~= "table" then return t .. ":" .. tostring(v) end
@@ -560,14 +561,13 @@ local function spec_text(spec)
   return canon(copy)
 end
 
-function M.spec_digest(spec)
-  local s = spec_text(spec)
-  local ok, h = pcall(require, "hash_c")
-  if ok and type(h) == "table" and h.sha256 then return h.sha256(s) end
-  return nil   -- no hashing: no cache (never store the spec itself)
-end
-
 local function cfg() return require("mcpconfig") end
+
+-- nil: no hashing or no store, and so no cache (never store the spec itself)
+function M.spec_digest(spec)
+  local ok, d = pcall(cfg().salted, spec_text(spec))
+  return ok and d or nil
+end
 
 -- credential(server) -> { label, id } | nil: which server, as whom, a call to
 -- one of its tools goes. `id` is made from the whole spec (endpoint, command,
@@ -613,7 +613,7 @@ function M.cache_put(spec, tools, instructions)
         annotations = type(t.annotations) == "table" and t.annotations or nil }
     end
   end
-  pcall(bog.store.kv_set, CACHE .. spec.name, json.encode({ digest = digest, at = os.time(), tools = slim,
+  pcall(bog.store.kv_set, CACHE .. spec.name, json.encode({ salted = digest, at = os.time(), tools = slim,
     instructions = type(instructions) == "string" and instructions or nil }))
 end
 
@@ -623,7 +623,7 @@ function M.cache_get(spec)
   local ok, raw = pcall(bog.store.kv_get, CACHE .. spec.name)
   if not ok or type(raw) ~= "string" or raw == "" then return nil end
   local okd, c = pcall(json.decode, raw)
-  if not okd or type(c) ~= "table" or c.digest ~= digest or type(c.tools) ~= "table" then return nil end
+  if not okd or type(c) ~= "table" or c.salted ~= digest or type(c.tools) ~= "table" then return nil end
   return c.tools, type(c.instructions) == "string" and c.instructions or nil
 end
 
@@ -1226,6 +1226,7 @@ function M.load(opts)
   local settings = C.settings()
   local entries = C.collect({ root = opts.root, settings = settings })
   M.entries = entries
+  pcall(C.salted, "") -- old records are salted at the first start, used or not
   local lazy = opts.lazy
   if lazy == nil then lazy = M.lazy_mode(settings) end
   -- The same server configured twice (Boggart's overlay and Claude Code's
@@ -1239,7 +1240,7 @@ function M.load(opts)
       -- it is reached: Claude's copy adding an auth header is the same server
       local sp = e.spec or {}
       local body = sp.url and { url = sp.url } or { command = sp.command, args = sp.args, cwd = sp.cwd }
-      local key = (sp.url or sp.command) and M.spec_digest(body) or nil
+      local key = (sp.url or sp.command) and spec_text(body) or nil
       if key and same[key] then
         e.state, e.reason = "skipped", "the same server as '" .. same[key] .. "'"
       elseif key then

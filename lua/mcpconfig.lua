@@ -364,11 +364,63 @@ function M.translate(name, raw, vars)
   return nil, "unknown transport '" .. M.clean(kind, 32) .. "'"
 end
 
--- ---- approvals for a repository's .mcp.json ----------------------------------------
-local APPROVAL_PREFIX = "mcp.approval."
+-- ---- stored digests of a server's entry --------------------------------------------
+-- An entry can hold a secret as it is (an env value, a header, an argument). A
+-- plain digest of one in the store lets whoever reads the store try values
+-- against it, so every digest kept there is salted, with a salt of this store's.
+local SALT_KEY = "mcp.salt"
+local APPROVAL_PREFIX, CACHE_PREFIX = "mcp.approval.", "mcp.toolcache."
+local salts = setmetatable({}, { __mode = "k" }) -- the open store -> its salt
 
+-- Records written before the salt hold sha256(text). They are made into what
+-- M.salted gives for the same text, so no approval is asked for again.
+local function resalt(st, salted)
+  if not (st.kv_list and st.kv_del) then return end
+  for _, r in ipairs(st.kv_list(APPROVAL_PREFIX) or {}) do
+    local old = r.key:sub(#APPROVAL_PREFIX + 1)
+    if #old == 64 and not old:find("%X") then
+      local key = APPROVAL_PREFIX .. "2." .. salted(old)
+      if not st.kv_get(key) then st.kv_set(key, r.value) end
+      if st.kv_get(key) then st.kv_del(r.key) end
+    end
+  end
+  for _, r in ipairs(st.kv_list(CACHE_PREFIX) or {}) do
+    local ok, c = pcall(json.decode, r.value)
+    if ok and type(c) == "table" and c.digest then
+      c.salted, c.digest = salted(tostring(c.digest)), nil
+      st.kv_set(r.key, json.encode(c))
+    end
+  end
+end
+
+-- salted(text) -> 64 hex digits to keep in the store for this text | nil when
+-- there is no store to keep them in.
+function M.salted(text)
+  local st = rawget(_G, "bog") and bog.store
+  if not (st and st.kv_get and st.kv_set) then return nil end
+  local at = bog.repo or st
+  local salt = salts[at]
+  local function digest(hex) return sha256(salt .. hex) end
+  if not salt then
+    salt = st.kv_get(SALT_KEY)
+    if not salt then
+      local new = (require("uv").random(16):gsub(".", function(c) return string.format("%02x", c:byte()) end))
+      -- another process may be making one: the first to write it wins
+      if st.kv_compare_set then st.kv_compare_set(SALT_KEY, nil, new) else st.kv_set(SALT_KEY, new) end
+      salt = st.kv_get(SALT_KEY)
+    end
+    if type(salt) ~= "string" or #salt < 32 then return nil end
+    salts[at] = salt
+    pcall(resalt, st, digest)
+  end
+  return digest(sha256(text))
+end
+
+-- ---- approvals for a repository's .mcp.json ----------------------------------------
+-- nil when there is no store to ask
 function M.approval_key(root, name, raw)
-  return APPROVAL_PREFIX .. sha256(tostring(root) .. "\0" .. tostring(name) .. "\0" .. canon(raw))
+  local d = M.salted(tostring(root) .. "\0" .. tostring(name) .. "\0" .. canon(raw))
+  return d and APPROVAL_PREFIX .. "2." .. d
 end
 
 -- -> "approved" | "denied" | nil (never asked, or the spec changed), or
@@ -376,6 +428,7 @@ end
 function M.approval(key)
   local st = rawget(_G, "bog") and bog.store
   if not (st and st.kv_get) then return "unknown" end
+  if not key then return nil end
   local ok, v = pcall(st.kv_get, key)
   if not ok or not v or v == "" then return nil end
   local okd, rec = pcall(json.decode, v)
@@ -387,7 +440,7 @@ end
 
 function M.decide(key, decision, root, name)
   local st = rawget(_G, "bog") and bog.store
-  if not (st and st.kv_set) then return nil, "the store is not open" end
+  if not (key and st and st.kv_set) then return nil, "the store is not open" end
   st.kv_set(key, json.encode({ decision = decision, root = root, name = name, at = os.time() }))
   return true
 end
