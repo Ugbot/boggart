@@ -43,22 +43,27 @@ into the next user message. A server that does not offer the capability says
 so (`server mock does not offer resources`) and is asked nothing.
 
 On the handshake generation the client declares **roots**, **sampling** and
-**elicitation**, and answers each request a server sends mid-call (stdio and
-SSE): `roots/list` with the project directory; `sampling/createMessage` with a
+**elicitation**, and answers each request a server sends mid-call, over stdio,
+SSE, or the event stream a Streamable HTTP server answers a POST with (each
+answer is then a POST of its own): `roots/list` with the project directory; `sampling/createMessage` with a
 model call on the session's route, behind the same approval a gated tool gets
 (allowed in auto mode or by a person, refused where nobody can approve, with
 the spec's user-rejected code); `elicitation/create` by asking the person (the
 REPL asks field by field), or declined in a headless run rather than left to
 hang. `ping` is always answered, and with no handler installed anything else is
 refused at once. The studio has no sampling or elicitation prompts of its own
-yet.
+yet. One call answers at most 32 requests, and a call may take 60 seconds
+(`call_timeout_s` in its `mcp_servers.lua` entry), not counting the time a person or a
+model takes over what the server asked.
 
 A server may also ask between calls. Its request is answered as soon as it
 arrives, by a background task that holds up no turn, one question per server at
 a time. Eight sampling or elicitation requests are answered this way until the
 next model request; the rest are refused, so a server nobody is using cannot
 spend tokens or attention without end. The plain REPL runs no event loop while
-it waits at its prompt, so there a request waits until a line is entered.
+it waits at its prompt, so there a request waits until a line is entered. Over
+Streamable HTTP a server can ask only during a call: the client opens no
+standing stream for it.
 
 An HTTP server that answers 401 can be signed in to with OAuth 2.1:
 `/mcp auth NAME` opens the browser, or uses the device grant where no browser

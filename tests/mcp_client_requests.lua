@@ -13,6 +13,7 @@
 --                answered either way, never left to hang the call
 --   between calls  what a server asks with nobody waiting on it is answered
 --                by a background actor, up to a limit
+--   over http    the same in the middle of a POST answered with a stream
 --   no handler   the C client refuses a request nobody handles (-32601)
 --                rather than leaving the server waiting; ping always answers
 local json = require("json")
@@ -93,6 +94,14 @@ do
   local root = ((a.roots or {}).roots or {})[1] or {}
   eq(root.uri, "file://" .. sys.cwd(), "roots/list answers with the project directory (" .. tostring(raw) .. ")")
   ok(type(a.ping) == "table" and a.ping.error == nil, "ping is answered")
+end
+
+-- ---- a server that never stops asking ----
+do
+  ok(H.add{ name = "greedy", command = "python3",
+    args = { "tests/mock_mcp.py", "--ask", string.rep("roots,", 33) .. "ping" } }, "connects")
+  local a, raw = answers("greedy")
+  eq(((a.roots or {}).error or {}).code, -1, "the 33rd request within one call is refused (" .. tostring(raw) .. ")")
 end
 
 -- ---- sampling: behind the approval ----
@@ -273,6 +282,91 @@ do
   eq(#asked, 1, "one question, then the server is gone")
   eq(sched.count(), 0, "and nothing is left running for it")
   H.IDLE_ASKS, H.ui.elicit, bog.perm_noninteractive = max0, nil, ni0
+end
+
+-- ---- Streamable HTTP: asked in the middle of a POST ----
+-- The mock answers the tools/call POST with an event stream, asks on it, and
+-- waits for each answer to be POSTed before it goes on.
+do
+  local sched = require("sched")
+  local proc = require("proc")
+  local procs = {}
+  local function lines(path)
+    local out = {}
+    local fh = io.open(path, "r")
+    for line in fh and fh:lines() or function() end do
+      local okj, m = pcall(json.decode, line)
+      if okj and type(m) == "table" then out[#out + 1] = m end
+    end
+    if fh then fh:close() end
+    return out
+  end
+  local function add(name, flags, spec)
+    local pf, tr = bog.userdir .. "/" .. name .. ".port", bog.userdir .. "/" .. name .. ".jsonl"
+    procs[#procs + 1] = proc.start(string.format('python3 tests/mock_mcp.py --http --portfile "%s" --trace "%s" %s',
+      pf, tr, flags), 120)
+    local by, port = os.time() + 30, nil
+    while not port and os.time() < by do
+      local fh = io.open(pf, "r")
+      port = fh and (fh:read("a") or ""):match("^(%d+)\n")
+      if fh then fh:close() end
+      mcp.pump(20)
+    end
+    spec = spec or {}
+    spec.name, spec.transport, spec.url = name, "http", "http://127.0.0.1:" .. tostring(port) .. "/mcp"
+    ok(H.add(spec), name .. " connects over http")
+    return tr
+  end
+  local ni0 = bog.perm_noninteractive
+  bog.perm_noninteractive = false
+
+  local tr = add("posted", "--ask roots,elicitation,ping")
+  local who
+  H.ui.elicit = function(server) who = server; return { name = "Ada" } end
+  local a, raw = answers("posted")
+  eq(((a.roots or {}).roots or {})[1] and a.roots.roots[1].uri, "file://" .. sys.cwd(),
+    "roots/list is answered while the POST is open (" .. tostring(raw) .. ")")
+  eq(((a.elicitation or {}).content or {}).name, "Ada", "and so is an elicitation")
+  eq(who, "posted", "which names the server")
+  ok(type(a.ping) == "table" and a.ping.error == nil, "and ping")
+  local replies = {}
+  for _, m in ipairs(lines(tr)) do if not m.method then replies[#replies + 1] = m end end
+  eq(#replies, 3, "each answer is a POST of its own")
+  eq(((replies[1] or {})._http or {})["mcp-session-id"], "mock-session-1", "in the same session")
+  local notes = table.concat(H.conns.posted:notifications(), " ")
+  eq(notes, "notifications/tools/list_changed", "a notification on the stream is kept, once")
+
+  -- a person who takes longer than a call may does not cost the call
+  add("slow", "--ask elicitation", { call_timeout_s = 1 })
+  H.ui.elicit = function()
+    local by = uv.hrtime() + 1.5e9
+    while uv.hrtime() < by do mcp.pump(20) end
+    return { name = "Ada" }
+  end
+  a, raw = answers("slow")
+  eq(((a.elicitation or {}).content or {}).name, "Ada", "a slow answer is still an answer (" .. tostring(raw) .. ")")
+
+  -- a server that says nothing at all does, with the scheduler asleep in the loop
+  local hold = bog.userdir .. "/hold"
+  local fh = io.open(hold .. ".go", "w"); fh:close()
+  add("mute", '--hold "' .. hold .. '"', { call_timeout_s = 1 })
+  os.rename(hold .. ".go", hold .. ".gone")
+  local res, err
+  sched.add("mute", coroutine.create(function() res, err = H.conns.mute:call("echo", '{"text":"x"}') end))
+  sched.run({})
+  ok(res == nil and tostring(err):find("timeout", 1, true), "a call has a deadline of its own (" .. tostring(err) .. ")")
+  os.rename(hold .. ".gone", hold .. ".go")
+
+  -- 2026-07-28 took these requests away: a server that sends one is not answered
+  tr = add("stale", "--era v2 --ask roots,ping")
+  a, raw = answers("stale")
+  eq(raw, "{}", "the call completes")
+  local sent = 0
+  for _, m in ipairs(lines(tr)) do if not m.method then sent = sent + 1 end end
+  eq(sent, 0, "and the client sent no response")
+
+  H.ui.elicit, bog.perm_noninteractive = nil, ni0
+  for _, h in ipairs(procs) do pcall(function() h:kill("sigkill") end) end
 end
 
 -- ---- no handler: the C client answers rather than leave the server waiting ----

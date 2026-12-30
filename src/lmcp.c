@@ -66,6 +66,9 @@
  *   conn:respond(id, result_json | nil, message?, code?)
  *   conn:close()
  *
+ * mcp.connect's spec.call_timeout_s (60 by default) is how long a call may take,
+ * not counting the time we take to answer what the server asks during it.
+ *
  * mcp.connect's spec.client_caps = {roots=, sampling=, elicitation=} says
  * which client capabilities to declare. The caller declares only what its
  * on_request handler answers: a server is entitled to rely on a declared one.
@@ -92,7 +95,8 @@
 #define API_TYPE_CALL "boggart.mcpcall"
 #define MCP_PROTO_LEGACY "2025-11-25" /* newest handshake-based revision */
 #define MCP_PROTO_MODERN "2026-07-28" /* newest stateless revision */
-#define MCP_TIMEOUT 60 /* seconds per request */
+#define MCP_TIMEOUT 60 /* seconds per request, unless spec.call_timeout_s says */
+#define MCP_POST_MAX 3600 /* seconds: ends a POST whose caller is gone */
 /* The version probe gets its own, much shorter deadline: a legacy server is
  * allowed to answer an unknown pre-initialize method with nothing at all, and
  * silence is one of the three outcomes the probe has to distinguish. 10s is
@@ -108,6 +112,7 @@
 #define MCP_MAX_PENDING 128 /* cap on undelivered responses per connection */
 #define MCP_MAX_NOTES 32    /* cap on undelivered server notifications */
 #define MCP_MAX_SREQS 32    /* cap on unanswered server-to-client requests */
+#define MCP_MAX_ASKS 32     /* cap on how much a server asks within one call */
 #define MCP_MAX_MSG ((size_t)16 << 20) /* cap on one message, on every transport */
 #define MCP_TOO_BIG "the server sent a message over 16 MB"
 
@@ -119,6 +124,7 @@
 /* JSON-RPC errors this client answers server requests with. */
 #define RPC_E_NO_METHOD -32601
 #define RPC_E_INTERNAL -32603
+#define RPC_E_USER_REJECTED -1 /* the code the spec's sampling page uses */
 
 /* The reserved _meta keys the modern revision carries on every message. */
 #define META_PROTOCOL "io.modelcontextprotocol/protocolVersion"
@@ -164,6 +170,8 @@ extern uv_loop_t *luv_loop(lua_State *L);
 static uv_loop_t *g_loop = NULL;
 static uv_timer_t g_wake;
 static uv_timer_t g_asked; /* see sreq_arrived */
+static uv_timer_t g_due;   /* see wake_by */
+static uint64_t g_due_at;
 
 static int loop_ensure(lua_State *L) {
   if (g_loop) return 0;
@@ -177,7 +185,9 @@ static int loop_ensure(lua_State *L) {
 
   uv_loop_t *loop = luv_loop(L);
   if (!loop) return -1;
-  if (uv_timer_init(loop, &g_wake) != 0 || uv_timer_init(loop, &g_asked) != 0) return -1;
+  if (uv_timer_init(loop, &g_wake) != 0 || uv_timer_init(loop, &g_asked) != 0 ||
+      uv_timer_init(loop, &g_due) != 0) return -1;
+  uv_unref((uv_handle_t *)&g_due); /* it bounds a wait and is no reason for one */
   g_loop = loop;
   return 0;
 }
@@ -210,6 +220,15 @@ static void wake_soon(void) {
   if (g_loop) uv_timer_start(&g_wake, wake_cb, MCP_WAKE_MS, 0);
 }
 
+/* The same for a call's deadline, which may be a minute off: the soonest one
+ * any waiting call has given wakes the loop. */
+static void wake_by(uint64_t deadline) {
+  if (!g_loop || (uv_is_active((uv_handle_t *)&g_due) && g_due_at <= deadline)) return;
+  uint64_t now = now_ms();
+  g_due_at = deadline;
+  uv_timer_start(&g_due, wake_cb, deadline > now ? deadline - now : 0, 0);
+}
+
 /* ---- connection state ----------------------------------------------------- */
 typedef struct pending {
   int id;
@@ -224,6 +243,9 @@ struct hxfer;
  * gone: heap-allocated and refcounted (one ref per live handle / in-flight
  * write, plus one for the owning userdata), freed by the last release. */
 typedef struct { char *buf; size_t len, cap; } growbuf;
+
+/* An event stream being framed: the line so far, and the event so far. */
+typedef struct { growbuf line; char *name; growbuf data; } evstream;
 
 typedef struct mcpio {
   int refs;
@@ -252,9 +274,10 @@ typedef struct mcpio {
    * touch. call_wait and conn:requests() take them off. */
   cJSON *sreqs[MCP_MAX_SREQS];
   int nsreqs;
+  int stateless; /* 2026-07-28: the server may send no requests of its own */
   void *http;           /* the loop's curl context (src/lhttp.h) */
   struct hxfer *xfers;  /* POSTs not finished yet, oldest first */
-  /* legacy SSE transport: the GET stream and the event being assembled */
+  /* legacy SSE transport: the GET stream */
   boggart_xfer sse_x;
   CURL *sse;
   struct curl_slist *sse_hdrs;
@@ -262,8 +285,7 @@ typedef struct mcpio {
   char *endpoint;  /* where requests are POSTed, from the `endpoint` event */
   int sse_bad;     /* the server named an endpoint on another origin */
   long sse_result; /* CURLcode the stream ended with */
-  char *ev_name;
-  growbuf ev_data;
+  evstream ev;
   struct mcpio *dead_next; /* graveyard link, see io_release */
 } mcpio;
 
@@ -288,6 +310,8 @@ typedef struct {
    * imported config is marked down within it instead of holding load() for
    * the probe's 10 s plus the handshake's 60 (BPROJ-11). */
   uint64_t connect_deadline;
+  int up;             /* connected: from here each call keeps its own deadline */
+  uint64_t call_ms;   /* how long a call waits for its answer */
   char *errtext; /* the last error's text, see seterr */
 } mcpconn;
 
@@ -301,6 +325,8 @@ typedef struct {
   int failed;     /* err says why the request never got an answer in transit */
   int want_raw;   /* keep the whole JSON-RPC response (connect probe) */
   uint64_t deadline; /* now_ms() value, 0 = none */
+  uint64_t asked_at; /* when the server's request being answered was taken up */
+  int asks;          /* how many of those this call has answered */
   char *out; /* result JSON (owned) */
   char *err; /* error text (owned) */
 } mcpcall;
@@ -332,6 +358,7 @@ static const char *seterr(mcpconn *c, const char *fmt, ...) {
  * has finished the iteration. Park it here; mcp_pump frees it once uv_run has
  * returned. */
 static mcpio *g_dead = NULL;
+static void ev_free(evstream *ev);
 
 static void io_release(mcpio *io) {
   if (!io) return;
@@ -350,10 +377,15 @@ static void reap_dead(void) {
     free(io->rbuf);
     free(io->sse_url);
     free(io->endpoint);
-    free(io->ev_name);
-    free(io->ev_data.buf);
+    ev_free(&io->ev);
     free(io);
   }
+}
+
+static void ev_free(evstream *ev) {
+  free(ev->line.buf);
+  free(ev->name);
+  free(ev->data.buf);
 }
 
 static void on_close(uv_handle_t *h) { io_release((mcpio *)h->data); }
@@ -530,12 +562,15 @@ static cJSON *take_sreq(mcpio *io) {
 /* One message from the server, whichever transport carried it. Responses go
  * to the pending list for their waiter; notifications are queued for Lua so a
  * server can say its tool list changed; requests (a method and an id) are
- * queued to be answered by whoever next waits on this connection. */
+ * queued to be answered by whoever next waits on this connection. In the
+ * stateless generation a server has none to make and the client may send no
+ * response, so there one is dropped. */
 static void io_incoming(mcpio *io, cJSON *msg /*owned*/) {
   cJSON *idf = cJSON_GetObjectItem(msg, "id");
   if (is_response(msg) && cJSON_IsNumber(idf)) { push_pending(io, idf->valueint, msg, NULL); return; }
   cJSON *m = cJSON_GetObjectItem(msg, "method");
   if (cJSON_IsString(m) && idf && (cJSON_IsNumber(idf) || cJSON_IsString(idf))) {
+    if (io->stateless) { cJSON_Delete(msg); return; }
     push_sreq(io, msg);
     sreq_arrived();
     return;
@@ -635,6 +670,72 @@ static int stdio_send(mcpconn *c, cJSON *req /*borrowed*/) {
     return -1;
   }
   return 0;
+}
+
+/* ---- event streams --------------------------------------------------------
+ * The legacy SSE transport's one long stream, and the stream a Streamable HTTP
+ * server may answer a POST with, framed by the EventSource rules: a blank line
+ * dispatches, `event:` names the event, `data:` lines accumulate (joined by
+ * newlines), a leading `:` is a comment (keep-alive pings). */
+static int gb_append(growbuf *g, const char *p, size_t n) {
+  if (g->len + n + 1 > g->cap) {
+    size_t nc = g->cap ? g->cap * 2 : 1024;
+    while (nc < g->len + n + 1) nc *= 2;
+    char *nb = realloc(g->buf, nc);
+    if (!nb) return -1;
+    g->buf = nb; g->cap = nc;
+  }
+  memcpy(g->buf + g->len, p, n);
+  g->len += n;
+  g->buf[g->len] = 0;
+  return 0;
+}
+
+typedef void (*ev_fn)(void *ud, const char *name /* or NULL */, const char *data);
+
+static void ev_line(evstream *ev, const char *line, size_t len, ev_fn fn, void *ud) {
+  if (len && line[len - 1] == '\r') len--;
+  if (len == 0) {
+    fn(ud, ev->name, ev->data.buf ? ev->data.buf : "");
+    free(ev->name); ev->name = NULL;
+    ev->data.len = 0;
+    if (ev->data.buf) ev->data.buf[0] = 0;
+    return;
+  }
+  if (line[0] == ':') return;
+  const char *colon = memchr(line, ':', len);
+  size_t flen = colon ? (size_t)(colon - line) : len;
+  const char *val = colon ? colon + 1 : line + len;
+  size_t vlen = colon ? len - flen - 1 : 0;
+  if (vlen && *val == ' ') { val++; vlen--; }
+  if (flen == 5 && strncmp(line, "event", 5) == 0) {
+    free(ev->name);
+    ev->name = malloc(vlen + 1);
+    if (ev->name) { memcpy(ev->name, val, vlen); ev->name[vlen] = 0; }
+  } else if (flen == 4 && strncmp(line, "data", 4) == 0) {
+    if (ev->data.len) gb_append(&ev->data, "\n", 1);
+    gb_append(&ev->data, val, vlen);
+  }
+}
+
+/* The next n bytes of a stream. 0 when it cannot go on: a line or an event over
+ * the limit, or no memory. */
+static int ev_feed(evstream *ev, const char *p, size_t n, ev_fn fn, void *ud) {
+  const char *nl;
+  while (n && (nl = memchr(p, '\n', n)) != NULL) {
+    size_t len = (size_t)(nl - p);
+    if (ev->line.len == 0) {
+      ev_line(ev, p, len, fn, ud);
+    } else {
+      if (gb_append(&ev->line, p, len) != 0) return 0;
+      ev_line(ev, ev->line.buf, ev->line.len, fn, ud);
+      ev->line.len = 0;
+    }
+    p += len + 1;
+    n -= len + 1;
+  }
+  if (n && gb_append(&ev->line, p, n) != 0) return 0;
+  return ev->line.len <= MCP_MAX_MSG && ev->data.len <= MCP_MAX_MSG;
 }
 
 /* ---- HTTP transport ------------------------------------------------------- */
@@ -753,38 +854,10 @@ static struct curl_slist *append_hdr(struct curl_slist *h, const char *key, cons
   return h;
 }
 
-/* Parse a JSON-RPC message out of an HTTP body that is either a bare JSON
- * object or an SSE stream (find the data: line whose object is a response). */
-static cJSON *parse_http_body(mcpio *io, const char *body, int id) {
-  cJSON *whole = cJSON_Parse(body);
-  if (whole && is_response(whole)) return whole;
-  if (whole) cJSON_Delete(whole);
-  /* SSE: scan data: lines */
-  const char *p = body;
-  cJSON *found = NULL;
-  while (p && *p) {
-    const char *nl = strchr(p, '\n');
-    size_t linelen = nl ? (size_t)(nl - p) : strlen(p);
-    if (linelen >= 6 && strncmp(p, "data: ", 6) == 0) {
-      cJSON *m = cJSON_ParseWithLength(p + 6, linelen - 6);
-      if (m && is_response(m)) {
-        cJSON *idf = cJSON_GetObjectItem(m, "id");
-        if (cJSON_IsNumber(idf) && idf->valueint == id) { found = m; break; }
-      }
-      /* a notification the server slipped into the response stream (a
-       * tools/list_changed, say) is not ours to answer, but it is news */
-      cJSON *mm = m ? cJSON_GetObjectItem(m, "method") : NULL;
-      if (io && cJSON_IsString(mm) && !cJSON_GetObjectItem(m, "id")) push_note(io, mm->valuestring);
-      if (m) cJSON_Delete(m);
-    }
-    if (!nl) break;
-    p = nl + 1;
-  }
-  return found;
-}
-
-/* The curl timeout for one request: the per-request default, or what is left
- * of the connect deadline while connecting (at least 1 s). */
+/* The curl timeout for one POST: the per-request default, or what is left of
+ * the connect deadline while connecting (at least 1 s). Once connected, a
+ * request's deadline is its call's (call_poll), which can wait for a person the
+ * server asked something in the middle of it. */
 static long req_timeout_s(mcpconn *c) {
   if (!c->connect_deadline) return (long)MCP_TIMEOUT;
   uint64_t now = now_ms();
@@ -812,7 +885,10 @@ typedef struct hxfer {
   CURL *easy;
   struct curl_slist *hdrs;
   char *body;     /* curl reads it in place */
-  growbuf g;
+  int answer;     /* what is coming back: 0 not known yet, or A_JSON, A_STREAM */
+  int answered;   /* the response was on the stream, and is with its waiter */
+  growbuf g;      /* A_JSON: the message so far */
+  evstream ev;    /* A_STREAM */
   struct hxfer *next;
 } hxfer;
 
@@ -821,7 +897,40 @@ static void xfer_free(hxfer *t) {
   curl_slist_free_all(t->hdrs);
   free(t->body);
   free(t->g.buf);
+  ev_free(&t->ev);
   free(t);
+}
+
+/* One message on the stream a POST is answered with. The response goes to its
+ * waiter at once; before it the server may send notifications, and requests it
+ * needs answered first (each by a POST of ours, see post_json). */
+static void xfer_event(void *ud, const char *name, const char *data) {
+  hxfer *t = ud;
+  (void)name;
+  cJSON *msg = t->id >= 0 && !t->answered && data[0] ? cJSON_Parse(data) : NULL;
+  if (!msg) return;
+  if (!is_response(msg)) { io_incoming(t->c->io, msg); return; }
+  cJSON *idf = cJSON_GetObjectItem(msg, "id");
+  if (!cJSON_IsNumber(idf) || idf->valueint != t->id) { cJSON_Delete(msg); return; }
+  t->answered = 1;
+  push_pending(t->c->io, t->id, msg, NULL);
+}
+
+/* A POST's answer as it arrives: one JSON message, read when it is complete, or
+ * an event stream, read event by event. The first byte tells which, because
+ * not every server labels them right. */
+enum { A_JSON = 1, A_STREAM };
+static size_t xfer_write(char *ptr, size_t sz, size_t nm, void *ud) {
+  hxfer *t = ud;
+  size_t n = sz * nm, i = 0;
+  if (!t->answer) {
+    while (i < n && strchr(" \t\r\n", ptr[i])) i++;
+    if (i < n) t->answer = (ptr[i] == '{' || ptr[i] == '[') ? A_JSON : A_STREAM;
+  }
+  if (t->answer != A_STREAM) return gb_write(ptr, sz, nm, &t->g);
+  /* nothing follows the response: end the transfer rather than leave a socket
+   * open for as long as the server likes */
+  return ev_feed(&t->ev, ptr, n, xfer_event, t) && !t->answered ? n : 0;
 }
 
 /* What a finished POST was answered with: the JSON-RPC response (caller owns),
@@ -857,7 +966,8 @@ static cJSON *http_answer(hxfer *t, CURLcode rc, const char **err) {
     *err = seterr(c, "the server refused the message (HTTP %ld)", status);
     return NULL;
   }
-  cJSON *resp = (status != 202 && t->g.len > 0) ? parse_http_body(c->io, t->g.buf, t->id) : NULL;
+  cJSON *resp = (status != 202 && t->g.len > 0) ? cJSON_Parse(t->g.buf) : NULL;
+  if (resp && !is_response(resp)) { cJSON_Delete(resp); resp = NULL; }
   if (!resp && !may_defer) *err = "no JSON-RPC response in HTTP body";
   return resp;
 }
@@ -887,7 +997,9 @@ static void xfer_done(boggart_xfer *x, CURLcode rc) {
   mcpio *io = t->c->io;
   for (hxfer **pp = &io->xfers; *pp; pp = &(*pp)->next)
     if (*pp == t) { *pp = t->next; break; }
-  if (t->id >= 0) {
+  /* a last event the server did not end with a blank line still counts */
+  if (t->answer == A_STREAM && rc == CURLE_OK) ev_feed(&t->ev, "\n\n", 2, xfer_event, t);
+  if (t->id >= 0 && !t->answered) {
     const char *err;
     cJSON *resp = http_answer(t, rc, &err);
     if (resp) push_pending(io, t->id, resp, NULL);
@@ -897,13 +1009,21 @@ static void xfer_done(boggart_xfer *x, CURLcode rc) {
   xfers_run(io);
 }
 
+static void xfer_drop(mcpio *io, hxfer **pp) {
+  hxfer *t = *pp;
+  *pp = t->next;
+  if (t->started) boggart_http_stop(io->http, t->easy);
+  xfer_free(t);
+}
+
 static void xfers_stop(mcpio *io) {
-  while (io->xfers) {
-    hxfer *t = io->xfers;
-    io->xfers = t->next;
-    if (t->started) boggart_http_stop(io->http, t->easy);
-    xfer_free(t);
-  }
+  while (io->xfers) xfer_drop(io, &io->xfers);
+}
+
+/* Give up on the POST of a call that ran out of time. */
+static void xfer_cancel(mcpio *io, int id) {
+  for (hxfer **pp = &io->xfers; *pp; pp = &(*pp)->next)
+    if ((*pp)->id == id) { xfer_drop(io, pp); return; }
 }
 
 /* Queue one POST. Returns 0, or -1 with *err. */
@@ -919,11 +1039,11 @@ static int http_send(mcpconn *c, int id, char *body /*owned*/, struct curl_slist
   curl_easy_setopt(e, CURLOPT_POST, 1L);
   curl_easy_setopt(e, CURLOPT_POSTFIELDS, t->body);
   curl_easy_setopt(e, CURLOPT_HTTPHEADER, h);
-  curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, gb_write);
-  curl_easy_setopt(e, CURLOPT_WRITEDATA, &t->g);
+  curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, xfer_write);
+  curl_easy_setopt(e, CURLOPT_WRITEDATA, t);
   curl_easy_setopt(e, CURLOPT_HEADERFUNCTION, hdr_cb);
   curl_easy_setopt(e, CURLOPT_HEADERDATA, c);
-  curl_easy_setopt(e, CURLOPT_TIMEOUT, req_timeout_s(c));
+  curl_easy_setopt(e, CURLOPT_TIMEOUT, c->up && id >= 0 ? (long)MCP_POST_MAX : req_timeout_s(c));
   curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
   /* no idle keep-alive socket left on the loop, where it would hold a process
    * that has nothing more to do */
@@ -1014,81 +1134,22 @@ static char *resolve_endpoint(mcpio *io, const char *ref) {
   return out;
 }
 
-static void sse_dispatch(mcpio *io) {
-  const char *data = io->ev_data.buf ? io->ev_data.buf : "";
-  if (io->ev_name && strcmp(io->ev_name, "endpoint") == 0) {
+static void sse_event(void *ud, const char *name, const char *data) {
+  mcpio *io = ud;
+  if (name && strcmp(name, "endpoint") == 0) {
     if (!io->endpoint && data[0]) io->endpoint = resolve_endpoint(io, data);
-  } else if (data[0] && (!io->ev_name || strcmp(io->ev_name, "message") == 0)) {
+  } else if (data[0] && (!name || strcmp(name, "message") == 0)) {
     cJSON *msg = cJSON_Parse(data);
     if (msg) io_incoming(io, msg);
-  }
-  free(io->ev_name); io->ev_name = NULL;
-  io->ev_data.len = 0;
-  if (io->ev_data.buf) io->ev_data.buf[0] = 0;
-}
-
-static int gb_append(growbuf *g, const char *p, size_t n) {
-  if (g->len + n + 1 > g->cap) {
-    size_t nc = g->cap ? g->cap * 2 : 1024;
-    while (nc < g->len + n + 1) nc *= 2;
-    char *nb = realloc(g->buf, nc);
-    if (!nb) return -1;
-    g->buf = nb; g->cap = nc;
-  }
-  memcpy(g->buf + g->len, p, n);
-  g->len += n;
-  g->buf[g->len] = 0;
-  return 0;
-}
-
-/* Frame complete lines out of the read buffer, per the EventSource rules: a
- * blank line dispatches, `event:` names the event, `data:` lines accumulate
- * (joined by newlines), a leading `:` is a comment (keep-alive pings). */
-static void sse_drain(mcpio *io) {
-  for (;;) {
-    char *nl = io->rbuf ? memchr(io->rbuf, '\n', io->rlen) : NULL;
-    if (!nl) return;
-    size_t linelen = (size_t)(nl - io->rbuf);
-    size_t consumed = linelen + 1;
-    if (linelen && io->rbuf[linelen - 1] == '\r') linelen--;
-    char *line = io->rbuf;
-    if (linelen == 0) {
-      sse_dispatch(io);
-    } else if (line[0] != ':') {
-      char *colon = memchr(line, ':', linelen);
-      size_t flen = colon ? (size_t)(colon - line) : linelen;
-      const char *val = colon ? colon + 1 : line + linelen;
-      size_t vlen = colon ? linelen - flen - 1 : 0;
-      if (vlen && *val == ' ') { val++; vlen--; }
-      if (flen == 5 && strncmp(line, "event", 5) == 0) {
-        free(io->ev_name);
-        io->ev_name = malloc(vlen + 1);
-        if (io->ev_name) { memcpy(io->ev_name, val, vlen); io->ev_name[vlen] = 0; }
-      } else if (flen == 4 && strncmp(line, "data", 4) == 0) {
-        if (io->ev_data.len) gb_append(&io->ev_data, "\n", 1);
-        gb_append(&io->ev_data, val, vlen);
-      }
-    }
-    memmove(io->rbuf, io->rbuf + consumed, io->rlen - consumed);
-    io->rlen -= consumed;
   }
 }
 
 static size_t sse_write(char *ptr, size_t sz, size_t nm, void *ud) {
   mcpio *io = ud;
   size_t n = sz * nm;
-  if (io->rcap - io->rlen < n + 1) {
-    size_t nc = io->rcap ? io->rcap * 2 : 8192;
-    while (nc - io->rlen < n + 1) nc *= 2;
-    char *nb = realloc(io->rbuf, nc);
-    if (!nb) return 0; /* aborts the transfer: the stream is then over */
-    io->rbuf = nb; io->rcap = nc;
-  }
-  memcpy(io->rbuf + io->rlen, ptr, n);
-  io->rlen += n;
-  sse_drain(io);
-  if (io->rlen > MCP_MAX_MSG || io->ev_data.len > MCP_MAX_MSG) { io->too_big = 1; return 0; }
-  return n;
+  if (ev_feed(&io->ev, ptr, n, sse_event, io)) return n;
+  io->too_big = 1; /* aborts the transfer: the stream is then over */
+  return 0;
 }
 
 static void sse_done(boggart_xfer *x, CURLcode rc) {
@@ -1260,6 +1321,7 @@ static void call_poll(mcpcall *h, int wait_ms) {
     return;
   }
   if (h->deadline && now_ms() >= h->deadline) {
+    xfer_cancel(c->io, h->id);
     h->err = strdup("no response (timeout)");
     h->done = 1;
   }
@@ -1536,7 +1598,9 @@ static int start_raw_call(lua_State *L, mcpconn *c, const char *method, cJSON *p
   lua_settop(L, HANDLE_IDX - 1);
   mcpcall *h = new_call(L, 2, c, id, 0);
   h->want_raw = 1;
-  if (h->deadline) h->deadline = now_ms() + (uint64_t)timeout_s * 1000;
+  /* while connecting over HTTP the POST's own timeout ends the call, and says
+   * what happened */
+  h->deadline = c->transport == T_HTTP ? 0 : now_ms() + (uint64_t)timeout_s * 1000;
   if (c->connect_deadline && h->deadline > c->connect_deadline) h->deadline = c->connect_deadline;
   return 0;
 }
@@ -1632,7 +1696,12 @@ static int connect_cont(lua_State *L, int status, lua_KContext phase) {
       cJSON_Delete(resp);
     }
     if (pr == PROBE_FAIL) return connect_fail(L, c, err);
-    if (pr == PROBE_MODERN) { c->connect_deadline = 0; lua_settop(L, 2); return 1; }
+    if (pr == PROBE_MODERN) {
+      c->connect_deadline = 0;
+      c->up = c->io->stateless = 1;
+      lua_settop(L, 2);
+      return 1;
+    }
 
     if (start_initialize(L, c, &err) != 0) return connect_fail(L, c, err);
     return connect_cont(L, 0, PH_INIT);
@@ -1653,6 +1722,7 @@ static int connect_cont(lua_State *L, int status, lua_KContext phase) {
   cJSON_Delete(resp);
   notify(c, "notifications/initialized");
   c->connect_deadline = 0;
+  c->up = 1;
   lua_settop(L, 2);
   return 1;
 }
@@ -2051,6 +2121,13 @@ static int l_connect(lua_State *L) {
     if (t > 0 && t <= 3600) c->connect_deadline = now_ms() + (uint64_t)(t * 1000.0);
   }
   lua_pop(L, 1);
+  c->call_ms = (uint64_t)MCP_TIMEOUT * 1000;
+  lua_getfield(L, 1, "call_timeout_s");
+  if (lua_isnumber(L, -1)) {
+    lua_Number t = lua_tonumber(L, -1);
+    if (t > 0 && t <= MCP_POST_MAX) c->call_ms = (uint64_t)(t * 1000.0);
+  }
+  lua_pop(L, 1);
   lua_getfield(L, 1, "client_caps");
   if (lua_istable(L, -1)) {
     static const struct { const char *k; int bit; } CC[] = {
@@ -2106,8 +2183,7 @@ static mcpcall *new_call(lua_State *L, int conn_idx, mcpconn *c, int id, int wan
   h->c = c;
   h->id = id;
   h->want_tools = want_tools;
-  /* over HTTP the POST's own timeout ends the call, and says what happened */
-  h->deadline = c->transport == T_HTTP ? 0 : now_ms() + (uint64_t)MCP_TIMEOUT * 1000;
+  h->deadline = now_ms() + c->call_ms;
   luaL_setmetatable(L, API_TYPE_CALL);
   lua_pushvalue(L, conn_idx);
   lua_setiuservalue(L, -2, 1);
@@ -2216,6 +2292,8 @@ static int call_sreq_cont(lua_State *L, int status, lua_KContext ctx) {
   (void)ctx;
   mcpcall *h = (mcpcall *)luaL_checkudata(L, HANDLE_IDX, API_TYPE_CALL);
   sreq_answer(L, h->c, HANDLE_IDX + 2, status);
+  /* the server was waiting on us, for a person perhaps: that is not its time */
+  h->deadline += now_ms() - h->asked_at;
   lua_settop(L, HANDLE_IDX);
   return call_wait(L);
 }
@@ -2232,12 +2310,23 @@ static int call_wait(lua_State *L) {
       lua_settop(L, HANDLE_IDX);
       lua_getiuservalue(L, HANDLE_IDX, 1); /* HANDLE_IDX+1: the conn the handle pins */
       cJSON *rq = next_sreq(L, h->c, HANDLE_IDX + 1);
-      if (rq) return sreq_call(L, rq, HANDLE_IDX + 1, call_sreq_cont);
+      if (rq && ++h->asks > MCP_MAX_ASKS) {
+        reply_error(h->c, cJSON_GetObjectItem(rq, "id"), RPC_E_USER_REJECTED,
+                    "too many requests within one call");
+        cJSON_Delete(rq);
+        lua_settop(L, HANDLE_IDX);
+        continue;
+      }
+      if (rq) {
+        h->asked_at = now_ms();
+        return sreq_call(L, rq, HANDLE_IDX + 1, call_sreq_cont);
+      }
       lua_settop(L, HANDLE_IDX);
     }
     if (lua_isyieldable(L)) {
       call_poll(h, MCP_YIELD_MS);
       if (h->done) return call_push(L, h);
+      wake_by(h->deadline);
       lua_pushliteral(L, "io");
       lua_pushvalue(L, HANDLE_IDX);
       return lua_yieldk(L, 2, 0, call_cont);

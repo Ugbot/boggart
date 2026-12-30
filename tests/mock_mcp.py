@@ -54,10 +54,12 @@
 #   --resources             offer two resources (mem://a, mem://b), one per
 #                           page, and resources/read for them
 #   --prompts               offer one prompt, greet(arg), and prompts/get
-#   --ask M[,M]             stdio only: tools/call of "echo" first sends each
-#                           of these server-to-client requests (sampling,
-#                           elicitation, roots, ping), waits for the client's
-#                           answer, and echoes the answers back as the result
+#   --ask M[,M]             tools/call of "echo" first sends each of these
+#                           server-to-client requests (sampling, elicitation,
+#                           roots, ping), waits for the client's answer, and
+#                           echoes the answers back as the result. Over stdio,
+#                           and with --http as an event stream answering the
+#                           POST, to which the client's answers are POSTed.
 #   --ask-after M[,M]       tools/call of "echo" is answered first, and then
 #                           each of these requests is sent, with nobody at the
 #                           client waiting; the answers are in --trace
@@ -170,7 +172,7 @@ def tools_call(mid, msg):
     CALLS += 1
     if args.die_after is not None and CALLS > args.die_after:
         os._exit(3)  # mid-call, nothing answered: the client must not hang
-    if args.ask and (msg.get("params") or {}).get("name") == "echo":
+    if asks_first(msg):
         answers = {}
         for n, kind in enumerate(args.ask, 1):
             method, params = ASK[kind]
@@ -257,6 +259,10 @@ def server_caps():
     if args.prompts:
         caps["prompts"] = {}
     return caps
+
+
+def asks_first(msg):
+    return args.ask and msg.get("method") == "tools/call" and (msg.get("params") or {}).get("name") == "echo"
 
 
 def ask_client(n, method, params):
@@ -382,11 +388,40 @@ def dispatch(msg):
 def serve_http():
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+    came_back = queue.Queue()  # the client's answers to requests of ours
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def log_message(self, *a):
             pass  # keep the test output clean
+
+        def event(self, msg):
+            # As awkward as the format allows: a comment, CRLF, no space after
+            # the colon, and the message in two pieces.
+            body = json.dumps(msg).encode()
+            for part in (b": hi\r\nid: 1\r\ndata:" + body[:25], body[25:] + b"\r\n\r\n"):
+                self.wfile.write(part)
+                self.wfile.flush()
+
+        def ask_stream(self, msg):
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("connection", "close")
+            self.end_headers()
+            answers = {}
+            for n, kind in enumerate(args.ask, 1):
+                method, params = ASK[kind]
+                self.event({"jsonrpc": "2.0", "id": "srv-%d" % n, "method": method, "params": params})
+                if args.era == "v2":
+                    continue  # not allowed to ask: whoever answers shows in --trace
+                r = came_back.get()
+                answers[kind] = r.get("result") if "result" in r else {"error": r.get("error")}
+            self.event({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+            text = json.dumps(answers, sort_keys=True)
+            self.event({"jsonrpc": "2.0", "id": msg["id"],
+                        "result": {"resultType": "complete", "content": [{"type": "text", "text": text}]}})
+            self.close_connection = True
 
         def do_POST(self):
             global OUT
@@ -404,6 +439,11 @@ def serve_http():
                     fh.write("x")
                 while not os.path.exists(args.hold + ".go"):
                     time.sleep(0.05)
+            if asks_first(msg):
+                self.ask_stream(msg)
+                return
+            if "method" not in msg:
+                came_back.put(msg)
             OUT = []
             dispatch(msg)
             replies, OUT = OUT, None
