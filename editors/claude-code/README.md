@@ -11,4 +11,6 @@ boggart itself must be installed ([docs/install.md](../../docs/install.md));
 `bin/boggart-mcp` finds it on PATH, in `~/.local/bin`, under
 `$BOGGART_PREFIX/current/bin` or in Homebrew's prefix, or wherever
 `BOGGART_BIN` points. In a pane of `boggart serve` the programs run on that
-server. Tested by `tests/codemode_pack.lua`.
+server, and an agent that server started with code mode already registered is
+not given the tools a second time. Tested by `tests/codemode_pack.lua` and
+`tests/mcp_pane.lua`.

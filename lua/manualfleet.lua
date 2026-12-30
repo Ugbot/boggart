@@ -145,6 +145,8 @@ function Service:handle(req)
   -- server's pane has one to give
   if req.path=='/bmux/code-token' and pane.code_token then
     if body.cwd~=nil and not label(body.cwd,4096)then return answer(400,{error='invalid cwd'})end
+    -- asked for beside the entry a launch gave the same client: one is enough
+    if math.type(body.unless_client)=='integer' and pane.code_client and pane.code_client(body.unless_client)then return answer(200,{registered=true})end
     local granted,status,why=pane.code_token(body.cwd)
     if not granted then return answer(status,{error=why})end
     return answer(200,granted)

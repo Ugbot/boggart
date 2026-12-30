@@ -1735,6 +1735,7 @@ function M.start(opts)
         end
         return false
       end,
+      code_client=function(entry, pid) return M.fleet ~= nil and M.fleet:code_client(entry, pid) end,
       code_ended=function(id) if M.stop_caller_runs then M.stop_caller_runs(id) end end}
     M.panes = panes
     if not panes then bog.events.emit("serve:panes_unavailable", { error = tostring(perr) }) end

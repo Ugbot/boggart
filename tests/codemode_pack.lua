@@ -138,7 +138,8 @@ else
 
   -- In a pane of a serve it asks for that serve's code mode, of a boggart
   -- that has it.
-  for _, c in ipairs({ { "[--code-mode] [--pane]", "mcp --code-mode --pane" }, { "[--code-mode]", "mcp --code-mode" } }) do
+  for _, c in ipairs({ { "[--code-mode] [--pane [--spare]]", "mcp --code-mode --pane --spare" },
+                       { "[--code-mode] [--pane]", "mcp --code-mode --pane" }, { "[--code-mode]", "mcp --code-mode" } }) do
     local stub = os.tmpname()
     f = assert(io.open(stub, "wb"))
     f:write("#!/bin/sh\n[ \"$2\" = --help ] && { echo '", c[1], "' >&2; exit 0; }\necho \"$*\"\n"); f:close()

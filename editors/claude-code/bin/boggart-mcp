@@ -12,7 +12,9 @@
 #
 # In a pane of `boggart serve` it adds --pane: the programs then run on that
 # server, listed there and with their approvals in its inbox. A boggart too old
-# to know --pane runs them itself, as it does outside a pane.
+# to know --pane runs them itself, as it does outside a pane. With --spare too it
+# lists no tools to a Claude Code that server started with its code mode
+# registered already, which would otherwise list each of them twice.
 
 find_boggart() {
   if [ -n "${BOGGART_BIN:-}" ]; then
@@ -43,7 +45,10 @@ find_boggart() {
 }
 
 bin=$(find_boggart) || exit 127
-if [ -n "${BOGGART_PANE_TOKEN:-}" ] && "$bin" mcp --help 2>&1 | grep -q -e '--pane'; then
-  set -- "$@" --pane
+if [ -n "${BOGGART_PANE_TOKEN:-}" ]; then
+  help=$("$bin" mcp --help 2>&1)
+  case $help in *--pane*) set -- "$@" --pane ;; esac
+  case $help in *--spare*) set -- "$@" --spare ;; esac
 fi
+# exec: the server knows its client by this process's parent
 exec "$bin" mcp "$@"

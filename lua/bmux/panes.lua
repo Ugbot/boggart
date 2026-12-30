@@ -34,10 +34,11 @@ local function directory()
   return uv.fs_mkdtemp(template)
 end
 
--- new{terminals=, registry=, serve_socket=, serve_url=, owned=, jailed=, code_ended=} -> host | nil, why
+-- new{terminals=, registry=, serve_socket=, serve_url=, owned=, jailed=, code_client=, code_ended=} -> host | nil, why
 -- owned(entry) says a terminal belongs to a Fleet launch, which discovery skips;
--- jailed(entry) that its program runs in the OS jail; code_ended(token_id) runs
--- when a code-mode token of a pane ends
+-- jailed(entry) that its program runs in the OS jail; code_client(entry, pid)
+-- that process pid is a client launched there with code mode registered;
+-- code_ended(token_id) runs when a code-mode token of a pane ends
 function M.new(opts)
   local terminals=assert(opts.terminals,'pane host needs a terminal registry')
   local dir,why=directory();if not dir then return nil,why end
@@ -47,6 +48,7 @@ function M.new(opts)
   self.service=require('manualfleet').new{registry=opts.registry or require('fleet').default,
     clock=function()return uv.hrtime()/1e9 end,changed=opts.changed}
   self.code=require('bmux.codetokens').new{jailed=opts.jailed,ended=opts.code_ended}
+  self.code_client=opts.code_client or function()return false end
   local server,failure=serve.listen{socket=self.socket,body_limit=32768,
     handler=function(req)return self.service:handle(req)end}
   if not server then uv.fs_rmdir(dir);return nil,failure end
@@ -73,6 +75,7 @@ function Host:_open(entry)
   end}
   self.by_entry[entry]=pane.id
   pane.code_token=function(cwd)return self.code:grant(entry,cwd)end
+  pane.code_client=function(pid)return self.code_client(entry,pid)end
   pane.end_code_token=function(id)return self.code:drop(entry,id)end
   pane.ended=function()self.code:retire(entry)end
   local env={'BOGGART_SOCKET='..self.socket,'BOGGART_PANE_ID='..pane.id,'BOGGART_PANE_TOKEN='..pane.token,

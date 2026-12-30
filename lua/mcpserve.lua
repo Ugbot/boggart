@@ -113,6 +113,7 @@ function M.context(o)
     if ok and type(v) == "string" then split_list(v, allow) end
   end
   local agent = o.agent
+  if o.none then allow, agent = {}, {} end   -- a server with nothing to offer (--spare)
   if o.code_mode then
     -- Only the code-mode tools: the registry is reached from inside programs.
     allow = {}
@@ -121,13 +122,14 @@ function M.context(o)
   end
   return { protocol = o.protocol or "auto", allow = allow, transport = o.transport or "stdio",
            deadline_s = tonumber(o.deadline_s) or M.CALL_DEADLINE,
-           agent = agent, code_mode = o.code_mode and true or nil, legacy_ready = false,
+           agent = agent, none = o.none, code_mode = o.code_mode and true or nil, legacy_ready = false,
            profile = o.profile or (o.code_mode and "code") or "default" }
 end
 
 local INSTRUCTIONS = "boggart: allow-listed tools; gated tools follow the headless permission rules."
 local function instructions(ctx)
   if ctx.code_mode then return require("mcpcode").INSTRUCTIONS end
+  if ctx.none then return "No tools here: this session's own boggart-code server has them." end
   return INSTRUCTIONS
 end
 
@@ -398,7 +400,7 @@ function M.handle_line(line, ctx, notify)
 end
 
 local USAGE = [==[usage: boggart mcp [--protocol auto|legacy|modern] [--allow name[,name...]] [--timeout SECONDS]
-                   [--profile default|code] [--code-mode] [--pane]
+                   [--profile default|code] [--code-mode] [--pane [--spare]]
 
 Serve boggart's tools over MCP on stdin/stdout (newline-delimited JSON-RPC).
 Read-only tools are offered by default; --allow (repeatable, `*` wildcards) or
@@ -416,7 +418,8 @@ going between calls; notifications/cancelled on an exec cancels its run.
 
 --pane, with code mode, uses the boggart serve whose terminal pane this runs
 in: its runs, its approval inbox, in this directory. Outside a pane it changes
-nothing.
+nothing. With --spare too it lists no tools to a client that serve started with
+code mode registered already (the Claude Code plugin's entry beside the pane's).
 
   claude mcp add boggart -- boggart mcp
 ]==]
@@ -447,6 +450,8 @@ function M.parse_args(args)
       o.allow[#o.allow + 1] = a:match("=(.*)$")
     elseif a == "--pane" then
       o.pane = true
+    elseif a == "--spare" then
+      o.spare = true
     elseif a == "--code-mode" then
       M.apply_profile(o, "code")
     elseif a == "--profile" or a:match("^%-%-profile=") then
@@ -464,6 +469,7 @@ function M.parse_args(args)
     i = i + 1
   end
   if o.pane and not o.code_mode then return nil, "--pane goes with --code-mode" end
+  if o.spare and not o.pane then return nil, "--spare goes with --pane" end
   return o
 end
 
@@ -479,15 +485,17 @@ function M.stdio_main(args)
   end
   if o.pane then
     local P = require("mcppane")
-    local conn, why = P.open()
-    if conn then
+    local conn, why = P.open(o.spare)
+    if conn and conn.registered then
+      o.code_mode, o.profile, o.none = nil, "none", true
+    elseif conn then
       return require("turnevents").with_protocol_stdout(function()
         P.relay(conn, function(line) out:write(line, "\n"); out:flush() end)
         P.close(conn)
         return 0
       end)
     end
-    if P.env() then io.stderr:write("boggart mcp: running programs here, not on this pane's server: ", why, "\n") end
+    if not conn and P.env() then io.stderr:write("boggart mcp: running programs here, not on this pane's server: ", why, "\n") end
   end
   local ctx = M.context(o)
   -- a worker booting while the client says hello, so the first exec does not

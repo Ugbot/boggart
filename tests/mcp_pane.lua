@@ -11,6 +11,9 @@
 --   * it ends when its client leaves, when it is revoked and when its pane
 --     closes, and the runs it started end with it; a dead or wrong token on a
 --     unix socket is a 401, not the owner
+--   * with the Claude Code plugin as well, whose launcher starts the same server,
+--     a client lists the tools once: the plugin's lists none beside the pane's own
+--     entry, and all of them where there is no such entry
 --   * over TCP the same, and outside a pane --pane changes nothing
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local proc=require 'proc';local json=require 'json';local util=require 'util'
@@ -138,6 +141,25 @@ local function pane_call(c,path,body)
   return call({socket=c.env.BOGGART_SOCKET},'POST',path,body)
 end
 local SPIN='while true do json.encode({1}) end'
+-- the tools the plugin's launcher lists to a client launched with `args`, and to
+-- one that client starts in its pane
+local function plugin_tools(s,args)
+  serial=serial+1
+  local base=s.root..'/p'..serial;assert(uv.fs_mkdir(base,448))
+  assert(util.write_file(base..'/lines',json.encode{jsonrpc='2.0',id=1,method='initialize',params={protocolVersion='2025-06-18',capabilities={}}}..'\n'
+    ..json.encode{jsonrpc='2.0',id=2,method='tools/list',params={}}..'\n'))
+  local run='cat '..q(base..'/lines')..' | BOGGART_BIN='..q(exe)..' /bin/sh '..q(uv.cwd()..'/editors/claude-code/bin/boggart-mcp')..' --code-mode > '
+  assert(util.write_file(base..'/claude','#!/bin/sh\n'..run..q(base..'/own')..'\n/bin/sh -c '..q(run..q(base..'/nested')..'; :')..'\n: > '..q(base..'/done')..'\nexec sleep 600\n'))
+  assert(uv.fs_chmod(base..'/claude',448))
+  local _,fleet=call(s.to,'GET','/fleet');s.seq=s.seq+1
+  local status,r=call(s.to,'POST','/fleet/launch',{host_id=fleet.host_id,client_id='t',command_seq=s.seq,provider='claude',cmd=base..'/claude',cwd=s.work,args=args})
+  assert(status==200,json.encode(r))
+  await(function()return sys.stat(base..'/done')=='file'end,'both servers answered')
+  local function count(name)
+    for line in util.read_file(base..'/'..name):gmatch('[^\n]+')do local m=json.decode(line);if m.id==2 then return #m.result.tools end end
+  end
+  return count('own'),count('nested')
+end
 
 local ok,why=xpcall(function()
   local s=start('one')
@@ -203,6 +225,13 @@ local ok,why=xpcall(function()
   local _,refused=d:tool('exec',{program='return 1',intent='after it was revoked'})
   assert(refused.error and refused.error.message:find('revoked',1,true),json.encode(refused))
   b:leave();d:leave()
+
+  -- the plugin beside the pane's own entry, and without it
+  local own,nested=plugin_tools(s)
+  assert(own==0,'the plugin lists the tools a second time: '..tostring(own))
+  assert(nested==5,'a client started in the pane by hand has only the plugin: '..tostring(nested))
+  own=plugin_tools(s,{'-p'});assert(own==5,'and so has one launched with arguments of its own: '..tostring(own))
+  await(function()return #tokens(s)==0 end,'their tokens went')
   finish(s)
   assert(#tokens(s)==0,'none is left when the serve has ended')
 
@@ -225,6 +254,7 @@ local ok,why=xpcall(function()
     ..' '..q(exe)..' mcp --code-mode --pane < '..q(dir..'/lines'),60)
   assert(out.code==0 and out.out:find('42',1,true),out.out)
   assert(proc.run(q(exe)..' mcp --pane < /dev/null',60).code==2,'--pane needs --code-mode')
+  assert(proc.run(q(exe)..' mcp --code-mode --spare < /dev/null',60).code==2,'--spare needs --pane')
 end,debug.traceback)
 if daemon then uv.kill(daemon.pid,'sigterm');uv.sleep(200);pcall(uv.kill,daemon.pid,'sigterm');daemon:wait()end
 uv.run('nowait');sys.rmtree(dir)

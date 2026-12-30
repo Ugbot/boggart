@@ -53,12 +53,17 @@ local function pane_call(e, path, fields)
   return v
 end
 
--- open() -> conn | nil, why
-function M.open()
+-- open(spare?) -> conn | nil, why. A spare server (`--spare`, the Claude Code
+-- plugin's) stands back when the server started this very client with its code
+-- mode registered: the client would list every tool twice. conn.registered is
+-- then true, with no token.
+function M.open(spare)
   local e = M.env()
   if not e then return nil, "not in a pane of boggart serve" end
-  local v, why = pane_call(e, "/bmux/code-token", { cwd = require("uv").cwd() })
+  local uv = require("uv")
+  local v, why = pane_call(e, "/bmux/code-token", { cwd = uv.cwd(), unless_client = spare and uv.os_getppid() or nil })
   if not v then return nil, why end
+  if spare and v.registered == true then return { env = e, registered = true } end
   if type(v.token) ~= "string" or type(v.id) ~= "string" then return nil, "the pane's server gave no token" end
   return { env = e, token = v.token, id = v.id }
 end

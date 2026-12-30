@@ -102,6 +102,14 @@ function Host:_git_idle()
   self.git:close();self.git=nil;self.dirty=true
 end
 function Host:_session(rec)return self.sessions[rec.id]or self.sessions[rec.parent]end
+-- Is process `pid` the client this server started in `entry` with its code mode
+-- registered? One that client starts in the same pane is not.
+function Host:code_client(entry,pid)
+  for _,s in pairs(self.sessions)do
+    if s.entry==entry then return s.code_mode==true and pid~=nil and self.terminals:status(entry).pid==pid end
+  end
+  return false
+end
 function Host:_release_lease(s)
   if s.lease_pid then pcall(require('threadstore').release,s.thread_id,s.lease_pid);s.lease_pid=nil end
 end
@@ -503,7 +511,8 @@ function Host:_launch(b)
   if not record then self.registry:retire(rec.id,rec.generation,'failed',why.message);undo();return nil,why end
   local entry=assert(self.terminals:find(record.id,record.generation))
   -- sandbox_ask: what was asked for, so a restart or a resume asks for it again
-  local s={rec=rec,entry=entry,sandbox=sandbox,sandbox_ask=b.sandbox,restore_boggart=b.provider=='boggart'and b.cmd==nil and b.args==nil};self.sessions[rec.id]=s
+  -- code_mode: the client was started with this server's code mode registered
+  local s={rec=rec,entry=entry,code_mode=b.args==nil and args[1]~=nil and M.code_mode_args(b,self.executable)~=nil or nil,sandbox=sandbox,sandbox_ask=b.sandbox,restore_boggart=b.provider=='boggart'and b.cmd==nil and b.args==nil};self.sessions[rec.id]=s
   if thread then
     s.thread_id=thread.id
     local pid=self.terminals:status(entry).pid

@@ -22,6 +22,12 @@ starts, and leaves the client's own configuration alone. The Claude Code plugin
 adds `--pane` when it is in a pane, and so do the snippets below. To start a
 client without it, choose **Custom agent command**.
 
+An agent started that way with the Claude Code plugin installed has two entries
+for the same tools. The plugin's then lists none (`boggart mcp --code-mode --pane
+--spare`): the server knows the program it launched, and `--spare` stands back
+for that one only. A `claude` you start by hand in a pane, or that an agent
+starts, has just the plugin's entry, which lists them all.
+
 The token (`lua/bmux/codetokens.lua`):
 
 - The client's `boggart mcp` asks for it over the pane's private socket, holds
@@ -62,7 +68,7 @@ It brings:
   starts servers with a thinner `PATH` than a login shell, which is why it
   looks past `PATH`. With no boggart found it exits 127 and says where it
   looked; the client shows that message. In a pane of `boggart serve` it adds
-  `--pane`, when that boggart knows it.
+  `--pane` and `--spare`, when that boggart knows them.
 - `skills/code-mode/SKILL.md`: the exec loop (exec, wait until not
   `running`, page with `next_cursor`, `end_task`).
 
