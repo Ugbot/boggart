@@ -84,7 +84,10 @@ function Control:poll()
       if type(target)=='table' then
         result.worker_session_id=target.worker_session_id;result.worker_incarnation=target.worker_incarnation
         fields.worker_results=fields.worker_results or {};fields.worker_results[#fields.worker_results+1]=result
-      else fields.control_result=result end
+      else
+        fields.control_result=result
+        fields.control_results=fields.control_results or {};fields.control_results[#fields.control_results+1]=result
+      end
     else return self:fail('unsupported agent control frame')end
   end
   local revision=self.channel:revision()

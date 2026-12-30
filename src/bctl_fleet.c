@@ -207,8 +207,8 @@ static cJSON *command(cJSON *row,const char *action) {
 }
 /* The server only relays a command; the agent answers it in its row. Waits
  * for that, or for a stopped agent to be gone. 0, or 1 with the reason. The
- * row shows only the last answer, so the next ctl is held back until this one
- * is read, though not for long: an agent that says nothing holds nobody. */
+ * row keeps only the last few answers, so the next ctl is held back until this
+ * one is read, though not for long: an agent that says nothing holds nobody. */
 static int settle(const char *socket,cJSON *receipt,const char *action,uint64_t end,int *held) {
   uint64_t release=uv_hrtime()+(uint64_t)HOLD_MS*1000000u;
   const char *agent=str(receipt,"agent_id"),*id=str(receipt,"command_id");int stop=!strcmp(action,"stop");char text[256];
@@ -219,6 +219,11 @@ static int settle(const char *socket,cJSON *receipt,const char *action,uint64_t 
     if(!row || ended(row) || num(row,"generation",1)!=num(receipt,"generation",1)) {
       cJSON_Delete(fleet);if(stop)return 0;
       fprintf(stderr,"bmux: agent ended before it answered the %s\n",action);return 1;
+    }
+    if(!stop) {
+      cJSON *other;  /* another client's command may have been answered since */
+      cJSON_ArrayForEach(other,cJSON_GetObjectItemCaseSensitive(row,"control_results"))
+        if(str(other,"id") && !strcmp(str(other,"id"),id))result=other;
     }
     if(!stop && str(result,"id") && !strcmp(str(result,"id"),id)) {
       int accepted=cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(result,"accepted"));

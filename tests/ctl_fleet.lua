@@ -109,6 +109,15 @@ local ok_run,failure=xpcall(function()
   for i,j in ipairs(jobs)do local x=j:wait();assert(x.code==0,'parallel '..i..': '..x.out)end
   assert(json.decode(read(path)).client_id==first,'still that client')
 
+  -- nor do two scripts with files of their own hide each other's outcome: each
+  -- waits for its own command, and only the last one was kept
+  local mine2=dir..'/mine2';assert(uv.fs_mkdir(mine2,448));local prefix2=prefix:gsub('BOGGART_HOME=%S+','BOGGART_HOME='..q(mine2))
+  jobs={};for i=1,24 do jobs[i]=proc.start((i%2==0 and prefix2 or prefix)..'prompt --timeout 60000 w1 c'..i..' 2>&1',90)end
+  for i,j in ipairs(jobs)do local x=j:wait()
+    -- the agent may refuse one while another is being typed in; it is told so
+    assert(x.code==0 or x.out:find('agent refused the prompt',1,true),'two clients '..i..': '..x.out)
+  end
+
   -- a file that is damaged, or behind the server, starts a new client
   local f=assert(io.open(path,'wb'));f:write('{"client');f:close()
   ok('prompt w1 damaged');local second=json.decode(read(path));assert(second.client_id~=first)

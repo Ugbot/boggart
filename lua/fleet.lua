@@ -179,6 +179,15 @@ function Registry:bind(id, generation, owner)
   rec.capabilities={ focus=owner.focus~=nil, stop=owner.stop~=nil }
   self:_changed()
 end
+-- answered(rec, result): keep what an agent said to a command. control_result
+-- is the last one; control_results the last few, so that two clients talking to
+-- one agent each find their own.
+M.RESULTS=8
+function M.answered(rec,result)
+  rec.control_result=result
+  local all=rec.control_results or {};rec.control_results=all
+  all[#all+1]=result;if #all>M.RESULTS then table.remove(all,1)end
+end
 function Registry:update(id, generation, fields)
   local rec=self.agents[id]
   if not rec or rec.generation~=generation then return nil,"stale agent runtime" end
@@ -191,6 +200,7 @@ function Registry:update(id, generation, fields)
   if working[rec.state] then rec.unread=false
   elseif working[was] and rec.state=='idle' then rec.unread=true end
   if rec.state~='failed' then rec.failure_seen=nil end
+  for _,result in ipairs(fields.control_results or {})do M.answered(rec,result)end
   if fields.attention==true and fields.reported_at and fields.reported_at==rec.attention_seen then rec.attention=false end
   if fields.capabilities then
     local owner=self.owners[id] or {}

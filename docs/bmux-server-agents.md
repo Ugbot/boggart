@@ -179,7 +179,9 @@ An empty human draft remains an owner-side guard; input revisions also expire
 when the coordinator session object or ID changes. A queued prompt can still be
 rejected there. The immediate receipt includes the owner's `command_id` when an
 asynchronous command was queued. Later Fleet `control_result` reports acceptance
-or rejection. This does not mean the model turn or tool completed. Foreign
+or rejection of the last command; when there were more, `control_results` lists
+the last eight, oldest first, so each of several clients finds its own by
+`command_id`. This does not mean the model turn or tool completed. Foreign
 programs initially expose native liveness/Stop with semantic activity unknown.
 A structured Claude Code row (`structured: true`) advertises `approve` while
 it has a live permission ask (its `request`), answered with `approve` here or

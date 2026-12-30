@@ -224,8 +224,10 @@ function Host:_record(rec)
   if type(rec.request)=='table'then
     out.request=self:_ask(rec.request,Ask.PREVIEW)
   end
-  if type(rec.control_result)=='table'then
-    local r=rec.control_result;out.control_result={id=safe(r.id,128),accepted=r.accepted==true,error=safe(r.error,1024)}
+  local function answer(r)return {id=safe(r.id,128),accepted=r.accepted==true,error=safe(r.error,1024)}end
+  if type(rec.control_result)=='table'then out.control_result=answer(rec.control_result)end
+  if #(rec.control_results or {})>1 then
+    out.control_results={};for i,r in ipairs(rec.control_results)do out.control_results[i]=answer(r)end
   end
   return out
 end

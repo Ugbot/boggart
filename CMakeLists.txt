@@ -1796,6 +1796,9 @@ list(APPEND BOGGART_LUA_SUITES mcp_tool_result)
 # BSWARM-80: the client's roots, sampling (behind an approval) and elicitation
 list(APPEND BOGGART_LUA_SUITES mcp_resources_prompts)
 list(APPEND BOGGART_LUA_SUITES mcp_client_requests)
+# mcp_call_deadline: a mute stdio server's call ends at its 60 s deadline in a
+# process where nothing else happens (slow: it waits that out)
+list(APPEND BOGGART_LUA_SUITES mcp_call_deadline)
 list(APPEND BOGGART_LUA_SUITES swarmfeed)
 list(APPEND BOGGART_LUA_SUITES sysfs)
 list(APPEND BOGGART_LUA_SUITES bus)
@@ -3415,7 +3418,7 @@ boggart_finish_lua_suites(
   HOMES ${CMAKE_CURRENT_BINARY_DIR}/testhome
   LIVE provider_claude_loader testrun_adapter_pytest testrun_adapter_go
   GATE bench_control_unix proc stream_timeouts retry_after
-  SLOW testrun_exec_slow conformance_esctest conformance_vttest
+  SLOW testrun_exec_slow mcp_call_deadline conformance_esctest conformance_vttest
   FRESH control)
 # testrun_exec_slow waits out a real 60 s timeout and a 125 s suite (BTEST-5).
 set_tests_properties(testrun_exec_slow PROPERTIES TIMEOUT 400)

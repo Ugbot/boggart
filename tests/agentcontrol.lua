@@ -23,6 +23,18 @@ local sent,id=c:command('prompt',{text='literal / ! command',input_revision=9});
 assert(out[#out].input_revision==9 and out[#out].text=='literal / ! command' and out[#out].command_seq==1)
 push{v=1,type='result',id='runtime',generation=2,command_id=id,accepted=false,error='draft changed'}
 assert(c:poll().control_result.error=='draft changed' and c.pending_count==0)
+do -- two outcomes in one read are both kept (two clients, one agent)
+  local _,one=c:command('prompt',{text='one'});local _,two=c:command('prompt',{text='two'})
+  push{v=1,type='result',id='runtime',generation=2,command_id=one,accepted=false,error='busy'}
+  push{v=1,type='result',id='runtime',generation=2,command_id=two,accepted=true}
+  local fields=c:poll()
+  assert(#fields.control_results==2 and fields.control_results[1].id==one and fields.control_result.id==two)
+  local registry=require'fleet'.new{};local rec=registry:register{provider='fixture',name='two clients'}
+  registry:update(rec.id,rec.generation,fields)
+  assert(rec.control_results[1].error=='busy'and rec.control_results[2].accepted and rec.control_result.id==two)
+  for i=1,20 do registry:update(rec.id,rec.generation,{control_results={{id='later:'..i,accepted=true}}})end
+  assert(#rec.control_results==8 and rec.control_results[1].id=='later:13'and rec.control_result.id=='later:20','the last few are kept')
+end
 for _=1,32 do assert(c:command('prompt',{text='pending'}))end
 assert(not c:command('prompt',{text='overflow'}) and c.pending_count==32)
 state(1);assert(c:poll().error=='invalid agent state' and not c:command('prompt',{text='after error'}))

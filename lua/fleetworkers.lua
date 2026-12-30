@@ -37,7 +37,7 @@ function Mirror:apply(updates,results)
   end
   for _,result in ipairs(results or {})do
     local rec=self.children[key(result.worker_session_id,result.worker_incarnation)]
-    if rec then rec.control_result=result end
+    if rec then require('fleet').answered(rec,result)end
   end
   self:prune();return true
 end

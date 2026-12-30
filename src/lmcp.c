@@ -2429,7 +2429,7 @@ static int call_wait(lua_State *L) {
       call_poll(h, MCP_YIELD_MS);
       if (h->done) return call_push(L, h);
       if (h->again) continue;
-      wake_by(h->deadline);
+      if (h->deadline) wake_by(h->deadline);
       lua_pushliteral(L, "io");
       lua_pushvalue(L, HANDLE_IDX);
       return lua_yieldk(L, 2, 0, call_cont);
