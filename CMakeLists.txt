@@ -2683,10 +2683,13 @@ if(NOT WIN32)
   # and every client follows its own turn
   # serve_sessions: POST /prompt {session: "new"|id}, session_id on the reply and
   # the events, 404 and 400 up front (BMUX-177, BTEAM-63)
+  # serve_token_log: a serve whose output is a log names its token file, never
+  # the token (BBONE-222)
   foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
           thread_resume serve_drain waitpoint_reenter serve_pair mcp_serve mcp_code_inbox openapi_spec connect thread_move service_cli spawn_foreign_backend
           spawn_foreign_ask usage_route thread_tool_output thread_commands tracker_routes fleet_actions
-          thread_reuse_worktree serve_overlay_rules serve_sessions thread_held_prompt)
+          thread_reuse_worktree serve_overlay_rules serve_sessions thread_held_prompt
+          serve_token_log)
     add_test(NAME ${_tfs}
       COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
         BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
@@ -3420,6 +3423,9 @@ set_tests_properties(testrun_adapter_go PROPERTIES TIMEOUT 300)
 get_property(_boggart_all_tests DIRECTORY PROPERTY TESTS)
 if(_boggart_all_tests)
   set_property(TEST ${_boggart_all_tests} APPEND PROPERTY ENVIRONMENT "BOGGART_NOTIFY=off")
+  # serve writes its token only to a terminal (BBONE-222); suites read it from
+  # the output they captured. serve_token_log turns this off again.
+  set_property(TEST ${_boggart_all_tests} APPEND PROPERTY ENVIRONMENT "BOGGART_SERVE_PRINT_TOKEN=1")
 endif()
 # A ctest TIMEOUT only ends a hang; what a suite measures it checks itself. On a
 # loaded machine suites reached 50 to 100% of caps set for an idle one

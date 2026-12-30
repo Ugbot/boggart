@@ -2401,15 +2401,26 @@ elseif bog.mode == "serve" then
   -- fragment never reaches the server or its logs).
   local tok = control.client_token()
   local tfile = os.getenv("BOGGART_SERVE_TOKEN_FILE")
+  -- The token opens this serve to whoever reads it, so it is written to a
+  -- person's terminal only (BBONE-222). Output that goes anywhere else is a
+  -- service's log, which others may read and which outlives the token's use:
+  -- there its file is named. BOGGART_SERVE_PRINT_TOKEN=1 prints it regardless,
+  -- for a script that starts a serve and reads its output.
+  local show = os.getenv("BOGGART_SERVE_PRINT_TOKEN") == "1" or require("uv").guess_handle(1) == "tty"
   if tok and not boggart.socket and not boggart.token and not os.getenv("BOGGART_SERVE_TOKEN")
       and tfile and tfile ~= "" then
     -- a service's fixed token (BMUX-218): its file is named, the token is not
     -- written to a log that outlives it
     io.write("token file: " .. tfile .. "\n")
   elseif tok and not boggart.socket then
-    io.write("token: " .. tok .. "\n")
-    if control.credential_file() then io.write("token file: " .. control.credential_file() .. "\n") end
-    io.write("console: " .. url .. "/console/#token=" .. tok .. "\n")
+    if show then io.write("token: " .. tok .. "\n") end
+    local cfile = control.credential_file()
+    if cfile then
+      io.write("token file: " .. cfile .. "\n")
+    elseif not show then
+      io.write("token: not shown, because the output is not a terminal (BOGGART_SERVE_PRINT_TOKEN=1 prints it)\n")
+    end
+    io.write("console: " .. url .. "/console/" .. (show and "#token=" .. tok or "") .. "\n")
   elseif boggart.socket then
     io.write("socket: " .. tostring(boggart.socket) .. "\n")
   end

@@ -39,9 +39,11 @@ breaking change gets a new version string, documented here.
 - Same listener and auth as every other control route. On TCP each request
   needs `Authorization: Bearer <token>`. A missing or wrong token gets `401`.
   When serve generates the token itself (no `--token`, no
-  `BOGGART_SERVE_TOKEN`), it prints the token, writes it to
+  `BOGGART_SERVE_TOKEN`), it writes the token to
   `$BOGGART_HOME/serve/<port>.token` (file 0600, directory 0700), with the
-  host it is bound to in `<port>.host` beside it, and removes both on stop.
+  host it is bound to in `<port>.host` beside it, and removes both on stop. It
+  prints the token only when its output is a terminal; output that goes to a
+  log names the file instead. `BOGGART_SERVE_PRINT_TOKEN=1` prints it anyway.
   `boggart thread` sends that token only to the same loopback host and port
   (docs/thread-cli.md). On a unix socket the socket's directory permissions are the
   auth.

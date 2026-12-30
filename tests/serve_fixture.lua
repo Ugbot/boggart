@@ -71,7 +71,7 @@ return function(name)
   sys.mkdir_p(root .. "/home"); sys.mkdir_p(root .. "/bh"); sys.mkdir_p(root .. "/gh")
   os.execute(string.format("chmod 700 %q %q %q", root, root .. "/home", root .. "/bh"))
   F.D = root .. "/gh"
-  F.env = string.format("env -u BOGGART_SERVE_TOKEN -u BOGGART_SERVE_TOKEN_FILE -u BOGGART_SERVE_URL -u BOGGART_SERVE_SOCKET BOGGART_DEFAULT_EXTENSIONS= HOME=%q "
+  F.env = string.format("env -u BOGGART_SERVE_TOKEN -u BOGGART_SERVE_TOKEN_FILE -u BOGGART_SERVE_URL -u BOGGART_SERVE_SOCKET BOGGART_SERVE_PRINT_TOKEN=1 BOGGART_DEFAULT_EXTENSIONS= HOME=%q "
     .. "BOGGART_HOME=%q GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid "
     .. "GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid BOGGART_HEADLESS_POLICY=deny "
     .. "ANTHROPIC_API_KEY=test-key BOGGART_GH=%q FAKEGH_DIR=%q",
@@ -122,6 +122,8 @@ return function(name)
 
   function F.start_serve()
     F.out = root .. "/serve.log"
+    -- a second serve appends to the same log: its address is after the first's
+    local from = #(F.read(F.out) or "") + 1
     local p = io.popen(string.format("(cd %q && exec %s %q serve --port 0 --model claude-test-local >>%q 2>&1 </dev/null) & echo $!",
       root, F.env, bin, F.out), "r")
     F.pid = tonumber(p:read("l")); p:close()
@@ -129,7 +131,7 @@ return function(name)
     local at = deadline(60)
     F.base, F.token = nil, nil
     while before(at) do
-      local log = F.read(F.out) or ""
+      local log = (F.read(F.out) or ""):sub(from)
       F.base = log:match("serving on (http://127%.0%.0%.1:%d+)")
       F.token = log:match("\ntoken: (%x+)") or log:match("^token: (%x+)")
       if F.base and F.token then break end
