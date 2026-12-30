@@ -394,7 +394,8 @@ if(BOGGART_VOICE)
 
   # System audio (voice.start{source="system"}) on macOS: a Core Audio process
   # tap, which is an Objective-C API. Built for any deployment target; the
-  # code checks for macOS 14.2 at run time. Windows uses miniaudio's loopback.
+  # code checks for macOS 14.2 at run time. Built with an SDK older than 14.2 it
+  # only says that it is not there. Windows uses miniaudio's loopback.
   if(APPLE)
     add_library(voice_systap STATIC src/voice_systap_mac.m)
     target_compile_options(voice_systap PRIVATE -fobjc-arc)

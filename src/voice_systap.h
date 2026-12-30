@@ -3,7 +3,9 @@
  * Used by src/lvoice.c for voice.start{source="system"}. Built only with
  * BOGGART_VOICE on Apple (BOGGART_SYSTAP), where src/voice_systap_mac.m does it
  * with a Core Audio process tap (macOS 14.2+): no virtual audio driver, and the
- * system shows its own "record system audio" prompt the first time. */
+ * system shows its own "record system audio" prompt the first time. The tap
+ * needs a macOS SDK 14.2 or later; a build with an older one has these three
+ * functions, and they say it is not there. */
 #ifndef BOGGART_VOICE_SYSTAP_H
 #define BOGGART_VOICE_SYSTAP_H
 

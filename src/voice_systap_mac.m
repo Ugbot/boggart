@@ -15,14 +15,30 @@
  * & Security > Screen & System Audio Recording), attributed to the app that
  * launched boggart. Until it is allowed the tap delivers silence rather than
  * an error, which is why lvoice.c tells the user when the stream stays
- * digitally silent. */
+ * digitally silent.
+ *
+ * An SDK older than 14.2 has no process tap. A build with one has none either,
+ * and says so when it is asked for; the microphone does not come through here. */
+#include "voice_systap.h"
+
+#if !__has_include(<CoreAudio/AudioHardwareTapping.h>)
+
+const char *boggart_systap_unsupported(void) {
+  return "system audio capture is not in this build (it was built with a macOS SDK older than 14.2)";
+}
+const char *boggart_systap_start(boggart_systap_fn fn, void *ud) {
+  (void)fn; (void)ud;
+  return boggart_systap_unsupported();
+}
+void boggart_systap_stop(void) {}
+
+#else
+
 #import <Foundation/Foundation.h>
 #import <CoreAudio/CoreAudio.h>
 #import <CoreAudio/CATapDescription.h>
 #import <CoreAudio/AudioHardwareTapping.h>
 #include <unistd.h>
-
-#include "voice_systap.h"
 
 static struct {
   AudioObjectID       tap;
@@ -194,3 +210,5 @@ const char *boggart_systap_start(boggart_systap_fn fn, void *ud) {
   }
   return "system audio capture needs macOS 14.2 or later";
 }
+
+#endif

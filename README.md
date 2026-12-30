@@ -163,7 +163,7 @@ command line program is built.
 |---|---|---|
 | `BOGGART_BUILD_APP` | on | build Studio |
 | `BOGGART_SDL_FROM_SOURCE` | on | fetch SDL3; turn it off to use the system's |
-| `BOGGART_VOICE` | off | voice input with whisper.cpp |
+| `BOGGART_VOICE` | off | voice input with whisper.cpp; on macOS, system audio too when built with SDK 14.2 or later |
 | `BOGGART_ZMQ` | off | the ZeroMQ transport |
 | `BOGGART_STATIC` | off | a [fully static Linux binary](docs/static-build.md), without Studio |
 
