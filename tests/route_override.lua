@@ -137,6 +137,30 @@ if bin and bin ~= "" and posix and has_python() then
   eq(reqs[1] and reqs[1].model, CLAUDE, "for the catalogued model id")
   eq(#trapped, 0, "no other host was contacted [" .. oneline(table.concat(trapped, "; ")) .. "]")
 
+  -- an endpoint named by hand on a host no catalog provider has: the key set
+  -- beside it is the one it gets (BMUX-316). The stand-in is reached as the
+  -- http proxy, so the made-up names resolve nowhere. A known vendor's host,
+  -- another wire, or a loopback server never gets the Anthropic key.
+  local function run_at(base, extra)
+    local before = #read_lines(log .. ".auth")
+    local e = string.format("env -u ANTHROPIC_WIRE BOGGART_HOME=%q ANTHROPIC_API_KEY=test-key ANTHROPIC_BASE_URL=%s "
+      .. "http_proxy=http://127.0.0.1:%d https_proxy=%s HTTPS_PROXY=%s NO_PROXY= no_proxy= %s",
+      root .. "/home", base, port or 0, proxy, proxy, extra or "")
+    local rp = io.popen(string.format("cd %q && %s %q -p %q --model %s </dev/null 2>&1", root .. "/work", e, bin, "say done", CLAUDE), "r")
+    local said = rp:read("a"); rp:close()
+    local seen = read_lines(log .. ".auth")
+    local last = #seen > before and json.decode(seen[#seen]) or nil
+    return last, said
+  end
+  local a, said = run_at("http://model.docker.internal:8123")
+  eq(a and a["x-api-key"], "test-key", "ANTHROPIC_API_KEY goes to an endpoint on an unknown host [" .. oneline(said) .. "]")
+  a = run_at("http://model.docker.internal:8123", "DOCKER_API_KEY=own-key")
+  eq(a and a["x-api-key"], "own-key", "the endpoint's own variable still wins")
+  a, said = run_at("http://api.deepseek.com/anthropic")
+  ck(not (a and (a["x-api-key"] or a.authorization)), "a known vendor is never sent the Anthropic key [" .. oneline(said) .. "]")
+  a, said = run_at("http://model.docker.internal:8123", "ANTHROPIC_WIRE=openai")
+  ck(not (a and (a["x-api-key"] or a.authorization)), "nor an endpoint on another wire [" .. oneline(said) .. "]")
+
   pcall(http.request, { url = "http://127.0.0.1:" .. tostring(port) .. "/quit", method = "GET", timeout = 5 })
   pcall(http.request, { url = proxy .. "/quit", method = "GET", timeout = 5 })
   srv:close(); trap:close()

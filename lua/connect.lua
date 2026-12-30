@@ -13,7 +13,8 @@
 -- BOGGART_SERVE_TOKEN, else (loopback URL only) the token file the serve on
 -- that port wrote under $BOGGART_HOME/serve -- the same rule as `boggart
 -- thread` (BMUX-228): a token file is never sent to a host that is not the
--- listener that wrote it. A socket needs no token. --token T still works but
+-- listener that wrote it, else the one `connect --pair` kept for that exact
+-- host and port (BMUX-316). A socket needs no token. --token T still works but
 -- puts the bearer in argv, where `ps` shows it to every local user, so it
 -- warns (BTEAM-65); a file or the environment does not.
 --
@@ -26,10 +27,15 @@ local json = require("json")
 local M = {}
 
 M.USAGE = [==[usage: boggart connect <url|socket|machine> [--token-file PATH] [--output-format text|json] <verb> [args]
+       boggart connect --pair <link>
        boggart connect machines [recover]
 
-token: --token-file PATH, BOGGART_SERVE_TOKEN_FILE, BOGGART_SERVE_TOKEN, or the
-serve's own token file (loopback). --token T works but is visible in ps.
+token: --token-file PATH, BOGGART_SERVE_TOKEN_FILE, BOGGART_SERVE_TOKEN, the
+serve's own token file (loopback), or the one --pair kept for that URL.
+--token T works but is visible in ps.
+
+--pair redeems a one-use link from `boggart serve pair` on the other machine
+and keeps its token, in a file only you can read, for later calls to that URL.
 
 verbs:
   health                     the serve's version, model and fleet size
@@ -65,6 +71,7 @@ function M.parse(args)
     while i <= #args do
       local a = args[i]
       if a == "--token" then o.token = val(a); o.token_on_argv = true
+      elseif a == "--pair" then o.pair = val(a)
       elseif a == "--token-file" then o.token_file = val(a)
       elseif a == "--output-format" then o.format = val(a)
       elseif a == "--json" then o.format = "json"
@@ -131,10 +138,7 @@ local function open(target, o)
   end
   local token, terr = M.explicit_token(o)
   if terr then return nil, terr end
-  if not token and bog.userdir then
-    local tok, bound = T.read_token_file(bog.userdir .. "/serve/" .. port .. ".token")
-    if tok and T.token_file_matches(host, bound) then token = tok end
-  end
+  if not token then token = T.url_token(host, port) end
   return T.new_conn({ tcp = { host = host, port = port }, token = token, where = target })
 end
 
@@ -358,6 +362,43 @@ local function machines_cmd(o, verb)
   return code
 end
 
+-- `connect --pair http://host:port/#pair=<code>` (BMUX-316): the code buys a
+-- token once, so the file it goes to is made (0600, in a 0700 directory)
+-- before the code is spent, and replaces an older one only when it is whole.
+local function pair(ctx, host, port)
+  local uv = require("uv")
+  local path = require("threadcli").paired_token_path(host, port)
+  if not path then return fail(ctx.o, "there is no data directory to keep the token in", "no_store") end
+  local dir = path:match("^(.*)/")
+  pcall(sys.mkdir_p, dir)
+  pcall(sys.chmod, dir, 448)            -- 0700
+  local tmp = path .. ".tmp." .. uv.os_getpid()
+  os.remove(tmp)
+  local fd, why = uv.fs_open(tmp, "wx", 384)     -- 0600
+  if not fd then return fail(ctx.o, "cannot keep a token there: " .. tostring(why), "no_store") end
+  local status, b = ctx.conn:call("POST", "/pair", {}, 15000)
+  local tok = status == 201 and type(b) == "table" and b.token
+  local function stop(msg, code)
+    pcall(uv.fs_close, fd); os.remove(tmp)
+    return fail(ctx.o, msg, code)
+  end
+  if not status then
+    return stop("cannot reach " .. ctx.conn.where .. ": " .. tostring(type(b) == "table" and b.message or b), "unreachable")
+  elseif status == 401 or status == 410 then
+    return stop("the pairing code was refused: used, expired or revoked. Make another with `boggart serve pair`", "unauthorized")
+  elseif type(tok) ~= "string" or #tok > 512 or not tok:match("^[%w_%-%.]+$") then
+    return stop("the serve did not answer with a token (HTTP " .. tostring(status) .. ")", "http_" .. tostring(status))
+  end
+  local n, werr = uv.fs_write(fd, tok .. "\n")
+  if n ~= #tok + 1 then return stop("the token could not be written: " .. tostring(werr), "no_store") end
+  uv.fs_close(fd)
+  local okr, rerr = os.rename(tmp, path)
+  if not okr then os.remove(tmp); return fail(ctx.o, "the token could not be kept: " .. tostring(rerr), "no_store") end
+  local scope = (b.scope == "read" or b.scope == "write") and b.scope or "?"
+  return emit(ctx, { ok = true, url = ctx.conn.where, scope = scope, token_file = path },
+    "paired with " .. ctx.conn.where .. " (" .. scope .. " scope); the token is in " .. path)
+end
+
 function M.main(args)
   local o, pos = M.parse(args or {})
   if not o then errw("boggart connect: " .. tostring(pos) .. "\n" .. M.USAGE); return 2 end
@@ -366,18 +407,33 @@ function M.main(args)
     errw("boggart connect: warning: --token is visible to other local users in ps; "
       .. "use --token-file PATH or BOGGART_SERVE_TOKEN\n")
   end
+  if o.pair then
+    local T = require("threadcli")
+    local base, code = o.pair:match("^(http://[^#]*)#pair=([%w_%-]+)$")
+    local host, port = T.parse_url(base or "")
+    if #pos > 0 or not host then
+      errw("boggart connect: --pair takes the link `boggart serve pair` printed: http://HOST:PORT/#pair=CODE\n")
+      return 2
+    end
+    local conn = T.new_conn({ tcp = { host = host, port = port }, token = code, where = (base:gsub("/+$", "")) })
+    return M.drive(o, function(ctx) return pair(ctx, host, port) end, conn, nil, pos)
+  end
   local target, verb = table.remove(pos, 1), table.remove(pos, 1)
   local fn, conn, why
   if target == "machines" then
     if verb ~= nil and verb ~= "recover" then errw(M.USAGE); return 2 end
-    fn = function() return machines_cmd(o, verb) end
+    fn, conn = function() return machines_cmd(o, verb) end, {}
   else
     if not target or not verb then errw(M.USAGE); return 2 end
     fn = V[verb]
     if not fn then errw("boggart connect: unknown verb " .. verb .. "\n" .. M.USAGE); return 2 end
     conn, why = open(target, o)
-    if not conn then errw("boggart connect: " .. tostring(why) .. "\n"); return 2 end
   end
+  return M.drive(o, fn, conn, why, pos)
+end
+
+function M.drive(o, fn, conn, why, pos)
+  if not conn then errw("boggart connect: " .. tostring(why) .. "\n"); return 2 end
   local code = 1
   bog.sched = bog.sched or require("sched")
   local co = coroutine.create(function()

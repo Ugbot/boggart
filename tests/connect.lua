@@ -75,6 +75,37 @@ local function body()
   local o8, c8 = connect(q(F.base) .. " --token-file " .. q(root .. "/missing.token") .. " health")
   ck(c8 ~= 0 and o8:find("cannot read the token file", 1, true) ~= nil,
      "a named token file that cannot be read says so [" .. F.oneline(o8) .. "]")
+  -- BMUX-316: a pairing link is redeemed here, and its token kept in a file
+  do
+    local link = F.shc(string.format("cd %q && %s %q serve pair --scope read --label laptop </dev/null", root, F.env, F.bin))
+      :match("(http://127%.0%.0%.1:%d+/#pair=%x+)")
+    ck(link ~= nil, "serve pair prints a link")
+    link = link or ""
+    local pcode = link:match("#pair=(%x+)") or "?"
+    -- another machine's home: no token file of the serve's own there
+    local far = F.env:gsub("BOGGART_HOME=%S+", "BOGGART_HOME=" .. root .. "/far")
+    local function fcon(args)
+      return F.shc(string.format("cd %q && %s %q connect %s </dev/null", root, far, F.bin, args))
+    end
+    local _, c = fcon(q(F.base) .. " health")
+    eq(c, 1, "without a token the other home is refused")
+    local out1
+    out1, c = fcon("--pair " .. q(link))
+    eq(c, 0, "connect --pair redeems the link [" .. F.oneline(out1) .. "]")
+    ck(not out1:find(pcode, 1, true) and not out1:find("%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x"), "and prints neither the code nor the token")
+    local files = sys.glob(root .. "/far/serve/remotes/*.token") or {}
+    eq(#files, 1, "the token is kept in one file")
+    local _, _, _, mode = sys.stat(files[1] or "")
+    eq(mode, tonumber("600", 8), "which only its owner can read")
+    out1, c = fcon(q(F.base) .. " health")
+    eq(c, 0, "later calls to that serve use it [" .. F.oneline(out1) .. "]")
+    out1, c = fcon("--pair " .. q(link))
+    eq(c, 1, "a link works once [" .. F.oneline(out1) .. "]")
+    out1, c = fcon(q(F.base) .. " health")
+    eq(c, 0, "and the failed second try keeps the stored token")
+    out1, c = fcon("--pair " .. q(F.base))
+    eq(c, 2, "a URL with no code is a usage error")
+  end
   local o3, c3 = connect("http://127.0.0.1:1 health")
   eq(c3, 1, "an unreachable serve exits 1 [" .. F.oneline(o3) .. "]")
   local _, c4 = connect(q(F.base) .. " frobnicate")

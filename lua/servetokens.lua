@@ -389,7 +389,8 @@ function M.cli(args)
   local i = 2
   while i <= #args do
     local a = args[i]
-    if a == "--json" then opts.json = true
+    if a == "--help" or a == "-h" then return USAGE, 0
+    elseif a == "--json" then opts.json = true
     elseif (a == "--scope" or a == "--ttl" or a == "--label" or a == "--url") and args[i + 1] then
       opts[a:sub(3)] = args[i + 1]; i = i + 1
     elseif a:sub(1, 1) == "-" then return "serve: unknown option " .. a .. "\n" .. USAGE, 2

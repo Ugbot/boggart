@@ -50,7 +50,8 @@ breaking change gets a new version string, documented here.
 - Scoped, revocable tokens (BMUX-217). `boggart serve pair [--scope read|write]
   [--ttl S] [--label T] [--url U]` prints a one-time link,
   `http://host:port/#pair=<code>` (the code is in the fragment, which never
-  reaches a server or its logs). A client redeems it once with `POST /pair`
+  reaches a server or its logs). A client redeems it once (`boggart connect
+  --pair <link>` does, and keeps the token) with `POST /pair`
   and the code as its bearer, and gets `{token, id, scope}` back; the code is
   then gone (a second use is `401`) and it expires after `--ttl` seconds
   (default 600). A `read` token may only `GET`/`HEAD` (anything else is

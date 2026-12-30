@@ -357,6 +357,22 @@ local function local_host_for(bound)
   return nil
 end
 
+-- The token `boggart connect --pair` keeps for one serve, by its exact host
+-- and port (BMUX-316): nil without a data directory.
+function M.paired_token_path(host, port)
+  if not bog.userdir then return nil end
+  return bog.userdir .. "/serve/remotes/" .. host:lower():gsub(":", "-") .. "_" .. port .. ".token"
+end
+
+-- url_token(host, port) -> token | nil: with none given, the token file the
+-- local serve on that port wrote, else the one a pairing left
+function M.url_token(host, port)
+  if not bog.userdir then return nil end
+  local tok, bound = read_token_file(bog.userdir .. "/serve/" .. port .. ".token")
+  if tok and M.token_file_matches(host, bound) then return tok end
+  return first_word(M.paired_token_path(host, port))
+end
+
 local function parse_url(u)
   local host, port = u:match("^http://%[([%x:]+)%]:(%d+)/?$")
   if not host then host, port = u:match("^http://([%w%.%-]+):(%d+)/?$") end
@@ -439,10 +455,7 @@ local function find_serve(o)
   if url and url ~= "" then
     local host, port = parse_url(url)
     if not host then return nil, "--url must look like http://127.0.0.1:PORT" end
-    if not token and bog.userdir then
-      local tok, bound = read_token_file(bog.userdir .. "/serve/" .. port .. ".token")
-      if tok and M.token_file_matches(host, bound) then token = tok end
-    end
+    if not token then token = M.url_token(host, port) end
     return new_conn({ tcp = { host = host, port = port }, token = token, where = url, explicit = true })
   end
   -- a serve started with a generated token keeps it in serve/<port>.token

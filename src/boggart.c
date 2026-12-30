@@ -738,7 +738,7 @@ static void print_bmux_help(void) {
 }
 
 /* The mode whose own help answers this argv, or NULL. `serve pair` and `serve
- * tokens` are commands of their own and keep the general help. */
+ * tokens` are commands of their own and print it from Lua. */
 typedef void (*help_fn)(void);
 static help_fn mode_help(int argc, char **argv) {
   if (argc < 2) return NULL;
@@ -806,6 +806,8 @@ int main(int argc, char **argv) {
                                  || !strcmp(argv[1], "review") || !strcmp(argv[1], "update")
                                  || !strcmp(argv[1], "uninstall") || !strcmp(argv[1], "ssh")
                                  || !strcmp(argv[1], "build") || !strcmp(argv[1], "store")
+                                 || (!strcmp(argv[1], "serve") && argc > 2
+                                     && (!strcmp(argv[2], "pair") || !strcmp(argv[2], "tokens")))
                                  || (!strcmp(argv[1], "keys") && (argc < 3 || argv[2][0] == '-'
                                                                   || !strcmp(argv[2], "list")))
                                  || ctl_hooks);

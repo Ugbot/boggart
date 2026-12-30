@@ -189,7 +189,9 @@ export ANTHROPIC_API_KEY=...
 
 The default model is `claude-opus-5-5`. To use a local server, point
 `ANTHROPIC_BASE_URL` at it and say which protocol it speaks with
-`ANTHROPIC_WIRE` (`anthropic`, `openai` or `responses`).
+`ANTHROPIC_WIRE` (`anthropic`, `openai` or `responses`). `ANTHROPIC_API_KEY` goes
+with it over the `anthropic` wire when the host is no known provider's; a
+server on this machine reads `LOCAL_API_KEY`.
 
 In a conversation, `/help` lists the commands and `@path` mentions a file. In the
 full-screen UI and Studio, `!command` runs a shell command without the model and

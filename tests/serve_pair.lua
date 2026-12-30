@@ -53,6 +53,14 @@ local function body()
   if not pcode then return end
   secrets[#secrets + 1] = pcode
 
+  -- each command answers --help with its own usage, and does nothing else
+  for _, c in ipairs({ "pair --help", "pair -h", "tokens --help", "tokens rm --help" }) do
+    local h, hc = serve_cmd(c)
+    F.eq(hc, 0, "serve " .. c .. " exits 0")
+    F.ck(h:sub(1, #"usage: boggart serve pair") == "usage: boggart serve pair" and not h:find("#pair=", 1, true),
+      "serve " .. c .. " prints the usage [" .. F.oneline(h) .. "]")
+  end
+
   -- the code opens nothing but its own redemption
   local s = http_as(pcode, "GET", "/threads")
   F.eq(s, 403, "a pairing code cannot GET /threads")

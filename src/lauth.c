@@ -1070,6 +1070,57 @@ static int slot_registered_for_host(const char *slot, const char *host) {
   return any ? found : 1;
 }
 
+/* ANTHROPIC_API_KEY for an endpoint named by hand, or NULL (BMUX-316).
+ *
+ * provider_of() names a provider after the host, so a server set with
+ * ANTHROPIC_BASE_URL=http://host.docker.internal:8080 was the provider
+ * "docker" and the ANTHROPIC_API_KEY exported beside it was ignored. Both
+ * variables name the Anthropic wire, so the key applies there, and only there:
+ *   - the request goes to that very endpoint (url NULL: the configured one),
+ *     over the anthropic wire;
+ *   - the endpoint comes from the environment, not from a stored base_url;
+ *   - no provider in the registry has that host or that name. Without a
+ *     registry to ask, or with an empty one, nobody can say it is not another
+ *     vendor, so nothing is sent.
+ * A loopback or numeric address stays "local" and keeps LOCAL_API_KEY. */
+static const char *named_endpoint_key(const char *provider, const char *url, const char *wire) {
+  const char *base = getenv("ANTHROPIC_BASE_URL");
+  if (!base || !*base || !g_store) return NULL;
+  char p[AUTH_NAME_MAX];
+  provider_of(base, p, sizeof(p));
+  if (strcmp(p, provider) != 0 || strcmp(p, "local") == 0) return NULL;
+  if (url && *url) {
+    size_t n = strlen(base);
+    while (n > 0 && base[n - 1] == '/') n--;
+    if (strncmp(url, base, n) != 0) return NULL;
+    if (url[n] != '\0' && url[n] != '/' && url[n] != '?') return NULL;
+  }
+  if (!wire || !*wire) wire = getenv("ANTHROPIC_WIRE");
+  if (!wire || !*wire) wire = g_wire;
+  if (wire && *wire && strcmp(wire, "anthropic") != 0) return NULL;
+
+  char host[256];
+  host_of(base, host, sizeof(host));
+  sqlite3_stmt *st = NULL;
+  if (sqlite3_prepare_v2(g_store, "SELECT name, key_slot, url FROM providers", -1, &st, NULL) != SQLITE_OK)
+    return NULL;
+  int rows = 0, known = 0, rc;
+  while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+    rows++;
+    const char *name = (const char *)sqlite3_column_text(st, 0);
+    const char *slot = (const char *)sqlite3_column_text(st, 1);
+    const char *u = (const char *)sqlite3_column_text(st, 2);
+    char h[256], rp[AUTH_NAME_MAX];
+    host_of(u, h, sizeof(h));
+    provider_of(u, rp, sizeof(rp));
+    if ((name && strcmp(name, provider) == 0) || (slot && strcmp(slot, provider) == 0)
+        || (h[0] && (strcmp(h, host) == 0 || strcmp(rp, provider) == 0))) { known = 1; break; }
+  }
+  sqlite3_finalize(st);
+  if (known || rows == 0 || rc != SQLITE_DONE) return NULL;
+  return env_key_for("anthropic");
+}
+
 /* auth.slot_allowed(url, slot) -> bool
  *
  * The registry check on its own, with no credential involved: may this slot's
@@ -1221,6 +1272,7 @@ static const char *header_for_locked(const char *url, const char *wire,
   const char *env = env_key_for(provider);
   const char *stored = key_slot(provider, 0);
   const char *key = env ? env : ((stored && stored[0]) ? stored : NULL);
+  if (!key && !(slot && *slot)) key = named_endpoint_key(provider, url, wire);
   if (!key) return NULL;
   return format_header(key, wire, style);
 }
@@ -1381,7 +1433,7 @@ static int l_has_key(lua_State *L) {
    * Without it this silently answered for the CURRENT provider whatever was
    * asked, so "is the xai key set?" was really "is the anthropic key set?". */
   const char *stored = key_slot(prov, 0);
-  int has = env_key_for(prov) != NULL || (stored && stored[0]);
+  int has = env_key_for(prov) != NULL || (stored && stored[0]) || named_endpoint_key(prov, NULL, NULL) != NULL;
   AUTH_UNLOCK();
   lua_pushboolean(L, has);
   return 1;
@@ -1401,6 +1453,11 @@ static int l_masked(lua_State *L) {
   const char *env = env_key_for(provider);
   const char *stored = key_slot(provider, 0);
   const char *key = env ? env : (stored ? stored : "");
+  int named = 0;
+  if (!key[0]) {
+    const char *nk = named_endpoint_key(provider, NULL, NULL);
+    if (nk) { key = env = nk; named = 1; }
+  }
   size_t n = strlen(key);
   if (n > 12) snprintf(out, sizeof(out), "%.6s******%s", key, key + n - 4);
   else if (n > 0) snprintf(out, sizeof(out), "************");
@@ -1416,7 +1473,7 @@ static int l_masked(lua_State *L) {
    * the whole value of the answer when it is the wrong one. */
   if (env) {
     char var[AUTH_NAME_MAX + 16];
-    snprintf(var, sizeof(var), "%s_API_KEY", provider);
+    snprintf(var, sizeof(var), "%s_API_KEY", named ? "anthropic" : provider);
     for (char *p = var; *p; p++) {
       if (*p >= 'a' && *p <= 'z') *p = (char) (*p - 'a' + 'A');
     }

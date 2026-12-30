@@ -315,6 +315,19 @@ it), `events [--count N] [--timeout S]` (one JSON line per event; it follows
 the stream until N events, S seconds or an interrupt),
 `hook <name> [json]`.
 
+A serve on another machine is paired once: `boggart serve pair` there prints a
+one-use link, and
+
+```sh
+boggart connect --pair 'http://HOST:PORT/#pair=CODE'
+```
+
+here redeems it and keeps the token in
+`$BOGGART_HOME/serve/remotes/HOST_PORT.token` (0600). Later `boggart connect`
+and `boggart thread --url` calls to that host and port use it when no other
+token is given. A link that was used or has expired exits 1 and leaves a token
+kept earlier alone.
+
 The token comes from `--token-file PATH`, `BOGGART_SERVE_TOKEN_FILE`,
 `BOGGART_SERVE_TOKEN`, or, for a loopback URL, the token file the serve on
 that port wrote under `$BOGGART_HOME/serve` (only when that listener wrote
