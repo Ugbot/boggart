@@ -7,13 +7,13 @@ and backlog across the wider 2026 field (Qwen Code, DeepSeek Harness, Devin,
 OpenCode) lives in [`feature-gaps.md`](./feature-gaps.md). This file is the
 **product** snapshot: TUI chrome, studio, permissions, MCP UX.
 
-Snapshot date: 2026-08-19, after the cTUI composer/complete work, studio shell
-chrome, shared `perm.lua`, and `/react`. The kernel verdict is the same in all
-three: **boggart already is that core**. The remaining gaps are chrome, policy,
-and distribution — not the agent loop.
+Snapshot date: 2026-08-19. What it says about boggart was checked against the
+code on 2026-12-30 and corrected; what it says about the other three was not
+checked again. The kernel verdict is the same in all three: **boggart already is
+that core**. The remaining gaps are polish and distribution, not the agent loop.
 
-Skip by design everywhere: voice, images, full vim, `keybindings.json`, OSC-8,
-rewind UI. Those are listed in [`tui-complete.md`](./tui-complete.md).
+The list once skipped by design (voice, images, vim, your own key bindings and
+going back to an earlier turn) has been built since. OSC-8 links have not.
 
 ---
 
@@ -39,42 +39,36 @@ what you *feel* in the terminal and in studio.
 Peer. Streaming tool loop, read/write/edit/shell, sessions + resume, headless,
 project-instructions file (`CLAUDE.md` / `AGENTS.md` / `BOGGART.md` loader).
 Boggart exceeds Codex on **runtime self-modification** and **native swarm**.
-Codex exceeds boggart on **OS jail + approval policy** and **multi-hunk patch**.
+Both have an OS sandbox, an approval policy and a multi-file `apply_patch`.
+Boggart's sandbox has no Windows backend ([sandbox](./sandbox.md)).
 
 ### TUI
 
 | Surface | Codex | boggart `--tui` |
 |---|---|---|
-| Composer (multiline, history, paste, Tab / `@` / `/`) | ✅ | ✅ (this cycle) |
-| Permission / sandbox bar | ✅ defining chrome | ❌ does not gate `run_tool` |
-| Status footer (mode, tokens, sandbox) | ✅ | ❌ |
-| Approvals state machine | ✅ | ❌ (policy lives in `lua/perm.lua`, unwired here) |
-| OS sandbox | ✅ | ❌ by design until the subprocess jail |
+| Composer (multiline, history, paste, Tab / `@` / `/`) | ✅ | ✅ |
+| Permission bar | ✅ defining chrome | ✅ Shift-Tab and `/mode`, one gate for every tool |
+| Status footer | ✅ mode, tokens, sandbox | ✅ mode; tokens through `/cost` and `/usage` |
+| Approvals | ✅ | ✅ (`lua/perm.lua`, `/toolpolicy`) |
+| OS sandbox | ✅ | ✅ Seatbelt and Landlock (`lua/jail.lua`); off by default in an interactive session |
 
-The composer caught up. The thing people notice in Codex — **a visible
-permission/sandbox mode you can cycle** — is still missing from the TUI.
+The composer and the permission bar caught up. What is left is the default:
+boggart does not put an interactive session's commands in the sandbox.
 
 ### Studio
 
 Studio is closer to Codex **desktop** than to the Codex TUI: AGENT / EDIT /
-FLEET, diffs, approval gate, recents rail, recipes, MCP add/edit. It still has
-no Seatbelt/Landlock, no `apply_patch`-grade atomic multi-file hunks, and no
-Codex-style escalation-from-sandbox prompts.
+FLEET / BMUX, diffs, approval gate, recents rail, recipes, MCP add/edit. It uses
+the same sandbox and the same `apply_patch` as the command line.
 
 ### Biggest holes vs Codex
 
-1. **No OS sandbox.** The capability boundary already jails Lua; `sys.exec` and
-   MCP stdio leave it. That is still the one C lift ([`comparisons.md` §2 and
-   §3](./comparisons.md)).
-2. **TUI permission bar.** Shared `perm.lua`; Shift-Tab and `/mode` on both
-   surfaces. Remaining Codex gap is the OS sandbox, not the mode chrome.
-3. Do **not** start an IDE extension or desktop clone to "match Codex." The
-   TUI bar + subprocess jail are the honest parity items.
+1. **The sandbox is off for interactive sessions**, and Windows has none.
+   Unattended runs have it on ([sandbox](./sandbox.md)).
+2. **Distribution.** Boggart has no published release, so you build it.
 
-**Bottom line.** Codex is the safer daily driver because of the jail. Boggart
-is the better kernel (mutable Lua, swarm). Matching Codex *as a product* is
-additive Lua for the permission bar, then C for Landlock/Seatbelt — not a
-rewrite.
+**Bottom line.** Codex is still the safer daily driver until boggart's sandbox is
+on by default. Boggart is the better kernel (mutable Lua, swarm).
 
 ---
 
@@ -104,7 +98,8 @@ stdio MCP, streamable HTTP).
 Peer on the loop. Goose's differentiator is **extensions as the growth path**
 (MCP-first); boggart's is **Lua `define_tool` + overlay** (MCP is one of the
 growth paths, not the only one). Swarm / FLEET is ahead of Goose's single-agent
-default. Goose is ahead on **provider matrix** (many vendors out of the box).
+default. Both work with many model providers (boggart's list is
+`lua/models.json`, shown by `boggart models`).
 
 ### TUI / CLI
 
@@ -130,17 +125,14 @@ the store.
 
 ### Biggest holes vs Goose
 
-1. **TUI now exposes the modes studio already had.** Shift-Tab and `/mode`
-   share `perm.lua`. Remaining Goose-like work is a configure wizard, not the
-   bar.
-2. **No OS sandbox** (same as vs Codex). Goose is also not Seatbelt-first;
-   Codex is the sandbox bar, Goose is the **mode + extensions** bar.
-3. **Provider picker / configure wizard.** Soft; overlay-mutable `api.lua` can
-   grow adapters, but Goose ships the menu.
+1. **Extensions as a product.** MCP servers can be added and edited in Studio;
+   there is no catalogue to browse.
+2. **A configure wizard in the terminal.** Studio's Welcome screen has one. The
+   command line has `/auth`, `/model` and `boggart doctor`.
 
 **Bottom line.** Goose is the template for **studio permissions and MCP
-extensions**. Copy the mode enum (done). Copy the TUI bar (not done). Do not
-build a plugin marketplace unless the studio configure flow is already boring.
+extensions**. The modes and the permission bar are copied. Do not build a plugin
+marketplace unless the studio configure flow is already boring.
 
 ---
 
@@ -179,7 +171,7 @@ Signature pieces (2026):
 | MCP | `bog.mcp`, `/mcp`, `mcp_add`; OAuth via `boggart mcp auth` or `/mcp auth` (auth code + PKCE, device grant, CIMD/DCR, sealed tokens, refresh, RFC 7009 revocation) |
 | `CLAUDE.md` | `BOGGART.md` / `AGENTS.md` / `CLAUDE.md` (`lua/prompt.lua`) + `boggart init` |
 | Worktrees | `git_worktree` skill + `worktree` tool |
-| Hooks | `lua/events.lua` + `on_event` — **nvim-style globs**, not CC's JSON + exit-2 gate |
+| Hooks | `lua/events.lua` + `on_event`: **nvim-style globs** in Lua, not JSON. A `tool:authorize` handler can deny a call |
 | Permissions | `lua/perm.lua` — **both surfaces**; TUI gates `run_tool` and draws the bar |
 | ReAct / loops | Inner Thought→Act→Obs; `/until`; `/react` |
 
@@ -219,33 +211,35 @@ Studio is the closer analogue to **Claude Code desktop / Cowork**, not the TUI.
 | Skills / MCP UI | recipes, MCP add/edit |
 | Subagents panel | FLEET + SwarmView |
 | Plan / hooks / marketplace | thinner; no plugin store |
-| Rewind, voice, Slack | no |
+| Rewind, voice, Slack | `/revert`; voice in a build with `BOGGART_VOICE=ON`; [Slack](./slack.md) through `boggart serve` |
 
-Studio is **ahead of the TUI** on permissions, sessions, MCP UX, and swarm. It
-is **behind Claude Code** on hooks-as-product, plan mode, marketplace, and the
-polished transcript.
+Studio is **ahead of the TUI** on sessions, MCP UX, and swarm. It is **behind
+Claude Code** on hooks-as-product, plan mode, marketplace, and the polished
+transcript.
 
 ### Permission model (important mismatch)
 
 Claude Code: **policy engine** (settings.json allow/deny/ask) + **mode** (how
 aggressive) + **hooks** (PreToolUse can veto).
 
-Boggart: **mode enum** in studio (`perm.lua`) + **Lua events** (can log/react,
-not a first-class deny channel like exit 2). TUI: **no gate**.
+Boggart: the **mode** (`perm.lua`) on every surface, **`/toolpolicy`** for a
+standing allow, ask or block per tool, permission **rules** on each agent, and
+**Lua events**, where a `tool:authorize` handler can deny a call.
 
-Goose-like **mode cycling** exists in studio; Claude Code-like **rules +
-bypass + plan** do not.
+Claude Code's one settings file of rules has no single equivalent, and plan mode
+belongs to a thread.
 
 ### Skills / agents
 
 - CC: drop `SKILL.md`, auto-loads, `/skills`.
-- Boggart: Lua modules in `lua/skills/`; markdown is an **import path**.
-  Power-user win, worse "just add a file" story.
+- Boggart: Lua modules in `lua/skills/`; a `SKILL.md` you already have for Claude
+  Code is picked up where it is ([use what you have](./use-what-you-have.md)) and
+  compiled to Lua, so markdown is an **import path**.
 
 - CC: named subagents with their own tools/prompts, foreground or background.
 - Boggart: swarm + `subagent` tool + FLEET. Similar **capability**, different
-  **UX** (no `/agents` wizard, no `--agent` fork flag on the CLI in the CC
-  sense).
+  **UX** (`/agents` shows the running fleet, it is not a wizard; no `--agent`
+  flag on the command line in the CC sense).
 
 ### Honest ranking
 
@@ -253,32 +247,24 @@ bypass + plan** do not.
 |---|---|
 | Agent runtime / tools / MCP / git | **Peer** (different language) |
 | Swarm / multi-agent | **Peer or stronger** (FLEET is a real UI) |
-| Studio | **Same category**, less polish, no marketplace/hooks product |
+| Studio | **Same category**, less polish, no marketplace |
 | cTUI composer | **Caught up** on input |
 | cTUI chrome + permissions + transcript | **Caught up** on chrome and permissions; transcript cards still thinner |
 
 Claude Code's remaining moat is **product chrome + permission/hook policy +
-distribution** (IDE, web, Slack), not the agent loop. Boggart's moat is
+distribution** (IDE, web), not the agent loop. Boggart's moat is
 **Lua-as-the-harness**.
 
 ---
 
 ## What to do with this
 
-If the goal is "feels like the peers," do **not** start with desktop clones,
-voice, or a plugin store.
-
-1. **TUI permission bar** — done (Shift-Tab / `/mode`, shared `perm.lua`).
-2. **TUI chrome** — done (`?`, footer mode, Esc interrupt, `/clear` `/compact`
-   `/cost` `/copy`, `!`, Ctrl-G). See [`tui-complete.md`](./tui-complete.md).
-3. **Transcript cards** — tool calls as blocks + diffs, not raw stream. The
-   remaining polish (thinking collapse in the TUI, in-transcript search).
-4. Then **hooks that can deny** (map `PreToolUse` → `events` + perm) if the
-   Claude Code security story matters, and the **subprocess jail** if the Codex
-   story matters.
+The list this file ended with is done: the permission bar, the terminal chrome,
+tool cards with folding and search, hooks that can deny a call, and the OS
+sandbox. What is left, by peer:
 
 | Peer | Their moat | Ours | Next honest step |
 |---|---|---|---|
-| Codex | OS sandbox + approvals | Lua mutability, swarm | Landlock/Seatbelt |
-| Goose | MCP extensions + mode UX | same modes on both surfaces | studio configure flow |
-| Claude Code | chrome, hooks, distribution | kernel + FLEET | transcript polish |
+| Codex | OS sandbox + approvals | Lua mutability, swarm | the sandbox on by default |
+| Goose | MCP extensions + mode UX | same modes on every surface | a catalogue of extensions |
+| Claude Code | chrome, distribution | kernel + FLEET | diffs in the transcript |
