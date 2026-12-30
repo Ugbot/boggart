@@ -125,6 +125,13 @@ function M.startup_phases(log,spawned,presented)
   rows[#rows+1]={phase='first_terminal_present',ns=presented,elapsed_ns=presented-previous}
   return rows
 end
+-- The sampler knows a PID and why it could not be measured, the caller which
+-- process that is: names maps PIDs to 'server', 'pty of pane 7' and so on.
+function M.sampler_failure(text,names)
+  text=tostring(text):gsub('%s+$','')
+  local pid=tonumber(text:match('cannot sample PID (%d+)'))
+  return 'sampler failed'..(pid and ' on the '..(names[pid]or 'unknown process')or '')..': '..text
+end
 function M.resources(before,after,roles)
   local prior,seen,rows,groups={},{},{},{}
   assert(#before.processes==#after.processes,'process count changed during idle sample')

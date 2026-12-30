@@ -189,11 +189,11 @@ local function studio(executable,dir,socket,n,app_home)
   end
   return p,out
 end
-local function snapshot(sampler,dir,pids)
+local function snapshot(sampler,dir,pids,names)
   local args={};for _,pid in ipairs(pids)do args[#args+1]=tostring(pid)end
   local p=spawn(sampler,args,dir,'sample')
   await(function()return p.done end,'native per-PID sampler',10000)
-  assert(p.code==0 and p.signal==0,'sampler failed: '..tostring(read(p.log)))
+  assert(p.code==0 and p.signal==0,measure.sampler_failure(read(p.log),names))
   local data=assert(json.decode(assert(read(p.log))));assert(#data.processes==#pids,'sampler omitted PID');return data
 end
 local function main()
@@ -272,11 +272,15 @@ local function main()
     local records,layout=setup(c,fixture,n);local ui,ready=studio(studio_bin,trial,socket,n,app_home)
     sleep(settle_ms)
     local pids,roles={server.pid,ui.pid},{[server.pid]='server',[ui.pid]='studio'}
-    for _,r in ipairs(records)do pids[#pids+1]=r.pid;assert(not roles[r.pid],'duplicate owned PID');roles[r.pid]='pty'end
+    local names={[server.pid]='server',[ui.pid]='Studio'}
+    for i,r in ipairs(records)do
+      pids[#pids+1]=r.pid;assert(not roles[r.pid],'duplicate owned PID')
+      roles[r.pid]='pty';names[r.pid]='pty of pane '..i..' of '..n
+    end
     local scenario={panes=n,attached=ready.attached,visible=1,studio=ready,layout=layout,raw={}}
     for i=1,idle_samples do
       check(server);check(ui)
-      local before=snapshot(sampler,trial,pids);sleep(idle_ms);local after=snapshot(sampler,trial,pids)
+      local before=snapshot(sampler,trial,pids,names);sleep(idle_ms);local after=snapshot(sampler,trial,pids,names)
       local result=measure.resources(before,after,roles);assert(result.roles.pty.count==n)
       scenario.raw[i]={before=before,after=after,usage=result}
     end

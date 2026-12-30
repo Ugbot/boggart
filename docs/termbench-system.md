@@ -100,7 +100,10 @@ Role sums do not deduplicate shared pages. The coordinator, sampler, OS window
 server and auxiliary processes outside those explicit PIDs are excluded.
 CPU is a user+system delta over each PID's actual monotonic sample interval,
 reported as percent of one CPU and summed by role. A PID identity change or a
-backwards CPU counter fails the sample. On macOS, `proc_pid_rusage` CPU Mach ticks
+backwards CPU counter fails the sample. A process that cannot be measured fails
+it too, and the message says which one (server, Studio, or the pty of pane N)
+and why: the system call failed, with its errno; it has exited; or it is running
+but reports no resident memory. On macOS, `proc_pid_rusage` CPU Mach ticks
 are converted using `mach_timebase_info`; RSS is bytes. On Linux, `/proc/PID/stat`
 CPU ticks use `_SC_CLK_TCK` and RSS pages use `_SC_PAGESIZE`. The sampler's CPU-burn
 self-test catches a missing timebase conversion. See Apple's

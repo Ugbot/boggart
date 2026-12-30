@@ -1636,7 +1636,7 @@ if(BOGGART_SANITIZER STREQUAL "none" AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
     PASS_REGULAR_EXPRESSION "scroll: [0-9.]+ MB/s below [0-9.]+ MB/s budget")
 endif()
 
-boggart_declare_lua_suites(termbench_pty termbench_measure)   # UNIX only
+boggart_declare_lua_suites(termbench_pty termbench_measure termbench_sampler)   # UNIX only
 if(UNIX)
   add_executable(termbench_pty tools/termbench/pty_fixture.c)
   set_target_properties(termbench_pty PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES)
@@ -1694,6 +1694,12 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
   boggart_apply_sanitizer(termbench_sample)
   add_test(NAME termbench_sample COMMAND termbench_sample --self-test)
   set_tests_properties(termbench_sample PROPERTIES TIMEOUT 10)
+  add_test(NAME termbench_sampler
+    COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/termbench_sampler
+      BMUX_SYSTEM_SAMPLER=$<TARGET_FILE:termbench_sample>
+      $<TARGET_FILE:boggart> --eval tests/termbench_sampler.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(termbench_sampler PROPERTIES TIMEOUT 60)
   if(TARGET boggart-studio)
     add_test(NAME termbench_system
       COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/termbench_system

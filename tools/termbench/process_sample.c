@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,29 +33,44 @@ static int convert(uint64_t ticks,uint64_t *ns) {
   if (whole*numerator>UINT64_MAX-fraction) return -1;
   *ns=whole*numerator+fraction;return 0;
 }
-static int sample(int pid,Sample *out) {
+/* Why a process cannot be measured, or NULL. Kept apart from the reading of
+ * it: a running process without resident memory cannot be made to order. */
+static const char *refusal(bool exited,uint64_t resident) {
+  if (exited) return "the process has exited";
+  if (!resident) return "the process is running but reports no resident memory";
+  return NULL;
+}
+/* 0, or -1 with the reason in why. */
+static int sample(int pid,Sample *out,char *why,size_t size) {
   *out=(Sample){.pid=pid};
 #if defined(__APPLE__)
   struct rusage_info_v0 info={0};
-  if (proc_pid_rusage(pid,RUSAGE_INFO_V0,(rusage_info_t *)&info)) return -1;
-  if (info.ri_proc_exit_abstime || !info.ri_resident_size) return -1;
-  if (convert(info.ri_user_time,&out->user_ns) || convert(info.ri_system_time,&out->system_ns)) return -1;
+  if (proc_pid_rusage(pid,RUSAGE_INFO_V0,(rusage_info_t *)&info)) {
+    int error=errno;snprintf(why,size,"proc_pid_rusage failed: %s (errno %d)",strerror(error),error);return -1;
+  }
+  const char *refused=refusal(info.ri_proc_exit_abstime!=0,info.ri_resident_size);
+  if (refused) { snprintf(why,size,"%s",refused);return -1; }
+  if (convert(info.ri_user_time,&out->user_ns) || convert(info.ri_system_time,&out->system_ns)) {
+    snprintf(why,size,"its CPU time is out of range");return -1;
+  }
   out->start_ticks=info.ri_proc_start_abstime;out->rss_bytes=info.ri_resident_size;
 #else
   char path[64],line[8192];
   snprintf(path,sizeof path,"/proc/%d/stat",pid);
-  FILE *f=fopen(path,"r");if (!f) return -1;
-  size_t n=fread(line,1,sizeof line-1,f);int failed=ferror(f);fclose(f);
-  if (failed || !n || n==sizeof line-1) return -1;
+  FILE *f=fopen(path,"r");size_t n=0;int failed=1,error=errno;
+  if (f) { errno=0;n=fread(line,1,sizeof line-1,f);failed=ferror(f);error=errno;fclose(f); }
+  if (failed || !n) { snprintf(why,size,"reading %s failed: %s (errno %d)",path,strerror(error),error);return -1; }
+  snprintf(why,size,"%s is not in the expected form",path);
+  if (n==sizeof line-1) return -1;
   line[n]=0;
   /* comm can contain spaces, newlines and parentheses; fields follow its LAST
    * closing parenthesis. Do not split the whole file on whitespace. */
   char *end=strrchr(line,')'),*save=NULL;
   if (!end || end[1]!=' ') return -1;
   char *token=strtok_r(end+2," \n",&save);unsigned field=3,found=0;
-  uint64_t user=0,system=0,pages=0;
+  uint64_t user=0,system=0,pages=0;bool exited=false;
   for (;token;token=strtok_r(NULL," \n",&save),field++) {
-    if (field==3 && (!strcmp(token,"Z") || !strcmp(token,"X"))) return -1;
+    if (field==3) exited=!strcmp(token,"Z") || !strcmp(token,"X");
     if (field!=14 && field!=15 && field!=22 && field!=24) continue;
     if (*token<'0' || *token>'9') return -1;
     errno=0;char *tail;uint64_t value=strtoull(token,&tail,10);
@@ -66,19 +82,25 @@ static int sample(int pid,Sample *out) {
     found++;
   }
   long page_size=sysconf(_SC_PAGESIZE);
-  if (found!=4 || page_size<=0 || !pages || pages>UINT64_MAX/(uint64_t)page_size) return -1;
+  if (found!=4 || page_size<=0 || pages>UINT64_MAX/(uint64_t)page_size) return -1;
+  const char *refused=refusal(exited,pages);
+  if (refused) { snprintf(why,size,"%s",refused);return -1; }
   out->rss_bytes=pages*(uint64_t)page_size;
-  if (convert(user,&out->user_ns) || convert(system,&out->system_ns)) return -1;
+  if (convert(user,&out->user_ns) || convert(system,&out->system_ns)) {
+    snprintf(why,size,"its CPU time is out of range");return -1;
+  }
 #endif
   out->sampled_ns=uv_hrtime();return 0;
 }
 static int self_test(void) {
-  Sample before,after;size_t rss=0;
-  if (sample((int)getpid(),&before) || uv_resident_set_memory(&rss) || !rss) return 1;
+  Sample before,after;size_t rss=0;char why[256];
+  if (refusal(false,1) || !strstr(refusal(true,1),"exited") || !strstr(refusal(true,0),"exited") ||
+      !strstr(refusal(false,0),"no resident memory")) return 1;
+  if (sample((int)getpid(),&before,why,sizeof why) || uv_resident_set_memory(&rss) || !rss) return 1;
   volatile uint64_t work=1;uint64_t start=uv_hrtime();
   while (uv_hrtime()-start<200000000) work=work*1664525+1013904223;
   (void)work;
-  if (sample((int)getpid(),&after)) return 1;
+  if (sample((int)getpid(),&after,why,sizeof why)) return 1;
   uint64_t cpu=after.user_ns+after.system_ns-before.user_ns-before.system_ns;
   /* This fails on Apple Silicon if Mach ticks are mislabeled nanoseconds.
    * Wide bounds tolerate a loaded test host; this is a units check, not a
@@ -106,7 +128,8 @@ int main(int argc,char **argv) {
     errno=0;char *tail;long pid=strtol(argv[i],&tail,10);
     if (errno || argv[i][0]<'0' || argv[i][0]>'9' || *tail || pid<1 || pid>INT_MAX) return 2;
     for (int j=0;j<i-1;j++) if (samples[j].pid==pid) return 2;
-    if (sample((int)pid,&samples[i-1])) { fprintf(stderr,"cannot sample live PID %ld\n",pid);return 1; }
+    char why[256];
+    if (sample((int)pid,&samples[i-1],why,sizeof why)) { fprintf(stderr,"cannot sample PID %ld: %s\n",pid,why);return 1; }
   }
   printf("{\"schema\":1,\"source\":\"%s\",\"cpu_timebase_numer\":%"PRIu64",\"cpu_timebase_denom\":%"PRIu64",\"processes\":[",source,numerator,denominator);
   for (int i=0;i<argc-1;i++) {

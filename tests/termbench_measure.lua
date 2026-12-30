@@ -24,6 +24,11 @@ after.processes[1].start_ticks=11;assert(not pcall(m.resources,before,after,{[1]
 after.processes[1].start_ticks=10;after.processes[1].user_ns=19
 assert(not pcall(m.resources,before,after,{[1]='server'}),'backwards CPU rejected')
 after.processes[1].user_ns=30;assert(not pcall(m.resources,before,after,{}),'unclassified PID rejected')
+local names={[41]='server',[42]='pty of pane 7 of 100'}
+assert(m.sampler_failure('cannot sample PID 42: the process has exited\n',names)
+  =='sampler failed on the pty of pane 7 of 100: cannot sample PID 42: the process has exited')
+assert(m.sampler_failure('cannot sample PID 43: x',names):find('unknown process',1,true))
+assert(m.sampler_failure('usage: x',names)=='sampler failed: usage: x'and m.sampler_failure(nil,names)=='sampler failed: nil')
 local overdue=m.progress_deadline(100,30,120)
 assert(not overdue(129,0)and not overdue(129,1),'progress restarts the stall clock')
 assert(not overdue(158,2),'slow but steady work outlives the stall limit')
