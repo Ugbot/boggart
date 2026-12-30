@@ -86,6 +86,29 @@ refuse it until you say to discard them. The branch stays unless you ask for it
 to go. `POST /threads/:id/cleanup` is for a branch that has landed: the
 worktree, the branch and the turn refs go, and one archive ref stays.
 
+## Claude Code asks once per repository, not per worktree
+
+Claude Code asks "Is this a project you created or one you trust?" the first
+time it is started by hand in a folder it does not know. A thread's worktree is
+a new folder every time, but it is not asked about every time: the answer is
+kept for the repository the worktree belongs to. Tried with Claude Code 2.1.282,
+an empty `HOME` and `CLAUDE_CONFIG_DIR`, and a stand-in API:
+
+| Started | What happened |
+|---|---|
+| `claude` in a worktree of a new repository | it asks; "No, exit" is selected, so a bare Enter ends it |
+| the same with a prompt, or with `--permission-mode acceptEdits` | it asks all the same, before the prompt is sent |
+| in that worktree, a second worktree and the main checkout, once one was answered "Yes" | it does not ask |
+| `claude` in another repository | it asks |
+| `claude -p` in a worktree of a new repository | it does not ask; it answers and exits 0 |
+
+While the question is on the screen no hook has run, not even `SessionStart`, so
+Fleet cannot tell it from a program that is still starting: the agent stays
+alive with nothing marked as waiting for you. If the first Claude Code agent in
+a repository does nothing, open its terminal and answer. To have it out of the
+way, run `claude` once in the main checkout. Boggart does not answer it, or
+write the answer into Claude Code's settings, for you.
+
 ## A walk through it
 
 ```sh
