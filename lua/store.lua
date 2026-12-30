@@ -1377,7 +1377,9 @@ end
 -- is a command the repository's config names, and searching code must not run
 -- one. The git call is
 -- pcall'd because proc.run yields, which is only valid under the scheduler; a
--- --eval/headless context falls through to the walk.
+-- --eval/headless context falls through to the walk. The second result is
+-- true when the list is git's and whole: a file it does not name is not one to
+-- index.
 local function code_file_list()
   local ok, r = pcall(function()
     return require("proc").run("git -c core.fsmonitor=false ls-files --cached --others --exclude-standard 2>/dev/null", 30)
@@ -1385,7 +1387,7 @@ local function code_file_list()
   if ok and r and r.code == 0 and type(r.out) == "string" and r.out:match("%S") then
     local files = {}
     for line in r.out:gmatch("[^\n]+") do files[#files + 1] = line end
-    return files
+    return files, #files <= CODE_MAX_FILES
   end
   local files, stack = {}, { "." }
   while #stack > 0 and #files < CODE_MAX_FILES do
@@ -1404,7 +1406,8 @@ local function code_file_list()
 end
 
 -- Rebuild/refresh the code index. opts.rebuild wipes it first; otherwise it is
--- incremental by mtime. Returns { indexed, skipped, total }.
+-- incremental by mtime, and forgets the files that are gone or are not ones to
+-- index any more. Returns { indexed, skipped, forgotten, total }.
 function M.code_reindex(opts)
   opts = opts or {}
   bog.db:exec(CODE_FTS)
@@ -1417,21 +1420,33 @@ function M.code_reindex(opts)
   for _, r in ipairs(bog.db:query("SELECT DISTINCT root FROM code_files WHERE root<>?", { root })) do
     if sys.stat(r.root) ~= "dir" then code_forget(r.root) end
   end
-  local indexed, skipped, total = 0, 0, 0
-  for _, path in ipairs(code_file_list()) do
+  local indexed, skipped, forgotten, total = 0, 0, 0, 0
+  local function forget(row)
+    bog.db:run("DELETE FROM code_index WHERE rowid=?", { row.fts_id })
+    bog.db:run("DELETE FROM code_files WHERE root=? AND path=?", { root, row.path })
+    forgotten = forgotten + 1
+  end
+  local files, whole = code_file_list()
+  -- the list waited for git, and another agent may have moved the process since
+  if code_root() ~= root then error("the working directory changed while the files were listed", 0) end
+  local listed = {}
+  for _, path in ipairs(files) do
     total = total + 1
     if total > CODE_MAX_FILES then break end
+    listed[path] = true
     local kind, mtime, size = sys.stat(path)
     if kind ~= "file" or code_skip_ext(path) or (size and size > CODE_MAX_BYTES) then
       skipped = skipped + 1
+      listed[path] = false
     else
-      local prev = bog.db:query("SELECT mtime, fts_id FROM code_files WHERE root=? AND path=?", { root, path })[1]
+      local prev = bog.db:query("SELECT path, mtime, fts_id FROM code_files WHERE root=? AND path=?", { root, path })[1]
       if prev and not opts.rebuild and tonumber(prev.mtime) == math.floor(mtime or 0) then
         skipped = skipped + 1
       else
         local data = bog.util.read_file(path)
         if not data or data:find("\0", 1, true) then
           skipped = skipped + 1
+          listed[path] = false
         else
           if prev then bog.db:run("DELETE FROM code_index WHERE rowid=?", { prev.fts_id }) end
           local ins = bog.db:run("INSERT INTO code_index(root, path, body) VALUES(?, ?, ?)", { root, path, data })
@@ -1442,7 +1457,11 @@ function M.code_reindex(opts)
       end
     end
   end
-  return { indexed = indexed, skipped = skipped, total = total }
+  for _, row in ipairs(bog.db:query("SELECT path, fts_id FROM code_files WHERE root=?", { root })) do
+    local at = listed[row.path]
+    if at == false or at == nil and (whole or sys.stat(root .. "/" .. row.path) ~= "file") then forget(row) end
+  end
+  return { indexed = indexed, skipped = skipped, forgotten = forgotten, total = total }
 end
 
 -- How many files the native index holds for this directory (0 = never built).

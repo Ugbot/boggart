@@ -50,6 +50,24 @@ local ok,err=xpcall(function()
   local edited=bog.store.code_search('revisionmarker',5)
   check(#edited==1 and edited[1].path=='tests/voice.lua','incremental index exposes changed content')
   check(#bog.store.code_search('',5)==0,'empty query returns no rows')
+  -- a file that is gone, or that is not one to index any more, is forgotten
+  write('src/gone.c','vanishingmarker one\n');write('src/grown.c','vanishingmarker two\n')
+  write('src/binary.c','vanishingmarker three\n');write('src/moved.c','vanishingmarker four\n')
+  bog.store.code_reindex({})
+  check(#bog.store.code_search('vanishingmarker',9)==4,'four files are indexed')
+  assert(uv.fs_unlink('src/gone.c'));assert(uv.fs_rename('src/moved.c','src/arrived.c'))
+  write('src/grown.c',('vanishingmarker '):rep(40000));write('src/binary.c','vanishingmarker\0')
+  for _,p in ipairs{'src/grown.c','src/binary.c'}do assert(uv.fs_utime(p,os.time()+4,os.time()+4))end
+  local r4=bog.store.code_reindex({})
+  local left=bog.store.code_search('vanishingmarker',9)
+  check(#left==1 and left[1].path=='src/arrived.c','a reindex leaves the one that is still there ('..#left..')')
+  check(r4.forgotten==4,'and says how many it forgot ('..tostring(r4.forgotten)..')')
+  check(#bog.db:query("SELECT fts_id FROM code_files WHERE path LIKE 'src/%' AND fts_id NOT IN (SELECT rowid FROM code_index)")==0
+    and bog.store.code_index_count()==6,'with nothing left over in either table')
+  for _,p in ipairs{'src/arrived.c','src/grown.c','src/binary.c'}do assert(uv.fs_unlink(p))end
+  local said=bog.tools.registry.code_index.run({})
+  check(said:find('1 forgotten',1,true),'the tool says so too: '..said)
+  check(bog.store.code_index_count()==5,'the fixture is as it was')
   local out=bog.tools.run('code_search',{query='whisper voice',limit=5})
   check(type(out)=='string' and out:find('src/lvoice.c',1,true),'tool returns the native fixture result')
   check(out:find('native bm25',1,true),'tool labels the native backend')
@@ -74,6 +92,36 @@ local ok,err=xpcall(function()
   sys.rmtree(fixture2)
   bog.store.code_reindex({})
   check(#bog.db:query("SELECT DISTINCT root FROM code_files")==1,'a removed checkout is dropped from the index')
+  -- in a repository git's list decides: a file it ignores now goes too
+  local proc=require('proc')
+  assert(sys.mkdir_p(fixture2));assert(uv.chdir(fixture2))
+  local done
+  local step=coroutine.create(function()
+    assert(proc.run('git init -q .',30).code==0)
+    write('kept.txt','repomarker kept\n');write('notes.txt','repomarker private\n')
+    bog.store.code_reindex({})
+    check(#bog.store.code_search('repomarker',9)==2,'both files of a repository are indexed')
+    write('.gitignore','notes.txt\n')
+    bog.store.code_reindex({})
+    local now=bog.store.code_search('repomarker',9)
+    check(#now==1 and now[1].path=='kept.txt','one that is ignored now is forgotten ('..#now..')')
+    -- the list could not be had: what is there stays, what is not goes
+    local run=proc.run;proc.run=function()return {code=124,out=''}end
+    assert(sys.mkdir_p('build'));write('build/made.txt','repomarker made\n')
+    proc.run=run;bog.store.code_reindex({});proc.run=function()return {code=124,out=''}end
+    assert(uv.fs_unlink('kept.txt'));assert(uv.fs_unlink('notes.txt'))
+    bog.store.code_reindex({});proc.run=run
+    now=bog.store.code_search('repomarker',9)
+    check(#now==1 and now[1].path=='build/made.txt','without the list only what is gone is forgotten')
+    done=true
+  end)
+  bog.sched=bog.sched or require('sched')
+  bog.sched.add('codesearch',step)
+  local t0=os.time()
+  while coroutine.status(step)~='dead'and os.time()-t0<60 do bog.sched.resume_ready();uv.run('nowait');uv.sleep(1)end
+  check(done,'the repository steps ran to their end')
+  check(bog.db:query("SELECT COUNT(*) AS n FROM code_files WHERE root=?",{uv.cwd()})[1].n>=1,'in their own checkout')
+  assert(uv.chdir(fixture))
   check(type(bog.tools.registry.code_search.fallback_chain)=='table','tool chain remains introspectable')
 end,debug.traceback)
 assert(uv.chdir(original))

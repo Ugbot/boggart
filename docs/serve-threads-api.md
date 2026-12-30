@@ -1467,6 +1467,11 @@ thread's turn runs, the session and the directory of the serve are that turn's:
 the thread is unarchived and checked, and enters its worktree when its own next
 turn starts (`sid` is `null` when it has had none).
 
+Threads of different repositories share one serve. Each turn's system prompt
+names its thread's worktree and the repository that is of, and holds that
+repository's instruction files; a child with a worktree of its own is told that
+one.
+
 ### Metadata and removal
 
 PATCH accepts exactly `title` (1 to 200 characters), `pinned`, `settled` and

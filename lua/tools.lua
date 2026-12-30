@@ -3802,7 +3802,7 @@ M.register("reload_tools", {
 -- best backend available, degrading gracefully when the MCP server is down.
 M.register("code_index", {
   description = "Build or refresh boggart's native bm25 index of the working tree's source "
-    .. "files (the fallback backend for code_search). Incremental by default; pass "
+    .. "files (the fallback backend for code_search), and forget files that are gone. Incremental by default; pass "
     .. "rebuild=true to wipe and reindex from scratch. Usually unnecessary -- code_search "
     .. "builds it on first use -- but handy after a large checkout.",
   input_schema = { type = "object", properties = {
@@ -3813,8 +3813,8 @@ M.register("code_index", {
     end
     local ok, res = pcall(bog.store.code_reindex, { rebuild = a and a.rebuild })
     if not ok then return M.err(M.ERR.runtime, "code_index failed: " .. tostring(res)) end
-    return string.format("Indexed %d file(s): %d (re)indexed, %d unchanged. code_search is ready.",
-      res.total, res.indexed, res.skipped)
+    return string.format("Indexed %d file(s): %d (re)indexed, %d unchanged, %d forgotten. code_search is ready.",
+      res.total, res.indexed, res.skipped, res.forgotten)
   end,
 })
 

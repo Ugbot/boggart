@@ -179,16 +179,37 @@ end
 --
 -- Deliberately last and uncached: it is small, and it is the one part of the
 -- prompt that can change mid-session, so it must not sit inside a cached block.
-function M.place()
-  local cwd = sys.cwd()
-  -- The cached root only. Computing it runs git, and a system prompt is built
-  -- from places that cannot absorb a subprocess yield; whichever tool needed
-  -- the root will have filled the cache already.
-  local root = bog.tools and bog.tools.project_root_cached
-    and bog.tools.project_root_cached()
-  local text = "# Where you are\nWorking directory: " .. cwd
+--
+-- One serve runs threads of several repositories, and a child may have a
+-- worktree of its own, so all of it is worked out from where this agent (rec)
+-- works, at every build.
+local function where(rec)
+  local own = type(rec) == "table" and rec.workdir
+  return type(own) == "string" and own ~= "" and own or sys.cwd()
+end
+
+-- The checkout `dir` is in. Not tools.project_root: that one runs git, which a
+-- prompt cannot wait for where it is built, and is kept for the life of the
+-- process, so every thread was told the repository of whichever asked first.
+local function root_at(dir) return require("mcpconfig").root_of(dir) end
+
+-- The repository the checkout `root` is a linked worktree of, or nil.
+local function worktree_of(root)
+  if sys.stat(root .. "/.git") ~= "file" then return nil end
+  local common = (require("jail").git_roots(root)[2] or ""):match("^(.+)/objects$")
+  return common and (common:match("^(.+)/%.git$") or common)
+end
+
+function M.place(rec)
+  local cwd = where(rec)
+  local root = root_at(cwd)
+  local text = "# Where you are\nWorking directory: " .. tostring(cwd)
   if root and root ~= cwd then
     text = text .. "\nProject root (git): " .. root
+  end
+  local repo = root and worktree_of(root)
+  if repo then
+    text = text .. "\nRepository: " .. repo .. " (you are in a git worktree of it: work here, not there)"
   end
   text = text .. "\nRelative paths in read/write/edit/list/bash resolve here."
   -- Search goes to LLM Station while its link is up. Checked with up(), which
@@ -218,12 +239,9 @@ end
 -- files sent to the model. The user's files may import from the home
 -- directory. Neither imports a credential.
 --
--- Uses project_root_cached (never project_root): building the prompt happens
--- where a subprocess yield is illegal, and the cache is already warm by then --
--- the same rule M.place() follows. Bounded so a runaway file cannot swamp the
--- prompt, and free of anything that varies between calls: the same files make
--- the same bytes. Read with the real io because this is trusted harness code,
--- not a model-written body.
+-- Bounded so a runaway file cannot swamp the prompt, and free of anything that
+-- varies between calls: the same files make the same bytes. Read with the real
+-- io because this is trusted harness code, not a model-written body.
 local PROJECT_FILES = { "BOGGART.md", "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md" }
 local PROJECT_MAX = 32 * 1024      -- one file, with what it imports
 local INSTRUCTIONS_MAX = 64 * 1024 -- all of them
@@ -317,9 +335,9 @@ local function load_instructions(path, ctx, depth)
   return text
 end
 
--- project_instructions() -> text, names | nil. names lists the files used, in
--- order, joined with ", ".
-function M.project_instructions()
+-- project_instructions(rec) -> text, names | nil. names lists the files used,
+-- in order, joined with ", ".
+function M.project_instructions(rec)
   local seen, parts = {}, {}
   local function take(path, name, title, allow, where)
     local text = load_instructions(path, { allow = allow, where = where, seen = seen, tries = 0 }, 0)
@@ -346,9 +364,9 @@ function M.project_instructions()
   end
 
   -- the project's: every directory from its root to the working directory
-  local cwd = canon(sys.cwd())
-  local root = bog.tools and bog.tools.project_root_cached and bog.tools.project_root_cached()
-  root = root and root ~= "" and canon(root) or cwd and require("mcpconfig").root_of(cwd)
+  local dir = where(rec)
+  local cwd, root = canon(dir), root_at(dir)
+  root = root and canon(root)
   local dirs = { root }
   if cwd and root and under(cwd, root) then
     local d = root == "/" and "" or root
@@ -580,7 +598,7 @@ function M.agent_system(rec)
   if mcp_note then blocks[#blocks + 1] = { type = "text", text = mcp_note } end
   local frame = M.project_frame()
   if frame then blocks[#blocks + 1] = { type = "text", text = frame } end
-  local proj = M.project_instructions()
+  local proj = M.project_instructions(rec)
   if proj then blocks[#blocks + 1] = { type = "text", text = proj } end
   -- Frozen per session. A `remember` mid-session used to change this block, and
   -- every token after it -- the tool schemas a local server renders after the
@@ -599,7 +617,7 @@ function M.agent_system(rec)
   end
   blocks[#blocks + 1] = { type = "text",
     text = "# Memory (durable, from earlier sessions)\n" .. index }
-  blocks[#blocks + 1] = { type = "text", text = M.place() }
+  blocks[#blocks + 1] = { type = "text", text = M.place(rec) }
   return blocks
 end
 

@@ -1,6 +1,6 @@
 -- prompt.lua -- the project-instructions file loader (lua/prompt.lua): the
 -- per-repo steering file (BOGGART.md / AGENTS.md / CLAUDE.md) injected into the
--- system prompt. Driven by pointing project_root_cached at a throwaway dir.
+-- system prompt. Driven from inside a throwaway checkout.
 local prompt = require("prompt")
 
 local passed, failed = 0, 0
@@ -14,9 +14,10 @@ sys.mkdir_p(dir)
 local function write(name, s) local f = assert(io.open(dir .. "/" .. name, "w")); f:write(s); f:close() end
 local function rm(name) os.remove(dir .. "/" .. name) end
 
--- Point the project root at our throwaway dir for the duration.
-local saved = bog.tools.project_root_cached
-bog.tools.project_root_cached = function() return dir end
+-- Work in our throwaway checkout for the duration.
+local started_in = require("uv").cwd()
+sys.mkdir_p(dir .. "/.git")
+require("uv").chdir(dir)
 
 -- nothing present
 ok(prompt.project_instructions() == nil, "no file -> nil")
@@ -64,7 +65,7 @@ ok(has_proj(prompt.system()), "system() includes the block when present")
 do
   local uv = require("uv")
   local home = os.getenv("HOME")
-  local cwd, userdir = uv.cwd(), bog.userdir
+  local cwd, userdir = started_in, bog.userdir
   dir = uv.fs_realpath(dir)
   local function put(path, s)
     sys.mkdir_p(path:match("^(.*)/"))
@@ -183,7 +184,7 @@ do
 end
 
 
-bog.tools.project_root_cached = saved
+require("uv").chdir(started_in)
 sys.rmtree(dir)
 
 -- ---- one shared, stable head (prefix caching) -------------------------------
