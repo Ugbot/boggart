@@ -44,7 +44,9 @@
 -- A run can be watched (BBONE-175): run:start, run:output, run:tool_call and
 -- run:end on the bus, and serve's GET /runs, GET /runs/<id> and
 -- POST /runs/<id>/cancel (M.install). Watchers get heads of the intent and the
--- program, never the program itself, all through the credential scanner.
+-- program, never the program itself, all through the credential scanner. The
+-- run's lua call is an invocation like any other: its events, its evidence and
+-- its log row carry the program as the inbox shows it (M.program_view).
 --
 -- Output is paged by bytes: each reply carries at most page_bytes of the
 -- run's output from its cursor, with has_more and next_cursor; the run's
@@ -188,6 +190,17 @@ local function head(text)
   if type(text) ~= "string" then return nil end
   local clean = require("secretscan").redact((slice(text, 1, 4096)))
   return (slice((clean:gsub("[%z\1-\8\11-\31\127]", "?")), 1, M.HEAD_BYTES))
+end
+
+-- program_view(program) -> the program as the approval inbox shows it, and as
+-- events, the evidence and the invocation log carry it (BBONE-225): control
+-- bytes and credentials out, cut at PROGRAM_MAX bytes.
+M.PROGRAM_MAX = 4000
+function M.program_view(program)
+  if type(program) ~= "string" then return nil end
+  local clean = require("threadsource").clean
+  -- cut far past what is shown first, so the scan's own cost is bounded
+  return clean(require("secretscan").redact(clean(program, 8 * M.PROGRAM_MAX)), M.PROGRAM_MAX)
 end
 
 local function emit(name, run, data)
@@ -423,6 +436,10 @@ local function park_hooks(run, program)
       rec.serve_job, rec.session = "exec:" .. run.id, "exec:" .. run.id
       rec.agent_id, rec.agent_name = "exec:" .. run.id, "code mode"
       rec.run_id, rec.program = run.id, program
+      -- the ask for the program itself, when a rule has one approved
+      if type(rec.input) == "table" and rec.input.code == program then
+        rec.shown_input = { code = M.program_view(program) }
+      end
       rec.deadline = os.time() + math.ceil(limit)
     end,
     on_ask = function(rec)
@@ -552,6 +569,7 @@ local function start(ctx, st, a)
   -- the headless rules are asked.
   local hooks = parks(ctx) and park_hooks(run, a.program) or {}
   hooks.context = require("invoke").code_mode_context()
+  hooks.shown_input = { code = M.program_view(a.program), timeout_ms = run_ms }
   -- a token that is a principal's: the run is that one's, not the serve's
   hooks.principal = run.caller.token and run.caller.principal or nil
   local gate = ctx.workspace and elsewhere(ctx.workspace, hooks) or perm.state()

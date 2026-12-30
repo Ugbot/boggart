@@ -1533,7 +1533,7 @@ local function install_bridge()
     local okj, payload = pcall(json.encode, {
       event = name,
       at = os.time(),
-      data = (type(data) == "table") and data or { value = tostring(data) },
+      data = (type(data) == "table") and bog.events.recorded(data) or { value = tostring(data) },
     })
     if not okj then return end
     ring_seq = ring_seq + 1

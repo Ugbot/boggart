@@ -294,12 +294,7 @@ local function args_view(input)
   return next(out) ~= nil and out or nil
 end
 -- The code-mode program a call came from, the same way.
-M.PROGRAM_MAX = 4000
-local function program_view(s)
-  if type(s) ~= "string" then return nil end
-  local clean = require("threadsource").clean
-  return clean(require("secretscan").redact(clean(s, 8 * M.PROGRAM_MAX)), M.PROGRAM_MAX)
-end
+local function program_view(s) return require("mcpcode").program_view(s) end
 local function credential_label(c) return type(c) == "table" and type(c.label) == "string" and c.label or nil end
 
 local function fleet_registry()

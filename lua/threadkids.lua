@@ -143,6 +143,16 @@ function M.prepare(p)
   return kid
 end
 
+-- tree_dir(parent_agent) -> a path like the one prepare() would give a
+-- worktree = true child of that agent, for asking the permission rules about
+-- it before there is one (perm.foreign_spawn).
+function M.tree_dir(parent_agent)
+  local parent = M.parent_thread_for(parent_agent)
+  local okg, row = pcall(function() return parent and TS().get(parent) end)
+  local repo = okg and row and row.repo
+  return TS().canon(type(repo) == "string" and TS().default_path(repo, "child") or TS().worktrees_root() .. "/child")
+end
+
 -- busy(tid) -> why | nil: an agent of this process works in the child thread
 -- tid. Nothing may remove its worktree, archive it or run an op in it then:
 -- the agent's next write would make the removed directory again, in no git

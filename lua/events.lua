@@ -137,7 +137,7 @@ M.EVENTS = {
   ["turn:end"]         = "{ session, stop }  stop = end_turn/max_tokens/refusal/...",
   ["turn:error"]       = "{ session, message, kind }  kind is set for typed api errors (api.ERR.*)",
   ["tool:before"]      = "{ session, name, input, invocation_id }  observation; input is an isolated copy",
-  ["tool:authorize"]   = "{ session, name, input, invocation_id }  return deny to veto; distinct from observation",
+  ["tool:authorize"]   = "{ session, name, input, shown?, invocation_id }  return deny to veto; distinct from observation. shown: write this down, not input (events.recorded)",
   ["mcp:down"]         = "{ server, reason }  an MCP server went away; its tools stay and its next call reconnects",
   ["mcp:up"]           = "{ server, tools }  a server that went away is connected again",
   ["mcp:tools_changed"] = "{ server, added, removed }  a server's tool list was re-read (tools/list_changed)",
@@ -393,6 +393,16 @@ function M.emit(name, data)
   state.depth = state.depth - 1
   if outer_error ~= nil then error(outer_error, 0) end
   return fired
+end
+
+-- recorded(data) -> what a handler that writes events down, or sends them out
+-- of the process, takes: `shown`, where the event has one, in place of `input`.
+function M.recorded(data)
+  if type(data) ~= "table" or data.shown == nil then return data end
+  local out = {}
+  for k, v in pairs(data) do out[k] = v end
+  out.input, out.shown = data.shown, nil
+  return out
 end
 
 -- ask(name, data) -> answer | nil

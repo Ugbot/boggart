@@ -555,7 +555,12 @@ function M.call(context, name, args, options)
   -- of the arguments. Control routes pass a summary, because their arguments
   -- are the HTTP request -- prompt text, webhook bodies -- and those events
   -- reach every /events client (BTEAM-24). The call itself still gets args.
-  local observed_input = options.observed_input or args
+  -- options.shown_input: the same for arguments a policy may have to read, a
+  -- code-mode program (BBONE-225): a tool:authorize handler gets them as they
+  -- are, with this beside them as `shown`, which is what is written down
+  -- (events.recorded). The evidence record and the log keep what was observed.
+  local shown_input = options.shown_input
+  local observed_input = options.observed_input or shown_input or args
   if sys.memcapable and not sys.memcapable() then
     local binding=bindings[options.registry or loaded_tools]
     local descriptor=binding and binding.resolve(name)
@@ -588,7 +593,7 @@ function M.call(context, name, args, options)
   correlation.correlation_id=id
   local invocation_log=require('invocation_log')
   local started_at=invocation_log.now()
-  local span=evidence.begin("invocation",correlation,{name=name,args=args,operation_id=options.operation_id or id})
+  local span=evidence.begin("invocation",correlation,{name=name,args=observed_input,operation_id=options.operation_id or id})
   local prior_evidence=evidence_active[k]
   -- The call path is the chain of tool names from the outermost invocation on
   -- this coroutine (inherited coroutines share it), e.g. "lua/bash".
@@ -797,7 +802,8 @@ function M.call(context, name, args, options)
     end
     local has_live=false;for _,s in ipairs(states) do if s.live then has_live=true;break end end
     local live_signature=has_live and admission_signature(chain(joined))
-    local veto = events.ask('tool:authorize',{session=session_id,name=name,tool=name,input=copy(observed_input),invocation_id=id},{fail_closed=true})
+    local veto = events.ask('tool:authorize',{session=session_id,name=name,tool=name,input=copy(options.observed_input or args),
+      shown=copy(shown_input),invocation_id=id},{fail_closed=true})
     if veto == 'deny' or type(veto)=='table' and veto.deny then
       return nil,failure('permission_error',type(veto)=='table' and veto.reason or 'authorization hook refused call')
     end

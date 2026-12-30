@@ -3361,7 +3361,8 @@ local function tool_lua(a)
   local chunk, err = load("return " .. code, "@lua", "t", env)
   sources["@lua"] = "return " .. code
   if not chunk then chunk, err = load(code, "@lua", "t", env); sources["@lua"] = code end
-  if not chunk then return "Tool error: lua compile: " .. tostring(err) end
+  -- Lua quotes the token it stopped at, which can be the whole of a long line
+  if not chunk then return "Tool error: lua compile: " .. require("threadsource").clean(err, 400) end
 
   local budget, budget_failed, late = 0, false, false
   local clock = run_clock(M.deadline_ms(a.timeout_ms))

@@ -2721,6 +2721,8 @@ if(NOT WIN32)
   # boggart_run/sessions/transcript) and serve's bearer-gated /mcp (BTEAM-57/58)
   # mcp_code_inbox: a gated call of a code-mode program on POST /mcp/code parks
   # in the approval inbox and the run goes on through wait (BBONE-173)
+  # mcp_code_program: no event, record or log of a serve carries such a program
+  # except redacted and cut, as the inbox shows it (BBONE-225)
   # openapi_spec: docs/openapi.json against the route table both ways, GET
   # /openapi.json, and sdk/python driving /prompt and /threads (BTEAM-83)
   # connect: `boggart connect` over a socket and TCP (BTEAM-21)
@@ -2732,6 +2734,8 @@ if(NOT WIN32)
   # permission mapping, deliverables, deadline and budget kills (BSWARM-14/38)
   # spawn_foreign_ask: in smart mode an edit-capable foreign spawn parks an
   # approval first; deny runs nothing, allow runs it with no allow list
+  # spawn_foreign_where: such a child starts in the calling agent's own worktree
+  # when its rules allow that and nothing else, and not outside it (BBONE-225)
   # usage_route: GET /usage and /usage over a seeded store and a live turn (BMUX-212)
   # thread_tool_output: a thread bash call streams tool:output and reports its exit code (BMUX-223)
   # thread_commands: project commands through the trust gate and perm, in a worktree terminal (BMUX-53)
@@ -2762,8 +2766,8 @@ if(NOT WIN32)
   # embedsource: vectors from a local server or a model file, indexed by a serve
   # in steps and across a restart (BBONE-133)
   foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
-          thread_resume thread_resume_busy serve_thread_place serve_drain waitpoint_reenter serve_pair mcp_serve mcp_code_inbox openapi_spec connect thread_move service_cli spawn_foreign_backend
-          spawn_foreign_ask usage_route thread_tool_output thread_commands tracker_routes fleet_actions
+          thread_resume thread_resume_busy serve_thread_place serve_drain waitpoint_reenter serve_pair mcp_serve mcp_code_inbox mcp_code_program openapi_spec connect thread_move service_cli spawn_foreign_backend
+          spawn_foreign_ask spawn_foreign_where usage_route thread_tool_output thread_commands tracker_routes fleet_actions
           thread_reuse_worktree serve_overlay_rules serve_sessions thread_held_prompt
           serve_token_log spawn_machine spawn_split goal_split trigger_github embedsource)
     add_test(NAME ${_tfs}

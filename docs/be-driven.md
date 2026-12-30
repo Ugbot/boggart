@@ -269,7 +269,9 @@ A row has `run_id`, `task_id`, `log_run_id` (its task's calls in
 `remaining_ms` while it runs, `calls`, `refused`, `output_bytes`, `error`
 (`{kind, message}`) and, when it was stopped here, `cancelled_by`. The
 intent, goal and program are shown to their first 200 bytes, with credentials
-redacted. A read-scoped token may look, gets the first 2 KB of an output and no
+redacted. No event, evidence record or log row carries more of the program than
+the approval inbox shows: its first 4000 bytes, credentials redacted. A
+read-scoped token may look, gets the first 2 KB of an output and no
 cursor, and cannot cancel. The runs are the ones `wait` still knows: `end_task`
 forgets its task's runs here too, the oldest finished runs go past 64, and a
 restart starts empty. A serve that stops (SIGTERM, `POST /shutdown`) stops its

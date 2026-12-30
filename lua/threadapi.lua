@@ -3720,7 +3720,7 @@ function M.start(opts)
   handles[#handles + 1] = ev.on("serve:done", on_done, { desc = "threadapi: turn end", source = "threadapi.lua" })
   handles[#handles + 1] = ev.on("*", function(name, data)
     local tid = thread_of(name, data)
-    if tid then record(tid, name, data) end
+    if tid then record(tid, name, ev.recorded(data)) end
     -- a thread that ended by any path (archive, land cleanup, removal) closes
     -- its idle terminals (BMUX-203); only threads holding one are looked up
     if tid and name:find("^thread:") and name ~= "thread:terminals_closed" and TT().has(tid) then

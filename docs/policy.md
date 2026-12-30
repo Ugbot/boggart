@@ -271,7 +271,14 @@ profile, never an argv (docs/testrun.md, "Permission class").
 
 `spawn` is `mediated` because a Boggart child runs at most at its parent's
 mode and its own calls are gated one by one; a foreign agent (`backend=claude`
-or `codex`), which is not, is judged separately and asks. `kv` and `sql` are
+or `codex`), which is not, is judged separately and asks. When that agent can
+edit, the write, edit and bash rules are asked about the directory it would
+start in: the calling agent's own (its worktree, or the thread's checkout), or
+the new tree with `worktree = true`. An agent whose rules allow its worktree and
+nothing else can start one there, and is refused one anywhere else. A place
+outside the calling agent's workspace asks, in auto mode too, as a write there
+does. What the agent then does is held by its own CLI, not by the
+[OS jail](sandbox.md). `kv` and `sql` are
 `write` because they can write any key, the stored permission mode among them.
 A write to a `config.*` key (a `kv` set or del, or an `sql` statement that
 mutates the `kv` table) asks in every mode, even after an "always" for `kv` or

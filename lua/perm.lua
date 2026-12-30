@@ -2512,18 +2512,45 @@ end
 --     mode, approve_all or the human's own "always" for spawn (tool_policy)
 --     skip that ask; a rule allowing spawn does not, nor does an "always"
 --     given for bash or write.
+-- "Write" and "edit" are asked about where the child would work, not about the
+-- process's directory (BBONE-225): an agent whose rules allow its own worktree
+-- and nothing else may start one there and nowhere else. The place is worked
+-- out as the spawn tool does it, never read from the call. When it is outside a
+-- state's workspace that state asks, in auto mode too, as it does about a write
+-- there: the child of a worktree child may be running in another checkout. A
+-- tree made for the child is its own, so only the rules are asked about it.
+--
+-- foreign_dirs(input, ws) -> the directory a child of this call would start in,
+-- and the place of its own tree when it may get one
+local function foreign_dirs(input, ws)
+  local T = require("tools")
+  local here = ws or (sys and sys.cwd and sys.cwd()) or "."
+  -- on a worker the tool is a stub: main runs it and judges the place, which
+  -- this state may not know
+  if (T.registry.spawn or {}).on_main then return T.agent_workdir() or here end
+  local okd, dir = pcall(T.bash_dir)
+  if not (okd and type(dir) == "string" and dir ~= "") then dir = here end
+  local tree = input.worktree
+  if tree == nil then tree = require("tools_swarm").worktree_default() end
+  if tree ~= true then return dir end
+  return dir, require("threadkids").tree_dir(bog.sched and bog.sched.current())
+end
+
 function M.foreign_spawn(input, st)
   if type(input) ~= "table" then return nil end
   local FA = require("foreignagent")
   local backend = input.backend
   if not (type(backend) == "string" and FA.FOREIGN[backend]) then return nil end
   if not FA.can_edit(st.mode, input.perms) then return nil end
-  local ws = type(st.workspace) == "string" and st.workspace or (sys and sys.cwd and sys.cwd()) or "."
-  local probes = {
-    { "write", { path = ws .. "/.boggart-foreign-agent" } },
-    { "edit", { path = ws .. "/.boggart-foreign-agent" } },
-    { "bash", { command = "(" .. backend .. " agent)" } },
-  }
+  local ws = type(st.workspace) == "string" and st.workspace ~= "" and st.workspace or nil
+  local dir, tree = foreign_dirs(input, ws)
+  local probes = { { "bash", { command = "(" .. backend .. " agent)" } } }
+  for _, d in ipairs({ dir, tree or dir, ws or dir }) do
+    -- as a write there is judged: by where it lands, links followed
+    local file = { path = (M.target_of(d) or d) .. "/.boggart-foreign-agent" }
+    probes[#probes + 1] = { "write", file }
+    probes[#probes + 1] = { "edit", file }
+  end
   for _, p in ipairs(probes) do
     local n, inp = p[1], p[2]
     local v = M.policy_for(n, st)
@@ -2536,11 +2563,16 @@ function M.foreign_spawn(input, st)
         .. "spawn it read-only: perms={edit={[\"*\"]=\"deny\"},bash={[\"*\"]=\"deny\"}}", backend, n)
     end
   end
+  local shown = printable(dir)
+  if ws and input.worktree ~= true and st.guards ~= false and not st.approve_all and M.outside_workspace(dir, ws) then
+    return "ask", string.format("a %s agent that can edit and run commands in %s, outside the workspace", backend, shown)
+  end
   if st.mode == "auto" or st.approve_all or M.explicit_entry(st, "spawn") == "allow" then
     return nil
   end
-  return "ask", string.format("a %s agent that can edit and run commands in its directory, "
-    .. "outside the per-call approval Boggart's own tools get", backend)
+  return "ask", string.format("a %s agent that can edit and run commands in its directory (%s), "
+    .. "outside the per-call approval Boggart's own tools get", backend,
+    input.worktree == true and "a worktree of its own" or shown)
 end
 
 -- The calls a choose menu's options would make, as {name, input} pairs.
@@ -2712,7 +2744,7 @@ function M.track(rec, opts)
   if rec.durable and M.waitpoints then pcall(M.waitpoints.park, rec) end
   if ev and ev.any("permission:ask") then
     local input = {}
-    for k, v in pairs(rec.input or {}) do input[k] = v end
+    for k, v in pairs(rec.shown_input or rec.input or {}) do input[k] = v end
     ev.emit("permission:ask", { session = rec.session, request_id = rec.request_id,
       tool = rec.name or rec.tool, summary = rec.summary, input = input,
       why = rec.why, agent_id = rec.agent_id, diff = M.ask_diff(rec) })
@@ -3154,6 +3186,8 @@ function M.wrap_run(run, st, hooks)
   return function(name,input)
     local options
     if run and run~=require("tools").run then options={runner=run} end
+    -- what is shown and kept of the call's arguments (invoke.call shown_input)
+    if hooks.shown_input then options=options or {};options.shown_input=hooks.shown_input end
     local result=invoke.string(context,name,input,options)
     if hooks.on_deny and type(result)=="string" and result:find("^Tool error: %[permission_error%]") then
       hooks.on_deny(name,input)

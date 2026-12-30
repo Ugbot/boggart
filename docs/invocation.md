@@ -84,7 +84,14 @@ return `unsupported_limit` for cost ceilings they cannot enforce. See
 Every attempted invocation emits `tool:before` and one `tool:after`, including
 unknown tools, denials and runner errors. They share `invocation_id`; terminal
 data includes error code, result byte count and evaluated policy revisions.
-Observation arguments are copies. After a yielding approval, live policy and
+Observation arguments are copies. A call may be observed by less than its
+arguments: a control route shows its method, path and body size, never the
+request, and a code-mode run's `lua` call shows its program as the approval inbox
+does, credentials out and cut at 4000 bytes. The evidence record and the
+invocation log keep that form too. A `tool:authorize` handler still gets the whole
+program in `input`, so that a policy can refuse it for any part, with what may be
+written down beside it in `shown`; a handler that records events, or sends them
+out of the process, uses `events.recorded(data)`. After a yielding approval, live policy and
 resource identities are rechecked immediately before reservation/dispatch. A
 changed registry entry/runner is refused with `capability_changed`. Authorization uses the distinct
 `tool:authorize` query: any veto denies, and throwing or over-budget authorizers
