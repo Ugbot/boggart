@@ -456,6 +456,26 @@ eq(status("/health", ""), 401, "and a request with no token is still refused")
 eq(status("/health", auth .. " -H 'Host: node2.example:" .. wport .. "' -H 'Origin: http://evil.invalid'"), 403,
   "and a foreign Origin is still refused")
 S.stop()
+
+-- One bound to a single address of this machine is reached by its name too.
+local lan
+for _, list in pairs(require("uv").interface_addresses() or {}) do
+  for _, a in ipairs(list) do
+    if a.family == "inet" and not a.internal and not a.ip:find("^169%.254%.") then lan = lan or a.ip end
+  end
+end
+local one = lan and S.start{ host = lan, port = 0, token = tok }
+if one then
+  local oport = one:port()
+  base = "http://" .. lan .. ":" .. oport
+  eq(status("/health", auth), 200, "a serve bound to one address answers to it")
+  eq(status("/health", auth .. " -H 'Host: node2.example:" .. oport .. "'"), 200, "and to the machine's name")
+  eq(status("/health", auth .. " -H 'Host: node2.example:1'"), 403, "but not with another port")
+  eq(status("/health", "-H 'Host: node2.example:" .. oport .. "'"), 401, "nor without the token")
+  eq(status("/health", auth .. " -H 'Host: node2.example:" .. oport .. "' -H 'Origin: http://evil.invalid'"), 403,
+    "nor for a foreign Origin")
+  S.stop()
+end
 local scoped=S.start{token=tok,capabilities={"control:GET:/health","control:POST:/prompt"}}
 base="http://127.0.0.1:"..scoped:port()
 eq(status("/health"),200,"scoped token reads granted route")

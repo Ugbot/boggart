@@ -132,14 +132,21 @@ s = GS.status(gid)
 eq(s.plan and s.plan[2], "finish docs", "the new plan is stored")
 
 -- ---- resume: the uncertain effect is not repeated, the rest runs -----------------
-local prompt, verdict_same, verdict_other
+local prompt, verdict_same, verdict_other, verdict_elsewhere, verdict_worker
 out = GS.command("resume " .. gid, function(spec)
+  spec.session = { id = 7 }
   spec.runner = function(text, sink)
     prompt = text
     verdict_same = events.ask("tool:authorize", { name = "bash", input = { command = "deploy --prod" } },
       { fail_closed = true })
     verdict_other = events.ask("tool:authorize", { name = "bash", input = { command = "deploy --status" } },
       { fail_closed = true })
+    -- the same call from a conversation that has nothing to do with this goal,
+    -- and from one of its workers
+    verdict_elsewhere = events.ask("tool:authorize", { session = 424242, name = "bash",
+      input = { command = "deploy --prod" } }, { fail_closed = true })
+    verdict_worker = events.ask("tool:authorize", { session = 1001, name = "bash",
+      input = { command = "deploy --prod" } }, { fail_closed = true })
     sink("checked; all good " .. G.SENTINEL)
   end
   return G.run(spec)
@@ -148,6 +155,8 @@ has(prompt, "uncertain: bash deploy --prod", "the resumed turn is told what is u
 has(prompt, "1. check the deploy", "the resumed turn gets the plan")
 ck(type(verdict_same) == "table" and verdict_same.deny, "the uncertain call is refused on resume")
 eq(verdict_other, nil, "a different call is not refused")
+eq(verdict_elsewhere, nil, "another conversation in the same process may make that call")
+ck(type(verdict_worker) == "table" and verdict_worker.deny, "the goal's worker may not")
 has(out, "replanning -> running", "resume is a visible transition")
 s = GS.status(gid)
 eq(s.status, "met", "the resumed goal finished")

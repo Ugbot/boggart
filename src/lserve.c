@@ -196,6 +196,11 @@ struct Server {
   int npublic;
 };
 typedef struct { Server *native; } ServerOwner;
+/* The addresses only this machine can reach: what may be bound without a token,
+ * and where a request's Host must be one of the listener's own names. */
+static int loopback_host(const char *h) {
+  return !strcmp(h,"127.0.0.1") || !strcmp(h,"::1") || !strcmp(h,"localhost");
+}
 static _Thread_local Server *servers;
 static char server_started,server_shutdown;
 static uv_stream_t *server_stream(Server *s){return s->unix_socket ? (uv_stream_t *)&s->io.pipe : (uv_stream_t *)&s->io.tcp;}
@@ -959,13 +964,12 @@ static void handle_request(Conn *c, Req *r) {
       valid_host=r->host && strcmp(r->host,expected)==0;
     }
   }
-  /* A wildcard bind (0.0.0.0, ::) is how a serve is reached from another
-   * machine, and its bound address is never a name clients use: any well-formed
-   * host with this listener's port is accepted. Such a listener always has a
-   * token (a network bind without one is refused at listen), and a browser
-   * Origin must still equal http://<Host> below. */
-  if (!s->unix_socket && !valid_host && r->host
-      && (!strcmp(s->host,"0.0.0.0") || !strcmp(s->host,"::") || !strcmp(s->host,"[::]"))) {
+  /* A network bind (0.0.0.0, ::, or one address of this machine) is reached
+   * from other machines, by names this one need not know: any well-formed host
+   * with this listener's port is accepted. Such a listener always has a token
+   * (a network bind without one is refused at listen), and a browser Origin
+   * must still equal http://<Host> below. */
+  if (!s->unix_socket && !valid_host && r->host && !loopback_host(s->host)) {
     const char *h=r->host, *colon=strrchr(h,':');
     size_t hl=strlen(h);
     int ok_chars=hl>0 && hl<128;
@@ -1375,8 +1379,7 @@ static int l_listen(lua_State *L) {
   /* THE ENFORCEMENT. Binding somewhere the network can reach is a different
    * act from binding loopback, and it is refused outright without a token --
    * in C, where the Lua the agent rewrites cannot decide otherwise. */
-  int loopback = (strcmp(hostbuf, "127.0.0.1") == 0 || strcmp(hostbuf, "::1") == 0
-                  || strcmp(hostbuf, "localhost") == 0);
+  int loopback = loopback_host(hostbuf);
   lua_getfield(L, 1, "profile");
   const char *profile=lua_tostring(L,-1);
   int trusted=profile && strcmp(profile,"trusted_local")==0;

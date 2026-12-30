@@ -223,6 +223,11 @@ function M.attach(id, session_id, opts)
     L.handles[#L.handles + 1] = ev.on("tool:authorize", function(_, d)
       if type(d) ~= "table" or not is_effect(d.name) then return nil end
       local e = L.blocked[call_hash(d.name, d.input)]
+      -- another conversation in the same serve may make the same call
+      if e and d.session ~= nil and session_id ~= nil and tostring(d.session) ~= tostring(session_id)
+          and not worker_of(d.session) then
+        return nil
+      end
       if e then
         return { deny = true, reason = string.format("goal %s: this exact call (effect #%d, %s %s) may "
           .. "already have run before the goal was interrupted; check its result instead of repeating it, "
