@@ -21,6 +21,22 @@
 local lint = require("story.lint")
 local M = {}
 
+-- A reply that ran out of room (the token limit, or the model's whole context)
+-- is half a reply, however finished it reads. Whatever takes a reply as text or
+-- as an answer asks this first and refuses it, with this reason.
+M.CUT = "the reply was cut off at the token limit"
+function M.cut(stop) return stop == "max_tokens" or stop == "model_context_window_exceeded" end
+
+-- `call` for a caller that has no use for half an answer: a cut-off reply is
+-- a call that failed.
+function M.whole(call)
+  return function(...)
+    local text, stop, extra = call(...)
+    if M.cut(stop) then error(M.CUT, 0) end
+    return text, stop, extra
+  end
+end
+
 -- Is this route a local llama.cpp-style server we may send sampler extras to?
 function M.is_local(rt)
   if not rt then return false end
@@ -189,7 +205,7 @@ function M.generate(call, user, rules, opts)
   opts = opts or {}
   local log = {}
   local text, stop = call(user)
-  if stop == "max_tokens" then return text, log, stop end
+  if M.cut(stop) then return text, log, stop end
   for attempt = 1, opts.max_backtracks or 3 do
     local hit = M.first_ban(text or "", rules)
     if not hit then break end
@@ -207,13 +223,14 @@ function M.generate(call, user, rules, opts)
       more = tostring(more or ""):gsub("^%s+", "")
       text = prefix .. (prefix:match("\n$") and "" or " ") .. more
     end
-    if stop == "max_tokens" then break end
+    if M.cut(stop) then break end
   end
   return text, log, stop
 end
 
 -- Regenerate only the paragraphs (lines) that break an error-level rule.
--- `call(user) -> text`. -> new text, log
+-- `call(user) -> text, stop`. A paragraph whose repair failed or was cut off is
+-- kept as it was. -> new text, log
 function M.repair(call, text, result, guide_for, opts)
   opts = opts or {}
   local by_line = {}
@@ -236,8 +253,10 @@ function M.repair(call, text, result, guide_for, opts)
         .. (guide ~= "" and ("\n\nThe relevant part of the book's style guide:\n" .. guide) or "")
         .. (opts.context and ("\n\nContext (do not rewrite):\n" .. opts.context) or "")
         .. "\n\nParagraph:\n" .. lines[n] .. "\n\nAnswer with the rewritten paragraph only."
-      local okc, fixed = pcall(call, user)
-      if okc and fixed and fixed:match("%S") then
+      local okc, fixed, stop = pcall(call, user)
+      if okc and M.cut(stop) then
+        log[#log + 1] = string.format("line %d not repaired: %s", n, M.CUT)
+      elseif okc and fixed and fixed:match("%S") then
         fixed = fixed:gsub("^%s+", ""):gsub("%s+$", ""):gsub("\n+", " ")
         log[#log + 1] = string.format("repaired line %d (%s)", n, table.concat(msgs, "; "))
         lines[n] = fixed

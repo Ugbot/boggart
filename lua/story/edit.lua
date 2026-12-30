@@ -34,7 +34,8 @@
 -- whatever it names (story/canoncheck.lua), again only on quoted evidence.
 -- A revision that drops a confirmed event is rejected automatically. Failures
 -- go back to the model as critique, at most three tries in all; then the
--- edit is recorded as rejected and the original kept.
+-- edit is recorded as rejected and the original kept. A reply that stopped at
+-- the token limit is rejected at once: asked again it stops at the same place.
 --
 -- LENGTHEN is planned, not "make it longer": the span stays verbatim and new
 -- paragraphs, one per brief line, are written after it under the same
@@ -49,6 +50,7 @@ local sb = require("story.book")
 local si = require("story.index")
 local ss = require("story.style")
 local sm = require("story.model")
+local dec = require("story.decode")
 local json = require("json")
 local M = {}
 
@@ -209,12 +211,14 @@ function M.check(b, c, before, after, call)
       local prompt = "## Event check\nDoes the passage below show this event happening?\nEvent: " .. ev.summary
         .. "\n\n## Passage\n" .. whole
         .. "\n\nAnswer YES: \"<a short exact quote from the passage that shows it>\" or NO: <why>."
-      local okc, out = pcall(call, prompt)
+      local okc, out, stop = pcall(call, prompt)
       out = okc and tostring(out or "") or ""
       local yes = out:match("^%s*[Yy][Ee][Ss]")
       local quote = out:match('"(.-)"')
       local norm = function(s) return (s:gsub("%s+", " "):lower()) end
-      if not yes then
+      if okc and dec.cut(stop) then
+        probs[#probs + 1] = string.format("event %s (%s): the re-reading did not finish (%s)", ev.id, ev.summary, dec.CUT)
+      elseif not yes then
         probs[#probs + 1] = string.format("drops event %s (%s): the re-reading says %s", ev.id, ev.summary,
           okc and out:gsub("%s+", " "):sub(1, 120) or "nothing")
       elseif not quote or quote == "" or not norm(whole):find(norm(quote), 1, true) then
@@ -360,7 +364,12 @@ function M.run(b, a, call)
   local critique = ""
   while tries < M.MAX_TRIES do
     tries = tries + 1
-    local okc, out, _, lp = pcall(call, base .. critique, true)
+    local okc, out, stop, lp = pcall(call, base .. critique, true)
+    if okc and dec.cut(stop) then
+      probs = { dec.CUT .. (#ids > 1 and "; take a shorter span" or op == "lengthen" and "; ask for fewer paragraphs" or "") }
+      notes[#notes + 1] = string.format("try %d rejected: %s", tries, probs[1])
+      break
+    end
     local cand = split_paras(okc and require("story.draft").clean_prose(out or "") or "")
     if op == "lengthen" and #cand ~= #brief then
       probs = { string.format("lengthen asked for %d paragraph(s), got %d", #brief, #cand) }
@@ -390,7 +399,7 @@ function M.run(b, a, call)
   local out = { label .. (#events > 0 and ("  (keeps " .. table.concat(rec.events, ", ") .. ")") or "") }
   for _, n in ipairs(notes) do out[#out + 1] = n end
   if not after_paras then
-    out[#out + 1] = string.format("%s REJECTED after %d tries; the original is kept.", id, tries)
+    out[#out + 1] = string.format("%s REJECTED after %d tr%s; the original is kept.", id, tries, tries == 1 and "y" or "ies")
     return table.concat(out, "\n")
   end
   if cstats and cstats.calls > 0 then

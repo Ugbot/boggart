@@ -99,7 +99,7 @@ story play list                              sessions, with their status
 story play review id=P1                      what changed in the session's world, and what was refused
 story play end id=P1                         stop taking turns
 story play branch id=P1 turn=2               a new session keeping turns 1..2, to play another future
-story play draft id=P1 [model=]              the transcript as manuscript prose, saved to P1.draft.md
+story play draft id=P1 [model=] [max_tokens=] the transcript as manuscript prose, saved to P1.draft.md
 story play propose id=P1                     the session's changes as ONE event proposal, plus one
                                              knowledge proposal per learning, in group play-P1
 ```

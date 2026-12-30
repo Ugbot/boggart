@@ -14,6 +14,7 @@
 local sb = require("story.book")
 local sm = require("story.model")
 local st = require("story.structure")
+local dec = require("story.decode")
 local json = require("json")
 local M = {}
 
@@ -249,9 +250,10 @@ end
 -- One model turn, checked and kept. -> turn
 local function take_turn(book, s, action, opts)
   if s.voices == "each" then return require("story.actors").take_turn(M, book, s, action, opts) end
-  local okc, text = pcall(M.model_impl, M.SYSTEM, packet(book, s, action),
+  local okc, text, stop = pcall(M.model_impl, M.SYSTEM, packet(book, s, action),
     { model = opts and opts.model or s.model, max_tokens = 1200 })
   if not okc then error("the model call failed: " .. tostring(text)) end
+  if dec.cut(stop) then error(dec.CUT .. "; the turn was not kept, so take it again", 0) end
   local r = M.parse_reply(text)
   local turn = { n = #s.turns + 1, player = action, narration = trim(r.narration), lines = {}, choices = {},
                  changes = {}, learns = {}, refused = {}, dropped = {} }
@@ -621,9 +623,12 @@ local function play_draft(a)
     "## Point of view", string.format("%s (%s), the character the author played.", s.as, name_of(b.name, s.as)),
     "## What happened (play session " .. s.id .. ")", full_transcript(b.name, s),
   }, "\n\n")
-  local okc, text = pcall(M.model_impl, M.DRAFT_SYSTEM, user,
-    { model = a.model or s.model, max_tokens = tonumber(a.max_tokens) or 4000 })
+  local room = tonumber(a.max_tokens) or 4000
+  local okc, text, stop = pcall(M.model_impl, M.DRAFT_SYSTEM, user, { model = a.model or s.model, max_tokens = room })
   if not okc then return E("the model call failed: " .. tostring(text)) end
+  if dec.cut(stop) then
+    return E(string.format("%s (%d), so the draft of %s was not saved; ask again with max_tokens=%d", dec.CUT, room, s.id, room * 2))
+  end
   local prose = require("story.draft").clean_prose(text)
   if prose == "" then return E("the model returned no prose for " .. s.id) end
   sys.mkdir_p(dir_of(b))
@@ -646,7 +651,7 @@ M.DESCRIPTION = "PLAY a planned scene (docs/story-play.md): play start scene=S1 
   .. "plays the rest of the cast and offers choices; voices=each gives every character present a call of their own, told "
   .. "only what that character knows); play turn id=P1 choice=N | say=\"...\"; play show id= mode=text|vn "
   .. "(prose transcript or a visual-novel script); play list|review|end id=; play branch id= turn=N (a new session "
-  .. "keeping turns 1..N, replayed, to play another future); play draft id= [model=] (the transcript told once as "
+  .. "keeping turns 1..N, replayed, to play another future); play draft id= [model=] [max_tokens=] (the transcript told once as "
   .. "manuscript prose from the POV, saved beside the session, not into the manuscript); play propose id= (the session's world changes as ONE "
   .. "event proposal plus a knowledge proposal per thing learned -- play never writes canon itself)."
 M.PROPS = {
@@ -656,6 +661,7 @@ M.PROPS = {
   say = { type = "string", description = "play turn: what your character says or does" },
   choice = { type = "integer", description = "play turn: take choice N from the last turn" },
   turn = { type = "integer", description = "play branch: the last turn of id= to keep" },
+  max_tokens = { type = "integer", description = "play draft: room for the reply (default 4000)" },
 }
 
 return M

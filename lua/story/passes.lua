@@ -265,9 +265,12 @@ function M.run(b, a, call)
         local prompt = P.instruction .. "\n\n" .. (voice ~= "" and ("## Voice\n" .. voice .. "\n\n") or "")
           .. "## Flagged\n- " .. table.concat(flagged[l.n], "\n- ") .. "\n\n## Paragraph\n" .. cur
           .. "\n\nAnswer with the rewritten paragraph only."
-        local okc, out = pcall(call, prompt)
-        local new = okc and require("story.draft").clean_prose(out) or ""
-        if new == "" or new:find("\n") then
+        local okc, out, stop = pcall(call, prompt)
+        local cut = okc and require("story.decode").cut(stop)
+        local new = okc and not cut and require("story.draft").clean_prose(out) or ""
+        if cut then
+          notes[#notes + 1] = string.format("line %d: rewrite not offered: %s", l.n, require("story.decode").CUT)
+        elseif new == "" or new:find("\n") then
           notes[#notes + 1] = string.format("line %d: model rewrite unusable, kept", l.n)
         else
           local after_n = count_findings(new, rules, b, St)

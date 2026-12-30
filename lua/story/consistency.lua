@@ -24,6 +24,7 @@
 -- <name>.summary.json is the result, rewritten at the end of every run.
 local json = require("json")
 local sb = require("story.book")
+local dec = require("story.decode")
 local M = {}
 
 M.VERSION = 1
@@ -249,7 +250,7 @@ function M.run(o, write, judge)
       if text then
         -- a story cut at the token limit is still judged (what is there either
         -- holds together or not) but says so: it had less room to go wrong
-        local row = { kind = "story", id = p.id, text = text, words = sb.word_count(text), cut = stop == "max_tokens" or nil }
+        local row = { kind = "story", id = p.id, text = text, words = sb.word_count(text), cut = dec.cut(stop) or nil }
         run.stories[p.id] = row
         put(row)
       end
@@ -261,7 +262,7 @@ function M.run(o, write, judge)
       if ans then
         local j, why = M.parse_judgement(ans, p.prompt, st.text)
         -- half a list of errors would read as a better story
-        if stop == "max_tokens" then j, why = nil, "the judgement was cut off" end
+        if dec.cut(stop) then j, why = nil, "the judgement was cut off" end
         if j then
           local row = { kind = "judgement", id = p.id, errors = j.errors, dropped = j.dropped }
           run.judged[p.id] = row

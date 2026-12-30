@@ -14,6 +14,7 @@
 -- words match as well as those about the names (errors cluster in such spans).
 -- No log-probabilities, no second look.
 local sm = require("story.model")
+local dec = require("story.decode")
 local M = {}
 
 M.FACTS_PER_CALL = 30
@@ -201,7 +202,7 @@ end
 -- ---- the check ----------------------------------------------------------------------------------------------
 -- o = { text = the new prose, before = what it replaces, t = story time,
 --       finding = the finding a fix is for, raw =, logprobs = the writer's reply }
--- call(prompt) -> text. -> problems (strings), notes (strings), stats
+-- call(prompt) -> text, stop. -> problems (strings), notes (strings), stats
 function M.check(book, o, call)
   local probs, notes, seen = {}, {}, {}
   local stats = { calls = 0, facts = 0, spans = 0 }
@@ -211,13 +212,15 @@ function M.check(book, o, call)
     local by_id = {}
     for _, f in ipairs(facts) do by_id[f.id] = f end
     stats.calls = stats.calls + 1
-    local ok, ans = pcall(call, prompt)
+    local ok, ans, stop = pcall(call, prompt)
     if not ok then
       notes[#notes + 1] = "canon check" .. where .. " did not run: " .. tostring(ans):gsub("%s+", " "):sub(1, 120)
       return
     end
     local hits, unproven, readable = read_answer(ans, by_id, passage)
-    if not readable then notes[#notes + 1] = "canon check" .. where .. " gave no readable answer" end
+    -- what a cut-off answer quoted still counts; what it had not got to is unchecked
+    if dec.cut(stop) then notes[#notes + 1] = "canon check" .. where .. " did not finish: " .. dec.CUT
+    elseif not readable then notes[#notes + 1] = "canon check" .. where .. " gave no readable answer" end
     for _, id in ipairs(unproven) do
       notes[#notes + 1] = "canon check" .. where .. " named " .. id .. " without a quote from the new prose: not counted"
     end

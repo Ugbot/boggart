@@ -1054,6 +1054,7 @@ M.JUDGE = "Rate the prose passage below from 1 (poor) to 10 (excellent) as a pro
   .. "counting against it: cliches, unnecessary exposition, purple prose, subtext spelled out, poor sentence rhythm, "
   .. "lack of specific detail, awkward word choice. Answer with the number only.\n\n"
 function M.judge(prose, call)
+  call = call and sd_decode.whole(call)
   -- story.judge on the tier ladder (opt-in): a jev rubric first, the model after.
   local lj = bog and bog.ladder_sites and bog.ladder_sites.story_judge(prose, call, M.JUDGE .. prose)
   if lj then return lj end
@@ -1076,10 +1077,12 @@ function M.candidates(book, n, k, opts)
   if task.kind ~= "write" then return nil, "the next step is not a write (" .. task.kind .. ")" end
   local packet, _, layout = M.packet(book, n, p, task, opts)
   local call, rules = caller(book, p, opts, M.DEFAULTS.max_tokens_write, packet, layout)
-  local items = {}
+  local items, cut = {}, 0
   for i = 1, k do
     local okc, text, _, stop = pcall(sd_decode.generate, call, packet, rules)
-    if okc and text and stop ~= "max_tokens" then
+    if okc and sd_decode.cut(stop) then
+      cut = cut + 1
+    elseif okc and text then
       local prose = M.clean_prose(text)
       if prose ~= "" then
         local sc, detail = M.score(book, p, prose, { judge = opts.judge, call = call })
@@ -1087,7 +1090,9 @@ function M.candidates(book, n, k, opts)
       end
     end
   end
-  if #items == 0 then return nil, "no usable candidates" end
+  if #items == 0 then
+    return nil, "no usable candidates" .. (cut > 0 and string.format(" (%d of %d: %s)", cut, k, sd_decode.CUT) or "")
+  end
   table.sort(items, function(a, b) return a.score < b.score end)
   local f = assert(io.open(cand_path(book), "wb"))
   f:write(require("json").encode({ chapter = n, id = task.id, items = items }))
@@ -1144,7 +1149,7 @@ function M.run(book, n, steps, opts)
     if task.kind == "outline" then
       local okc, text, stop = pcall(call, packet)
       if not okc then log[#log + 1] = "step " .. step .. ": model call failed: " .. tostring(text); break end
-      if stop == "max_tokens" then log[#log + 1] = "step " .. step .. ": the outline hit max_tokens and was NOT used."; break end
+      if sd_decode.cut(stop) then log[#log + 1] = "step " .. step .. ": the outline hit max_tokens and was NOT used."; break end
       local r, e = M.expand(book, n, p, task.beat.id, text)
       log[#log + 1] = "step " .. step .. ": " .. (r or ("outline failed: " .. tostring(e)))
       if not r then break end
@@ -1157,7 +1162,7 @@ function M.run(book, n, steps, opts)
     else
       local okc, text, blog, stop = pcall(sd_decode.generate, call, packet, rules)
       if not okc then log[#log + 1] = "step " .. step .. ": model call failed: " .. tostring(text); break end
-      if stop == "max_tokens" then
+      if sd_decode.cut(stop) then
         log[#log + 1] = "step " .. step .. ": the answer hit max_tokens and was NOT written (it would be cut off). "
           .. "Split the beat's lines, or use unit: line, and run again."
         break
@@ -1170,8 +1175,9 @@ function M.run(book, n, steps, opts)
           ss.check(book, info.prose, { set = p.meta.style, pov = p.meta.pov }),
           function(fs) return ss.guide_for(S, E, fs) end)
         if #rlog > 0 then
-          local r2 = M.redo(book, n, M.load_plan(book, n), fixed)
-          if r2 then r = r .. "\n" .. table.concat(rlog, "\n") .. "\n  " .. r2:gsub("\n", "\n  ") end
+          r = r .. "\n" .. table.concat(rlog, "\n")
+          local r2 = fixed ~= info.prose and M.redo(book, n, M.load_plan(book, n), fixed)
+          if r2 then r = r .. "\n  " .. r2:gsub("\n", "\n  ") end
         end
       end
       log[#log + 1] = "step " .. step .. ": " .. r:gsub("\n", "\n  ")

@@ -348,7 +348,7 @@ function M.judge(texts, call)
   local rows, by, total, n = {}, {}, 0, 0
   for _, t in ipairs(texts) do
     local body = tostring(t.text or ""):gsub("<!%-%-.-%-%->", "")
-    local okc, ans = pcall(call, M.judge_prompt(body))
+    local okc, ans = pcall(require("story.decode").whole(call), M.judge_prompt(body))
     local j, e
     if okc then j, e = M.parse_judgement(ans) else e = tostring(ans) end
     if j then

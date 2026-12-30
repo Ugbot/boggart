@@ -74,6 +74,7 @@ local sb = require("story.book")
 local si = require("story.index")
 local sm = require("story.model")
 local an = require("story.anchor")
+local dec = require("story.decode")
 local json = require("json")
 local M = {}
 
@@ -454,8 +455,13 @@ function M.extract(ctx, paras)
 
   -- names the chunk uses for known entities, settled before the model reads it
   stats.aliases = #M.alias_sweep(ctx, paras, propose)
-  local okc, text = pcall(ctx.call, M.prompt(paras, ctx.known))
+  local okc, text, stop = pcall(ctx.call, M.prompt(paras, ctx.known))
   if not okc then return nil, "the extraction call failed: " .. tostring(text) end
+  -- used as it stands, the paragraphs after the cut would be marked as read
+  if dec.cut(stop) then
+    return nil, string.format("%s, so nothing was taken from %s%s", dec.CUT, paras[1].id, #paras > 1
+      and string.format("-%s; read fewer paragraphs at a time (chunk=%d)", paras[#paras].id, #paras // 2) or "")
+  end
   local items, bad = M.parse(text)
   stats.bad = bad
 
@@ -818,6 +824,7 @@ local function summary_line(label, s)
     s.guessed_t and "; no scene, so story time is the chapter number" or "")
     .. ((s.aliases or 0) > 0 and string.format("; %d alias(es) confirmed", s.aliases) or "")
     .. ((s.checks or 0) > 0 and string.format("; %d model check(s)", s.checks) or "")
+    .. ((s.cut or 0) > 0 and string.format(", %d of them cut off at the token limit and not counted", s.cut) or "")
 end
 
 -- Extract a chapter's paragraphs (opts.span/all as for `run`). -> report | nil, err
@@ -830,10 +837,20 @@ function M.chapter(b, path, call, opts)
   if not todo then return nil, pe end
   local n = opts.n or chapter_of(b, path)
   local ctx = { b = b, path = path, n = n, call = call, known = opts.known or known_names(b.name), all_paras = paras }
-  -- the model checks ask in a fresh context with their own system prompt
-  if opts.checks ~= false then ctx.check = function(user) return call(user, M.CHECK_SYSTEM) end end
+  -- the model checks ask in a fresh context with their own system prompt; one
+  -- that was cut off found nothing out, and the summary says how many were
+  if opts.checks ~= false then
+    ctx.check = function(user)
+      local ans, stop = call(user, M.CHECK_SYSTEM)
+      if dec.cut(stop) then
+        ctx.stats.cut = (ctx.stats.cut or 0) + 1
+        error(dec.CUT, 0)
+      end
+      return ans, stop
+    end
+  end
   local total = { read = 0, proposed = 0, present = 0, dropped = 0, bad = 0, findings = 0 }
-  local chunk = tonumber(opts.chunk) or M.CHUNK
+  local chunk = math.max(1, math.floor(tonumber(opts.chunk) or M.CHUNK))
   for i = 1, #todo, chunk do
     local part = {}
     for k = i, math.min(i + chunk - 1, #todo) do part[#part + 1] = todo[k] end
@@ -889,7 +906,7 @@ local function extract_run(a)
   local b, e = open(a); if not b then return E(e) end
   local path, pe = target_path(b, a)
   if not path then return E(pe) end
-  local s, err = M.chapter(b, path, caller(a), { span = a.span, all = a.all == true, checks = a.checks })
+  local s, err = M.chapter(b, path, caller(a), { span = a.span, all = a.all == true, chunk = a.chunk, checks = a.checks })
   if not s then return E(err) end
   if s.read == 0 then return path .. ": every paragraph has been read since it last changed (all=true to read again)." end
   local out = { summary_line(path, s) }
@@ -957,7 +974,7 @@ end
 
 M.ACTIONS = { extract = { run = extract_run, status = extract_status, import = extract_import } }
 M.DEFAULT = { extract = "status" }
-M.DESCRIPTION = "WRITE-BACK: extract run n= [span=A3-A5] [all=true] (reads the chapter's changed paragraphs back into "
+M.DESCRIPTION = "WRITE-BACK: extract run n= [span=A3-A5] [all=true] [chunk=] (reads the chapter's changed paragraphs back into "
   .. "the model: entities, events, facts, knowledge, each anchored to its paragraph with a quote; all arrive as "
   .. "PROPOSALS marked 'in plan' when the beat planned them; plan-missing, contradicts-canon, retconned-on-page, "
   .. "reader-early, contradicts-fact, pov-leak findings go to detect run; unknown names are checked against known "

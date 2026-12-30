@@ -15,6 +15,7 @@
 -- Where a character is planned to be just before the scene does not count (the
 -- plan often moves the cast there without saying so); a move made in play does.
 local sm = require("story.model")
+local dec = require("story.decode")
 local M = {}
 
 local function trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
@@ -228,9 +229,9 @@ function M.take_turn(P, book, s, action, opts)
   end
   local answered, ending = 0, 0
   for _, who in ipairs(cast) do
-    local okc, text = pcall(P.model_impl, M.SYSTEM, M.packet(book, s, who, turn, at),
+    local okc, text, stop = pcall(P.model_impl, M.SYSTEM, M.packet(book, s, who, turn, at),
       { model = opts and opts.model or s.model, max_tokens = 700 })
-    local why = not okc and tostring(text) or (trim(text) == "" and "an empty answer") or nil
+    local why = not okc and tostring(text) or dec.cut(stop) and dec.CUT or (trim(text) == "" and "an empty answer") or nil
     if why then
       turn.failed[#turn.failed + 1] = { who = who, why = (why:gsub("%s+", " ")):sub(1, 200) }
     else

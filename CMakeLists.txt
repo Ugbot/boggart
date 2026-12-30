@@ -2085,6 +2085,8 @@ list(APPEND BOGGART_LUA_SUITES story_bench)
 list(APPEND BOGGART_LUA_SUITES story_canon)
 # story_pass: named edit passes, a reviewable diff, apply + log (BSTORY-6)
 list(APPEND BOGGART_LUA_SUITES story_pass)
+# story_cut: a reply that stopped at the token limit is refused by every part of the story tool
+list(APPEND BOGGART_LUA_SUITES story_cut)
 # story_dialogue: per-speaker dialogue distinctness and voice data in drafting (BSTORY-10)
 list(APPEND BOGGART_LUA_SUITES story_dialogue)
 # story_play: play a planned scene as one character; canon only by proposal (BSTORY-9)

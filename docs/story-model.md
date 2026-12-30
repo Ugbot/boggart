@@ -505,6 +505,14 @@ deterministic check plus one fresh model call per event that must quote the
 passage; the events a span covers are the ones linked to its anchors. After
 an edit is applied, `story extract run` (M4) reads the changed paragraphs back.
 
+A reply that stopped at the token limit is half a reply, however finished it
+reads. An edit rejects one at once, with that reason, and never offers it. The
+rest of the story tool does the same (`decode.cut` in `lua/story/decode.lua`,
+`tests/story_cut.lua`): a drafted beat, a repair and a pass rewrite are not
+used, a played turn and a session's draft are not kept, an extraction takes
+nothing and leaves its paragraphs unread (`chunk=` reads fewer at a time), and
+a check that was cut off is reported as unfinished, never as a pass.
+
 ### 6. Fix plot holes
 
 **Deterministic detectors** (SE3's, run on the model, fast):
