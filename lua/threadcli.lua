@@ -1420,7 +1420,12 @@ function C.diff(ctx, pos)
     if okg and kind == "tty" then out(body.patch) else verbatim(body.patch) end
     if body.patch:sub(-1) ~= "\n" then out("\n") end
   end
-  if body.truncated == true then errw("(patch truncated; raise --max-bytes)\n") end
+  if body.truncated == true then
+    errw("(patch truncated; raise --max-bytes)\n")
+    -- what went to a file or a pipe is not the patch: `&& git apply` must not go on
+    local okg, kind = pcall(uv.guess_handle, 1)
+    if not o.stat and not o.file and not (okg and kind == "tty") then return M.EXIT.failed end
+  end
   return 0
 end
 
