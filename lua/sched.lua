@@ -243,6 +243,14 @@ function M.pause(id, on)
   return true
 end
 
+-- Resume an actor parked on "recv" though it has no mail: another reader of its
+-- mailbox took what it waits for and stashed it (tools_swarm.keep). Any other
+-- wait is left alone.
+function M.wake(id)
+  local a = M.by_id[id]
+  if a and a.status == "recv" then a.status = "runnable" end
+end
+
 -- Drop an actor. Its coroutine is never resumed again and is collected with
 -- the rest of its frame; there is no way to unwind a suspended coroutine in
 -- Lua, so this is as close to "kill" as the language gets. Persisted state

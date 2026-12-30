@@ -136,6 +136,8 @@ function M.delegate(request, skills, on_text)
       local dok, m = pcall(bog.json.decode, payload)
       if dok and type(m) == "table" and m.kind == "result" and m.from == child then
         result = m
+      else
+        require("tools_swarm").keep(self, payload) -- another child's result, or mail
       end
       if jid then swarm.mark_processed(jid) end
     end

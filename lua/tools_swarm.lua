@@ -45,6 +45,56 @@ local function stash_take(id)
 end
 M.stash_push, M.stash_take = stash_push, stash_take
 
+-- A mailbox can have more than one reader: calls that run at once over
+-- `boggart mcp`, or one agent awaiting its children one at a time, where the
+-- second child's result arrives during the wait for the first. A result a
+-- reader took for an agent it did not ask about went to the stash, where only
+-- `inbox` looked, so the await that did ask waited out its deadline for mail
+-- already delivered. An await now looks in the stash as well. What `inbox`
+-- showed is kept for it under a second key, so it is not shown twice.
+local stashes = {} -- mailbox -> stashes so far: an await looks again when it moved
+local function shown_key(id) return tostring(id) .. ":shown" end
+
+local function as_result(payload)
+  local ok, m = pcall(json.decode, payload)
+  return ok and type(m) == "table" and m.kind == "result" and m or nil
+end
+
+-- keep(id, payload, shown): stash mail this reader took off `id` for another
+-- one. An await parked on "recv" sees no mail for it, so it is woken.
+local function keep(id, payload, shown)
+  stash_push(shown and shown_key(id) or id, payload)
+  stashes[id] = (stashes[id] or 0) + 1
+  bog.sched.wake(id)
+end
+M.keep = keep
+
+-- The stashed results of the agents in `pending`, each handed out once.
+local function stash_claim(id, pending)
+  local out = {}
+  local function take(m) pending[m.from] = nil; out[#out + 1] = m end
+  for _, key in ipairs({ id, shown_key(id) }) do
+    local c = bog.db
+    local ok, rows = false, nil
+    if c then
+      ok, rows = pcall(c.query, c, "SELECT id, payload FROM swarm_stash WHERE mailbox=? ORDER BY id", { tostring(key) })
+    end
+    for _, row in ipairs(ok and rows or {}) do
+      local m = as_result(row.payload)
+      if m and pending[m.from] then
+        local okd, d = pcall(c.run, c, "DELETE FROM swarm_stash WHERE id=?", { row.id })
+        if okd and d and d.changes == 1 then take(m) end
+      end
+    end
+    local mem = stash[key] or {}
+    for i = #mem, 1, -1 do
+      local m = as_result(mem[i])
+      if m and pending[m.from] then table.remove(mem, i); take(m) end
+    end
+  end
+  return out
+end
+
 -- A single child's result can be long; N of them concatenated into the
 -- coordinator's transcript floods its window (and then compaction summarizes the
 -- results away). Bound each child to a head+tail slice so a wide fan-in stays
@@ -392,13 +442,14 @@ defs.await = {
     local results = {}
     local limit = M.await_timeout(a.timeout_s)
     local deadline = os.time() + limit
-    -- a recv-blocked actor runs only when mail arrives: at the deadline a
-    -- tick to itself wakes it
+    -- a recv-blocked actor runs only when mail arrives: at the deadline it is
+    -- woken without any (a message to itself could go to another reader)
     local uv = require("uv")
-    local timer = own and uv.new_timer and uv.new_timer() or nil
+    local timer, due = own and uv.new_timer and uv.new_timer() or nil, false
     if timer then
       uv.timer_start(timer, math.floor(limit * 1000) + 50, 0, function()
-        pcall(swarm.send, self, self, json.encode{ kind = "await_tick" })
+        due = true -- os.time() is whole seconds: a 1.5 s limit may not show there yet
+        bog.sched.wake(self)
         pcall(uv.close, timer)
       end)
       -- unref'd: the deadline never keeps a loop alive on its own (a driver
@@ -406,8 +457,12 @@ defs.await = {
       -- pending); in a serve the listener keeps the loop turning and it fires
       if uv.unref then pcall(uv.unref, timer) end
     end
-    local timed_out = false
+    local timed_out, looked = false, nil
     while next(pending) do
+      if looked ~= (stashes[self] or 0) then
+        looked = stashes[self] or 0
+        for _, m in ipairs(stash_claim(self, pending)) do results[#results + 1] = m end
+      end
       while true do
         local payload, jid = swarm.recv(self)
         if not payload then break end
@@ -417,13 +472,14 @@ defs.await = {
           pending[m.from] = nil
           swarm.mark_processed(jid)
         elseif ok and type(m) == "table" and m.kind == "await_tick" then
+          -- how an older version woke itself; a journal can still hold one
           if jid then swarm.mark_processed(jid) end
         else
-          stash_push(self, payload) -- keep unrelated messages for `inbox`
+          keep(self, payload) -- for `inbox`, or for the await it answers
           if jid then swarm.mark_processed(jid) end
         end
       end
-      if next(pending) and os.time() >= deadline then timed_out = true; break end
+      if next(pending) and (due or os.time() >= deadline) then timed_out = true; break end
       if next(pending) then
         -- an actor whose id is not its mailbox (a serve turn) cannot be woken
         -- by mail: it looks again every tenth of a second
@@ -534,6 +590,7 @@ defs.inbox = {
       msgs[#msgs + 1] = payload
       if jid then swarm.mark_processed(jid) end
     end
+    for _, p in ipairs(msgs) do if as_result(p) then keep(self, p, true) end end
     if #msgs == 0 then return "(inbox empty)" end
     local out = {}
     for _, p in ipairs(msgs) do

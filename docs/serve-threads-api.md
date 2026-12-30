@@ -704,7 +704,9 @@ same way) and carries `agent` (the child's name), `agent_id` and
 is rejected and leaves the inbox when the child is stopped.
 The `await` tool has a deadline too: `timeout_s` (default
 `BOGGART_AWAIT_TIMEOUT`, 1800 s, at most a day), after which it returns what
-arrived and names the agents still running.
+arrived and names the agents still running. A result that came during another
+`await` on the same mailbox, or that `inbox` has shown, still answers the
+`await` that asks for it.
 
 A child can be held to a wall clock and a dollar figure (BSWARM-46/47,
 `lua/limits.lua`). `spawn{deadline_s = N}` stops the child N seconds after it

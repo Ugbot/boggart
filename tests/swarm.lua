@@ -262,6 +262,108 @@ do
   bog.swarm_root, bog.session, bog.thread.max_agents = root0, sess0, cap0
 end
 
+-- ===== readers that share a mailbox leave each other their results ==========
+-- An await that found another await's result stashed it where only `inbox`
+-- looked: the other one waited out its deadline, or, parked on "recv", for ever.
+do
+  bog.sched.actors, bog.sched.by_id = {}, {}
+  local root0, sess0 = bog.swarm_root, bog.session
+  bog.swarm_root = nil
+  local function report(box, id)
+    swarm.send(id, box, json.encode{ kind = "result", from = id, agent = "a", ok = true, text = "answer " .. id })
+  end
+  local function await(id, s) return tostring(bog.tools.run("await", { ids = { id }, timeout_s = s or 5 })) end
+  local function has(out, id, name) ok(tostring(out):find("answer " .. id, 1, true), name .. " (" .. tostring(out) .. ")") end
+  local function actor(id, fn) bog.sched.add(id, coroutine.create(fn)) end
+
+  -- two calls at once (`boggart mcp`): the process has one mailbox for both
+  bog.session = { messages = {}, model = "m" }
+  local first, second
+  actor("mcp:three", function()
+    local box = bog.tools_swarm.mailbox()
+    report(box, 9101); report(box, 9102)
+    first = await(9102)
+  end)
+  actor("mcp:four", function() second = await(9101) end)
+  bog.sched.run()
+  has(first, 9102, "the first await gets its agent's result")
+  has(second, 9101, "and the second gets the one the first took")
+
+  -- one agent, one child at a time, the later child done first
+  actor(9200, function()
+    report(9200, 9201); report(9200, 9202)
+    first, second = nil, nil
+    first = await(9202)
+    second = await(9201)
+  end)
+  bog.sched.run()
+  has(first, 9202, "an agent awaits one child")
+  has(second, 9201, "then the one whose result came during that wait")
+
+  -- a parked await is woken for the result another reader of its mailbox took
+  bog.sched.actors, bog.sched.by_id = {}, {}
+  first, second = nil, nil
+  actor(9300, function() first = await(9301) end)
+  bog.session = { id = 9300, messages = {}, model = "m" }
+  actor("serve:turn:x", function()
+    report(9300, 9301); report(9300, 9302)
+    second = await(9302)
+  end)
+  bog.sched.run()
+  has(second, 9302, "a turn on the same session gets its own")
+  has(first, 9301, "and wakes the await it took a result from")
+
+  -- reading the inbox does not use a result up
+  bog.sched.actors, bog.sched.by_id = {}, {}
+  local seen, again
+  actor(9400, function()
+    first = nil
+    report(9400, 9401)
+    seen = bog.tools.run("inbox", {})
+    again = bog.tools.run("inbox", {})
+    first = await(9401)
+  end)
+  bog.sched.run()
+  has(seen, 9401, "inbox shows a result")
+  eq(again, "(inbox empty)", "once")
+  has(first, 9401, "and await still answers with it")
+  eq(#bog.db:query("SELECT id FROM swarm_stash WHERE payload LIKE '%answer 9%'"), 0, "no claimed result is left behind")
+
+  -- a specialist's wait (dispatch.delegate) keeps the mail that is not its own
+  bog.sched.actors, bog.sched.by_id = {}, {}
+  local cap0 = bog.thread.max_agents; bog.thread.max_agents = 8
+  local told
+  bog.session = { messages = {}, model = "m" }
+  local boss = bog.thread.new_agent{ agent = "coordinator", title = "coordinator" }.id
+  actor(boss, function()
+    first = nil
+    report(boss, 9501)
+    local why
+    told, why = require("dispatch").delegate("delta", {})
+    told = told or why
+    first = await(9501)
+  end)
+  bog.sched.run()
+  ok(tostring(told):find("result of: delta", 1, true), "the specialist answers (" .. tostring(told) .. ")")
+  has(first, 9501, "and an earlier child's result is still there to await")
+  bog.thread.max_agents = cap0
+
+  -- a deadline that is not whole seconds ends the wait too, with no other mail
+  bog.sched.actors, bog.sched.by_id = {}, {}
+  local late
+  local hold = require("uv").new_timer(); hold:start(20000, 0, function() end)
+  actor(9600, function() late = await(9601, 1.1) end)
+  local t0 = os.time()
+  while not late and os.time() - t0 < 15 do
+    bog.sched.resume_ready()
+    if not late then require("uv").run("once") end
+  end
+  hold:stop(); hold:close()
+  ok(tostring(late):find("DEADLINE: 1 agent(s)", 1, true), "a fractional deadline ends a parked await (" .. tostring(late) .. ")")
+  bog.sched.actors, bog.sched.by_id = {}, {}
+  bog.swarm_root, bog.session = root0, sess0
+end
+
 os.getenv = real_getenv
 if bog.db then bog.db:close() end
 sys.rmtree(bog.userdir) -- not a shell command: cmd.exe has no rm
