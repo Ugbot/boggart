@@ -191,8 +191,9 @@ From then on bo's sessions load `review_notes` by name (the skill list shows
 its source as `team:eng`).
 
 Had both edited `review_notes` before pulling, both versions would survive
-the merge: `boggart team artifacts` shows `conflicts: 1`, and the next
-`share` settles it. `tests/moot.lua` runs this drill with two clones of one
+the merge: `boggart team artifacts` shows `conflicts: 1` until
+`boggart team move` records one version as the merge of both.
+`tests/moot.lua` runs this drill with two clones of one
 bare repository, including the conflict, a move between folders, and roles
 and agent specs.
 

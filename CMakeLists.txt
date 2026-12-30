@@ -1192,6 +1192,10 @@ set_tests_properties(teamhub PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE
 # killed mid-pull and mid-push; both sides end complete (BTEAM-25)
 add_test(NAME teamhub_drill COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/teamhub_drill BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/teamhub_drill.lua)
 set_tests_properties(teamhub_drill PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 600 SKIP_RETURN_CODE 77)
+# team_roles_drill: two machines, two teams, a shared role and a private skill;
+# each sees exactly its intersection, and two edits are both kept (BTEAM-77)
+add_test(NAME team_roles_drill COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/team_roles_drill BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/team_roles_drill.lua)
+set_tests_properties(team_roles_drill PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 600 SKIP_RETURN_CODE 77)
 # team_handoffs: a handoff travels between two machines through a hub as a
 # team artifact; the answer comes back; forged answers are ignored (BTEAM-78)
 add_test(NAME team_handoffs COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/team_handoffs BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/team_handoffs.lua)

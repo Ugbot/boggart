@@ -27,6 +27,7 @@ carries all of it between machines over HTTP. Team artifacts and the
 | team secrets, sealed per member on sync | `lua/teamsecrets.lua`, `src/lauth.c` | `tests/team_secrets.lua`, `tests/teamhub.lua` | BTEAM-75 done |
 | handoffs, and handoffs between machines | `lua/handoff.lua` | `tests/handoff.lua`, `tests/team_handoffs.lua` | BTEAM-20 done, BTEAM-78 |
 | the hub: `/team` routes, invitations, watermark sync | `lua/teamhub.lua` | `tests/teamhub.lua`, `tests/teamhub_drill.lua` | BTEAM-22 done |
+| a role and its skills shared with one team, seen by its members only | the [team quickstart](#team-quickstart-a-shared-role) | `tests/team_roles_drill.lua` | BTEAM-77 (two processes; two real machines not run) |
 | session shares and followers | `lua/teamhub.lua` | `tests/teamhub.lua` | BTEAM-31 done, BTEAM-32 open |
 | signed skill packs | `lua/skillpack.lua`, `lua/packcli.lua` | `tests/skillpack.lua` | BTEAM-18 done |
 | pack trust tiers, blessings | `lua/packtrust.lua`, [extensions.md](extensions.md#trust-what-a-pack-may-do) | `tests/packtrust.lua` | BTEAM-19 |
@@ -51,8 +52,7 @@ Still open, each with its own ticket:
   (BTEAM-30). Crew and org scopes are built ([memory](memory.md#scopes)).
 - **Presence**: a live, token-by-token shared transcript (BTEAM-32) and chat
   surfaces beyond Slack (BTEAM-85).
-- **Studio**: roles and teams in the Library view (BTEAM-76), and the
-  two-machine roles drill (BTEAM-77).
+- **Studio**: roles and teams in the Library view (BTEAM-76).
 
 ## Principals
 
@@ -63,7 +63,8 @@ log or a commit trailer says which it is. They live in the store
 `sponsorships`).
 
 - **The local principal** is `BOGGART_PRINCIPAL`, else the setting
-  `config.principal` (kv), else the OS user. It is recorded on first use, and
+  `config.principal` (kv; joining a hub sets it when nothing else has), else
+  the OS user. It is recorded on first use, and
   the OS account is bound to it on the `local` surface.
 - **Surface bindings** map an identity a surface knows to a principal: a serve
   token (`token`, by token id), a Fleet agent (`agent`, by agent id), an
@@ -255,6 +256,58 @@ before you joined are pushed; an edit of an artifact the team also edited is
 kept beside theirs as a conflict ([moot](moot.md)), and nothing you have is
 overwritten. Tests: `tests/teamhub_drill.lua` kills the hub during a pull and
 during a push; `tests/teamhub.lua` (section 4c) joins with local edits.
+
+### Team quickstart: a shared role
+
+Two machines, two teams. Ana is in `eng` and `ops`; bo is invited into `eng`
+only and sees `eng`'s role and skills, not `ops`' and not ana's own.
+`tests/team_roles_drill.lua` runs these steps.
+
+1. Ana, in the repository, with a skill body such as
+   `{"description": "...", "instructions": "...", "tools": ["read"]}`:
+
+   ```sh
+   boggart team join eng
+   boggart team share skill checklist --team eng --file checklist.json
+   boggart team share skill diary --file diary.json      # no --team: hers alone
+   boggart role create reviewer skill:checklist tool:list
+   boggart team share role reviewer --team eng
+   boggart serve --host ADDR --port N --token SECRET     # leave it running
+   boggart team hub invite bo --team eng                 # prints bo's link
+   ```
+
+   ADDR is an IP address bo's machine can reach. A link with a host name in it
+   is refused when bo joins.
+
+2. Bo, in a clone of the repository:
+
+   ```sh
+   boggart team join '<the link>'
+   boggart team sync
+   boggart team artifacts        # role reviewer, skill checklist
+   boggart --role reviewer       # a session with the role's skills and tools
+   ```
+
+   The invitation says who bo is. On a machine where nobody set a principal the
+   join sets it, so an account called `dev7` acts as `human:bo` from then on;
+   `boggart team hub leave` undoes that. Where `BOGGART_PRINCIPAL` or the
+   setting names someone else, the join keeps it and says that this person will
+   see none of the team's work.
+
+3. Either edits the shared skill and syncs:
+
+   ```sh
+   boggart team share skill checklist --team eng --file checklist.json
+   boggart team sync
+   ```
+
+   If ana edited it meanwhile, both versions are kept. Each machine reads the
+   later one and `boggart team artifacts` shows `conflicts: 1`. Share the text
+   you want, then `boggart team move skill checklist --team eng` records it as
+   the merge of both.
+
+A role may name a skill its reader cannot see. The name shows in `boggart role
+show`; the skill does not load, and the role is narrower there by what it gave.
 
 - **Invitations** are one-time codes in a URL fragment, with a deadline
   (`--ttl`, default a day). The code is only a bearer for `POST /team/join`.

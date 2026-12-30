@@ -724,7 +724,25 @@ local function mirror_teams(st, pid, teams)
   st.teams = A.team_list(tracked)
 end
 
--- join_hub(url#join=CODE, label?) -> { principal, teams }
+-- The hub knows this machine's person as `pid`, and what it sends is theirs to
+-- see and theirs to answer. A machine that never said who its person is (no
+-- BOGGART_PRINCIPAL, no setting) acts as the OS account, which is somebody
+-- else to the access rule whenever the two names differ: everything pulled
+-- was invisible and nothing written was pushed. It takes the invitation's
+-- name; one that was set stays, and the caller says so.
+-- -> "adopted" | the other principal this machine acts as | nil (the same)
+local function be_principal(st, pid)
+  local P = require("principals")
+  local was = P.local_id()
+  if was == pid or P.kind_of(pid) ~= "human" then return was ~= pid and was or nil end
+  local env, set = os.getenv("BOGGART_PRINCIPAL"), bog.store.kv_get(P.SETTING)
+  if (env and env ~= "") or (type(set) == "string" and set ~= "" and set ~= st.adopted) then return was end
+  bog.store.kv_set(P.SETTING, pid)
+  st.adopted = pid
+  return "adopted"
+end
+
+-- join_hub(url#join=CODE, label?) -> { principal, teams, url, adopted?, acting? }
 function M.join_hub(u, label)
   local base, code = M.split_url(u, "join")
   if not base then return nil, "a join link looks like http://HOST:PORT/#join=CODE" end
@@ -737,9 +755,11 @@ function M.join_hub(u, label)
     st.url, st.token, st.principal, st.token_id = base, res.token, res.principal, res.id
     st.marks = {}
     mirror_teams(st, res.principal, res.teams)
+    local as = be_principal(st, res.principal)
     local ok, serr = M.save_state(st)
     if not ok then return nil, serr end
-    return { principal = res.principal, teams = res.teams, url = base }
+    return { principal = res.principal, teams = res.teams, url = base,
+      adopted = as == "adopted" or nil, acting = as ~= "adopted" and as or nil }
   end)
 end
 
@@ -929,7 +949,10 @@ function M.cli(verb, rest, flags)
       if not res then return "team hub join: " .. tostring(why), 1 end
       if flags.json then return json.encode(res), 0 end
       return "joined " .. res.url .. " as " .. tostring(res.principal)
-        .. (type(res.teams) == "table" and #res.teams > 0 and (" (" .. table.concat(res.teams, ", ") .. ")") or ""), 0
+        .. (type(res.teams) == "table" and #res.teams > 0 and (" (" .. table.concat(res.teams, ", ") .. ")") or "")
+        .. (res.adopted and ("\nthis machine now acts as " .. res.principal .. " (boggart team hub leave undoes it)") or "")
+        .. (res.acting and ("\nbut this machine acts as " .. res.acting .. ", who sees none of it and whose work a sync "
+          .. "does not send: set BOGGART_PRINCIPAL=" .. res.principal) or ""), 0
     elseif sub == "status" then
       local st = M.state()
       local view = { url = st.url, principal = st.principal, token_id = st.token_id, marks = st.marks }
@@ -942,6 +965,10 @@ function M.cli(verb, rest, flags)
       -- what the hub delivered goes with it; a secret set here by hand stays
       for _, n in ipairs(type(st.secrets) == "table" and st.secrets or {}) do require("teamsecrets").remove(n) end
       st.secrets = nil
+      -- the name the join gave this machine, unless it was changed since
+      local P = require("principals")
+      if st.adopted and bog.store.kv_get(P.SETTING) == st.adopted then bog.store.kv_del(P.SETTING) end
+      st.adopted = nil
       st.url, st.token, st.principal, st.token_id, st.marks, st.teams = nil, nil, nil, nil, {}, nil
       local ok, why = M.save_state(st)
       if not ok then return "team hub leave: " .. tostring(why), 1 end
