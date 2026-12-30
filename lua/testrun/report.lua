@@ -256,6 +256,9 @@ function M.summary(v, paths, max_lines)
   head[#head + 1] = line_of(string.format("suites: %d pass, %d fail, %d inconclusive, %d infra%s; tests: %d pass, %d fail, %d error, %d skip%s; sandbox %s",
     sc.pass or 0, sc.fail or 0, sc.inconclusive or 0, sc.infra or 0, flaky(sc.flaky), tc.pass or 0, tc.fail or 0,
     tc.error or 0, tc.skip or 0, flaky(tc.flaky), v.sandbox))
+  local cached = {}
+  for _, s in ipairs(list(v.suites)) do if s.cached then cached[#cached + 1] = s.name .. " (" .. s.cached_from .. ")" end end
+  if #cached > 0 then head[#head + 1] = line_of("not run again, their inputs have not changed since: " .. table.concat(cached, ", ")) end
   if paths and paths.verdict then tailv[#tailv + 1] = path_line("verdict: ", paths.verdict) end
 
   for _, r in ipairs(list(v.reasons)) do body[#body + 1] = { kind = "reason", text = "- " .. r } end

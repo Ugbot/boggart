@@ -13,7 +13,7 @@
 --     retries win over the suite's; expect = "fail" is never retried;
 --   * shuffle: a seeded permutation, the same for the same seed, recorded in
 --     the verdict's selection.order;
---   * select = "affected", files, build inputs and, in a profile that confines
+--   * select = "affected", files and, in a profile that confines
 --     nothing, network = "none" and outputs are stamped unenforced; locks and
 --     network = "any" are not.
 -- POSIX only (sh): Windows skips.
@@ -316,7 +316,7 @@ profile "gate" { select = "affected", sandbox = "none" }
   ok(unenforced(v, "build", "b", "outputs") ~= nil, "outputs nothing was held to are stamped")
   ok(unenforced(v, "project", "demo", "protect") == nil, "protect is enforced (tests/testrun_protect.lua)")
   ok(unenforced(v, "project", "demo", "env_allow") == nil, "env_allow is enforced")
-  ok(unenforced(v, "build", "b", "inputs") ~= nil, "build inputs are stamped")
+  ok(unenforced(v, "build", "b", "inputs") == nil, "build inputs are read (tests/testrun_cache.lua)")
   ok(v.status == "pass", "stamping does not change the status")
   ok(testrun.validate(v), "stamped verdict validates")
 

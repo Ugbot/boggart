@@ -208,6 +208,7 @@ local function collect(root, globs, extra)
   for _, rel in ipairs(extra or {}) do add(rel) end
   return out, truncated
 end
+M.collect = collect           -- testrun.cache's inputs, and what --twice compares
 
 -- The files a task's criteria name in their test_refs (tests/x.py::T), as far
 -- as they are files here.

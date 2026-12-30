@@ -320,6 +320,7 @@ local function step_entry(kind, spec, step, j, lits, redact)
     stray_killed = arr(step.stray_killed),
     env_digest = step.env_digest or json.null,
     sandbox = step.sandbox or "none", network_enforced = step.network_enforced == true,
+    cached = step.cached_from ~= nil, cached_from = step.cached_from or json.null,
     attempts = step.attempt or #(step.attempts or {}) + 1, flaky = step.flaky == true,
   }
   if step.flaky_level then e.flaky_level = step.flaky_level end
@@ -407,6 +408,7 @@ end
 --   opts.tamper       testrun.tamper.flags: how the tests were weakened
 --   opts.cleared      who looked at those flags and let them pass, { by, name,
 --                     reason, at }; without it, opts.uncleared says why nobody did
+--   opts.twice        what a second run did otherwise, one string each
 --   opts.quarantine   testrun.quarantine.active: suite -> test id -> entry
 --   opts.started      wall seconds the run started (default res.started)
 function M.make(plan, res, opts)
@@ -439,6 +441,7 @@ function M.make(plan, res, opts)
     base_sha = opts.base_sha or json.null,
     f2p = json.null, p2p = json.null, baseline = json.null,
     protected = opts.protected or json.null, tamper = opts.tamper and arr(opts.tamper) or json.null,
+    twice = opts.twice and arr(opts.twice) or json.null,
     review = false, cleared = opts.cleared or json.null, quarantined = {},
     ms = res.ms or 0,
   }
@@ -580,6 +583,10 @@ function M.make(plan, res, opts)
       if not b.error then v.f2p, v.p2p = arr(proof.f2p), arr(proof.p2p) end
       for _, r in ipairs(proof.reasons) do any.inconclusive = true; reason(r) end
     end
+    if #(opts.twice or {}) > 0 then
+      any.fail = true
+      reason("run: not reproducible: " .. table.concat(opts.twice, "; ", 1, math.min(#opts.twice, 5)))
+    end
     status = any.fail and "fail" or any.infra and "infra" or any.inconclusive and "inconclusive" or "pass"
   end
   if v.mode == "gate" and status == "pass" and #overlay > 0 then
@@ -655,6 +662,7 @@ M.FIELDS = {
   { "baseline", "object|null" },
   { "protected", "object|null" },
   { "tamper", "array|null" },
+  { "twice", "array|null" },
   { "review", "boolean" },
   { "cleared", "object|null" },
   { "quarantined", "array" },

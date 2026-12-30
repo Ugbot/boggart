@@ -27,7 +27,8 @@ Built so far:
 - the `test_run` permission class, the runner's verdict in a spawned child's exit contract
   (`lua/testrun/contract.lua`) and the `testrun.remote` backend registry (`lua/testrun/remote.lua`);
 - events, a telemetry span and `/test` for a run that is going on (`lua/testrun/live.lua`);
-- builds and suites in the OS sandbox (`lua/testrun/confine.lua`), and on Linux in a cgroup each (`lua/testrun/cgroup.lua`).
+- builds and suites in the OS sandbox (`lua/testrun/confine.lua`), and on Linux in a cgroup each (`lua/testrun/cgroup.lua`);
+- results reused in loop mode, and runs done twice (`lua/testrun/cache.lua`).
 
 ## Spawn: `proc.start`
 
@@ -319,7 +320,7 @@ checkout.
 |---|---|
 | `project "<name>" {...}` | `env_allow` (variable names), `protect` (globs), `caches` (directories outside the project) |
 | `build "<name>" {...}` | `cmd`, `inputs`, `outputs`, `size`, `env`, `timeout_s` |
-| `suite "<name>" {...}` | `adapter`, `cmd`, `args`, `needs` (build names), `files`, `size`, `labels`, `min_tests`, `retries`, `locks`, `network` (`none`, `localhost`, `any`), `expect` (`pass`, `fail`), `env`, `timeout_s`, `rlimits` (`cpu`, `as`, `nofile`, `fsize`, `pids`) |
+| `suite "<name>" {...}` | `adapter`, `cmd`, `args`, `needs` (build names), `files`, `size`, `labels`, `min_tests`, `retries`, `locks`, `network` (`none`, `localhost`, `any`), `expect` (`pass`, `fail`), `env`, `timeout_s`, `rlimits` (`cpu`, `as`, `nofile`, `fsize`, `pids`), `inputs` |
 | `profile "<name>" {...}` | `labels`, `retries`, `select` (`all`, `affected`), `flaky` (`inconclusive`, `fail`), `no_tests` (`fail`, `inconclusive`), `require_trust` (`parsed`, `exit_only`, `shell`, `inferred`), `shuffle`, `sandbox` (`none`, `best`, `required`), `timeout_mult` |
 | `when { "<key>:<value>", ... } { decls..., setting = v }` | conditions `os:` and `tier:`, `!` to negate; setting `timeout_mult` |
 
@@ -338,7 +339,7 @@ has a rule):
 | `project.protect` | the guard on an agent's writes, and the hashes in the verdict's `protected` (Protected paths) |
 | `build.cmd`, `size`, `env`, `timeout_s` | run as described under Running a plan |
 | `project.caches`, `build.outputs` | where a confined step may write (Confinement); **unenforced** when nothing was confined |
-| `build.inputs` | **unenforced**: no build cache or affected selection reads them |
+| `suite.inputs`, `build.inputs` | what a result kept for loop mode depends on (Reusing a result); a suite's are **unenforced**, with the reason, when its result cannot be reused |
 | `suite.adapter`, `cmd`, `args`, `needs`, `size`, `env`, `timeout_s`, `locks` | the scheduler |
 | `suite.labels` | profile and `--label` selection |
 | `suite.min_tests`, `expect` | the verdict rules |
@@ -902,6 +903,7 @@ The table between the markers is read by `tests/testrun_verdict.lua`, which chec
 | `baseline` | `object\|null` | the run at `base_sha`: `sha`, `key`, `cached`, `error`, `builds`, `suites`; null when none was asked for |
 | `protected` | `object\|null` | the protected files at the task's start and what changed since (see "Protected paths"); null when no start was recorded |
 | `tamper` | `array\|null` | how the tests were weakened since then, one string each (see "Tamper flags"); null when no start was recorded |
+| `twice` | `array\|null` | with `--twice`: what the second run did otherwise, one string each; null for a run done once |
 | `review` | `boolean` | a gate run with `tamper` flags that a judge or a person must look at before it counts |
 | `cleared` | `object\|null` | who accepted those flags: `by` (`judge`, `human`), `name`, `reason`, `at`; null when nobody did or there was nothing to accept |
 | `quarantined` | `array` | the approved quarantines of the plan's suites: `{ id, suite, test, owner, ticket, reason, expires, approved_by }` (see "Quarantine") |
@@ -913,7 +915,8 @@ A step entry (`builds[]`, `suites[]`) has `name`, `kind` (`suite` or `build`), `
 `status` (`pass`, `fail`, `error`, `timeout`, `no_tests`, `skip`, `infra`, `not_run`), `verdict`, `rule`,
 `reasons`, `raw_status` (the scheduler's), `trust`, `trust_reasons`, `code` (null when it did not exit), `timed_out`,
 `ms`, `counts`, `expect`, `min_tests`, `dir`, `log`, `out_truncated`, `group_killed`, `stray_killed` (the stray
-sweep's `{ pid, name, via, in_group }`), `env_digest`, `sandbox` and `network_enforced` (this step's own), `attempts`
+sweep's `{ pid, name, via, in_group }`), `env_digest`, `sandbox` and `network_enforced` (this step's own), `cached` and `cached_from` (the
+run whose result this is; null for a step that ran), `attempts`
 (how many times it ran, 1 without a retry), `flaky`, `flaky_level` and `reruns` when it has them, and, when it did not pass, `tail`. A test entry has `suite`, `id`, `status` (`pass`, `fail`, `skip`, `error`, `flaky`), `ms` and `message`.
 
 `env_digest` per step is the sha256 of the child's environment as sorted `NAME=value` lines, with the step's
@@ -950,6 +953,8 @@ this command: `boggart "test the parser"` is still a prompt. No agent session, M
 | `--init` | write `boggart.tests.lua` at `--root DIR` or the current directory from the inference; run nothing. Exit 2 when one exists or nothing can be inferred |
 | `--json` | print the verdict record instead of the summary |
 | `--accept-drop` | fewer tests than the last green run is intended: do not hold the run for it, and take its count as the new mark |
+| `--no-cache` | run every suite, also one whose inputs have not changed since it passed (see "Reusing a result") |
+| `--twice` | run it all a second time with the same seed and compare; any difference is a failure |
 | `--clear-tamper WHY` | with `--mode gate`: accept the test changes this run flags, with the reason kept in the verdict |
 | `--until-fail ID`, `--times N` | run the test `<suite>::<test>` up to N times (default 20, at most 1000), stop at the first run it does not pass and say which run that was, with its seed and log. The builds run once, nothing is retried, and no evidence is kept. Exit 0 when every run passed, 1 on a failure |
 | `--quarantine ID`, `--owner`, `--ticket`, `--days`, `--why` | propose a quarantine (see "Quarantine") |
@@ -1081,6 +1086,33 @@ reason:
   engine) to do something for it;
 - on macOS a program with the setuid bit (`ps`, `sudo`) does not start in a sandbox;
 - Windows has none.
+
+### Reusing a result
+
+In loop mode a suite that passed is not run again while nothing it depends on has changed. It has to say what that is:
+
+```lua
+build "lib" { cmd = { "make", "lib" }, inputs = { "src/**", "Makefile" } }
+suite "unit" { adapter = "tap", needs = { "lib" }, cmd = { "./run-tests" }, inputs = { "tests/**" } }
+```
+
+A result is reused when the suite and every build it needs declare `inputs` (globs from the root, `**` for any depth) and all of
+this is what it was: the content of those files and of the suite's `files`, which files there are, the steps as declared, their
+environments, the program each `cmd` names (path, size and time), the project and its settings, the cell, the sandbox and this
+Boggart. The suite is then `cached`, with the tests and counts of the run `cached_from` names; the summary lists it, and a
+build that only such suites need does not run either. Results are kept in Boggart's store, for one checkout and seven days.
+
+What `inputs` leaves out is not seen: a suite that reads a file, a service or a clock it does not declare passes on an old
+result. So a result only ever saves time. Gate mode, `tracker prove`, the check on an agent that says it is done and
+`--no-cache` run everything. A failure, a flake and a run whose inputs changed while it went on are not kept.
+
+A suite with `inputs` that cannot be reused is listed in `unenforced` with the reason: a build that declares none, a `cmd` given as
+a string (what a shell runs is not known), an input pattern that names no file, an input that is a link or over 16 MiB, or more than
+2,000 of them, or Lua files in the data directory that change this Boggart. `.git` and `node_modules` are not looked into below a wildcard: declare the lock file.
+
+`--twice` asks the other question, whether a run says the same when nothing changed. It runs builds and suites again with
+the same seed, and fails with "not reproducible" when a suite's status, a test's, or a file left in `${run.out}`
+differs. Build outputs are not compared: the second build usually finds nothing to do.
 
 ### Following a run
 

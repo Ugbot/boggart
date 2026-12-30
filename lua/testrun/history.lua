@@ -102,7 +102,7 @@ function M:record(v)
   for _, s in ipairs(self.plan.suites or {}) do specs[s.name] = s end
   for _, e in ipairs(v.suites == json.array and {} or v.suites) do
     local sel = self:selector(specs[e.name] or e)
-    if e.verdict == "pass" and not e.flaky and e.rule ~= "quarantined" and e.expect ~= "fail" then
+    if e.verdict == "pass" and not e.cached and not e.flaky and e.rule ~= "quarantined" and e.expect ~= "fail" then
       store().add_green(self.project, sel, { root = self.root, sha = self.sha, dirty = v.dirty == true, run_id = v.run_id,
                                              collected = require("testrun.verdict").collected(e) })
     end

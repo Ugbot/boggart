@@ -216,6 +216,7 @@ M.FIELDS = {
     files = files, size = SIZE, labels = list_of(name_str), min_tests = count, retries = count,
     locks = list_of(str), network = one_of({ none = true, localhost = true, any = true }),
     expect = one_of({ pass = true, fail = true }), env = env_map, timeout_s = positive, rlimits = rlimits,
+    inputs = list_of(tokstr),
   },
   profile = {
     labels = list_of(name_str), retries = count, select = one_of({ all = true, affected = true }),
@@ -247,9 +248,9 @@ M.ENFORCEMENT = {
   },
   build = {
     cmd = true, size = true, env = true, timeout_s = true,
-    inputs = function() return "no build cache or " .. NO_SELECT .. " reads inputs" end,
+    inputs = true,                         -- with those of the suites that need it (testrun.cache)
     outputs = function(_, r)
-      if not (r and r.sandbox) then return "the build was not confined to them, and no build cache reads outputs" end
+      if not (r and r.sandbox) then return "the build was not confined to them" end
     end,
   },
   suite = {
@@ -262,6 +263,7 @@ M.ENFORCEMENT = {
       if v.pids and not (r and (r.pids_held or r.status == "not_run")) then out[#out + 1] = "pids" end
       if #out > 0 then return "this OS holds no limit on " .. table.concat(out, ", ") .. ": the suite ran without it" end
     end,
+    inputs = function(_, r) if r and r.uncached then return "its result is not reused: " .. r.uncached end end,
     files = function() return NO_SELECT end,
     network = function(v, r)
       if v == "any" or (r and (r.network_enforced or r.status == "not_run")) then return nil end

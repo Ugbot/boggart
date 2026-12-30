@@ -329,7 +329,7 @@ end
 -- What the test runner remembers between runs (testrun.history decides what it
 -- means): each suite's green runs with the number of tests collected, for the
 -- ratchet, and its flakes. Bounded per suite and in all, oldest dropped.
-M.tests={GREEN_KEEP=50,FLAKE_KEEP=200,ROWS_KEEP=20000,START_KEEP=1000,BASELINE_KEEP=50,REVIEW_KEEP=5000,QUARANTINE_KEEP=2000}
+M.tests={GREEN_KEEP=50,FLAKE_KEEP=200,ROWS_KEEP=20000,START_KEEP=1000,BASELINE_KEEP=500,REVIEW_KEEP=5000,QUARANTINE_KEEP=2000}
 local tests_ready=setmetatable({},{__mode='k'})
 local function tests_db()
   local db=connection()
@@ -436,7 +436,8 @@ function M.tests.set_quarantine(project,id,from,to,name)
   return checked(tests_db():query('UPDATE testrun_quarantine SET state=?,decided_by=?,decided=? WHERE project=? AND id=? AND state=? AND expires>? RETURNING id',
     {to,name,now,project,id,from,now}))[1]~=nil
 end
--- What a base commit's suites gave (testrun.baseline), by action key.
+-- What a base commit's suites gave (testrun.baseline), or a suite in loop mode
+-- (testrun.cache), by action key.
 function M.tests.baseline(key)
   local row=checked(tests_db():query('SELECT body FROM testrun_baselines WHERE key=?',{key}))[1]
   return row and row.body

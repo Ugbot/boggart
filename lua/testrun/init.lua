@@ -78,6 +78,10 @@ M.EXIT = verdict.EXIT
 --   opts.clear_tamper  a person's reason for clearing those flags
 --   opts.accept_drop  true: fewer tests than the last green run is intended;
 --                   what this run collects becomes the new mark
+--   opts.cache      false: run every suite, also one whose inputs are what they were
+--                   when it last passed (loop mode only; testrun.cache)
+--   opts.twice      true: run the plan a second time with the same seed; a test, a
+--                   status or a file in ${run.out} that differs fails the run
 --   opts.agent      { run_id, agent_id, parent_id } of the agent it runs for
 --                   (default: the one whose turn this is), for its telemetry
 -- info = { res, paths = {verdict, junit, jsonl} | nil, write_error, summary,
@@ -109,6 +113,38 @@ local function finished(v, info, agent)
     sandbox = v.sandbox, trust = trust, mode = v.mode, profile = v.profile })
 end
 
+-- differences(a, b) -> what run b did otherwise than run a, one line each, at
+-- most 50: a suite's status, a test's, a file a suite left in ${run.out}.
+function M.differences(a, b)
+  local out = {}
+  local function differ(what, was, is)
+    if was ~= is and #out < 50 then
+      out[#out + 1] = string.format("%s: %s, then %s", (what:gsub("%c", " "):sub(1, 300)), was or "absent", is or "absent")
+    end
+  end
+  if b.status ~= "ok" then return { "the second run did not run: " .. tostring(b.reason) } end
+  local second = {}
+  for _, s in ipairs(b.suites) do second[s.name] = s end
+  for _, s in ipairs(a.suites) do
+    local t = second[s.name]
+    differ(s.name, s.status, t.status)
+    for i, of in ipairs({
+      function(r) local m = {}; for _, x in ipairs(r.tests or {}) do m[tostring(x.id)] = x.status end return m end,
+      function(r) return r.dir and sys.stat(r.dir .. "/out") and require("testrun.protect").collect(r.dir .. "/out", { "**" }) or {} end,
+    }) do
+      local was, is, names = of(s), of(t), {}
+      for k in pairs(was) do names[#names + 1] = k end
+      for k in pairs(is) do if was[k] == nil then names[#names + 1] = k end end
+      table.sort(names)
+      for _, k in ipairs(names) do
+        if i == 1 then differ(s.name .. "::" .. k, was[k], is[k])
+        else differ(s.name .. " ${run.out}/" .. k, was[k] and was[k]:sub(1, 12), is[k] and is[k]:sub(1, 12)) end
+      end
+    end
+  end
+  return out
+end
+
 function M.test(p, opts)
   opts = opts or {}
   if opts.mode == "gate" then
@@ -132,9 +168,22 @@ function test(p, opts)
   if rbase and p.root then pcall(require("testrun.baseline").prune, p.root, rbase) end
   local ropts = { on_event = function(what, d) require("events").emit("testrun:" .. what, d) end }
   for k, x in pairs(opts) do ropts[k] = x end
+  local cache = require("testrun.cache")
+  local reuse
+  if (opts.mode or "loop") == "loop" and opts.cache ~= false and not opts.twice then
+    -- What cannot be looked up is run.
+    local okc, c = pcall(cache.look, p, opts, opts.cell or sched.cell_name(p.cell))
+    if okc then reuse, ropts.cached, ropts.uncached = c, c.hits, c.why end
+  end
   local res = sched.run(p, ropts)
   local vopts, past = {}, nil
   for k, x in pairs(opts) do vopts[k] = x end
+  if opts.twice and res.status == "ok" then
+    local again = {}
+    for k, x in pairs(opts) do again[k] = x end
+    again.run_id, again.seed = nil, res.seed
+    vopts.twice = M.differences(res, sched.run(p, again))
+  end
   if opts.history ~= false and res.status == "ok" then
     -- A store that cannot be read must not lose the run; it is reported.
     local okh, herr = pcall(function()
@@ -187,6 +236,7 @@ function test(p, opts)
     local okr, rerr = pcall(past.record, past, v)
     if not okr then info.history_error = type(rerr) == "table" and rerr.code or tostring(rerr) end
   end
+  if reuse then pcall(cache.keep, reuse, p, res, v, opts) end
   info.paths, info.write_error = report.write(v, res.dir)
   local want = opts.evidence
   if want == nil then want = (bog and bog.db) ~= nil end

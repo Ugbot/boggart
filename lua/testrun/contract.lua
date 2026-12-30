@@ -117,7 +117,7 @@ local function run(w, opts, agent)
     p, perr = testrun.plan(m, {})
   end
   if not p then return nil, tostring(perr) end
-  local ro = { mode = mode, agent = agent }
+  local ro = { mode = mode, agent = agent, cache = false }
   -- Closing a task: its criteria's tests must have failed where the work began
   -- (testrun.baseline), and a judge, not the child, looks at a weakened test.
   if mode == "gate" and w.task then

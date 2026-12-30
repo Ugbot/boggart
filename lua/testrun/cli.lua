@@ -23,6 +23,8 @@ M.USAGE = [[usage: boggart test [options]
   --init            write boggart.tests.lua at the root from what is there; run nothing
   --json            print verdict.json (with --list: the plan) instead of the summary
   --accept-drop     fewer tests than the last green run is intended: count this run
+  --no-cache        run every suite, also one whose inputs have not changed since it passed
+  --twice           run it all a second time with the same seed; any difference is a failure
   --clear-tamper WHY  you looked at the test changes this gate run flags and accept them
   --until-fail ID   run one test (<suite>::<test>) up to --times N times (default 20),
                     stop at the first failure and say which run it was
@@ -62,6 +64,8 @@ function M.parse(args)
     elseif a == "--init" then o.init = true
     elseif a == "--json" then o.json = true
     elseif a == "--accept-drop" then o.accept_drop = true
+    elseif a == "--no-cache" then o.no_cache = true
+    elseif a == "--twice" then o.twice = true
     elseif a == "--clear-tamper" then v, err = value(a); o.clear_tamper = v
     elseif a == "--until-fail" then v, err = value(a); o.until_fail = v
     elseif a == "--quarantine" then v, err = value(a); o.quarantine = v
@@ -270,7 +274,9 @@ function M.main(args, ctx)
     return list_text(p), 0
   end
 
-  local ropts = { mode = o.mode, jobs = o.jobs, accept_drop = o.accept_drop, clear_tamper = o.clear_tamper }
+  local ropts = { mode = o.mode, jobs = o.jobs, accept_drop = o.accept_drop, clear_tamper = o.clear_tamper,
+                  twice = o.twice }
+  if o.no_cache then ropts.cache = false end
   for k, v in pairs(ctx.run_opts or {}) do ropts[k] = v end
   local v, info = testrun.test(p, ropts)
   local code = EXIT[v.status] or 2

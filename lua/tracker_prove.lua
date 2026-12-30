@@ -150,7 +150,7 @@ function M.run(opts)
     if not p then return nil, tostring(perr) end
   end
 
-  local ro = {}
+  local ro = { cache = false }               -- proof is a run, not the memory of one
   for k, v in pairs(opts.run or {}) do ro[k] = v end
   local v, info = testrun.test(p, ro)
   local digest = testrun.digest(v, info)

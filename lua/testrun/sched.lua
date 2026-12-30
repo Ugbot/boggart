@@ -802,6 +802,9 @@ end
 --   opts.source_date_epoch  SOURCE_DATE_EPOCH (default 315532800)
 --   opts.keep_dirs   keep each step's home, tmp and xdg
 --   opts.parent_env  name -> value read instead of the real environment
+--   opts.cached      suite -> its result in an earlier run (testrun.cache): not
+--                    started, nor a build that only such suites need
+--   opts.uncached    suite -> why its result could not be reused
 --   opts.on_event    function(what, data) told as the run goes (docs/testrun.md,
 --                    "Following a run"): plan, suite_start, test_end, suite_end
 -- result = { schema, run_id, dir, cell, mode, jobs, seed, disk_floor, status
@@ -851,6 +854,24 @@ function M.run(plan, opts)
   for _, s in ipairs(plan.suites) do
     ctx.results.suite[s.name] = blank_result("suite", s); res.suites[#res.suites + 1] = ctx.results.suite[s.name]
   end
+  local suites, builds = {}, {}
+  do
+    local needed, spared = {}, {}
+    for _, s in ipairs(plan.suites) do
+      local hit = opts.cached and opts.cached[s.name]
+      if hit then for k, v in pairs(hit) do ctx.results.suite[s.name][k] = v end else suites[#suites + 1] = s end
+      ctx.results.suite[s.name].uncached = opts.uncached and opts.uncached[s.name]
+      for _, n in ipairs(s.needs or {}) do
+        if hit then spared[n] = hit.cached_from else needed[n] = true end
+      end
+    end
+    for _, b in ipairs(plan.builds) do
+      if spared[b.name] and not needed[b.name] then
+        local r = ctx.results.build[b.name]
+        r.status, r.cached_from = "pass", spared[b.name]
+      else builds[#builds + 1] = b end
+    end
+  end
   tell(ctx, "plan", { project = plan.project and plan.project.name, profile = plan.profile and plan.profile.name, mode = mode,
                       cell = ctx.cell, plan_digest = plan.plan_digest, builds = #plan.builds, suites = #plan.suites })
   local function infra(reason)
@@ -887,12 +908,13 @@ function M.run(plan, opts)
   uv.timer_start(ctx.tick, 50, 50, function() end)
   local ok, err = pcall(function()
     -- 2. builds, one at a time
-    run_steps(ctx, "build", plan.builds, cell_dir .. "/+build", 1, function() return true end)
+    for _, s in ipairs(res.suites) do if s.cached_from then tell_end(ctx, s, true) end end
+    run_steps(ctx, "build", builds, cell_dir .. "/+build", 1, function() return true end)
     -- 3. suites, in a seeded order when the profile asks for shuffle, so a
     -- suite that only passes after another one has run shows up.
-    local order = plan.suites
+    local order = suites
     if plan.profile and plan.profile.shuffle then
-      order = M.shuffled(plan.suites, ctx.seed)
+      order = M.shuffled(suites, ctx.seed)
       res.order = {}
       for i, s in ipairs(order) do res.order[i] = s.name end
     end
@@ -956,7 +978,7 @@ function M.explain_env(plan, opts)
     for k, why in pairs(rep.secret_ok or {}) do ok_names[#ok_names + 1] = { name = k, reason = why } end
     table.sort(ok_names, function(a, b) return a.name < b.name end)
     out.steps[#out.steps + 1] = { kind = kind, name = step.name, names = names, dropped = dropped,
-                                  secret_ok = ok_names }
+                                  secret_ok = ok_names, digest = M.env_digest(env, env.BOGGART_RUN_MARKER) }
   end
   for _, b in ipairs(plan.builds) do one("build", b) end
   for _, s in ipairs(plan.suites) do one("suite", s) end
