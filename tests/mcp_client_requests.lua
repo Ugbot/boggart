@@ -6,6 +6,7 @@
 --   declared     initialize carries roots, sampling and elicitation, and so
 --                does every request of the stateless generation; a spec that
 --                asks for none gets none
+--   which model  modelPreferences choose, and only among what the user has set up
 --   round trips  the stateless generation's input_required results: answered,
 --                and the request sent again with the answers
 --   roots        roots/list answers with the project directory
@@ -194,6 +195,100 @@ do
   H.ui.confirm = nil
   H.sample_impl = real_impl
   st.mode, bog.perm_noninteractive = mode0, ni0
+end
+
+-- ---- which model a sampling request gets ----
+do
+  local route, presets, catalog = require("route"), require("presets"), require("catalog")
+  catalog.seed_if_empty()
+  local has0, base0, saved0, st = auth.has_key, auth.base_url, presets.load(), perm.state()
+  local impl0, sroute0, smodel0, mode0 = H.sample_impl, bog.session.route, bog.session.model, st.mode
+  local ni0 = bog.perm_noninteractive
+  local keys, base = {}, nil
+  auth.has_key = function(slot) return keys[slot or "anthropic"] == true end
+  auth.base_url = function() return base end
+  presets.save{ mine = { url = "http://127.0.0.1:9", wire = "openai", model = "house-model-7b" },
+    cloudy = { url = "https://api.x.ai/v1", wire = "openai", model = "grok-private" } }
+  bog.session.route, bog.session.model = "mine", "house-model-7b"
+  st.mode = "auto"
+  local went
+  H.sample_impl = function(body, r) went = r; return "ok", r.model end
+  local function sample(prefs, content)
+    went, st.recent = nil, nil
+    local r, why = H.sample("sampler", { maxTokens = 5, modelPreferences = prefs,
+      messages = { { role = "user", content = content or { type = "text", text = "x" } } } })
+    return r and r.model or why
+  end
+  local function hint(...)
+    local l = {}
+    for i, n in ipairs{ ... } do l[i] = { name = n } end
+    return { hints = l }
+  end
+
+  eq(sample(nil), "house-model-7b", "no preference: the session's model")
+  eq(sample(hint("claude")), "house-model-7b", "a catalogued model with no key is not used")
+  eq(sample(hint("grok")), "house-model-7b", "nor a preset for a vendor with no key")
+  keys.anthropic = true
+  local opus = sample(hint("claude-opus-5-5"))
+  eq(opus, "claude-opus-5-5", "a hint names one the user has a key for")
+  ok(went and went.url:find("api.anthropic.com", 1, true) and went.key_slot == "anthropic", "which goes to its own endpoint")
+  ok(sample(hint("CLAUDE-3-SONNET-20240229")):find("^claude%-sonnet"), "a model that has been replaced finds its family")
+  ok(sample(hint("gemini-pro", "sonnet", "opus")):find("sonnet"), "hints are taken in order, past one nothing fits")
+  eq(sample(hint("house")), "house-model-7b", "a hint can be the session's own")
+  eq(sample(hint("grok")), "house-model-7b", "another vendor's key does not set this one up")
+  local h = hint("claude")
+  eq(sample(h), "claude-haiku-5-5", "several fit and nothing else is said: the cheapest")
+  h.intelligencePriority, h.costPriority = 0.9, 0.2
+  eq(sample(h), "claude-fable-5-2", "intelligence first: the dearest")
+  h.intelligencePriority, h.speedPriority = 0.1, 0.8
+  eq(sample(h), "claude-haiku-5-5", "cost or speed first: the cheapest")
+  bog.session.route, bog.session.model = nil, "claude-sonnet-5-5"
+  eq(sample(hint("claude")), "claude-sonnet-5-5", "the session's own when it fits")
+  bog.session.route, bog.session.model = "mine", "house-model-7b"
+
+  -- priorities with no hint do not go shopping
+  eq(sample{ costPriority = 1 }, "house-model-7b", "cost alone: the session's model")
+  eq(sample{ intelligencePriority = 1 }, "house-model-7b", "intelligence alone: the same")
+  presets.set("cheap", { url = "http://127.0.0.1:9", wire = "openai", model = "house-small" })
+  presets.set("strong", { url = "http://127.0.0.1:9", wire = "openai", model = "house-large" })
+  eq(sample{ speedPriority = 1 }, "house-small", "unless the user has named a cheap one")
+  eq(sample{ intelligencePriority = 1, costPriority = 0.5 }, "house-large", "or a strong one")
+
+  -- a configured endpoint is where requests go
+  base = "http://127.0.0.1:9"
+  eq(sample(hint("claude")), "house-model-7b", "with an endpoint configured the catalogue is not used")
+  base = "https://api.anthropic.com"
+  eq(sample(hint("opus-5-5")), "claude-opus-5-5", "except the models of that vendor")
+  base = nil
+
+  H.sample_impl = function(body, r) went = body; return "ok", r.model end
+  H.sample("sampler", { maxTokens = -3.5, messages = { { role = "user", content = { type = "text", text = "x" } } } })
+  eq(went and went.max_tokens, 1, "a maxTokens that is not a count is made one")
+  H.sample_impl = function(body, r) went = r; return "ok", r.model end
+
+  local pic = { type = "image", data = "AAAA", mimeType = "image/png" }
+  presets.set("blind", { url = "http://127.0.0.1:9", wire = "openai", model = "blind-model" })
+  eq(sample(hint("blind"), pic), "house-model-7b", "a picture does not go to a model not known to see")
+  eq(sample(hint("opus-5-5"), pic), "claude-opus-5-5", "and does to one that is")
+
+  -- odd shapes are no preference
+  for _, odd in ipairs{ "x", { hints = "claude" }, { hints = { 1, {}, { name = 5 }, { name = "" }, { name = "%" } } },
+      { costPriority = "much", intelligencePriority = {} }, { costPriority = -4 } } do
+    eq(sample(odd), "house-model-7b", "no preference in " .. json.encode(odd))
+  end
+
+  -- and the person is told which
+  st.mode, bog.perm_noninteractive = "smart", false
+  local said
+  H.ui.confirm = function(_, s) said = s; return false end
+  sample(hint("claude-opus-5-5"))
+  ok(said and said:find("on claude-opus-5-5 @ api.anthropic.com", 1, true), "the ask names the model (" .. tostring(said) .. ")")
+  ok(went == nil, "and a no sends nothing")
+
+  H.ui.confirm, bog.perm_noninteractive = nil, ni0
+  auth.has_key, auth.base_url, H.sample_impl, st.mode = has0, base0, impl0, mode0
+  bog.session.route, bog.session.model = sroute0, smodel0
+  presets.save(saved0)
 end
 
 -- ---- elicitation: a person or a decline ----

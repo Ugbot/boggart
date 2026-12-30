@@ -213,6 +213,43 @@ function M.list()
   return out
 end
 
+local function host_of(url)
+  return tostring(url or "https://api.anthropic.com"):lower():match("^%a[%w+.-]*://([^/]+)") or ""
+end
+
+-- The destinations the user has set up, for something other than the user to
+-- choose among (an MCP server's modelPreferences): the presets they saved, and
+-- the catalogue's models whose provider has a key here. Being catalogued is not
+-- being set up: the seed lists every vendor. A configured endpoint is where
+-- everything goes unless a preset says otherwise, so then only its own vendor's
+-- models count. -> { { spec = for M.resolve, model = }, ... }, presets first
+function M.usable()
+  local catalog = require "catalog"
+  local out, keyed, hosted = {}, {}, {}
+  for _, p in ipairs(catalog.providers()) do
+    local slot, host = p.key_slot or p.name, host_of(p.url)
+    keyed[p.name] = p.wire ~= "systemone" and auth.has_key(slot) and auth.slot_allowed(p.url, slot) and host or nil
+    hosted[host] = hosted[host] or keyed[p.name] ~= nil
+  end
+  local names, t = presets.list()
+  for _, n in ipairs(names) do
+    local p = t[n]
+    -- a preset for a vendor we know of, saved before or without its key
+    local no_key = hosted[host_of(p.url)] == false and not require("toolsearch").is_local(p.url)
+    if type(p.model) == "string" and p.model ~= "" and p.active ~= false and not no_key then
+      out[#out + 1] = { spec = n, model = p.model }
+    end
+  end
+  local configured = explicit_base()
+  for _, m in ipairs(catalog.models({})) do
+    local host = keyed[m.provider or ""]
+    if host and not t[m.id] and (not configured or host == host_of(configured)) then
+      out[#out + 1] = { spec = m.id, model = m.id }
+    end
+  end
+  return out
+end
+
 -- A one-line rendering, for a status bar or a log line: the model, and where it
 -- is, when that is not the default.
 function M.describe(r)

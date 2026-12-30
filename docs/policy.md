@@ -207,7 +207,7 @@ approve-all and the person's own "always" for `publish_tool` skip the ask.
 
 An MCP server's sampling request (a model turn it asks the client for) is
 judged as a call named `mcp_sampling` with the effect `exec`, input
-`{server=...}`: a rule or a `tool_policy` entry for that name decides it, auto
+`{server=..., model=...}`: a rule or a `tool_policy` entry for that name decides it, auto
 mode allows it, and otherwise it asks a person -- or, with nobody to ask, takes
 the headless policy, which refuses unless it is `allow`.
 

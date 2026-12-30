@@ -767,9 +767,10 @@ end
 -- turn (sampling) or for a person's answer (elicitation). The client declares
 -- each only because it answers each:
 --   roots        the project's root directory;
---   sampling     a model call on this session's route, after an approval like
---                any other gated action -- a server must not spend the user's
---                tokens unseen; refused where nobody can approve;
+--   sampling     a model call, on this session's route or another the user has
+--                set up (M.sampling_route), after an approval like any other
+--                gated action -- a server must not spend the user's tokens
+--                unseen; refused where nobody can approve;
 --   elicitation  put to the person through M.ui.elicit; declined when nobody
 --                is there to ask, never left to hang.
 -- A front end that can ask a person installs both (the REPL and the studio do):
@@ -805,17 +806,18 @@ end
 -- ask goes to a person (M.ui.confirm) or, with nobody there, to the headless
 -- policy -- which fails closed. The ask is one of perm's like any other, so it
 -- is listed, announced and settled as they are.
-function M.sampling_allowed(server, summary, detail)
+function M.sampling_allowed(server, summary, detail, model)
   local perm = perm_mod()
   if not perm then return false, "no permission layer" end
   local st = perm.state()
-  local v, why = perm.decide("mcp_sampling", { server = server }, st, "exec")
+  local input = { server = server, model = model }
+  local v, why = perm.decide("mcp_sampling", input, st, "exec")
   if v == "ask" then
     if perm.noninteractive() then
       v = perm.headless_decision("mcp_sampling", st) == "allow" and "allow" or "deny"
       why = "nobody here can approve it"
     elseif M.ui.confirm then
-      local rec = perm.request("mcp_sampling", { server = server }, st)
+      local rec = perm.request("mcp_sampling", input, st)
       rec.summary, rec.detail = summary, detail
       perm.track(rec)
       local okc, yes = pcall(M.ui.confirm, server, summary, rec)
@@ -861,6 +863,81 @@ local function sampling_text(system, messages)
   return text
 end
 
+-- The words of a model name that say what it is, without version or date:
+-- "claude-3-sonnet-20240229" -> claude, sonnet.
+local function name_words(s)
+  local out = {}
+  for w in s:gmatch("%a%a%a+") do if w ~= "latest" and w ~= "preview" then out[#out + 1] = w end end
+  return out
+end
+
+-- The route a server's sampling request goes to. Its modelPreferences are
+-- advice, taken as the specification has it: hints first, in order, each a part
+-- of a model's name; then the priorities. They choose among what the user has
+-- set up (route.usable) and the session's own model, `own`, which is what a
+-- request with no preference, or none that can be met, gets.
+--
+-- A hint that nothing has in its name is tried once more by its words, since
+-- servers name models that have been replaced. Where it fits several, the
+-- priorities pick by price, and with none, own when it fits, else the cheapest.
+-- Priorities alone never pick out of the catalogue: they get the user's own
+-- choice of a cheap model (the utility role, a "cheap" or "fast" preset) or of a
+-- "strong" one, when there is one.
+function M.sampling_route(prefs, own, images)
+  local route, api = require("route"), require("api")
+  prefs = type(prefs) == "table" and prefs or {}
+  local function weight(k)
+    local v = tonumber(prefs[k])
+    return v and v > 0 and math.min(v, 1) or 0
+  end
+  local clever, thrifty = weight("intelligencePriority"), math.max(weight("costPriority"), weight("speedPriority"))
+  local function sees(model)
+    if not images then return true end
+    local row = require("catalog").model(model)
+    return row ~= nil and row.vision == true
+  end
+  local all = { { model = own.model, route = own } }
+  for _, u in ipairs(route.usable()) do
+    if sees(u.model) and u.model ~= own.model then all[#all + 1] = u end
+  end
+
+  local function pick(fits)
+    if #fits == 1 or (clever == thrifty and fits[1].route) then return fits[1] end
+    local best, at
+    for _, c in ipairs(fits) do
+      c.route = c.route or route.resolve(c.spec)
+      local pin, pout, known = api.price_known(c.model, c.route)
+      local price = known and (clever > thrifty and -1 or 1) * (pin + pout) or math.huge
+      -- as cheap or as dear: own, which is first, else the later name
+      if not best or price < at or (price == at and best.route ~= own) then best, at = c, price end
+    end
+    return best
+  end
+  for i, h in ipairs(type(prefs.hints) == "table" and prefs.hints or {}) do
+    if i > 16 then break end
+    local want = type(h) == "table" and type(h.name) == "string" and h.name:sub(1, 128):lower() or ""
+    local words = name_words(want)
+    local tries = {
+      function(model) return want ~= "" and model:find(want, 1, true) ~= nil end,
+      function(model)
+        for _, w in ipairs(words) do if not model:find(w, 1, true) then return false end end
+        return #words > 0
+      end,
+    }
+    for _, fit in ipairs(tries) do
+      local fits = {}
+      for _, c in ipairs(all) do if fit(tostring(c.model):lower()) then fits[#fits + 1] = c end end
+      if #fits > 0 then
+        local c = pick(fits)
+        return c.route or route.resolve(c.spec)
+      end
+    end
+  end
+  local seat
+  if thrifty > clever then seat = route.utility_for(own) elseif clever > thrifty then seat = route.alias("strong") end
+  return seat and sees(seat.model) and seat or own
+end
+
 M.SAMPLING_MAX_TOKENS = 4096
 
 -- The model call itself; replaceable (tests, a host with its own model).
@@ -881,24 +958,29 @@ function M.sample(server, p)
     end
   end
   if #messages == 0 then return nil, "sampling/createMessage carried no messages", -32602 end
-  local maxt = math.min(tonumber(p.maxTokens) or 1024, M.SAMPLING_MAX_TOKENS)
+  local sess = bog.active_session and select(2, pcall(bog.active_session)) or bog.session
+  local images = false
+  for _, m in ipairs(messages) do
+    for _, b in ipairs(m.content) do images = images or b.type == "image" end
+  end
+  local okr, route = pcall(function()
+    local s = type(sess) == "table" and sess or {}
+    return M.sampling_route(p.modelPreferences, require("route").resolve(s.route or s.model), images)
+  end)
+  if not okr then return nil, "no model could be chosen: " .. tostring(route) end
+  local maxt = math.max(1, math.floor(math.min(tonumber(p.maxTokens) or 1024, M.SAMPLING_MAX_TOKENS,
+    tonumber(route.max_output) or M.SAMPLING_MAX_TOKENS)))
   local clean = require("mcpform").clean
   local first = messages[1].content[1]
-  local summary = string.format("%s asks for a model turn (%d message(s), up to %.0f tokens): %s", server, #messages,
-    maxt, first.type == "text" and clean(first.text, 120) or "[image]")
-  local allowed, why = M.sampling_allowed(server, summary, sampling_text(p.systemPrompt, messages))
+  local summary = string.format("%s asks for a model turn on %s (%d message(s), up to %d tokens): %s", server,
+    clean(require("route").describe(route), 120), #messages, maxt, first.type == "text" and clean(first.text, 120) or "[image]")
+  local allowed, why = M.sampling_allowed(server, summary, sampling_text(p.systemPrompt, messages), route.model)
   if not allowed then
     emit("mcp:sampling", { server = server, decision = "deny" })
     -- -1 is the code the spec gives a request the user rejected
     return nil, "sampling refused: " .. tostring(why or "denied"), -1
   end
-  local sess = bog.active_session and select(2, pcall(bog.active_session)) or bog.session
-  local okr, route = pcall(function()
-    local s = type(sess) == "table" and sess or {}
-    return require("route").resolve(s.route or s.model)
-  end)
-  route = okr and route or nil
-  local body = { model = route and route.model, max_tokens = maxt, messages = messages, stream = true,
+  local body = { model = route.model, max_tokens = maxt, messages = messages, stream = true,
     system = type(p.systemPrompt) == "string" and p.systemPrompt ~= "" and p.systemPrompt or nil,
     temperature = tonumber(p.temperature),
     stop_sequences = type(p.stopSequences) == "table" and #p.stopSequences > 0 and p.stopSequences or nil }
@@ -906,7 +988,7 @@ function M.sample(server, p)
   if not ok or type(text) ~= "string" then
     return nil, "the model call failed: " .. tostring(ok and model or text)
   end
-  emit("mcp:sampling", { server = server, decision = "allow" })
+  emit("mcp:sampling", { server = server, decision = "allow", model = route.model })
   return { role = "assistant", content = { type = "text", text = text },
            model = tostring(model or "unknown"), stopReason = "endTurn" }
 end

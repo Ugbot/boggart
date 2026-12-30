@@ -44,9 +44,9 @@ so (`server mock does not offer resources`) and is asked nothing.
 
 The client declares **roots**, **sampling** and **elicitation**, and answers
 what a server asks in the middle of a call: `roots/list` with the project
-directory; `sampling/createMessage` with a model call on the session's route,
-behind the same approval a gated tool gets (allowed in auto mode or by a person,
-refused where nobody can approve, with the spec's user-rejected code);
+directory; `sampling/createMessage` with a model call behind the same approval a
+gated tool gets (allowed in auto mode or by a person, refused where nobody can
+approve, with the spec's user-rejected code);
 `elicitation/create` by asking the person, or declined in a headless run rather
 than left to hang.
 
@@ -66,6 +66,19 @@ What a server writes is shown with control bytes replaced and cut to size, and
 its answers are checked against its schema before they are sent
 (`lua/mcpform.lua`). A form with more than 32 fields, or with something the
 specification does not allow in one, is declined whole.
+
+A sampling request goes to the session's model unless its `modelPreferences` say
+otherwise. They choose only among what you have set up: the presets you saved,
+and the catalogue's models whose provider has a key (with a base URL configured,
+only that vendor's). Each hint is tried in order as a part of a model's name,
+then by its words, so `claude-3-sonnet` finds the Sonnet you have. Where a hint
+fits several, the priorities pick by price; with none, the session's model if it
+fits, else the cheapest. Priorities with no hint that fits never pick from the
+catalogue: cost or speed gets the `utility` role or a `cheap` or `fast` preset,
+intelligence a `strong` preset, and without one the session's model. The
+approval names the model and where it is. In auto mode nobody is asked, so a
+server may then use any of these; give it `client_caps = {roots = true,
+elicitation = true}` in `mcp_servers.lua` to leave sampling out.
 
 How a server asks depends on its generation (next section). An older one sends
 requests of its own over stdio, SSE, or the event stream a Streamable HTTP
@@ -134,8 +147,9 @@ answer: it can carry content blocks that read like a real reply, and handing
 those to the model would be a fabrication.
 
 The `x-mcp-header` extension (mirroring nominated tool *parameters* into
-`Mcp-Param-*` headers) is not implemented: the annotation lives in the tool's input schema, which the
-Lua registration layer holds and never passes to the C client.
+`Mcp-Param-*` headers) is not implemented: the annotation lives in the tool's
+input schema, which the Lua registration layer holds and never passes to the C
+client.
 
 Verified against real third-party software, not only the mock server in
 `tests/mcp.lua` (which plays either generation, over stdio or HTTP, and traces
