@@ -172,6 +172,9 @@ What this does not hold:
   through its socket has it run a program outside the sandbox, and that program
   can do all of this. `BOGGART_SANDBOX_SOCKETS=none` closes it ([Unix
   sockets](#unix-sockets)).
+- The `test_run` tool runs the project's declared tests outside the sandbox
+  unless their profile asks for one ([testrun.md](testrun.md)), and an agent can
+  edit the files they run. A profile with `sandbox = "required"` holds them.
 - A data directory inside a folder commands may write in (the workspace is your
   home folder, or `BOGGART_SANDBOX_WRITE` names it) is not hidden on Linux.
 - A token given in `BOGGART_SERVE_TOKEN` or on a command line is in the serve's
