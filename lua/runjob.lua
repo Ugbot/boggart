@@ -436,8 +436,9 @@ function M.start(o)
     local cur = ts.get(row.id)
     local m = cur and type(cur.meta) == "table" and cur.meta or meta
     m.runjob = type(m.runjob) == "table" and m.runjob or {}
-    local okh, host = pcall(uv.os_gethostname)
-    m.runjob.child_pid, m.runjob.child_host = math.tointeger(pid), okh and host or nil
+    local at = ts.machine()
+    m.runjob.child_pid, m.runjob.child_host = math.tointeger(pid), at.host
+    m.runjob.child_mid, m.runjob.child_space = at.mid, at.space
     -- the identity a serve start checks, not only that the pid exists
     m.runjob.child_started = ts.pid_started(pid)
     pcall(ts.set, row.id, { meta = m })
@@ -489,21 +490,22 @@ function M.clear_child(thread_id, pid)
   if not rj or rj.child_pid == nil then return false end
   if pid ~= nil and math.tointeger(rj.child_pid) ~= math.tointeger(pid) then return false end
   rj.child_pid, rj.child_host, rj.child_started = nil, nil, nil
+  rj.child_mid, rj.child_space = nil, nil
   ts.set(thread_id, { meta = m })
   return true
 end
 
 -- child_running(rj) -> bool: the run job's recorded child is the same live
--- process on this host. A pid that exists but started at another time is a
--- reused pid, not the child (BMUX-253). A row recorded before the start time
--- was kept (no child_started) is judged by the pid alone, as before.
+-- process on this machine (threadstore.same_machine). A pid that exists but
+-- started at another time is a reused pid, not the child (BMUX-253). A row
+-- recorded before the start time was kept (no child_started) is judged by the
+-- pid alone, as before.
 function M.child_running(rj)
   if type(rj) ~= "table" then return false end
   local cpid = math.tointeger(rj.child_pid)
   if not cpid then return false end
-  local okh, host = pcall(uv.os_gethostname)
-  if not okh or rj.child_host ~= host then return false end
   local ts = require("threadstore")
+  if not ts.same_machine({ host = rj.child_host, mid = rj.child_mid, space = rj.child_space }) then return false end
   if not ts.pid_alive(cpid) then return false end
   if rj.child_started == nil then return true end
   return ts.pid_started(cpid) == rj.child_started
@@ -820,11 +822,6 @@ local function kdb()
   return bog.db
 end
 
-local function hostname()
-  local ok, h = pcall(uv.os_gethostname)
-  return ok and h or "localhost"
-end
-
 local function my_pid()
   local ok, p = pcall(uv.os_getpid)
   return ok and p or 0
@@ -879,23 +876,33 @@ local function prune()
 end
 
 local function key_row(key)
-  return kdb():query("SELECT key,state,fingerprint,thread_id,owner_pid,owner_host,result,created,updated "
+  return kdb():query("SELECT key,state,fingerprint,thread_id,owner_pid,owner_host,owner_mid,owner_space,"
+    .. "result,created,updated "
     .. "FROM runjob_keys WHERE key=?", { key })[1]
 end
 M.key_row = key_row
 
--- Is the run holding a key still alive? On this host: its pid runs. On
--- another host it cannot be probed; it is trusted until the row expires.
+-- The machine as this process writes it on the keys it takes. Read once: the
+-- host may be renamed while a run holds its key, and the row keeps the name.
+local me_cache
+local function me()
+  me_cache = me_cache or require("threadstore").machine()
+  return me_cache
+end
+
+-- Is the run holding a key still alive? On this machine: its pid runs. On
+-- another one it cannot be probed; it is trusted until the row expires.
 -- A key this process holds is alive while the coroutine running it is: one
 -- the scheduler dropped is collected out of this weak table.
 local held = setmetatable({}, { __mode = "v" })
 
 local function owner_alive(row)
-  if row.owner_host == hostname() and row.owner_pid == my_pid() then
+  local ts = require("threadstore")
+  if ts.here(row) then
+    if row.owner_pid ~= my_pid() then return ts.pid_alive(row.owner_pid) end
     local co = held[row.key]
     return co ~= nil and coroutine.status(co) ~= "dead"
   end
-  if row.owner_host == hostname() then return require("threadstore").pid_alive(row.owner_pid) end
   return (row.updated or 0) >= os.time() - M.DEDUP_TTL_S
 end
 
@@ -914,10 +921,11 @@ end
 -- claim(key, fp, old_fp, joining) -> "mine" | "done", row | "wait", row
 -- | nil, why. A joiner takes the result of the run it waited for as it is.
 local function claim(key, fp, old_fp, joining)
-  local now, pid, host = os.time(), my_pid(), hostname()
+  local now, pid, host, mid, space = os.time(), my_pid(), me().host, me().mid or "", me().space or ""
   local db = kdb()
-  local r, err = db:run("INSERT OR IGNORE INTO runjob_keys(key,state,fingerprint,owner_pid,owner_host,created,updated) "
-    .. "VALUES(?,?,?,?,?,?,?)", { key, "running", fp, pid, host, now, now })
+  local r, err = db:run("INSERT OR IGNORE INTO runjob_keys(key,state,fingerprint,owner_pid,owner_host,"
+    .. "owner_mid,owner_space,created,updated) VALUES(?,?,?,?,?,NULLIF(?,''),NULLIF(?,''),?,?)",
+    { key, "running", fp, pid, host, mid, space, now, now })
   if not r then return nil, "runjob: idempotency store: " .. tostring(err) end
   if r.changes == 1 then return "mine" end
   local row = key_row(key)
@@ -931,40 +939,47 @@ local function claim(key, fp, old_fp, joining)
     -- unreadable or failed: run again. Conditional on the run that was read,
     -- so of two repeats one starts and the other joins it.
     local u = db:run("UPDATE runjob_keys SET state='running', fingerprint=?, owner_pid=?, owner_host=?, "
+      .. "owner_mid=NULLIF(?,''), owner_space=NULLIF(?,''), "
       .. "thread_id=NULL, result=NULL, created=?, updated=? "
       .. "WHERE key=? AND state='done' AND COALESCE(thread_id,'')=? AND updated=?",
-      { fp, pid, host, now, now, key, row.thread_id or "", row.updated })
+      { fp, pid, host, mid, space, now, now, key, row.thread_id or "", row.updated })
     if u and u.changes == 1 then return "mine" end
     if not u then return nil, "runjob: idempotency store: cannot take over " .. key end
     return claim(key, fp, old_fp, joining)
   end
   if owner_alive(row) then return "wait", row end
   -- the holder died: take the key over
-  local u = db:run("UPDATE runjob_keys SET owner_pid=?, owner_host=?, thread_id=NULL, updated=? "
-    .. "WHERE key=? AND state='running' AND COALESCE(owner_pid,-1)=? AND COALESCE(owner_host,'')=?",
-    { pid, host, now, key, row.owner_pid or -1, row.owner_host or "" })
+  local u = db:run("UPDATE runjob_keys SET owner_pid=?, owner_host=?, "
+    .. "owner_mid=NULLIF(?,''), owner_space=NULLIF(?,''), thread_id=NULL, updated=? "
+    .. "WHERE key=? AND state='running' AND COALESCE(owner_pid,-1)=? AND COALESCE(owner_host,'')=? "
+    .. "AND COALESCE(owner_space,'')=?",
+    { pid, host, mid, space, now, key, row.owner_pid or -1, row.owner_host or "", row.owner_space or "" })
   if u and u.changes == 1 then return "mine" end
   return claim(key, fp, old_fp, joining)
 end
 
-local function mine_clause() return "key=? AND state='running' AND owner_pid=? AND owner_host=?" end
+local MINE = "key=? AND state='running' AND owner_pid=? AND owner_host=? AND COALESCE(owner_space,'')=?"
+local function mine(key, ...)
+  local vals = { ... }
+  for _, v in ipairs({ key, my_pid(), me().host, me().space or "" }) do vals[#vals + 1] = v end
+  return vals
+end
 
 local function key_thread(key, thread_id)
-  kdb():run("UPDATE runjob_keys SET thread_id=?, updated=? WHERE " .. mine_clause(),
-    { thread_id, os.time(), key, my_pid(), hostname() })
+  kdb():run("UPDATE runjob_keys SET thread_id=?, updated=? WHERE " .. MINE, mine(key, thread_id, os.time()))
 end
 
 local function key_done(key, res)
   local okj, s = pcall(json.encode, res)
   if not okj then return M.release_key(key) end
-  kdb():run("UPDATE runjob_keys SET state='done', result=?, thread_id=?, updated=? WHERE " .. mine_clause(),
-    { s, type(res.thread_id) == "string" and res.thread_id or "", os.time(), key, my_pid(), hostname() })
+  kdb():run("UPDATE runjob_keys SET state='done', result=?, thread_id=?, updated=? WHERE " .. MINE,
+    mine(key, s, type(res.thread_id) == "string" and res.thread_id or "", os.time()))
 end
 
 -- release_key(key): give up a key this process holds (its run ended without
 -- a result), so the next run of the key starts fresh.
 function M.release_key(key)
-  kdb():run("DELETE FROM runjob_keys WHERE " .. mine_clause(), { key, my_pid(), hostname() })
+  kdb():run("DELETE FROM runjob_keys WHERE " .. MINE, mine(key))
 end
 
 -- Wait one poll interval. Under the scheduler this parks the coroutine as a
@@ -992,7 +1007,7 @@ local function heartbeat(key)
     local co = held[key]
     if co == nil or coroutine.status(co) == "dead" then return stop() end
     pcall(function()
-      kdb():run("UPDATE runjob_keys SET updated=? WHERE " .. mine_clause(), { os.time(), key, my_pid(), hostname() })
+      kdb():run("UPDATE runjob_keys SET updated=? WHERE " .. MINE, mine(key, os.time()))
     end)
   end)
   return stop

@@ -62,18 +62,28 @@ local function canonical(v)
  local out={};for _,key in ipairs(keys)do out[#out+1]=canonical(key)..':'..canonical(v[key]) end
  return '{'..table.concat(out,',')..'}'
 end
--- Claims read host/pid/token. A claim from this host is live while its PID is
--- (an alive local owner is never displaced by elapsed time). A claim from any
--- other host cannot be probed, so it is live until its lease lapses; its owner
+-- Claims read host/pid/token. A claim from this machine is live while its PID
+-- is (an alive local owner is never displaced by elapsed time). A claim from
+-- any other cannot be probed, so it is live until its lease lapses; its owner
 -- renews the lease while its worker runs. Old pid/token claims are local.
-local function claim_owner(owner)
- local host,pid=owner:match('^(.*)/(%d+)/[^/]+$')
- if not host then return nil,tonumber(owner:match('^(%d+)/')) end
- return host,tonumber(pid)
+-- The token of an engine that did not name its host itself ends in
+-- ;mid=...;space=..., which threadstore.same_machine judges. A claim or an
+-- engine without them (an older version, options.host) is judged by the host.
+local function stamp(machine)
+ local function plain(v)return v and not v:find('[/;]') and v or '' end
+ return machine and ';mid='..plain(machine.mid)..';space='..plain(machine.space) or ''
 end
-local function owner_alive(owner,expires,host,now)
- local claimed,pid=claim_owner(owner)
- if claimed and claimed~=host then return expires>now end
+local function claim_owner(owner)
+ local host,pid,token=owner:match('^(.*)/(%d+)/([^/]+)$')
+ if not host then return nil,tonumber(owner:match('^(%d+)/')) end
+ local mid,space=token:match(';mid=([^;]*);space=([^;]*)$')
+ return host,tonumber(pid),mid and {host=host,mid=mid~='' and mid or nil,space=space~='' and space or nil}
+end
+local function owner_alive(owner,expires,host,machine,now)
+ local claimed,pid,at=claim_owner(owner)
+ local here=claimed==host
+ if machine and at then here=require('threadstore').same_machine(at) end
+ if claimed and not here then return expires>now end
  if not pid then return true end
  local ok,err=uv.kill(pid,0)
  return ok~=nil or not tostring(err):find('ESRCH',1,true)
@@ -89,9 +99,10 @@ function M.open(o)
   assert(type(o)=='table' and o.db and o.ledger and o.policy and o.authority,'mining_configuration_required')
   local db=o.db
   -- Machine identity and lease length for cross-machine slot ownership. A
-  -- host can name itself (two engines on one store in tests, or a stable id
-  -- that survives a hostname change); otherwise the OS hostname is used.
-  local host=o.host or uv.os_gethostname()
+  -- host can name itself (two engines on one store in tests); otherwise it is
+  -- this machine as threadstore knows it.
+  local machine=not o.host and require('threadstore').machine() or nil
+  local host=o.host or machine.host
   assert(text(host,256) and not host:find('/',1,true),'mining_invalid_host')
   local lease=o.lease_seconds or 30
   assert(integer(lease,1,3600),'mining_invalid_lease')
@@ -382,11 +393,11 @@ INSERT OR IGNORE INTO mining_slot VALUES(1,'',0);
      authorized(j);source(a);source(b)
      advance(j,json.decode(cached.body));return {status=j.status,job_id=id,cursor=j.cursor}
     end)end
-    local owner=host..'/'..tostring(sys.pid())..'/'..evidence.id('mining-claim')
+    local owner=host..'/'..tostring(sys.pid())..'/'..evidence.id('mining-claim')..stamp(machine)
     local now=clock()
     local claim=transaction(db,function()
      local slot=rows('SELECT owner,expires FROM mining_slot WHERE id=1')[1]
-     if slot.owner~='' and owner_alive(slot.owner,slot.expires,host,now) then return false end
+     if slot.owner~='' and owner_alive(slot.owner,slot.expires,host,machine,now) then return false end
      j=get(id);if j.status~='queued' then return false end
      if j.cursor~=selected_cursor or (j.generation or 0)~=selected_generation or pair(j)~=key then return 'superseded' end
      run('UPDATE mining_slot SET owner=?,expires=? WHERE id=1',{owner,now+lease})

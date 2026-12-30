@@ -277,6 +277,11 @@ end
 local function here(row)
   return M.same_machine({ host = row.owner_host, mid = row.owner_mid, space = row.owner_space })
 end
+M.here = here
+
+-- machine() -> {host, mid, space}: what an owner stores of its machine, for
+-- same_machine to judge later.
+function M.machine() return { host = hostname(), mid = M.machine_id(), space = M.pid_space() } end
 
 function M.pid_alive(pid)
   pid = math.tointeger(pid)

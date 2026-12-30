@@ -119,8 +119,11 @@ Schema version 1 uses `mining_jobs`, `mining_pairs`, `mining_candidates` and
 `mining_slot` on the evidence connection. SQLite is configured with zero busy
 wait. Transactions contain only bounded local metadata work, never worker
 execution or waits. A singleton atomic claim allows one active miner per shared
-SQLite store. Claims read `host/pid/token`: a machine identity (`options.host`,
-default the OS hostname), owner PID and a random fencing token. On the claiming
+SQLite store. Claims read `host/pid/token`: the host's name (`options.host`,
+default the OS hostname), owner PID and a random fencing token, which without
+`options.host` also carries the stable machine id. That id, and the hostname only
+where there is none, says whether a claim is from this machine, so a renamed host
+still knows its own (`threadstore.same_machine`). On the claiming
 host, an alive owner cannot be displaced by elapsed time; a dead owner permits
 pure analysis to be recomputed. PID reuse or inability to establish death
 conservatively blocks reclamation. A claim from another host cannot be probed,

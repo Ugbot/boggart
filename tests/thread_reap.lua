@@ -136,6 +136,58 @@ do
   eq(bog.store.session_owner(sid), nil, "this process's own lease does not count")
   TS.release(t.id, me)
 end
+
+-- ---- whose machine an owner is on: threadstore.same_machine, as for threads --------------
+do
+  local real_mid, real_space = TS.machine_id, TS.pid_space
+  TS.machine_id = function() return "mid:shared" end
+  TS.pid_space = function() return "boot-1 pid:[1]" end
+  local made = {}
+  local function at(pid, h, mid, space)
+    local id = row("running", pid, h, nil)
+    -- a store from before the machine was kept has no such columns
+    pcall(bog.db.run, bog.db, "UPDATE sessions SET owner_mid=NULLIF(?,''), owner_space=NULLIF(?,'') WHERE id=?",
+      { mid or "", space or "", id })
+    made[#made + 1] = id
+    return id
+  end
+  local renamed = at(dead_pid, "old-name", "mid:shared", "boot-1 pid:[1]")
+  local held    = at(live_pid, "old-name", "mid:shared", "boot-1 pid:[1]")
+  local inbox   = at(dead_pid, "c0ffee", "mid:shared", "boot-1 pid:[2]")
+  local twin    = at(dead_pid, host, "mid:twin", nil)
+  local older   = at(dead_pid, host, nil, nil)
+  local o = bog.store.session_owner(held)
+  eq(o and o.pid, live_pid, "a live owner from before this machine was renamed still holds its session")
+  bog.store.reap_orphans()
+  eq(status_of(renamed), "interrupted", "a dead owner from before a rename is reaped")
+  eq(status_of(held), "running", "a live one is not")
+  eq(status_of(inbox), "running", "a container that shares the machine id is not judged by our pids")
+  eq(status_of(twin), "running", "nor is another machine of the same name")
+  eq(status_of(older), "interrupted", "a row from before the machine was kept is judged by its host name")
+  for _, id in ipairs(made) do bog.store.thread_set_status(id, "done") end
+  TS.machine_id, TS.pid_space = real_mid, real_space
+
+  local mark = bog.store.thread_create({ title = "marked" })
+  local function machine_of(id)
+    local r = bog.db:query("SELECT * FROM sessions WHERE id=?", { id })[1]
+    return tostring(r.owner_mid) .. " " .. tostring(r.owner_space)
+  end
+  local want = tostring(TS.machine_id()) .. " " .. tostring(TS.pid_space())
+  eq(machine_of(mark), want, "thread_create records the machine")
+  pcall(bog.db.run, bog.db, "UPDATE sessions SET owner_mid='other', owner_space='other' WHERE id=?", { mark })
+  bog.store.thread_save(mark, { status = "running" })
+  eq(machine_of(mark), want, "thread_save running records it again")
+  bog.store.thread_set_status(mark, "done")
+  -- a statement that takes a row over and leaves the last owner's machine on
+  -- it would have a live owner judged by this machine's pids
+  local f = assert(io.open("lua/store.lua", "r")); local src = f:read("a"); f:close()
+  local n, without = 0, 0
+  for pos in src:gmatch("()owner_host=NULLIF") do
+    n = n + 1
+    if not src:sub(pos, pos + 400):find("owner_mid=NULLIF", 1, true) then without = without + 1 end
+  end
+  ck(n > 0 and without == 0, "every statement of the store that writes a session's owner writes its machine too")
+end
 if live_h then pcall(uv.process_kill, live_h, "sigkill") end
 
 -- ---- reaped at store open, across processes ----------------------------------------------

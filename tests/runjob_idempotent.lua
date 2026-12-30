@@ -219,6 +219,60 @@ do
   eq(runjob.key_row("dead-1").owner_pid, uv.os_getpid(), "the key changed hands")
 end
 
+-- ---- which machine a holder is on: threadstore.same_machine, as for threads ------------
+do
+  local TS = require("threadstore")
+  local h, pid, done = child_pid("true", {})
+  while not done() do uv.run("once") end
+  uv.close(h)
+  local real_mid, real_space = TS.machine_id, TS.pid_space
+  TS.machine_id = function() return "mid:shared" end
+  TS.pid_space = function() return nil end
+  local function key(k, h2, mid)
+    local now = os.time()
+    bog.db:run("INSERT INTO runjob_keys(key,state,owner_pid,owner_host,created,updated) VALUES(?,?,?,?,?,?)",
+      { k, "running", pid, h2, now, now })
+    -- a store from before the machine was kept has no such column
+    pcall(bog.db.run, bog.db, "UPDATE runjob_keys SET owner_mid=? WHERE key=?", { mid, k })
+  end
+  key("renamed-1", "old-name", "mid:shared")
+  key("twin-1", host, "mid:twin")
+  local srv = server({ { text = "ok" } })
+  local o = opts(srv, { task_id = "renamed-1" })
+  o.deadline_ms = runjob.now_ms() + 60000
+  local r, e = runjob.run(o)
+  ok(r and r.thread_id ~= nil, "a dead holder from before this machine was renamed is taken over (" .. tostring(e) .. ")")
+  o = opts(srv, { task_id = "twin-1" })
+  o.deadline_ms = runjob.now_ms() + 500
+  local r2, e2 = runjob.run(o)
+  srv.stop()
+  ok(r2 == nil and e2 == "timeout", "a holder on another machine of the same name is waited for (" .. tostring(e2) .. ")")
+  eq(runjob.key_row("twin-1").owner_pid, pid, "and keeps its key")
+  -- a run job's detached child is looked for on its own machine, too
+  local hl, live = child_pid("sleep", { "30" })
+  ok(runjob.child_running({ child_pid = live, child_host = "old-name", child_mid = "mid:shared" }),
+    "a child started before a rename still runs")
+  ok(not runjob.child_running({ child_pid = live, child_host = host, child_mid = "mid:twin" }),
+    "a pid of another machine of the same name is not our child")
+  uv.process_kill(hl, "sigkill"); uv.close(hl)
+  TS.machine_id, TS.pid_space = real_mid, real_space
+end
+
+-- ---- the host is renamed while a run holds its key --------------------------------------
+do
+  local real = uv.os_gethostname
+  local srv = server({ { text = "ok" } })
+  local o = opts(srv, { task_id = "moving-1" })
+  local renamed = uv.new_timer()
+  renamed:start(1, 0, function() uv.os_gethostname = function() return "new-name" end end)
+  local r = runjob.run(o) or {}
+  renamed:close()
+  uv.os_gethostname = real
+  srv.stop()
+  ok(r.thread_id ~= nil, "a run goes on while its host is renamed")
+  eq(runjob.key_row("moving-1").state, "done", "and its result is recorded")
+end
+
 -- ---- joined from another process --------------------------------------------------------
 do
   local h, pid = child_pid("sleep", { "30" })

@@ -21,7 +21,8 @@
 --     and answers later, the form for anything on the serve loop)
 --   threadops.turns(id)           the per-turn checkpoints (BMUX-140), turn 0 first
 --   threadops.revert(id, n, opts) files and conversation back to turn n (BMUX-145)
---   threadops.resume(id)          unarchive if needed, then bind
+--   threadops.resume(id)          unarchive if needed, then bind (or, while
+--                                 another thread's turn runs, leave that to its next turn)
 --   threadops.history(sid, opts)  a stored transcript as flat, JSON-able items
 --   threadops.list(filter)        rows with their session id, newest first
 --
@@ -2005,16 +2006,31 @@ end
 -- Pick a thread back up (after a restart, or from the archive): an archived
 -- thread is unarchived, then bound -- its session resumed, its worktree
 -- entered, its lease taken -- so the next prompt continues where it stopped.
+-- While another thread's turn runs, the active session and the directory are
+-- that turn's: the thread is made ready, and its own next turn binds it.
 function M.resume(id)
-  if busy then return nil, "busy", "a turn is running" end
   local row, code, why = get(id)
   if not row then return nil, code, why end
+  if busy and current == row.id then return nil, "busy", "a turn is running in this thread" end
   if row.state == "removed" then return nil, "conflict", "thread " .. row.id .. " is removed" end
+  if busy then
+    if row.cwd and sys.stat(row.cwd) ~= "dir" then
+      return nil, "conflict", "the thread's worktree is gone: " .. row.cwd
+    end
+    local held = ts().lease_other(row.id, pid())
+    if held then
+      return nil, "conflict", string.format("thread %s is leased by pid %s on %s", row.id,
+        tostring(held.owner_pid), tostring(held.owner_host))
+    end
+  end
   if row.state == "archived" then
     row = ts().set(row.id, { state = "idle" }) or row
     emit("thread:unarchived", { thread_id = row.id })
   end
-  return M.bind(row.id)
+  if not busy then return M.bind(row.id) end
+  if row.state == "draft" or row.state == "running" then row = ts().set(row.id, { state = "idle" }) or row end
+  changed(row)
+  return M.public(row), row.session_id and tostring(row.session_id) or nil
 end
 
 -- diff(id, {path?, mode?, commit?, limit?, max_bytes?, stat_only?}) -> review result | nil, code, why

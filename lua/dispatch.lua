@@ -110,6 +110,13 @@ function M.assess(request, current_skills, sess)
            match = best and best.name or nil, novelty = nov, reason = reason }
 end
 
+-- Turns that wait for a specialist: actor id -> true. A cancelled turn is
+-- dropped where it waits, so its share of `depth` is given back here.
+local waiting, hooked = {}, nil
+local function done_waiting(id)
+  if waiting[id] then waiting[id] = nil; M.depth = M.depth - 1 end
+end
+
 -- delegate(request, skills, on_text) -> text, ok | nil, err
 -- Spawn a specialist child for the request and await its result over the swarm
 -- bus (the same protocol thread._run / the await tool use). Runs under the
@@ -125,12 +132,13 @@ function M.delegate(request, skills, on_text)
   local ts = require("tools_swarm")
   local self, own = ts.mailbox()
 
-  M.depth = M.depth + 1
+  if hooked ~= bog.sched then hooked = bog.sched; bog.sched.on_kill(done_waiting) end
+  M.depth, waiting[actor] = M.depth + 1, true
   -- the child's deadline is what bounds this wait: it reports when it ends
   local ok, child = pcall(bog.thread.spawn,
     { task = request, skills = skills, parent_id = actor, mailbox = self, deadline_s = ts.await_timeout() })
   if not ok or not child then
-    M.depth = M.depth - 1
+    done_waiting(actor)
     return nil, "spawn failed: " .. tostring(child)
   end
 
@@ -153,7 +161,7 @@ function M.delegate(request, skills, on_text)
       if own then coroutine.yield("recv") else require("proc").sleep(0.1) end
     end
   end
-  M.depth = M.depth - 1
+  done_waiting(actor)
 
   if not result then return nil, "child produced no result" end
   return result.text or "", result.ok

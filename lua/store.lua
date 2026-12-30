@@ -709,6 +709,8 @@ function M.open(path_override)
   ensure_column(bog.db, "sessions", "owner_host", "TEXT")
   ensure_column(bog.db, "sessions", "owner_started", "TEXT")
   ensure_column(bog.db, "sessions", "interrupted_at", "INTEGER")
+  ensure_column(bog.db, "sessions", "owner_mid", "TEXT")
+  ensure_column(bog.db, "sessions", "owner_space", "TEXT")
   ensure_column(bog.db, "memory", "project", "TEXT")
   -- Whether the OpenAI wire sends a model's earlier reasoning back to it.
   -- NULL (every existing row) means yes, the default.
@@ -720,6 +722,9 @@ function M.open(path_override)
   -- NULL on older rows: they are judged by owner_host.
   ensure_column(bog.db, "threads", "owner_mid", "TEXT")
   ensure_column(bog.db, "threads", "owner_space", "TEXT")
+  -- the same for who runs an idempotency key (runjob_keys)
+  ensure_column(bog.db, "runjob_keys", "owner_mid", "TEXT")
+  ensure_column(bog.db, "runjob_keys", "owner_space", "TEXT")
   -- A digest of a turn's transcript anchor (BMUX-141): revert refuses to cut
   -- a conversation that was compacted since. NULL on older rows (no check).
   ensure_column(bog.db, "thread_turns", "msg_hash", "TEXT")
@@ -1658,24 +1663,27 @@ function M.sess_search(query, limit)
 end
 
 -- ---- threads / agents (a session row + swarm columns) ----------------------
--- owner_of(status) -> pid, host, started | nil: the owner a 'running' row
--- records. Only 'running' claims an owner; every other status is a resting
--- state nobody has to be alive for. started guards against pid reuse (the
--- pid of a crashed owner may belong to an unrelated process by now).
+-- owner_of(status) -> pid, host, started, mid, space | nil: the owner a
+-- 'running' row records. Only 'running' claims an owner; every other status is
+-- a resting state nobody has to be alive for. started guards against pid reuse
+-- (the pid of a crashed owner may belong to an unrelated process by now); host,
+-- mid and space say which machine (threadstore.same_machine).
 local owner_cache
 local function owner_of(status)
-  if status ~= "running" then return nil, nil, nil end
+  if status ~= "running" then return nil end
   if not owner_cache then
     local TS = require("threadstore")
     local okp, pid = pcall(require("uv").os_getpid)
-    if not okp then return nil, nil, nil end
-    owner_cache = { pid = pid, host = TS.hostname(), started = TS.pid_started(pid) }
+    if not okp then return nil end
+    owner_cache = { pid = pid, host = TS.hostname(), started = TS.pid_started(pid),
+      mid = TS.machine_id(), space = TS.pid_space() }
   end
-  return owner_cache.pid, owner_cache.host, owner_cache.started
+  local o = owner_cache
+  return o.pid, o.host, o.started, o.mid, o.space
 end
 
--- owner_dead(pid, started) -> bool: a same-host owner is gone, or its pid now
--- names a different process (its start token changed).
+-- owner_dead(pid, started) -> bool: an owner on this machine is gone, or its
+-- pid now names a different process (its start token changed).
 local function owner_dead(pid, started)
   local TS = require("threadstore")
   if not TS.pid_alive(pid) then return true end
@@ -1687,25 +1695,27 @@ local function owner_dead(pid, started)
 end
 
 -- reap_orphans() -> n, ids: sessions marked 'running' by a process on this
--- host that no longer runs become 'interrupted' (+ interrupted_at), so
+-- machine that no longer runs become 'interrupted' (+ interrupted_at), so
 -- thread_list stops showing them as live (BSWARM-39). Left alone: rows this
--- process owns, rows whose owner still runs, rows owned on another host (it
--- cannot be probed from here), rows with no recorded owner (written before
+-- process owns, rows whose owner still runs, rows owned on another machine (it
+-- cannot be probed from here; a container that shares this one's name or
+-- machine id is another), rows with no recorded owner (written before
 -- owners were kept: nothing proves them dead), and every status other than
 -- 'running' ('waiting', 'idle', 'done', ...). The UPDATE re-checks status and
 -- owner, so a row a live process re-claimed meanwhile is not touched.
 function M.reap_orphans()
   if not bog.db then return 0, {} end
-  local me, host = owner_of("running")
-  if not host then return 0, {} end
-  local rows = bog.db:query("SELECT id,owner_pid,owner_started FROM sessions "
-    .. "WHERE status='running' AND owner_host=? AND owner_pid IS NOT NULL", { host })
+  local me = owner_of("running")
+  if not me then return 0, {} end
+  local TS = require("threadstore")
+  local rows = bog.db:query("SELECT id,owner_pid,owner_host,owner_started,owner_mid,owner_space FROM sessions "
+    .. "WHERE status='running' AND owner_host IS NOT NULL AND owner_pid IS NOT NULL")
   local ids = {}
   for _, r in ipairs(rows) do
-    if r.owner_pid ~= me and owner_dead(r.owner_pid, r.owner_started) then
+    if r.owner_pid ~= me and TS.here(r) and owner_dead(r.owner_pid, r.owner_started) then
       local res = bog.db:run("UPDATE sessions SET status='interrupted', interrupted_at=?, updated=? "
         .. "WHERE id=? AND status='running' AND owner_pid=? AND owner_host=?",
-        { now(), now(), r.id, r.owner_pid, host })
+        { now(), now(), r.id, r.owner_pid, r.owner_host })
       if res and res.changes and res.changes > 0 then ids[#ids + 1] = r.id end
     end
   end
@@ -1717,12 +1727,12 @@ end
 -- it) would interleave turns on one transcript (BSTUD-87). Two ways it can
 -- be held: a thread record on the session holds a live lease (a serve has it
 -- bound), or the session row is 'running' under a live owner. This process's
--- own hold does not count; an owner on another host counts only through a
+-- own hold does not count; an owner on another machine counts only through a
 -- lease, which expires.
 function M.session_owner(sid)
   sid = math.tointeger(tonumber(sid))
   if not (sid and bog.db) then return nil end
-  local me, host = owner_of("running")
+  local me = owner_of("running")
   local TS = require("threadstore")
   local okt, trows = pcall(function()
     return bog.db:query("SELECT id FROM threads WHERE session_id=?", { sid })
@@ -1734,8 +1744,9 @@ function M.session_owner(sid)
         why = string.format("thread %s is held by pid %s on %s", t.id, tostring(o.owner_pid), tostring(o.owner_host)) }
     end
   end
-  local s = bog.db:query("SELECT status,owner_pid,owner_host,owner_started FROM sessions WHERE id=?", { sid })[1]
-  if s and s.status == "running" and s.owner_pid and s.owner_host == host and s.owner_pid ~= me
+  local s = bog.db:query("SELECT status,owner_pid,owner_host,owner_started,owner_mid,owner_space "
+    .. "FROM sessions WHERE id=?", { sid })[1]
+  if s and s.status == "running" and s.owner_pid and s.owner_pid ~= me and TS.here(s)
       and not owner_dead(s.owner_pid, s.owner_started) then
     return { pid = s.owner_pid, host = s.owner_host,
       why = string.format("session %d is running in pid %s", sid, tostring(s.owner_pid)) }
@@ -1753,12 +1764,12 @@ function M.sess_delete(id)
   if not id then return nil, "a session id is a number" end
   local R = require("evidence_retention")
   local gone, why = R.delete_sessions(bog.db, function(db)
-    local me, host = owner_of("running")
+    local me = owner_of("running")
     for _, sid in ipairs(R.session_tree(db, { id })) do
       local other = M.session_owner(sid)
       if other then return nil, other.why end
-      local s = db:query("SELECT status,owner_pid,owner_host FROM sessions WHERE id=?", { sid })[1]
-      if s.status == "running" and s.owner_pid ~= nil and s.owner_pid == me and s.owner_host == host then
+      local s = db:query("SELECT status,owner_pid,owner_host,owner_mid,owner_space FROM sessions WHERE id=?", { sid })[1]
+      if s.status == "running" and s.owner_pid ~= nil and s.owner_pid == me and require("threadstore").here(s) then
         return nil, string.format("agent %d is still at work; stop it first", sid)
       end
     end
@@ -1801,17 +1812,18 @@ function M.thread_create(opts)
     scope=inherited
   end
   local status = opts.status or "running"
-  local pid, host, started = owner_of(status)
+  local pid, host, started, mid, space = owner_of(status)
   -- an agent that may not act is not started
   local principal = M.agent_principal(opts)
   local refused = principal ~= "" and require("principals").refused(principal)
   if refused then error(refused, 0) end
   local r = assert(bog.db:run(
     "INSERT INTO sessions(id,title,model,created,updated,messages,parent_id,status,subscriptions,spec,project,"
-    .. "owner_pid,owner_host,owner_started) "
-    .. "VALUES(" .. NEXT_ID .. ",?,?,?,?, '[]', NULLIF(?,0), ?, '[]', NULLIF(?,''),NULLIF(?, 'global'),NULLIF(?,-1),NULLIF(?,''),NULLIF(?,''))",
+    .. "owner_pid,owner_host,owner_started,owner_mid,owner_space) "
+    .. "VALUES(" .. NEXT_ID .. ",?,?,?,?, '[]', NULLIF(?,0), ?, '[]', NULLIF(?,''),NULLIF(?, 'global'),NULLIF(?,-1),NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),NULLIF(?,''))",
     { opts.title or '', opts.model or '', now(), now(), opts.parent_id or 0,
-      status, opts.spec and json.encode(opts.spec) or '',scope or 'global', pid or -1, host or '', started or '' }))
+      status, opts.spec and json.encode(opts.spec) or '',scope or 'global', pid or -1, host or '', started or '',
+      mid or '', space or '' }))
   bog.db:run("UPDATE sessions SET principal=NULLIF(?,'') WHERE id=?",
     { principal, r.rowid })
   fts_index_session(r.rowid, { title = opts.title or "", messages = {} })
@@ -1828,10 +1840,12 @@ function M.thread_save(id, fields)
     put("status", fields.status)
     if fields.status == "running" then
       -- '' and -1 stand in for an unknown value: a nil would end vals early
-      local pid, host, started = owner_of("running")
+      local pid, host, started, mid, space = owner_of("running")
       sets[#sets + 1] = "owner_pid=NULLIF(?,-1)"; vals[#vals + 1] = pid or -1
       sets[#sets + 1] = "owner_host=NULLIF(?,'')"; vals[#vals + 1] = host or ""
       sets[#sets + 1] = "owner_started=NULLIF(?,'')"; vals[#vals + 1] = started or ""
+      sets[#sets + 1] = "owner_mid=NULLIF(?,'')"; vals[#vals + 1] = mid or ""
+      sets[#sets + 1] = "owner_space=NULLIF(?,'')"; vals[#vals + 1] = space or ""
     end
   end
   if fields.messages ~= nil then
@@ -1887,11 +1901,11 @@ end
 -- `status`. One statement, so of two processes that resume the same thread at
 -- once one gets it and the other is told it did not.
 function M.thread_claim(id, status)
-  local pid, host, started = owner_of("running")
+  local pid, host, started, mid, space = owner_of("running")
   local r = bog.db:run("UPDATE sessions SET status='running', updated=?, owner_pid=NULLIF(?,-1), "
-    .. "owner_host=NULLIF(?,''), owner_started=NULLIF(?,'') "
+    .. "owner_host=NULLIF(?,''), owner_started=NULLIF(?,''), owner_mid=NULLIF(?,''), owner_space=NULLIF(?,'') "
     .. "WHERE id=? AND COALESCE(status,'')=? AND (status IS NOT 'running' OR owner_pid IS NULL)",
-    { now(), pid or -1, host or "", started or "", id, status or "" })
+    { now(), pid or -1, host or "", started or "", mid or "", space or "", id, status or "" })
   return r ~= nil and r.changes == 1
 end
 

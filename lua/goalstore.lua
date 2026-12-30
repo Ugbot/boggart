@@ -20,7 +20,7 @@
 --                or may not have happened
 --   transitions  {from, to, at, why}: every status change, so a human sees
 --                what resume and replan did
---   owner        {pid, host} of the process driving it
+--   owner        {pid, host, mid, space} of the process driving it
 --   split        only for a goal run as tasks (BSWARM-11, lua/goaltasks.lua):
 --                the tasks with their state, attempt, commit and review, and
 --                the branch their accepted work is integrated on, with the
@@ -127,14 +127,21 @@ local function save(row, g, state)
   return TS().set(row.id, fields)
 end
 
+-- This process as a goal's owner: its machine as threadstore.same_machine reads it.
+local function me()
+  local o = TS().machine()
+  o.pid = my_pid()
+  return o
+end
+
 -- The status as a reader should see it: a running goal nobody drives is
 -- interrupted.
 local function derived(id, g)
   if g.status ~= "running" or M.live[id] then return g.status end
   local o = type(g.owner) == "table" and g.owner or {}
-  local same_host = o.host == nil or o.host == TS().hostname()
-  if o.pid and o.pid ~= my_pid() and same_host and TS().pid_alive(o.pid) then return "running" end
-  if o.pid and not same_host then return "running" end   -- another machine's: not ours to judge
+  local here = o.host == nil or TS().same_machine(o)
+  if o.pid and o.pid ~= my_pid() and here and TS().pid_alive(o.pid) then return "running" end
+  if o.pid and not here then return "running" end   -- another machine's: not ours to judge
   return "interrupted"
 end
 M.status_of = function(id)
@@ -181,7 +188,7 @@ function M.open(spec)
     max_turns = spec.max_turns, react = spec.react and true or nil,
     plan = type(spec.plan) == "table" and spec.plan or nil,
     status = "running", turns = 0, effects = {}, transitions = {}, split = spec.split,
-    owner = { pid = my_pid(), host = TS().hostname() }, created = now(),
+    owner = me(), created = now(),
   }
   g.transitions[1] = { to = "running", at = now(), why = "opened" }
   local row, err = TS().create{ title = "goal: " .. headline(spec.task), state = "running",
@@ -468,7 +475,7 @@ function M.resume(id, opts)
   end
   if opts.max_turns then g.max_turns = math.max(tonumber(opts.max_turns) or 0, g.turns or 0) end
   transition(row, g, "running", opts.why or ("resumed from " .. st))
-  g.owner = { pid = my_pid(), host = TS().hostname() }
+  g.owner = me()
   g.ended = nil
   save(row, g, "running")
   return M.spec(id)

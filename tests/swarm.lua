@@ -327,7 +327,8 @@ do
   has(seen, 9401, "inbox shows a result")
   eq(again, "(inbox empty)", "once")
   has(first, 9401, "and await still answers with it")
-  eq(#bog.db:query("SELECT id FROM swarm_stash WHERE payload LIKE '%answer 9%'"), 0, "no claimed result is left behind")
+  eq(#bog.db:query("SELECT id FROM swarm_stash WHERE payload LIKE '%answer 9%' AND mailbox NOT LIKE '%:shown'"), 0,
+    "no claimed result is left for inbox to show again")
 
   -- a specialist's wait (dispatch.delegate) keeps the mail that is not its own
   bog.sched.actors, bog.sched.by_id = {}, {}
@@ -365,9 +366,65 @@ do
     require("uv").run("nowait"); require("uv").sleep(1)
   end
   ok(tostring(first):find("result of: twice", 1, true), "the first await has the result")
-  ok(tostring(second):find("already ended, done", 1, true) and tostring(second):find("result of: twice", 1, true),
-    "the second says it was given out, with the agent's last message (" .. tostring(second) .. ")")
+  eq(second, first, "and so has the second")
   ok(took and took < 10, "and does not wait for its deadline (" .. tostring(took) .. " s)")
+
+  -- two awaits of one agent at the same time (two calls over `boggart mcp`): the
+  -- one that did not take the result was past looking for it, and waited on
+  local function drive(done)
+    local t0 = os.time()
+    while not done() and os.time() - t0 < 60 do
+      bog.sched.resume_ready()
+      require("uv").run("nowait"); require("uv").sleep(1)
+    end
+  end
+  bog.sched.actors, bog.sched.by_id = {}, {}
+  bog.session = { id = 9750, messages = {}, model = "m" }
+  first, second = nil, nil
+  actor(9750, function() first = await(9751, 20) end)
+  actor("serve:turn:w", function() second = await(9751, 20) end)
+  actor("reporter", function() require("proc").sleep(0.3); report(9750, 9751) end)
+  drive(function() return first and second end)
+  has(first, 9751, "one of two awaits for one agent gets its result")
+  has(second, 9751, "and so does the other")
+
+  -- an agent that ran elsewhere (another machine, Claude Code, Codex) has no
+  -- transcript here, and one that failed has its reason in the result alone:
+  -- the second await gives the result, not the last message of the row
+  bog.sched.actors, bog.sched.by_id = {}, {}
+  bog.session = { messages = {}, model = "m" }
+  bog.tools_swarm.add_placer("away", { accepts = function(p) return p == "away" end,
+    spawn = function(ctx) ctx.report(false, "answer 9800, but its tests fail " .. ("x"):rep(20000), { branch = "boggart/away" }); return true end })
+  first, second = nil, nil
+  actor(boss, function()
+    local id = tonumber(bog.tools.run("spawn", { task = "elsewhere", placement = "away" }):match('"spawned":%s*(%d+)'))
+    first = await(id, 20)
+    second = await(id, 20)
+  end)
+  drive(function() return second end)
+  bog.tools_swarm.remove_placer("away")
+  ok(tostring(first):find("answer 9800", 1, true), "an agent on another machine reports")
+  ok(tostring(second):find("answer 9800", 1, true), "a second await of it has the same result ("
+    .. tostring(second):sub(1, 300) .. ")")
+  ok(second == first, "word for word")
+
+  -- what is kept for that has a limit, in number and in size
+  bog.sched.actors, bog.sched.by_id = {}, {}
+  local keep = bog.tools_swarm.SHOWN_KEEP or 0
+  first = nil
+  actor(9760, function()
+    local ids = {}
+    for i = 1, keep + 5 do
+      ids[i] = 976000 + i
+      swarm.send(ids[i], 9760, json.encode{ kind = "result", from = ids[i], agent = "a", ok = true,
+        text = ("long "):rep(20000) })
+    end
+    first = tostring(bog.tools.run("await", { ids = ids, timeout_s = 20 }))
+  end)
+  drive(function() return first end)
+  local kept = bog.db:query("SELECT COUNT(*) AS n, MAX(LENGTH(payload)) AS b FROM swarm_stash WHERE mailbox LIKE '9760%'")[1]
+  ok(keep > 0 and kept.n == keep, "the results kept for one mailbox have a limit (" .. tostring(kept.n) .. ")")
+  ok((kept.b or 0) > 1000 and kept.b < 10000, "and a long one is kept as await shows it (" .. tostring(kept.b) .. " bytes)")
 
   -- a serve's turn hands a request to a specialist: its actor is not a number
   bog.sched.actors, bog.sched.by_id = {}, {}
@@ -379,6 +436,15 @@ do
   end)
   bog.sched.run()
   ok(tostring(told):find("result of: epsilon", 1, true), "a serve's turn gets its specialist's answer (" .. tostring(told) .. ")")
+
+  -- a turn that is cancelled while its specialist works does not leave routing
+  -- off for every turn after it
+  bog.sched.actors, bog.sched.by_id = {}, {}
+  actor("serve:turn:c", function() require("dispatch").delegate("zeta", {}) end)
+  drive(function() return require("dispatch").depth > 0 end)
+  eq(require("dispatch").depth, 1, "a specialist is out")
+  require("serveloop").kill_turn("serve:turn:c")
+  eq(require("dispatch").depth, 0, "its turn was cancelled: routing is on again")
   bog.thread.max_agents = cap0
 
   -- a deadline that is not whole seconds ends the wait too, with no other mail

@@ -297,6 +297,41 @@ for _ in polls() do
 end
 check(assert(beta:status(held)).status=='completed' and assert(beta:status(held)).cursor==1,'taking host completes the pair once')
 beta_db:close()
+-- An engine that does not name its host is told from others by the machine id,
+-- as threads are: a renamed host knows its own claims, and another machine of
+-- the same name is not probed here.
+do
+ local TS,uv2=require('threadstore'),require('uv')
+ local real_mid,real_space=TS.machine_id,TS.pid_space
+ TS.machine_id=function()return 'mid:shared' end
+ TS.pid_space=function()return nil end
+ local gone
+ local h,dead=uv2.spawn('true',{args={}},function()gone=true end)
+ while not gone do uv2.run('once') end
+ uv2.close(h)
+ local here=assert(jobs.open{db=db,authority=authority,scopes=options.scopes,ledger=ledger,policy=policy,clock=lease_clock,lease_seconds=30})
+ local moved=assert(here:start{scope='jobs-fixture',range={record('moved-a'),record('moved-b')},objective='moved',mode='directed',budget={wall_ms=1000}})
+ local function claimed(host,mid)
+  assert(db:run('UPDATE mining_slot SET owner=?,expires=? WHERE id=1',
+   {host..'/'..dead..'/mining-claim:x'..(mid and ';mid='..mid..';space=' or ''),lease_now+30}))
+  return assert(here:tick(moved)).status
+ end
+ check(claimed('elsewhere')=='busy','an older claim is judged by its host')
+ check(claimed('old-name','mid:shared')=='running','a dead owner from before a rename is taken over at once')
+ local mine=assert(db:query('SELECT owner FROM mining_slot WHERE id=1'))[1].owner
+ check(mine:find(';mid=mid:shared;space=',1,true),'a claim names its machine ('..mine..')')
+ for _ in polls() do
+  assert(here:tick(moved))
+  if assert(here:status(moved)).status~='queued' then break end
+  uv2.sleep(1)
+ end
+ check(assert(here:status(moved)).status=='completed','and the job is done')
+ check(assert(db:query('SELECT owner FROM mining_slot WHERE id=1'))[1].owner=='','with the slot free again')
+ moved=assert(here:start{scope='jobs-fixture',range={record('twin-a'),record('twin-b')},objective='twin',mode='directed',budget={wall_ms=1000}})
+ check(claimed(TS.hostname(),'mid:twin')=='busy','a claim from another machine of the same name keeps its lease')
+ assert(db:run("UPDATE mining_slot SET owner='',expires=0 WHERE id=1"))
+ TS.machine_id,TS.pid_space=real_mid,real_space
+end
 -- A missed cancellation deadline rejects the result, retains cursor, accounts
 -- actual elapsed usage and blocks only the dedicated mining ledger.
 uv.hrtime=real_hrtime

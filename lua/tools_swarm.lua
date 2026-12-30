@@ -51,7 +51,14 @@ M.stash_push, M.stash_take = stash_push, stash_take
 -- reader took for an agent it did not ask about went to the stash, where only
 -- `inbox` looked, so the await that did ask waited out its deadline for mail
 -- already delivered. An await now looks in the stash as well. What `inbox`
--- showed is kept for it under a second key, so it is not shown twice.
+-- showed is kept for it under a second key, so it is not shown twice, and so is
+-- what an await gave its caller: an agent reports once, so a second await of it
+-- (at the same time, or after the first answer was compacted away) finds the
+-- result here. The newest SHOWN_KEEP of a mailbox stay, long ones as await
+-- shows them.
+M.SHOWN_KEEP = 200
+local SHOWN_BYTES = 8192
+local clamp
 local stashes = {} -- mailbox -> stashes so far: an await looks again when it moved
 local function shown_key(id) return tostring(id) .. ":shown" end
 
@@ -63,15 +70,39 @@ end
 -- keep(id, payload, shown): stash mail this reader took off `id` for another
 -- one. An await parked on "recv" sees no mail for it, so it is woken.
 local function keep(id, payload, shown)
-  stash_push(shown and shown_key(id) or id, payload)
+  local key = shown and shown_key(id) or id
+  if shown and #payload > SHOWN_BYTES then
+    local m = as_result(payload)
+    if m then m.text, m.cut, m.result = clamp(m.text), true, nil; payload = json.encode(m) end
+  end
+  stash_push(key, payload)
+  if shown then
+    while stash[key] and #stash[key] > M.SHOWN_KEEP do table.remove(stash[key], 1) end
+    if bog.db then
+      pcall(bog.db.run, bog.db, "DELETE FROM swarm_stash WHERE mailbox=? AND id NOT IN "
+        .. "(SELECT id FROM swarm_stash WHERE mailbox=? ORDER BY id DESC LIMIT ?)", { key, key, M.SHOWN_KEEP })
+    end
+  end
   stashes[id] = (stashes[id] or 0) + 1
   bog.sched.wake(id)
 end
 M.keep = keep
 
--- The stashed results of the agents in `pending`, each handed out once.
+-- The stashed result of an agent in `pending`, or nil. The ids are looked at
+-- first: most of what is kept is not asked for, and need not be decoded.
+local function answers(payload, pending)
+  for n in payload:gmatch('"from":%s*(%-?%d+)') do
+    if pending[tonumber(n)] then
+      local m = as_result(payload)
+      return m and pending[m.from] and m or nil
+    end
+  end
+end
+
+-- The stashed results of the agents in `pending`. One nobody was given yet
+-- moves to the second key.
 local function stash_claim(id, pending)
-  local out = {}
+  local out, taken = {}, {}
   local function take(m) pending[m.from] = nil; out[#out + 1] = m end
   for _, key in ipairs({ id, shown_key(id) }) do
     local c = bog.db
@@ -80,24 +111,29 @@ local function stash_claim(id, pending)
       ok, rows = pcall(c.query, c, "SELECT id, payload FROM swarm_stash WHERE mailbox=? ORDER BY id", { tostring(key) })
     end
     for _, row in ipairs(ok and rows or {}) do
-      local m = as_result(row.payload)
-      if m and pending[m.from] then
+      local m = answers(row.payload, pending)
+      if m and key ~= id then take(m)
+      elseif m then
         local okd, d = pcall(c.run, c, "DELETE FROM swarm_stash WHERE id=?", { row.id })
-        if okd and d and d.changes == 1 then take(m) end
+        if okd and d and d.changes == 1 then take(m); taken[#taken + 1] = row.payload end
       end
     end
     local mem = stash[key] or {}
     for i = #mem, 1, -1 do
-      local m = as_result(mem[i])
-      if m and pending[m.from] then table.remove(mem, i); take(m) end
+      local m = answers(mem[i], pending)
+      if m then
+        take(m)
+        if key == id then taken[#taken + 1] = table.remove(mem, i) end
+      end
     end
   end
+  for _, payload in ipairs(taken) do keep(id, payload, true) end
   return out
 end
 
 -- given_out(id): what to say about an agent that has ended and whose result is
 -- neither in the mailbox nor in the stash, or nil while one may still come. It
--- was handed out by an earlier await, or the agent was stopped with the turn
+-- was handed out long ago (SHOWN_KEEP), or the agent was stopped with the turn
 -- that started it. Waiting for it again would last until the deadline.
 -- An agent here leaves live_recs only after its result is sent, and a placed
 -- one's status is written together with it, so nothing in flight is missed.
@@ -130,7 +166,7 @@ end
 -- results away). Bound each child to a head+tail slice so a wide fan-in stays
 -- legible -- the coordinator can ask a child for detail if it needs it.
 local CHILD_CAP = 4000
-local function clamp(s)
+function clamp(s)
   s = tostring(s or "")
   if #s <= CHILD_CAP then return s end
   local head = math.floor(CHILD_CAP * 0.7)
@@ -528,6 +564,7 @@ defs.await = {
         if ok and type(m) == "table" and m.kind == "result" and pending[m.from] then
           results[#results + 1] = m
           pending[m.from] = nil
+          keep(self, payload, true)
           swarm.mark_processed(jid)
         elseif ok and type(m) == "table" and m.kind == "await_tick" then
           -- how an older version woke itself; a journal can still hold one
@@ -589,7 +626,7 @@ defs.await = {
           tonumber(u.cost_usd) and string.format(", $%.4f", u.cost_usd) or "")
       end
       out[#out + 1] = string.format("### agent %d (%s)%s\n%s%s",
-        m.from, m.backend or m.agent or "agent", m.ok and "" or " [error]", where, clamp(m.text))
+        m.from, m.backend or m.agent or "agent", m.ok and "" or " [error]", where, m.cut and m.text or clamp(m.text))
     end
     return table.concat(out, "\n\n")
   end,

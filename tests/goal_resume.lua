@@ -96,6 +96,36 @@ has(text, ids.ok .. "  done", "render lists the done worker by id")
 has(text, ids.running .. "  interrupted", "render lists the interrupted worker by id")
 has(text, "outcome=failed", "render shows the failed outcome")
 
+-- ---- whose machine the owner is on: threadstore.same_machine, as for threads ----
+do
+  local uv = require("uv")
+  local h, live = uv.spawn("sleep", { args = { "60" } }, function() end)
+  local gone
+  local h2, dead = uv.spawn("true", { args = {} }, function() gone = true end)
+  while not gone do uv.run("once") end
+  local real_mid, real_space, saved = TS.machine_id, TS.pid_space, TS.get(gid).meta
+  TS.machine_id = function() return "mid:shared" end
+  TS.pid_space = function() return nil end
+  local function owned(owner)
+    local m = TS.get(gid).meta
+    m.goal.owner = owner
+    TS.set(gid, { meta = m })
+    return GS.status_of(gid)
+  end
+  local host = TS.hostname()
+  eq(owned({ pid = dead, host = "old-name", mid = "mid:shared" }), "interrupted",
+    "a goal whose process died before this machine was renamed is interrupted")
+  eq(owned({ pid = live, host = "old-name", mid = "mid:shared" }), "running", "one whose process lives runs")
+  eq(owned({ pid = dead, host = host, mid = "mid:twin" }), "running",
+    "a goal on another machine of the same name is not judged by our pids")
+  eq(owned({ pid = dead, host = host }), "interrupted", "an older record is judged by its host name")
+  eq(owned({ pid = dead, host = "elsewhere" }), "running", "on either side")
+  TS.machine_id, TS.pid_space = real_mid, real_space
+  TS.set(gid, { meta = saved })
+  eq(saved.goal.owner.mid, TS.machine_id(), "a goal's owner names its machine")
+  uv.process_kill(h, "sigkill"); uv.close(h); uv.close(h2)
+end
+
 -- ---- #2947: the uncertain effect is surfaced -----------------------------------
 eq(#s.effects, 3, "three effects recorded (not the read, not another thread's call)")
 eq(s.effects[2] and s.effects[2].worker, ids.ok, "a worker's effect names the worker")

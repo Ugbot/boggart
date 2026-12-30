@@ -2809,6 +2809,8 @@ local function routes(C)
       return err(409, "turn_active", "a turn is " .. active[row.id].state .. " in this thread",
         { turn = turn_view(active[row.id]) })
     end
+    local cs, cb, ch = child_busy(row.id)
+    if cs then return cs, cb, ch end
     local pub, sid_or_code, why = T().resume(row.id)
     if not pub then return op_err(sid_or_code, why) end
     refresh_dirty(row.id)
@@ -2829,7 +2831,7 @@ local function routes(C)
     end
     local cur = TS().get(row.id)
     local turns = T().turns(row.id)
-    return ok({ api = M.API, thread = cur and view(cur) or pub, sid = sid_or_code, turns = arr(turns),
+    return ok({ api = M.API, thread = cur and view(cur) or pub, sid = sid_or_code or json.null, turns = arr(turns),
       turn = cont or json.null, continued = cont ~= nil, waiting = waiting })
   end, "pick a thread back up: unarchive if archived, resume its session, enter its worktree; a turn "
     .. "cut off by a shutdown or crash is continued -> {turn, continued} ({continue: false} only binds)")

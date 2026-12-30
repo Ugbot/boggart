@@ -1449,11 +1449,12 @@ session whose entry log is ahead of its stored transcript is resumed from the
 log; a log the strict reducer refuses falls back to the stored transcript with
 one logged line. The REPL's `/resume` lists interrupted sessions first.
 
-A session row marked `running` records its owner (`owner_pid`, `owner_host`
-and the process's start time). When the store opens, and again when a serve
-starts, a `running` row whose owner on this host no longer runs (or whose pid
+A session row marked `running` records its owner (`owner_pid`, `owner_host`,
+the process's start time and, as a thread's lease does, the machine it is on).
+When the store opens, and again when a serve
+starts, a `running` row whose owner on this machine no longer runs (or whose pid
 now names another process) becomes `interrupted` with `interrupted_at`, and
-the serve prints `N interrupted thread(s)`. Rows owned on another host, rows
+the serve prints `N interrupted thread(s)`. Rows owned on another machine, rows
 with no recorded owner and rows in any other state are left alone.
 `store.thread_list()` lists only `running` and `idle` rows, so a reaped row
 leaves it; `thread_list(true)` shows it as `interrupted`.
@@ -1461,7 +1462,10 @@ leaves it; `thread_list(true)` shows it as `interrupted`.
 `POST /threads/:id/resume` picks a thread back up after a restart or from the
 archive: an archived thread is unarchived, then its session is resumed, its
 worktree entered and its lease taken, as before its first turn. It refuses
-while a turn runs (`409`), and on a removed thread.
+while a turn runs in that thread (`409`), and on a removed thread. While another
+thread's turn runs, the session and the directory of the serve are that turn's:
+the thread is unarchived and checked, and enters its worktree when its own next
+turn starts (`sid` is `null` when it has had none).
 
 ### Metadata and removal
 
