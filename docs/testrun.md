@@ -168,6 +168,8 @@ Every registered Lua suite gets:
 |  | `gate` for slow suites (`bench_control_unix`, `proc`, `stream_timeouts`) |
 |  | `live` for probes that need a network, a key or an installed program; these are in neither `quick` nor `gate` |
 |  | `slow` for suites that take minutes (`testrun_exec_slow`, about two); in neither `quick` nor `gate` |
+| `TMPDIR` | `/tmp/bt-<build>/<name>`, a directory of its own, short enough for a Unix socket whatever `TMPDIR` ctest was started with. `os.tmpname()` makes its files there |
+| `FIXTURES_REQUIRED` | `leftovers`: see below |
 | `ENVIRONMENT` | not `live`: `HOME=<build>/testhome/<name>` (unless the suite sets `HOME` itself) and `CLAUDE_CONFIG_DIR=` empty, so no suite reads the host's MCP servers or plugins; `ANTHROPIC_BASE_URL` unset (unless the suite sets it), so no suite follows the shell to another endpoint; `BOGGART_HOME` unset the same way, so an exported one does not put every suite in one data directory |
 
 The build keeps `<build>/testhome/` between runs, so a suite's saved state (sessions, triggers, kv) is still there
@@ -191,6 +193,12 @@ Live probes, each skipping with 77 when its precondition is missing:
 | Suite | Needs |
 |---|---|
 | `provider_claude_loader` | `BMUX_CLAUDE_PROBE` set to an installed Claude executable; runs its `Setup` hooks, no model turn |
+
+Every run ends with the test `leftovers` (`tests/leftovers.lua`), whatever was selected: ctest starts
+`leftovers_begin` first and `leftovers` last. It fails when a test left a process running, naming the test, the
+process and its command, and stops it. Then it removes the run's temporary directories. A suite that starts a server
+or needs a short socket path when run by hand uses `tests/scratch_guard.lua`; new suites do not name a path in `/tmp`
+themselves. `ctest -V -R '^NAME$'` also lists what `NAME` made directly in `/tmp`.
 
 `tests/test_registration.lua` checks all of this: it reads the build tree with `ctest --show-only=json-v1`, and it
 configures a scratch project that includes the same module to show that an unlisted file fails configure and that

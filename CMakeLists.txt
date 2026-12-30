@@ -2465,10 +2465,9 @@ endif()
 # runjob: a headless coding job on a managed thread -- worktree, agent child
 # against a stand-in model, verify, collect, commit, cancel (lua/runjob.lua).
 set(_rj_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/runjob)
-set(_rj_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/runjob)
-file(MAKE_DIRECTORY ${_rj_home} ${_rj_tmp})
+file(MAKE_DIRECTORY ${_rj_home})
 add_test(NAME runjob
-  COMMAND ${CMAKE_COMMAND} -E env HOME=${_rj_home} TMPDIR=${_rj_tmp} GIT_CONFIG_NOSYSTEM=1
+  COMMAND ${CMAKE_COMMAND} -E env HOME=${_rj_home} GIT_CONFIG_NOSYSTEM=1
     BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
     $<TARGET_FILE:boggart> --eval tests/runjob.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -2477,10 +2476,9 @@ set_tests_properties(runjob PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 360)
 # runjob trace context: the coding-run child's spans hang under the caller's
 # span, against a stub collector (lua/otlp.lua, BBONE-96).
 set(_rjt_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/runjob_trace)
-set(_rjt_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/runjob_trace)
-file(MAKE_DIRECTORY ${_rjt_home} ${_rjt_tmp})
+file(MAKE_DIRECTORY ${_rjt_home})
 add_test(NAME runjob_trace
-  COMMAND ${CMAKE_COMMAND} -E env HOME=${_rjt_home} TMPDIR=${_rjt_tmp} GIT_CONFIG_NOSYSTEM=1
+  COMMAND ${CMAKE_COMMAND} -E env HOME=${_rjt_home} GIT_CONFIG_NOSYSTEM=1
     BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
     $<TARGET_FILE:boggart> --eval tests/runjob_trace.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -2489,10 +2487,9 @@ set_tests_properties(runjob_trace PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
 # runjob idempotency: a repeated idempotency_key / task_id is replayed or
 # joined, never run twice (the e2e "e2e-1" case); retention (BBONE-29).
 set(_rji_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/runjob_idempotent)
-set(_rji_tmp ${CMAKE_CURRENT_BINARY_DIR}/testtmp/runjob_idempotent)
-file(MAKE_DIRECTORY ${_rji_home} ${_rji_tmp})
+file(MAKE_DIRECTORY ${_rji_home})
 add_test(NAME runjob_idempotent
-  COMMAND ${CMAKE_COMMAND} -E env HOME=${_rji_home} TMPDIR=${_rji_tmp} GIT_CONFIG_NOSYSTEM=1
+  COMMAND ${CMAKE_COMMAND} -E env HOME=${_rji_home} GIT_CONFIG_NOSYSTEM=1
     BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
     $<TARGET_FILE:boggart> --eval tests/runjob_idempotent.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -3412,6 +3409,19 @@ unset(BOGGART_EXTRA_SUITE_NAMES)
 # alone for slow ones, live for probes that need a network, a key or an
 # installed program (`ctest -L quick` stays hermetic). Exit 77 = Skipped.
 # Never run a bare `ctest -L <label>` as a gate: no match exits 0.
+# leftovers: a run leaves no process and no temporary file behind; every test
+# is given the fixture and a TMPDIR of its own at the end of this file.
+if(UNIX)
+  foreach(_t leftovers_begin leftovers)
+    add_test(NAME ${_t} COMMAND $<TARGET_FILE:boggart> --eval tests/leftovers.lua
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  endforeach()
+  # leftovers_check: the same file on a root of its own, with a process and a file left on purpose
+  add_test(NAME leftovers_check COMMAND $<TARGET_FILE:boggart> --eval tests/leftovers_check.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+else()
+  boggart_declare_lua_suites(leftovers leftovers_check)
+endif()
 boggart_finish_lua_suites(
   TESTS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/tests
   HELPERS ${CMAKE_CURRENT_SOURCE_DIR}/tests/HELPERS.txt
@@ -3486,4 +3496,26 @@ endforeach()
 # still moving at load 100.
 if(TEST thread_lifehard)
   set_tests_properties(thread_lifehard PROPERTIES TIMEOUT 600)
+endif()
+# A TMPDIR per test, /tmp/bt-<build>/<test>: short enough for a Unix socket
+# however long the one ctest was started with, and removed with everything in it
+# by the leftovers test (tests/leftovers.lua) after the last test of a run.
+if(UNIX)
+  string(MD5 _lo_id "${CMAKE_CURRENT_BINARY_DIR}")
+  string(SUBSTRING "${_lo_id}" 0 8 _lo_id)
+  set(_lo_root /tmp/bt-${_lo_id})
+  list(REMOVE_ITEM _boggart_all_tests leftovers_begin leftovers)
+  foreach(_t IN LISTS _boggart_all_tests)
+    set_property(TEST ${_t} APPEND PROPERTY ENVIRONMENT "TMPDIR=${_lo_root}/${_t}")
+  endforeach()
+  set_property(TEST ${_boggart_all_tests} APPEND PROPERTY FIXTURES_REQUIRED leftovers)
+  list(JOIN _boggart_all_tests "\n" _lo_names)
+  file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/leftovers.names "${_lo_names}\n")
+  set_property(TEST leftovers_begin leftovers APPEND PROPERTY ENVIRONMENT
+    "BOGGART_LEFTOVERS_ROOT=${_lo_root}" "BOGGART_LEFTOVERS_NAMES=${CMAKE_CURRENT_BINARY_DIR}/leftovers.names"
+    "BOGGART_LEFTOVERS_BIN=$<TARGET_FILE:boggart>" "BOGGART_LEFTOVERS_TESTTMP=${CMAKE_CURRENT_BINARY_DIR}/testtmp")
+  set_property(TEST leftovers_begin APPEND PROPERTY ENVIRONMENT BOGGART_LEFTOVERS=begin)
+  _boggart_isolate_home(leftovers_begin ${CMAKE_CURRENT_BINARY_DIR}/testhome/leftovers)
+  set_tests_properties(leftovers_begin PROPERTIES FIXTURES_SETUP leftovers LABELS "quick;gate")
+  set_tests_properties(leftovers PROPERTIES FIXTURES_CLEANUP leftovers)
 endif()

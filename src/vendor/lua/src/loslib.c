@@ -106,15 +106,24 @@
 
 #include <unistd.h>
 
-#define LUA_TMPNAMBUFSIZE	32
+#define LUA_TMPNAMBUFSIZE	1024
 
 #if !defined(LUA_TMPNAMTEMPLATE)
 #define LUA_TMPNAMTEMPLATE	"/tmp/lua_XXXXXX"
 #endif
 
+/* boggart: in $TMPDIR when a file can be made there, else as Lua has it */
 #define lua_tmpnam(b,e) { \
-        strcpy(b, LUA_TMPNAMTEMPLATE); \
-        e = mkstemp(b); \
+        const char *dir = getenv("TMPDIR"); \
+        size_t len = dir ? strlen(dir) : 0; \
+        while (len > 0 && dir[len - 1] == '/') len--; \
+        e = -1; \
+        if (len > 0 && dir[0] == '/' && len < LUA_TMPNAMBUFSIZE - 12) { \
+          memcpy(b, dir, len); strcpy(b + len, "/lua_XXXXXX"); \
+          e = mkstemp(b); } \
+        if (e == -1) { \
+          strcpy(b, LUA_TMPNAMTEMPLATE); \
+          e = mkstemp(b); } \
         if (e != -1) close(e); \
         e = (e == -1); }
 

@@ -131,6 +131,11 @@ while true do
     if labels[1] ~= "live" then
       local home = effective_env(stem, "HOME")
       ok(isolated(home), stem .. " runs with a throwaway HOME, not the real one", "HOME=" .. tostring(home))
+      if uv.os_uname().sysname ~= "Windows_NT" and stem ~= "leftovers" then
+        local tmp, fx = effective_env(stem, "TMPDIR") or "", tests[stem].FIXTURES_REQUIRED
+        ok(tmp:find("/" .. stem .. "$") ~= nil or tmp:find(norm(build), 1, true) == 1, stem .. " has a TMPDIR of its own", "TMPDIR=" .. tmp)
+        ok(table.concat(type(fx) == "table" and fx or { tostring(fx) }, " "):find("leftovers", 1, true), stem .. " is covered by the leftovers check")
+      end
       ok(effective_env(stem, "CLAUDE_CONFIG_DIR") == "", stem .. " runs with CLAUDE_CONFIG_DIR empty",
         "CLAUDE_CONFIG_DIR=" .. tostring(effective_env(stem, "CLAUDE_CONFIG_DIR")))
     end
