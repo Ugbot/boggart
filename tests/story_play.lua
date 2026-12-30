@@ -201,6 +201,20 @@ has(drafted.user, "does NOT yet know", "with the scene's leak guard")
 local df = io.open(B .. "/.boggart/story/play/P1.draft.md"):read("a")
 has(df, "brass and warm.", "the draft file holds the prose")
 ok(sp2.load(sbk.load(B), "P1").draft == ".boggart/story/play/P1.draft.md", "the session records its draft")
+do -- a turn taken while the model writes the draft
+  local writes = sp.model_impl
+  local had = #sp2.load(sbk.load(B), "P1").turns
+  sp.model_impl = function(system, user)
+    local sb1 = sbk.load(B)
+    local mid = sp2.load(sb1, "P1")
+    mid.turns[#mid.turns + 1] = { n = #mid.turns + 1, player = "Wait.", narration = "She waits.", lines = {}, choices = {} }
+    sp2.save(sb1, mid)
+    return writes(system, user)
+  end
+  has(A{ noun = "play", action = "draft", id = "P1" }, "the last 1 turn of it is not in it", "the draft says what it missed")
+  local now = sp2.load(sbk.load(B), "P1")
+  ok(#now.turns == had + 1 and now.draft ~= nil, "and the turn is kept -- got " .. #now.turns .. " of " .. had + 1)
+end
 iserr(A{ noun = "play", action = "draft", id = "P9" }, "an unknown session cannot be drafted")
 sp.model_impl = function() return "  ", "end_turn" end
 iserr(A{ noun = "play", action = "draft", id = "P1" }, "an empty reply is not a draft")

@@ -643,11 +643,18 @@ local function play_draft(a)
   local f = assert(io.open(path, "wb"))
   f:write(prose, "\n")
   f:close()
+  -- turns may have been taken while the model wrote: they stay, and the draft lacks them
+  local now = M.load(b, s.id)
+  if not now then return E("session " .. s.id .. " went away while its draft was written; the prose is in " .. path) end
+  local missed = #now.turns - #s.turns
+  s = now
   s.draft = ".boggart/story/play/" .. s.id .. ".draft.md"
   M.save(b, s)
   local words = select(2, prose:gsub("%S+", ""))
-  return string.format("Draft of %s (scene %s, %d words) saved to %s.\nIt is not in the manuscript: place it with "
-    .. "story draft write, or edit it there first.\n\n%s", s.id, s.scene, words, s.draft, prose)
+  return string.format("Draft of %s (scene %s, %d words) saved to %s.%s\nIt is not in the manuscript: place it with "
+    .. "story draft write, or edit it there first.\n\n%s", s.id, s.scene, words, s.draft,
+    missed > 0 and string.format(" The scene went on while it was written, so the last %d turn%s of it %s not in it.",
+      missed, missed == 1 and "" or "s", missed == 1 and "is" or "are") or "", prose)
 end
 
 M.ACTIONS = { play = { start = play_start, turn = play_turn, show = play_show, list = play_list, ["end"] = play_end,

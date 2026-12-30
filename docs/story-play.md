@@ -50,7 +50,8 @@ way any other model write is.
   dropped ones did not happen) with the scene's context and asks for the
   scene told once as prose from the played character's point of view. The
   prose is saved beside the session as `<id>.draft.md`. It never goes into
-  the manuscript by itself; the author places it.
+  the manuscript by itself; the author places it. A turn taken while the
+  draft is being written is kept, and the answer says the draft lacks it.
 - **The scene's context is the drafter's context.** The model gets
   `story context show` for the scene (tiers 1-6, leak guard included). So
   play can't reveal a secret that the POV hasn't learned, for the same
