@@ -264,11 +264,13 @@ open(sys.argv[1], 'w').close()
       ck(print_of({}):find("unix sockets by path not enforced", 1, true), "--print says a socket by its path is not held here")
     end
     -- its own are always its own
+    local short = dofile("tests/scratch_guard.lua").dir("bjs", #"/own")
     out, code = jail({ network = "deny" }, { pyb, "-c", "import socket,os\n"
-      .. "for a in (chr(0)+'bjs-own-%d' % os.getpid(), '/tmp/bjs-own-%d' % os.getpid()):\n"
+      .. "for a in (chr(0)+'bjs-own-%d' % os.getpid(), '" .. short .. "/own'):\n"
       .. "  s=socket.socket(socket.AF_UNIX); s.bind(a); s.listen(); c=socket.socket(socket.AF_UNIX); c.connect(a)\n"
       .. "os.unlink(a); print('own ok')" })
     ck(code == 0 and out:find("own ok", 1, true), "a command connects to the sockets it makes [" .. oneline(out) .. "]")
+    sys.rmtree(short)
     for _, net in ipairs({ "deny", "allow" }) do
       ck(not connects({ write_roots = { work }, network = net, no_sockets = true }, work .. "/s")
         and out:find("Permission denied", 1, true), "no_sockets, network " .. net .. ": none opens [" .. oneline(out) .. "]")

@@ -233,7 +233,7 @@ local function body()
   manifest('suite "s" { adapter = "exit", cmd = "echo x > made" }\nsuite "out" { adapter = "exit", cmd = "echo x > ' .. base .. '/escape" }')
   local prof = assert(jail.policy({ mode = "workspace-write", network = "deny" }, work))
   for _, mark in ipairs({ "BOGGART_AGENT_SHELL=1", "BOGGART_AGENT_SHELL=1 BOGGART_SANDBOX=workspace-write BOGGART_SANDBOX_NETWORK=deny" }) do
-    local home = uv.fs_mkdtemp(uv.fs_realpath("/tmp") .. "/bog_floor_XXXXXX")
+    local home = uv.fs_realpath(dofile("tests/scratch_guard.lua").dir("floor"))
     local res = require("proc").run({ cwd = work, timeout_s = 60, argv = jail.argv(prof, { "/bin/sh", "-c",
       "BOGGART_HOME=" .. home .. " " .. mark .. " '" .. uv.exepath() .. "' test --no-cache" }) })
     require("testrun.env").rmrun(home)
@@ -243,7 +243,7 @@ local function body()
     os.remove(work .. "/made")
   end
   -- the same setting where no agent's shell says a sandbox is around it
-  local home = uv.fs_mkdtemp(uv.fs_realpath("/tmp") .. "/bog_floor_XXXXXX")
+  local home = uv.fs_realpath(dofile("tests/scratch_guard.lua").dir("floor"))
   local res = require("proc").run({ cwd = work, timeout_s = 60, argv = jail.argv(prof, { "/bin/sh", "-c",
     "unset BOGGART_AGENT_SHELL BOGGART_AGENT_ID; BOGGART_HOME=" .. home .. " BOGGART_SANDBOX=workspace-write '" .. uv.exepath() .. "' test --no-cache" }) })
   require("testrun.env").rmrun(home)

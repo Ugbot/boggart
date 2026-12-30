@@ -148,7 +148,7 @@ return {
   end,
 }
 ]=]
-local flag = (os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "") .. "/bog_late_" .. tostring(uv.hrtime())
+local flag = sys.tmpdir():gsub("/+$", "") .. "/bog_late_" .. tostring(uv.hrtime())
 local function late(opts)
   os.remove(flag)
   local left, c

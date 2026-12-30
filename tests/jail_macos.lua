@@ -192,7 +192,7 @@ do
   out, code = jail(H, { "/bin/sh", "-c", "cat " .. work .. "/data/other && echo y > " .. work .. "/data/new" })
   ck(code == 0 and out:find("other", 1, true), "what is beside it is read and written [" .. oneline(out) .. "]")
 
-  local short = assert(uv.fs_mkdtemp("/tmp/bjs-XXXXXX"))
+  local short = dofile("tests/scratch_guard.lua").dir("bjs", #"/tmux-501/default")
   sys.mkdir_p(short .. "/tmux-501")
   local held = {}
   local function listen(path)
