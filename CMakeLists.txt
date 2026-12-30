@@ -2093,6 +2093,8 @@ list(APPEND BOGGART_LUA_SUITES story_dialogue)
 list(APPEND BOGGART_LUA_SUITES story_play)
 # story_edit: paragraph anchors, edit/lengthen span ops with model constraints, detectors (BSTORY-2)
 list(APPEND BOGGART_LUA_SUITES story_edit)
+# story_lengthen: a longer chapter: the plan and its cost, passages as span edits, stop and go on, continuity
+list(APPEND BOGGART_LUA_SUITES story_lengthen)
 # story_extract: one anchor store, anchored extraction after writes, diff vs plan and canon, import (BSTORY-4)
 list(APPEND BOGGART_LUA_SUITES story_extract)
 list(APPEND BOGGART_LUA_SUITES voice_build)

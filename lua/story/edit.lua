@@ -40,7 +40,8 @@
 -- LENGTHEN is planned, not "make it longer": the span stays verbatim and new
 -- paragraphs, one per brief line, are written after it under the same
 -- constraints. With n= and beat= the brief lines are added to that beat in
--- the chapter plan, done, so the plan stays the chapter's summary.
+-- the chapter plan, done, so the plan stays the chapter's summary. A whole
+-- chapter is lengthened by many of these: story/lengthen.lua plans them.
 --
 -- Nothing reaches the manuscript at `run`: it returns a reviewable diff, kept
 -- pending in <book>/.boggart/story/edits.json. `apply` (the author only)
@@ -205,8 +206,9 @@ function M.check(b, c, before, after, call)
   -- the book's error rules
   local errs = sm.split_violations(sm.check_text(b.name, after))
   if #errs > 0 then probs[#probs + 1] = "breaks " .. sm.format_violations(errs) end
-  -- the model's re-reading: does each event still happen? It must quote.
-  if #probs == 0 and call then
+  -- the model's re-reading: does each event still happen? It must quote. (A
+  -- lengthen leaves its span as it is, so what happens there still does.)
+  if #probs == 0 and call and c.op ~= "lengthen" then
     for _, ev in ipairs(c.events) do
       local prompt = "## Event check\nDoes the passage below show this event happening?\nEvent: " .. ev.summary
         .. "\n\n## Passage\n" .. whole
@@ -304,8 +306,50 @@ end
 
 M.MAX_TRIES = 3
 
--- -> report text | nil, err
-function M.run(b, a, call)
+-- Model calls one try of a lengthen takes: at most (the writing, every canon
+-- fact, the second look at uncertain sentences), and as a rule.
+function M.try_calls(b)
+  local cc = require("story.canoncheck")
+  local nf = sm.q("SELECT count(*) AS n FROM st_fact WHERE book = ? AND status = 'canon' AND COALESCE(subject, '') != ''",
+    { b.name })[1].n
+  if nf == 0 then return 1, 1 end
+  return 1 + math.ceil(nf / cc.FACTS_PER_CALL) + cc.MAX_SPANS, 2
+end
+
+-- What stands around the span, for new paragraphs that must join up with it:
+-- the paragraphs before it and after it, until there are about so many words.
+M.AROUND = { before = 200, after = 120 }
+local function around(paras, span)
+  local lo, hi
+  for k, p in ipairs(paras) do
+    if p == span[1] then lo = k end
+    if p == span[#span] then hi = k end
+  end
+  local pre, n = {}, 0
+  for k = lo - 1, 1, -1 do
+    if n >= M.AROUND.before then break end
+    table.insert(pre, 1, paras[k].text)
+    n = n + words(paras[k].text)
+  end
+  local post = {}
+  n = 0
+  for k = hi + 1, #paras do
+    if n >= M.AROUND.after then break end
+    post[#post + 1] = paras[k].text
+    n = n + words(paras[k].text)
+  end
+  return (#pre > 0 and ("## Before the span (for context; do not rewrite or repeat)\n" .. table.concat(pre, "\n\n") .. "\n\n") or ""),
+    (#post > 0 and ("## What follows (already written; lead into it, do not repeat it or get ahead of it)\n"
+      .. table.concat(post, "\n\n") .. "\n\n") or "")
+end
+
+-- o: what story/lengthen.lua adds to a lengthen it planned: words= (about how
+-- many to write), beat= (the beat the paragraphs add, for the brief),
+-- new_beat= (that beat for the model, recorded on apply), tag= (kept on the
+-- record), more= (asked before each try: is there room for another?)
+-- -> report text, the edit's record | nil, err, "call" when the model failed
+function M.run(b, a, call, o)
+  o = o or {}
   local op = tostring(a.op or a.name or "")
   if not M.OPS[op] then return nil, "op must be " .. op_names() end
   local path, pe = resolve_path(b, a)
@@ -350,11 +394,15 @@ function M.run(b, a, call)
     end
   end
   for _, r in ipairs(sm.rules(b.name)) do cons[#cons + 1] = "- " .. r.kind .. ": " .. r.body end
+  local pre, post = "", ""
+  if op == "lengthen" then pre, post = around(paras, span) end
   local base = M.OPS[op] .. "\n\n" .. (voice ~= "" and ("## Voice\n" .. voice .. "\n\n") or "")
     .. (#cons > 0 and ("## Constraints\n" .. table.concat(cons, "\n") .. "\n\n") or "")
     .. (op == "fix" and ("## Finding\n" .. a.finding .. "\n\n") or "")
+    .. (o.beat and ("## The beat these paragraphs add\n" .. o.beat .. "\n\n") or "")
     .. (op == "lengthen" and ("## Brief (one paragraph each)\n- " .. table.concat(brief, "\n- ") .. "\n\n") or "")
-    .. "## Span\n" .. before .. "\n\n"
+    .. pre .. "## Span\n" .. before .. "\n\n" .. post
+    .. (o.words and string.format("Write about %d words in all. ", o.words) or "")
     .. (op == "lengthen" and "Answer with the new paragraphs only, separated by blank lines."
         or "Answer with the rewritten span only, paragraphs separated by blank lines.")
 
@@ -362,19 +410,24 @@ function M.run(b, a, call)
   local after_paras, probs, tries, notes = nil, nil, 0, {}
   local checked, cstats
   local critique = ""
-  while tries < M.MAX_TRIES do
+  while tries < M.MAX_TRIES and not (tries > 0 and o.more and not o.more()) do
     tries = tries + 1
     local okc, out, stop, lp = pcall(call, base .. critique, true)
-    if okc and dec.cut(stop) then
+    -- a server that is away says nothing about the edit: nothing is recorded
+    if not okc then return nil, "the model call failed: " .. tostring(out):gsub("%s+", " "):sub(1, 200), "call" end
+    if dec.cut(stop) then
       probs = { dec.CUT .. (#ids > 1 and "; take a shorter span" or op == "lengthen" and "; ask for fewer paragraphs" or "") }
       notes[#notes + 1] = string.format("try %d rejected: %s", tries, probs[1])
       break
     end
-    local cand = split_paras(okc and require("story.draft").clean_prose(out or "") or "")
+    local cand = split_paras(require("story.draft").clean_prose(out or ""))
+    local got = words(table.concat(cand, "\n\n"))
     if op == "lengthen" and #cand ~= #brief then
       probs = { string.format("lengthen asked for %d paragraph(s), got %d", #brief, #cand) }
+    elseif o.words and got * 2 < o.words then
+      probs = { string.format("asked for about %d words, got %d: show it happening, do not sum it up", o.words, got) }
     else
-      c.raw, c.logprobs = okc and out or nil, okc and lp or nil
+      c.raw, c.logprobs = out, lp
       probs, checked, cstats = M.check(b, c, before, table.concat(cand, "\n\n"), call)
     end
     if #probs == 0 then after_paras = cand; break end
@@ -388,7 +441,8 @@ function M.run(b, a, call)
   local rec = { id = id, op = op, path = path, span = ids, before = texts, after = after_paras or {},
                 mode = op == "lengthen" and "insert" or "replace", events = {},
                 status = after_paras and "pending" or "rejected", tries = tries,
-                n = tonumber(a.n), beat = a.beat and tostring(a.beat) or nil, brief = op == "lengthen" and brief or nil }
+                n = tonumber(a.n), beat = a.beat and tostring(a.beat) or nil, brief = op == "lengthen" and brief or nil,
+                new_beat = o.new_beat, lengthen = o.tag }
   for _, ev in ipairs(events) do rec.events[#rec.events + 1] = ev.id end
   if not after_paras then rec.why = probs end
   if after_paras and checked and #checked > 0 then rec.notes = checked end
@@ -400,7 +454,7 @@ function M.run(b, a, call)
   for _, n in ipairs(notes) do out[#out + 1] = n end
   if not after_paras then
     out[#out + 1] = string.format("%s REJECTED after %d tr%s; the original is kept.", id, tries, tries == 1 and "y" or "ies")
-    return table.concat(out, "\n")
+    return table.concat(out, "\n"), rec
   end
   if cstats and cstats.calls > 0 then
     out[#out + 1] = string.format("canon: checked against %d fact(s)%s", cstats.facts,
@@ -417,7 +471,7 @@ function M.run(b, a, call)
     for _, p in ipairs(after_paras) do out[#out + 1] = "+ " .. p end
   end
   out[#out + 1] = string.format("Pending as %s. The author applies it: /story edit apply id=%s", id, id)
-  return table.concat(out, "\n")
+  return table.concat(out, "\n"), rec
 end
 
 -- ---- apply -----------------------------------------------------------------------------------------------------
@@ -427,6 +481,27 @@ local function write_file(path, text)
   f:write(text)
   f:close()
   os.rename(tmp, path)
+end
+
+-- The beat a planned passage adds, put in the model as `/story beat add` would.
+-- -> its id | nil, why not
+local function add_beat(b, nb)
+  local res = require("story.world").write(b, { _author = true }, "beat", "add", nb, nb.text)
+  local id = res:match("^beat added: (B%d+)")
+  if id then return id end
+  return nil, (res:gsub("^Error: ", ""))
+end
+
+-- `draft redo` replaces everything after a byte offset kept in the chapter's
+-- plan. An edit before it moves the offset; paragraphs added after it are not
+-- the last step's, so a redo of that step must not take them along.
+-- An edit across it leaves nothing the offset could mean.
+-- from, at: where in the old file the edit starts and ends. -> plan changed?
+local function move_last(p, from, at, delta, insert)
+  if not p.last_off then return false end
+  if at <= p.last_off then p.last_off = p.last_off + delta; return delta ~= 0 end
+  if insert or from < p.last_off then p.last_id, p.last_off, p.meta.last = nil, nil, nil; return true end
+  return false
 end
 
 function M.apply(b, id)
@@ -455,6 +530,18 @@ function M.apply(b, id)
   local new_ids = {}
   local out = {}
   local body = table.concat(rec.after, "\n\n")
+  local sd = require("story.draft")
+  local plan_n = rec.n
+  if not plan_n then
+    for _, c in ipairs(si.chapters(b)) do if c.path == rec.path then plan_n = c.n end end
+  end
+  local plan = plan_n and sd.load_plan(b, plan_n) or nil
+  -- a passage that adds a beat: the beat goes in the model, and last in the
+  -- plan (plan ids are positions, and written paragraphs are anchored to them)
+  local beat_id, beat_why
+  if rec.new_beat then beat_id, beat_why = add_beat(b, rec.new_beat) end
+  local plan_line = rec.beat
+  if beat_id then plan_line = plan and tostring(#plan.beats + 1) or nil end
   if rec.mode == "insert" then
     for k = 1, lastp.last do out[#out + 1] = lines[k] end
     out[#out + 1] = ""
@@ -467,7 +554,8 @@ function M.apply(b, id)
       recs[#recs + 1] = r
       if k == first + #rec.span - 1 then
         for j, nid in ipairs(new_ids) do
-          recs[#recs + 1] = { id = nid, h = hash(rec.after[j]), line = rec.beat or r.line, beat = r.beat }
+          recs[#recs + 1] = { id = nid, h = hash(rec.after[j]), line = plan_line or (not beat_id and r.line) or nil,
+                              beat = beat_id or r.beat }
         end
       end
     end
@@ -508,22 +596,32 @@ function M.apply(b, id)
     end
     st.files[rec.path] = recs
   end
-  write_file(full(b, rec.path), table.concat(out, "\n") .. (text:sub(-1) == "\n" and "\n" or ""))
+  local new_text = table.concat(out, "\n") .. (text:sub(-1) == "\n" and "\n" or "")
+  write_file(full(b, rec.path), new_text)
   save_store(b, st)
   -- a planned lengthen: the brief lines become done lines of the beat
   local planned = ""
-  if rec.mode == "insert" and rec.n and rec.beat and rec.brief then
-    local sd = require("story.draft")
-    local p = sd.load_plan(b, rec.n)
-    if p then
-      for _, bt in ipairs(p.beats) do
+  if beat_id then planned = "; beat " .. beat_id .. " added to " .. rec.new_beat.scene end
+  if beat_why then planned = "; its beat was NOT added to the model: " .. beat_why end
+  if plan then
+    local changed = sd.target_of(b, plan_n, plan) == rec.path
+      and move_last(plan, #table.concat(lines, "\n", 1, paras[first].first - 1),
+        #table.concat(lines, "\n", 1, lastp.last), #new_text - #text, rec.mode == "insert")
+    if beat_id then
+      local ls = {}
+      for _, l in ipairs(rec.brief or {}) do ls[#ls + 1] = { text = l, done = true } end
+      plan.beats[#plan.beats + 1] = { text = rec.new_beat.text, ref = beat_id, lines = ls, notes = {} }
+      changed = true
+    elseif rec.mode == "insert" and rec.beat and rec.brief then
+      for _, bt in ipairs(plan.beats) do
         if bt.id == rec.beat then
           for _, l in ipairs(rec.brief) do bt.lines[#bt.lines + 1] = { text = l, done = true } end
-          sd.save_plan(b, rec.n, p)
-          planned = string.format("; plan beat %s gained %d line(s)", rec.beat, #rec.brief)
+          changed = true
+          planned = planned .. string.format("; plan beat %s gained %d line(s)", rec.beat, #rec.brief)
         end
       end
     end
+    if changed then sd.save_plan(b, plan_n, plan) end
   end
   rec.status = "applied"
   rec.ids = new_ids
@@ -624,7 +722,7 @@ local function book_of(a)
   return b
 end
 
-local function caller(a)
+function M.caller(a)
   -- writing: this call writes the prose, so its token log-probabilities are
   -- worth having; the checks' are not, and they get the checker's instructions
   return function(user, writing)
@@ -689,7 +787,7 @@ end
 
 local function edit_run(a)
   local b, e = book_of(a); if not b then return E(e) end
-  local out, err = M.run(b, a, caller(a))
+  local out, err = M.run(b, a, M.caller(a))
   if not out then return E(err) end
   return out
 end

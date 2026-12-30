@@ -798,7 +798,13 @@ local function open(a)
 end
 
 -- The paragraphs to read: a span, all, or those changed since last read.
+-- a.ids = { [anchor] = true } reads just those.
 local function pick(paras, a)
+  if a.ids then
+    local out = {}
+    for _, p in ipairs(paras) do if a.ids[p.id] then out[#out + 1] = p end end
+    return out
+  end
   if a.span and tostring(a.span):match("%S") then
     local x, y = tostring(a.span):upper():match("^%s*(A%d+)%s*%-?%s*(A?%d*)%s*$")
     if not x then return nil, "span= is an anchor or a range, e.g. A3 or A3-A5" end
@@ -827,7 +833,7 @@ local function summary_line(label, s)
     .. ((s.cut or 0) > 0 and string.format(", %d of them cut off at the token limit and not counted", s.cut) or "")
 end
 
--- Extract a chapter's paragraphs (opts.span/all as for `run`). -> report | nil, err
+-- Extract a chapter's paragraphs (opts.span/ids/all as for `pick`). -> report | nil, err
 function M.chapter(b, path, call, opts)
   opts = opts or {}
   path = an.rel(b, path)

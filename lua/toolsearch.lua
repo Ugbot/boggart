@@ -239,6 +239,7 @@ local function last_user(sess)
   end
   return 0, ""
 end
+M.last_user = last_user
 
 -- rank(list, text) -> names ordered by relevance to text (score > 0 only)
 function M.rank(list, text)

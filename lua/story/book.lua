@@ -310,6 +310,12 @@ function M.drop_sections(text, sections)
   return table.concat(out, "\n")
 end
 
+-- A paragraph that is only a scene break: ***, * * *, ---, #, ~, or the asterism.
+function M.is_break(text)
+  local s = tostring(text or ""):gsub("\u{2042}", "*")
+  return s:find("[%*%-_#~]") ~= nil and s:find("[^%*%-_#~%s]") == nil
+end
+
 -- Words of prose: heading lines and horizontal rules are not the story.
 function M.word_count(text)
   local n = 0

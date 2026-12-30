@@ -593,6 +593,8 @@ M.HELP = table.concat({
   "/story char <name> [@t]         one character: state, relations, knows / does NOT know, history",
   "/story context <S1|B4>          what the drafter would see for a scene: tiers, reasons, costs, fates",
   "/story timeline|scenes|findings|proposals|edits [book]",
+  "/story lengthen <n> [+800|4000|30%]   plan how a chapter grows, with what it costs; without an",
+  "                                amount, how far that got. Then /story lengthen run|keep|drop n=<n> [items=1,3]",
   "/story <noun> <action> k=v ...  any story tool call, e.g.",
   "    /story book init path=~/novel      /story book check_layout",
   "    /story search query=\"red door\"    /story character get name=vera",
@@ -656,6 +658,13 @@ function M.command(args, width, opts)
     return out or ("story: " .. tostring(e))
   end
   local sc = require("story.core")
+  -- /story lengthen 3 +800: a chapter and how much (words more, words in all, or %)
+  if first == "lengthen" and tostring(a[2] or ""):match("^%d+$") then
+    local much = tostring(a[3] or "")
+    a.n = a[2]
+    if much:match("%%$") then a.by = much elseif much:match("^%+") then a.add = much elseif much ~= "" then a.target = much end
+    a[2] = (a.by or a.add or a.target or a.text) and "plan" or "show"
+  end
   if sc.ACTIONS[first] then
     a.noun, a.action = first, a[2]
     a[1], a[2] = nil, nil

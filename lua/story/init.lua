@@ -25,6 +25,7 @@
 --   story.passes  named edit passes (deslop, tighten, voice): findings, a diff, a log
 --   story.anchor  the one paragraph-anchor store (ids, plan line and beat, event links)
 --   story.edit    edit and lengthen as span operations over anchored paragraphs
+--   story.lengthen a whole chapter made longer: a plan of added beats, each written as a span edit
 --   story.extract write-back: anchored extraction, diff vs plan and canon, book import
 --   story.detect  plot-hole detectors on the model, remedies as proposals
 --   story.dialogue per-character dialogue: who says what, who sounds alike, voice data
@@ -34,7 +35,7 @@
 --   story.cli     `boggart story ...`
 local M = {}
 
-M.PARTS = { "book", "index", "style", "lint", "sets", "slop", "baseline", "decode", "stylecmd", "draft", "model", "world", "canon", "passes", "dialogue", "edit", "detect", "play", "core", "view", "cli" }
+M.PARTS = { "book", "index", "style", "lint", "sets", "slop", "baseline", "decode", "stylecmd", "draft", "model", "world", "canon", "passes", "dialogue", "edit", "lengthen", "detect", "play", "core", "view", "cli" }
 
 function M.register() return require("story.core").register() end
 function M.command(args, width, opts) return require("story.view").command(args, width, opts) end

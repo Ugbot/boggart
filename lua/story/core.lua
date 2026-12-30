@@ -525,6 +525,10 @@ for noun, act in pairs(sx.DEFAULT) do DEFAULT[noun] = act end
 local sdt = require("story.detect")
 for noun, acts in pairs(sdt.ACTIONS) do M.ACTIONS[noun] = acts end
 for noun, act in pairs(sdt.DEFAULT) do DEFAULT[noun] = act end
+-- a longer chapter: planned passages, each a span edit (lua/story/lengthen.lua)
+local sln = require("story.lengthen")
+for noun, acts in pairs(sln.ACTIONS) do M.ACTIONS[noun] = acts end
+for noun, act in pairs(sln.DEFAULT) do DEFAULT[noun] = act end
 -- the story bench: detector recall, slop and degradation, deterministic (lua/story/bench.lua, M7)
 local sbn = require("story.bench")
 for noun, acts in pairs(sbn.ACTIONS) do M.ACTIONS[noun] = acts end
@@ -624,7 +628,7 @@ M.tool = {
   run = function(a) a = a or {}; a._author = nil; return M.call(a) end,
 }
 M.tool.description = M.tool.description .. " " .. sw.DESCRIPTION .. " " .. sg.DESCRIPTION .. " " .. sk.DESCRIPTION
-  .. " " .. scn.DESCRIPTION .. " " .. sps.DESCRIPTION .. " " .. sdl.DESCRIPTION .. " " .. sed.DESCRIPTION
+  .. " " .. scn.DESCRIPTION .. " " .. sps.DESCRIPTION .. " " .. sdl.DESCRIPTION .. " " .. sed.DESCRIPTION .. " " .. sln.DESCRIPTION
   .. " " .. sdt.DESCRIPTION .. " " .. sst.DESCRIPTION .. " " .. sbn.DESCRIPTION .. " " .. sx.DESCRIPTION .. " " .. spl.DESCRIPTION
 for k, v in pairs(sst.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
@@ -641,13 +645,13 @@ end
 for k, v in pairs(sps.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
-for _, props in ipairs({ sdl.PROPS, sed.PROPS, sdt.PROPS, sbn.PROPS, sx.PROPS, spl.PROPS }) do
+for _, props in ipairs({ sdl.PROPS, sed.PROPS, sln.PROPS, sdt.PROPS, sbn.PROPS, sx.PROPS, spl.PROPS }) do
   for k, v in pairs(props) do
     if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
   end
 end
 M.tool.input_schema.properties.noun.description = "book|asset|search|character|chapter|style|plan|draft|"
-  .. "entity|event|fact|knows|promise|exemption|proposal|interview|rule|invariant|lore|model|geo|check|kb|canon|pass|dialogue|anchor|edit|detect|"
+  .. "entity|event|fact|knows|promise|exemption|proposal|interview|rule|invariant|lore|model|geo|check|kb|canon|pass|dialogue|anchor|edit|lengthen|detect|"
   .. "scene|beat|thread|context|line|bench|extract|play"
 
 function M.register()

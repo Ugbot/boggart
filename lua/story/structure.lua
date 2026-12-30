@@ -407,6 +407,12 @@ function M.add_beat(book, b, via)
   if #errs > 0 and not b.force then return nil, table.concat(errs, "; ") end
   local sc = M.scene(book, r.scene)
   local ord = (one("SELECT max(ord) AS n FROM st_beat WHERE book = ? AND scene = ?", { book, sc.id }).n or 0) + 1
+  -- after=: straight after that beat of the scene, not last
+  local prev = b.after and M.beat(book, b.after)
+  if prev and prev.scene == sc.id then
+    ord = prev.ord + 1
+    run("UPDATE st_beat SET ord = ord + 1 WHERE book = ? AND scene = ? AND ord >= ?", { book, sc.id, ord })
+  end
   local id = b.id or sm.next_id(book, "beat")
   run([[INSERT INTO st_beat(book,id,scene,ord,kind,importance,body,pays,status,source) VALUES(?,?,?,?,?,?,?,NULLIF(?,''),?,?)]],
     { book, id, sc.id, ord, r.kind, r.importance, tostring(r.text), r.pays or "", "planned", b.source or via or "author" })
