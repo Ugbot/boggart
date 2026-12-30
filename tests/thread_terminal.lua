@@ -32,11 +32,13 @@ end
 local function drive(limit_ms, until_fn)
   uv.update_time()
   local t0 = uv.now()
-  while not until_fn() and uv.now() - t0 < limit_ms do
+  -- return the answer that ended the wait: asked again, a state that flickers says no
+  while true do
+    local got = until_fn()
+    if got or uv.now() - t0 >= limit_ms then return got end
     if sched.count() > 0 then sched.step(true) else uv.run("once") end
     uv.update_time()
   end
-  return until_fn()
 end
 
 local function http(method, path, body)
@@ -117,7 +119,8 @@ local result_ok, result_err = xpcall(function()
   -- ---- #6230: archive closes the idle terminals, keeps a busy one ------------------
   local _, b2 = http("POST", "/threads/" .. A.id .. "/terminals", {})
   local t2 = b2.terminal
-  send(t2.id, "printf 'BUSY\\n'; sleep 60\n")
+  -- the marker is not in the typed text, so its echo cannot pass for a shell that is past its startup files
+  send(t2.id, "printf 'BU%s\\n' SY; sleep 60\n")
   ok(shows(t2.id, "BUSY"), "the second terminal runs a command")
   ok(drive(5000, function()
     local _, gg = http("GET", "/threads/" .. A.id .. "/terminals")

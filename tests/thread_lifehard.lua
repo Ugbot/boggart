@@ -66,11 +66,13 @@ end
 local function drive(limit_ms, until_fn)
   uv.update_time()
   local t0 = uv.now()
-  while not until_fn() and uv.now() - t0 < limit_ms do
+  -- return the answer that ended the wait: asked again, a state that flickers says no
+  while true do
+    local got = until_fn()
+    if got or uv.now() - t0 >= limit_ms then return got end
     if sched.count() > 0 then sched.step(true) else uv.run("once") end
     uv.update_time()
   end
-  return until_fn()
 end
 local function pause(ms)
   uv.update_time()

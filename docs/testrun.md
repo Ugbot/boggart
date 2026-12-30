@@ -578,8 +578,8 @@ Trust also drops to `exit_only`, with a reason, when a ctest suite's program is 
 option defaults), and when a pytest suite's environment sets `PYTEST_ADDOPTS` or `PYTEST_PLUGINS`. Retries belong
 to the runner, which can see a flake.
 
-Not covered: a project's own `CTestCustom.cmake` can drop tests from the selection (the collected-count ratchet in
-the verdict catches the drop), and a pytest plugin that retries silently without writing rerun entries and is not
+Not covered: a project's own `CTestCustom.cmake` can drop tests from the selection (nothing catches the drop yet: the verdict
+has a collected-count ratchet, but no caller gives it the last count), and a pytest plugin that retries silently without writing rerun entries and is not
 one of the blocked names would go unseen; the report check (a test twice, or rerun entries) is the second line.
 
 **Reading a report.** A suite that exited (pass or fail) is read by its adapter; the step gets `trust`, `trust_reasons`, `tests`,
