@@ -137,11 +137,11 @@ function M.spec(o)
   end
   local s = { platform = plat, name = name, host = host, port = port, home = bhome, bin = bin,
     token_file = bhome .. "/serve/service" .. (name and ("-" .. name) or "") .. ".token",
-    log = bhome .. "/logs/serve" .. (name and ("-" .. name) or "") .. ".log",
     path_env = unit_path(os.getenv("PATH")) }
   if plat == "macos" then
     s.label = "boggart.serve" .. (name and ("." .. name) or "")
     s.unit_path = home .. "/Library/LaunchAgents/" .. s.label .. ".plist"
+    s.log = bhome .. "/logs/serve" .. (name and ("-" .. name) or "") .. ".log"   -- systemd keeps the journal
   else
     s.label = "boggart-serve" .. (name and ("-" .. name) or "") .. ".service"
     local cfg = os.getenv("XDG_CONFIG_HOME")
@@ -295,8 +295,12 @@ local function load(s)
   end
   local c1, o1 = run({ systemctl(), "--user", "daemon-reload" })
   if c1 ~= 0 then return nil, "systemctl --user daemon-reload: " .. o1:gsub("%s+$", "") end
-  local c2, o2 = run({ systemctl(), "--user", "enable", "--now", s.label })
-  if c2 ~= 0 then return nil, "systemctl --user enable --now: " .. o2:gsub("%s+$", "") end
+  -- not `enable --now`: it exits 0 when the unit could not start, and leaves a
+  -- serve that is already running as it was, on its old port
+  for _, verb in ipairs({ "enable", "restart" }) do
+    local c, o = run({ systemctl(), "--user", verb, s.label })
+    if c ~= 0 then return nil, "systemctl --user " .. verb .. ": " .. o:gsub("%s+$", "") end
+  end
   return true
 end
 
@@ -338,12 +342,15 @@ end
 function M.install(o)
   local s, why = M.spec(o)
   if not s then return why, 2 end
+  if s.platform == "linux" and s.bin:find("[\"'\\]") then
+    return "service: systemd runs no program whose path has a quote or a backslash (" .. s.bin .. "); pass another with --bin", 2
+  end
   local text = M.render(s)
   if o["dry-run"] then
     local note = string.format("# dry run: would write %s, keep the token in %s (0600) and %s",
       s.unit_path, s.token_file, o["no-load"] and "not load it" or
       (s.platform == "macos" and "load it with launchctl bootstrap gui/" .. uid()
-        or "enable it with systemctl --user enable --now " .. s.label))
+        or "enable and start it with systemctl --user enable, restart " .. s.label))
     io.stderr:write(note, "\n")
     return text:gsub("\n$", ""), 0
   end
@@ -360,7 +367,7 @@ function M.install(o)
   pcall(sys.chmod, s.unit_path, 420)     -- 0644: it holds no secret
   local lines = { "installed " .. s.label .. " at " .. s.unit_path,
     "  serve: http://" .. s.host .. ":" .. s.port .. " (BOGGART_HOME=" .. s.home .. ")",
-    "  token: " .. s.token_file, "  log:   " .. s.log }
+    "  token: " .. s.token_file, "  log:   " .. (s.log or "journalctl --user -u " .. s.label) }
   if not o["no-load"] then
     local okl, lerr = load(s)
     if not okl then

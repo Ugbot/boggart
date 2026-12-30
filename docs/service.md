@@ -28,9 +28,15 @@ boggart service uninstall [--name NAME] [--purge-token] [--dry-run]
   file instead of printing the token.
 - The unit keeps the `PATH` of the shell that installed it (serve runs git and
   gh), less any relative, empty or repeated entry; install again after changing
-  it. It restarts serve when it fails, logs to `<home>/logs/serve.log` (launchd;
-  systemd uses the journal) and gives a stop 40 s, the serve's SIGTERM drain.
+  it. It restarts serve when it fails, logs to `<home>/logs/serve.log` (launchd)
+  or the journal (systemd: `journalctl --user -u boggart-serve.service`), and
+  gives a stop 40 s, the serve's SIGTERM drain.
   Model keys are not put in the unit: serve reads them as it always does.
+- Installing again replaces the unit and restarts serve, so a new port or home
+  holds at once. If the service manager does not start it, `install` says why
+  and exits 1.
+- Paths may hold spaces, `$` and `%`. systemd runs no program whose own path
+  has a quote or a backslash, so `install` refuses such a `--bin` on Linux.
 - `--dry-run` prints the unit and what would be done, and changes nothing
   (it does not create a store in `BOGGART_HOME` either).
   `--no-load` writes the files without starting the service. `--name NAME`
@@ -44,4 +50,6 @@ boggart service uninstall [--name NAME] [--purge-token] [--dry-run]
 
 `BOGGART_LAUNCHCTL` and `BOGGART_SYSTEMCTL` name other binaries for the
 service managers; the tests (tests/service_cli.lua) use stand-ins and a
-scratch `HOME`, and never load a real unit.
+scratch `HOME`, and never load a real unit. `scripts/qualify/service.sh` does, by
+hand, in a container whose first process is systemd
+([qualification](research/qualification/README.md#a-real-systemd-unit)).

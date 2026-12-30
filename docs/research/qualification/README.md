@@ -54,6 +54,46 @@ docker rm boggart-qualify
 This qualifies the build, the suites and the drawing code. It says nothing
 about a real GPU, window manager, compositor or input device.
 
+The build takes every core it sees, which in a container is all of the host's:
+`-e CMAKE_BUILD_PARALLEL_LEVEL=6` beside `--cpus 6` holds it. On a machine
+whose disk is busy most of the suites' time is spent syncing it;
+`--tmpfs /home/q:exec,uid=1001,gid=1001,size=6g` keeps the run in memory. Give
+`/tmp` more than 2 GB if it is memory too, since the test runner's own suites
+refuse to start with less free.
+
+### A real systemd unit
+
+The suites check `boggart service` with a stand-in `systemctl`.
+`scripts/qualify/service.sh` installs, moves, breaks and removes a real user
+unit, in a container whose first process is systemd:
+
+```sh
+docker build -t boggart-qualify-systemd - < scripts/qualify/systemd.Dockerfile
+docker run -d --rm --name boggart-systemd --tmpfs /run --tmpfs /run/lock \
+  --security-opt writable-cgroups=true \
+  -v /tmp/boggart.bundle:/boggart.bundle:ro boggart-qualify-systemd
+docker exec boggart-systemd loginctl enable-linger q
+docker exec -u q boggart-systemd sh -c 'cd && git clone -q /boggart.bundle src && cd src &&
+  cmake -B build -G Ninja && cmake --build build && scripts/qualify/service.sh ./boggart'
+docker stop boggart-systemd
+```
+
+systemd must be able to write its cgroups, and needs nothing else: no added
+capability, no `--privileged` (Docker 29.9, 30 December 2026).
+
+### Landlock
+
+The jail suites skip, or check less, where the kernel offers no Landlock. In a
+container it is the host's kernel that counts. `./boggart doctor` must say
+`jail: landlock abi N`, and
+
+```sh
+ctest --test-dir build -V -R '^(jail_linux|exec_jail|exec_jail_cwd|coordinator_sandbox|gitplant)$'
+```
+
+must show no `skipped` and no `applied no sandbox here`. A build tree in a temp
+directory is skipped as well: the jail leaves those writable.
+
 ## Records
 
 - [2026-12-24, Linux arm64 container](2026-12-24-linux-7-0-14-linuxkit-44df2f7970.md):

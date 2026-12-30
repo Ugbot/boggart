@@ -51,7 +51,8 @@ os.execute(string.format("chmod 700 %q %q %q", root, home, bh))
 local log = root .. "/manager.log"
 local fake = root .. "/fake-manager.sh"
 write(fake, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " .. q(log) .. "\n"
-  .. "case \"$1 $2\" in\n  'print '*) exit 0;;\n  '--user is-active') echo active; exit 0;;\nesac\nexit 0\n")
+  .. "case \"$1 $2\" in\n  'print '*) exit 0;;\n  '--user is-active') echo active; exit 0;;\n"
+  .. "  '--user restart') [ ! -e " .. q(root .. "/refuse") .. " ] || { echo 'bad unit file setting'; exit 1; };;\nesac\nexit 0\n")
 os.execute("chmod 755 " .. q(fake))
 local env = string.format("env -u BOGGART_SERVE_TOKEN -u BOGGART_SERVE_TOKEN_FILE -u XDG_CONFIG_HOME HOME=%q "
   .. "BOGGART_HOME=%q BOGGART_LAUNCHCTL=%q BOGGART_SYSTEMCTL=%q", home, bh, fake, fake)
@@ -145,7 +146,17 @@ local function body()
   ck(read(unit), "the unit is written under HOME/.config/systemd/user")
   ck(not (read(log) or ""):find("enable", 1, true), "--no-load does not enable it")
   out, c3 = svc("install --platform linux --port " .. port)
-  ck((read(log) or ""):find("--user enable --now boggart-serve.service", 1, true), "systemctl --user enable --now was asked")
+  -- a restart, since `enable --now` leaves a running serve on its old port and
+  -- exits 0 for a unit that cannot start (scripts/qualify/service.sh)
+  ck((read(log) or ""):find("--user enable boggart-serve.service\n--user restart boggart-serve.service\n", 1, true),
+    "systemctl --user enable, then restart, were asked [" .. oneline(read(log)) .. "]")
+  ck(out:find("journalctl --user -u boggart-serve.service", 1, true) and not out:find("serve.log", 1, true),
+    "the log is the journal's [" .. oneline(out) .. "]")
+  write(root .. "/refuse", "")
+  out, c3 = shc(string.format("cd %q && %s %q service install --platform linux --port %d </dev/null", root, env, bin, port))
+  os.remove(root .. "/refuse")
+  ck(c3 == 1 and out:find("not started: systemctl --user restart: bad unit file setting", 1, true),
+    "a unit systemd does not start is not reported as started [" .. oneline(out) .. "]")
   st = svc("status --json --platform linux")
   okj, s = pcall(json.decode, st)
   eq(okj and s.loaded, true, "status (linux): loaded")
@@ -184,6 +195,9 @@ local function body()
   -- expands only the arguments after it
   ck(dollar:find('ExecStart="/opt/a$HOME/boggart" serve', 1, true), "ExecStart's program keeps its $ [" .. oneline(dollar) .. "]")
   ck(dollar:find('Environment="BOGGART_HOME=' .. root .. '/h$x"', 1, true), "Environment, which is not expanded, does not")
+  local quoted, cq = shc(string.format("cd %q && %s %q service install --dry-run --platform linux --bin %s </dev/null",
+    root, env, bin, q('/opt/a "b"/boggart')))
+  ck(cq == 2 and quoted:find("quote or a backslash", 1, true), "a program path systemd would refuse is refused first [" .. oneline(quoted) .. "]")
   -- the captured PATH: absolute directories, each once
   local pathed = shout(string.format("cd %q && PATH=%s:.::/usr/bin:rel/bin:/bin:/usr/bin %s %q service install --dry-run --platform linux </dev/null",
     root, "/usr/bin", env, bin))
