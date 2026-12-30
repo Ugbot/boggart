@@ -25,13 +25,16 @@
 --   2. the agent turn in a CHILD PROCESS, `boggart --eval <runner>`, whose cwd
 --      is the worktree. Every tool resolves paths against the process cwd, so a
 --      child is what gives each job its own checkout while several run at once,
---      and its process group is what a timeout or a cancel kills. The child
+--      and its process group is what a timeout or a cancel kills. Its commands
+--      run in the sandbox this process's would (spec.sandbox, lua/jail.lua),
+--      with the worktree as the workspace. The child
 --      runs one agent (thread.new_agent) under a fixed per-agent permission
 --      base (perm_base, default {mode="smart", headless="deny"}): nobody can
 --      be asked, and the machine's interactive approval mode never applies.
 --      Progress comes back as JSON lines on the child's stdout (on_event).
 --   3. VERIFY by exit code: verify = "cmd" | {cmd, timeout_s}, run in the
---      worktree with verify_cmd.exec (hermetic env). Exit 0 is PASS, anything
+--      worktree with verify_cmd.exec (hermetic env, sandboxed as the agent's
+--      own commands are). Exit 0 is PASS, anything
 --      else FAIL. No verify command is UNVERIFIED -- not green.
 --   4. COLLECT with lua/review.lua: diff stat and the patch against the base,
 --      untracked files included. A patch over max_patch bytes is written to
@@ -393,6 +396,8 @@ function M.start(o)
     prompt = o.prompt, title = title, thread_id = row.id, task_id = o.task_id,
     worktree = row.cwd, agent = agent, setup = o.setup,
     result_path = dir .. "/result.json",
+    -- the child is `boggart --eval`, which by itself would run commands bare
+    sandbox = require("jail").carry(),
     -- In the spec, not a TRACEPARENT variable: the environment would reach
     -- every tool the agent runs, and an instrumented one would hang its spans
     -- under the job instead of under the tool call that started it.
@@ -611,7 +616,9 @@ end
 
 -- ---- verify -----------------------------------------------------------------
 
--- verify(cwd, v, opts) -> { verdict = PASS|FAIL|UNVERIFIED, cmd?, exit?, timed_out?, tail? }
+-- verify(cwd, v, opts) -> { verdict = PASS|FAIL|UNVERIFIED, cmd?, exit?, timed_out?, tail?,
+-- reason?, not_run? }. reason says what the sandbox refused, not_run that it
+-- was asked for and cannot be applied here, so the command never started.
 -- opts.max_s caps the command's timeout; opts.on_start(h) sees its process.
 function M.verify(cwd, v, opts)
   opts = opts or {}
@@ -632,6 +639,8 @@ function M.verify(cwd, v, opts)
   local body = tostring(out or ""):gsub("^%[exit=[^%]]*%]%s*\n?", "")
   local tail = #body > M.TAIL and body:sub(-M.TAIL) or body
   return {
+    reason = info and (info.sandbox_refused or info.sandbox_denied) or nil,
+    not_run = info and info.sandbox_refused and true or nil,
     verdict = (code == 0 and not (info and info.timed_out)) and "PASS" or "FAIL",
     cmd = cmd, exit = code or -1, timed_out = (info and info.timed_out) or false, tail = tail,
   }
@@ -1133,6 +1142,7 @@ function M.child_main(spec_path)
     io.stderr:write("runjob: unreadable spec ", tostring(spec_path), "\n")
     return 2
   end
+  require("jail").inherit(spec.sandbox)
   local function result(t) write_file(spec.result_path, json.encode(t)) end
   -- TERM / INT / HUP: take the tool processes down with us (each runs in its
   -- own process group, out of reach of a signal to ours).

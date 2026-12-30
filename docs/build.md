@@ -33,9 +33,10 @@ required: nothing is pushed that was not tested.
    commit, a path outside) is refused. Rules and tool settings of your own
    still apply. Each later turn continues the same thread
    (runjob's `thread_id`), on top of the earlier work.
-5. **verify**: the `--verify` command runs in the worktree and is judged by its
-   exit code. A failure goes back to the agent with the end of its output, up
-   to `--local-fixes` more turns (default 2). This is the gate.
+5. **verify**: the `--verify` command runs in the worktree, sandboxed (below),
+   and is judged by its exit code. A failure goes back to the agent with the
+   end of its output, up to `--local-fixes` more turns (default 2). This is the
+   gate.
 6. **commit**: on a pass, with `Fixes #N` and the `Boggart-Thread` and
    `Boggart-Task` trailers. An agent that changed nothing fails the build.
 7. **push**: the branch. `lua/ship.lua` refuses to push to a default branch.
@@ -63,12 +64,35 @@ where `--dry-run` or `--no-watch` told it to. 1 when the build failed. 2 for a
 usage error. A failed build keeps its branch and worktree, so the work can be
 picked up by hand.
 
+## The sandbox
+
+The work comes from an issue anybody can file, and nobody watches it, so the
+agent's commands and the verify command run in the [sandbox](sandbox.md) by
+default wherever the OS has one. The verify command may write in the worktree,
+in the temp dirs and in the private `HOME` it is given, and it reaches this
+machine only (on Linux: nothing). Tests that need more are allowed it by whoever
+starts the build:
+
+```sh
+boggart build 42 --verify "npm ci && npm test" --sandbox-network allow
+BOGGART_SANDBOX_WRITE=$HOME/.cache/cargo \
+  boggart build 42 --verify "CARGO_HOME=$HOME/.cache/cargo cargo test"
+boggart build 42 --verify "make test" --sandbox off      # as it was before there was one
+```
+
+`BOGGART_SANDBOX` and `BOGGART_SANDBOX_NETWORK` say the same from the
+environment; the options win. When the sandbox refused the command something,
+the output, the journal's `verify` record (`reason`) and the build's last line
+say so. A sandbox asked for on a machine that has none stops the build before it
+starts.
+
 ## The journal
 
 Each build writes `<data dir>/builds/<id>/journal.jsonl`. It is append-only,
 one JSON object per step: `{seq, at, build, step, principal, ...}`. The steps
 are `start`, `issue`, `plan`, `worktree`, `agent` (with the prompt sent),
-`agent_done`, `verify` (verdict, command, exit, the output's tail), `commit`,
+`agent_done`, `verify` (verdict, command, exit, the output's tail, and `reason`
+when the sandbox refused something), `commit`,
 `push`, `pr`, `ci` (the head polled, the check state, the failing checks),
 `ci_fix`, `review_fix` (the review ids and authors answered), `review_reply`,
 and then `done` or `failed` (the stage and the reason). The principal

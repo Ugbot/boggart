@@ -1175,7 +1175,8 @@ set_tests_properties(ctui_paste_attach PROPERTIES WORKING_DIRECTORY ${CMAKE_CURR
 # generated sys.exec inside it. Both re-exec the binary; both skip (77) where
 # the build has no jail backend.
 # exec_jail_cwd: a bash call's cwd never moves or shrinks what the jail lets it write.
-foreach(suite jail_macos jail_linux exec_jail exec_jail_cwd)
+# verify_sandbox: a verify command (a skill's, a job's, a build's) is held to the same jail.
+foreach(suite jail_macos jail_linux exec_jail exec_jail_cwd verify_sandbox)
   add_test(NAME ${suite} COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite} BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/${suite}.lua)
   set_tests_properties(${suite} PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 120)
 endforeach()

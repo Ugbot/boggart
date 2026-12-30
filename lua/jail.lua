@@ -7,18 +7,19 @@
 -- to the command and everything it starts, so a write outside the workspace
 -- or a connection to the network fails in the kernel whatever the text said.
 --
--- Only those two runners are wrapped. proc.run is also how trusted internals
--- (git probes, the test runner, MCP stdio) start programs, and those must keep
--- the agent's full reach, so the wrap is applied by the caller, never inside
--- proc.
+-- Those two runners are wrapped, and so is a verify command (lua/verify_cmd.lua):
+-- it runs the tests and makefiles the agent has just edited. proc.run is also
+-- how trusted internals (git probes, the test runner, MCP stdio) start
+-- programs, and those must keep the agent's full reach, so the wrap is applied
+-- by the caller, never inside proc.
 --
 -- Settings, highest first:
 --   jail.set{...}            a front end's choice for this process
 --   --sandbox / --sandbox-network on the command line (boggart.sandbox ...)
 --   BOGGART_SANDBOX / BOGGART_SANDBOX_NETWORK / BOGGART_SANDBOX_WRITE
 --   the default: workspace-write + loopback for unattended runs (serve, -p,
---   --headless) where this build has a jail backend; off otherwise, so an
---   interactive session behaves as it always did.
+--   --headless, build) where this build has a jail backend; off otherwise, so
+--   an interactive session behaves as it always did.
 --
 -- Modes: off; workspace-write (the workspace, its git metadata and the temp
 -- dirs are writable, nothing else); read-only (nothing is). An explicit mode
@@ -33,7 +34,7 @@ local M = {}
 M.MODES = { off = true, ["workspace-write"] = true, ["read-only"] = true }
 M.NETWORKS = { allow = true, loopback = true, deny = true }
 -- unattended run modes, where nobody is watching each command
-M.UNATTENDED = { serve = true, oneshot = true, headless = true }
+M.UNATTENDED = { serve = true, oneshot = true, headless = true, build = true }
 
 M.override = nil -- set by M.set
 
@@ -75,7 +76,8 @@ end
 -- "worker", which is not an unattended one. So it does not resolve anything:
 -- its owner sends carry() when it starts the turn, and inherit() makes that
 -- the worker's settings. A refusal is carried too, so a setting that cannot
--- be applied runs nothing there either.
+-- be applied runs nothing there either. A job's child process (lua/runjob.lua),
+-- whose run mode is "eval", gets its parent's the same way.
 M.inherited = nil
 function M.carry()
   local s, why = M.settings()
@@ -93,8 +95,10 @@ function M.settings()
   local h = M.inherited
   if h then
     if h.refused then return nil, h.refused end
-    return { mode = h.mode, network = h.network, write_roots = h.write_roots or {},
-      ports = h.ports or {}, source = h.source }
+    local mode, source, am = h.mode, h.source, M.agent_mode()
+    if am and M.stricter(mode, am) ~= mode then mode, source = am, "agent" end
+    return { mode = mode, network = h.network, write_roots = h.write_roots or {},
+      ports = h.ports or {}, source = source }
   end
   local o = M.override or {}
   local B = rawget(_G, "boggart") or {}
@@ -204,13 +208,14 @@ local function exe()
   return uv.exepath()
 end
 
--- wrap(spec, root) -> spec', info | nil, why
+-- wrap(spec, root, also) -> spec', info | nil, why
 --
--- spec is a proc.start spec: a command string or { cmd = ..., ... }. When the
+-- spec is a proc.start spec: a command string or { cmd = ..., ... }. also lists
+-- folders made for this one command, writable in every mode. When the
 -- jail is off it comes back as it was and info is nil. When it is on, the
 -- command runs as `<boggart> jail --profile <json> -- <shell> <flag> <cmd>`
 -- and info is { mode=, network=, root= } for the caller to explain a denial.
-function M.wrap(spec, root)
+function M.wrap(spec, root, also)
   local s, why = M.settings()
   if not s then return nil, why end
   if s.mode == "off" then return spec, nil end
@@ -224,7 +229,12 @@ function M.wrap(spec, root)
   local out = {}
   for k, v in pairs(t) do out[k] = v end
   out.cmd = nil
-  out.argv = { exe(), "jail", "--profile", require("json").encode(M.profile(s, root)), "--", sh, flag, t.cmd }
+  local prof = M.profile(s, root)
+  -- the jail reads TMPDIR from the command's environment; one of its own there
+  -- does not take away the temp dir every other command has
+  if prof.tmp and t.env then prof.write_roots[#prof.write_roots + 1] = sys.tmpdir() end
+  for _, d in ipairs(also or {}) do prof.write_roots[#prof.write_roots + 1] = d end
+  out.argv = { exe(), "jail", "--profile", require("json").encode(prof), "--", sh, flag, t.cmd }
   return out, { mode = s.mode, network = s.network, root = root }
 end
 
@@ -362,8 +372,17 @@ function M.explain(info)
     or ("writes are limited to " .. tostring(info.root or "the workspace") .. " and the temp dir")
   local reads = M.backend() == "landlock" and "network beyond the policy is refused too."
     or "reads of credential files and network beyond the policy are refused too."
-  return string.format("sandbox (%s, network %s) refused an operation: %s; %s",
+  return string.format("sandbox (%s, network %s) refused an operation: %s; %s The person running this can "
+    .. "allow more with BOGGART_SANDBOX_WRITE=/folder, --sandbox-network (or BOGGART_SANDBOX_PORTS) or --sandbox.",
     info.mode, info.network, where, reads)
+end
+
+-- denial(info, r) -> the line above, true | the network note | nil: what the
+-- jail has to say about a finished command, given its proc result.
+function M.denial(info, r)
+  if not info or r.code == 0 then return nil end
+  if M.denied(r.out) then return M.explain(info), true end
+  return M.network_note(info, r.out)
 end
 
 return M

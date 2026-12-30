@@ -8,6 +8,8 @@
 --             with no human input; the caller's checkout is untouched
 --   journal   every step a record with the principal; the decisions (verdicts,
 --             check states, the fix prompt) are in it
+--   sandbox   the verify command runs in the jail by default, and --sandbox
+--             off takes it out of it
 --   gates     a closed issue, a missing --verify, a dry run (no push, no PR),
 --             CI that stays red past --ci-fixes (exit 1, a "failed" record)
 --   usage     --help from the real binary
@@ -253,6 +255,43 @@ F.finish(xpcall(function()
   out, code = B.main({ "10", "--verify", "true", "--no-plan", "--json" })
   eq(code, 1, "no change exits 1")
   eq(json.decode(out).stage, "commit", "at the commit step")
+
+  -- ---- the sandbox: a run nobody watches is held by default ------------------------------
+  -- (a write outside is tests/verify_sandbox.lua's: this repo is in a temp dir)
+  local jail = require("jail")
+  if jail.backend() then
+    local srv = uv.new_tcp()
+    assert(srv:bind("127.0.0.1", 0)); assert(srv:listen(8, function() end))
+    local function connects(w)
+      write(w .. "/check.sh", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/" .. srv:getsockname().port .. "'\n")
+    end
+    local was = bog.mode
+    bog.mode = "build"
+    issue(13)
+    script = { connects, connects }
+    prompts = {}
+    out, code = B.main({ "13", "--verify", "sh check.sh", "--no-plan", "--dry-run", "--local-fixes", "1",
+      "--sandbox-network", "deny", "--json" })
+    eq(code, 1, "a check the agent wrote that opens a connection fails the build")
+    r = json.decode(out)
+    eq(r.stage, "verify", "at the verify step: " .. tostring(out))
+    ok(tostring(r.why):find("sandbox (workspace-write, network deny)", 1, true) ~= nil,
+      "the build's answer says the sandbox refused it: " .. tostring(r.why))
+    ok(prompts[2] and prompts[2]:find("sandbox (workspace-write", 1, true) ~= nil, "and so is the agent told")
+    local _, srecs = journal_steps(r.journal)
+    local vrec
+    for _, x in ipairs(srecs) do if x.step == "verify" then vrec = x end end
+    ok(vrec and tostring(vrec.reason):find("sandbox (", 1, true) ~= nil, "and it is in the journal")
+    -- the operator's word is final
+    issue(14)
+    script = { function(w) connects(w); write(w .. "/code.txt", "ok\n") end }
+    out, code = B.main({ "14", "--verify", "sh check.sh", "--no-plan", "--dry-run", "--sandbox", "off", "--json" })
+    eq(code, 0, "--sandbox off runs it bare: " .. tostring(out))
+    bog.mode, boggart.sandbox, boggart.sandbox_network = was, nil, nil
+    srv:close()
+  else
+    io.write("build_cmd: the sandboxed build skipped (no jail backend)\n")
+  end
 
   -- ---- the real binary -----------------------------------------------------------------
   local bin = os.getenv("BOGGART_TEST_BIN")

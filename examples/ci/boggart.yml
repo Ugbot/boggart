@@ -12,6 +12,9 @@
 # Set in the repository: secret ANTHROPIC_API_KEY; variable BOGGART_VERSION, a
 # release tag such as v0.3.0; variable BOGGART_VERIFY, the command a build must
 # pass, such as `make test`. For builds, allow Actions to create pull requests.
+# A build's commands and tests run in a sandbox with no network on Linux
+# (docs/build.md). Tests that download something need
+# `--sandbox-network allow` on the `boggart build` line.
 # A PR opened with github.token does not start other workflows, so the build
 # job stops once the PR is open; give it a token of your own as GH_TOKEN and
 # drop --no-watch to have it see CI through.

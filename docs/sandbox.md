@@ -15,10 +15,49 @@ what the policy says, in the kernel, whatever the text said.
 - MCP stdio servers (below)
 - a spawned agent's commands, at the stricter of its own `sandbox` and its
   parent's, and Fleet agents launched with a `sandbox` (below)
+- verify commands: a skill's check, a goal's, a job's (`lua/runjob.lua`,
+  `boggart build`) and the perf skills' builds and benchmarks (below)
 
 `proc.run` and the global `sys.exec` are also how trusted internals start
 programs (git probes, the test runner), and those keep the agent's reach. The
 wrap is applied by the runners above, never inside `lua/proc.lua`.
+
+### Verify commands
+
+A verify command runs the tests and makefiles the agent has just edited, so it
+runs in the same jail, at the same mode and network, as that agent's `bash`
+(`lua/verify_cmd.lua` `M.exec`, the one place). It may write:
+
+- the folder it runs in: a job's worktree, the tree a goal was merged in, else
+  the agent's own workspace. A `cd` in the command, or a skill's `dir`, does not
+  move it
+- its run folder, which holds the private `HOME`, `TMPDIR` and `XDG_*` it is
+  given and is removed when it ends. This one also in `read-only`
+- the temp dirs, and what `BOGGART_SANDBOX_WRITE` names
+
+It reaches what the network policy allows. A command that failed after the jail
+refused it something ends its output with the `sandbox (...) refused an
+operation` line; a job's verdict carries that line as `reason`, and it goes back
+to the agent with the rest of the output. If the sandbox was asked for and there
+is none on this platform, the command is refused (exit 126), not run without it.
+
+For a project that needs more, the person running it says so:
+
+| the tests need | give |
+|---|---|
+| a cache folder that outlives the run | `BOGGART_SANDBOX_WRITE=/path/to/cache`, and name it in the command, since the command starts with a fresh environment: `CARGO_HOME=/path/to/cache cargo test` |
+| to download something | `--sandbox-network allow` |
+| a local service, on Linux | `--sandbox-network loopback` with `BOGGART_SANDBOX_PORTS=5432` |
+| none of this | `--sandbox off` |
+
+They hold for everything the run starts, not for the verify command alone.
+`git worktree add` in a linked worktree writes to the main repository's
+`.git/worktrees`, so `perf_bisect` and `worktree_bench` run in a sandboxed
+thread need that folder in `BOGGART_SANDBOX_WRITE`.
+
+A job's agent runs in a child process, which is given its parent's settings, so
+its own commands and its verify command are held to the same thing. `boggart
+review` runs none of the model's commands: it reads the diff and answers.
 
 ### MCP stdio servers
 
@@ -135,7 +174,7 @@ Highest first:
 2. `--sandbox <mode>` and `--sandbox-network <policy>` on the command line
 3. `BOGGART_SANDBOX`, `BOGGART_SANDBOX_NETWORK`
 4. the default: `workspace-write` + `loopback` for unattended runs (`serve`,
-   `-p`, `--headless`) where the build has a jail backend; `off` for
+   `-p`, `--headless`, `build`) where the build has a jail backend; `off` for
    interactive sessions and everywhere there is no backend
 
 `--sandbox off` (or `BOGGART_SANDBOX=off`) is the opt-out. A mode other than
@@ -146,7 +185,8 @@ unsandboxed.
 When the jail refuses something, the program sees `EPERM` ("Operation not
 permitted"), and the tool result is a `permission_error` that starts
 `sandbox (<mode>, network <policy>) refused an operation`, so the model knows
-it was the sandbox and not the command.
+it was the sandbox and not the command. It ends with the switches above, for
+the person who reads it.
 
 ## `boggart jail`
 

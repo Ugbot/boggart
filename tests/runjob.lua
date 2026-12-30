@@ -14,6 +14,7 @@
 --     byte-identical
 --   * cancel stops the agent child and the tool process it started
 --   * two jobs on one repo get two worktrees
+--   * the agent child's commands run in its parent's sandbox
 --   * a kept branch gets a -2 suffix under branch_fallback; a cancel or a
 --     deadline during verify kills it and commits nothing; an agent-settings
 --     refusal leaves no worktree or branch
@@ -486,6 +487,25 @@ do
   ok(j == nil and tostring(e):find("prompt", 1, true), "a job needs a prompt")
   local j2, e2 = runjob.start({ repo = outside, prompt = "x" })
   ok(j2 == nil and tostring(e2):find("not a git repository", 1, true), "a non-repo is refused: " .. tostring(e2))
+end
+
+-- ---- the sandbox: the child process has its parent's ----------------------------
+-- The child is `boggart --eval`, which has no unattended default of its own.
+if require("jail").backend() then
+  local srv = server({ { text = "done" } }) -- somewhere to connect to
+  local try = "bash -c 'exec 3<>/dev/tcp/127.0.0.1/" .. srv.port .. "'"
+  for _, want in ipairs({ { "workspace-write", "no" }, { "off", "yes" } }) do
+    local model = server({ { tool_use = { id = "s1", name = "bash",
+      input = { command = try .. " && echo yes > reached || echo no > reached" } } }, { text = "done" } })
+    require("jail").set({ mode = want[1], network = "deny" })
+    local res, err = runjob.run(job_opts(model, { verify = "true" }))
+    require("jail").set(nil)
+    model.stop()
+    local got = res and read_file(tostring(res.worktree) .. "/reached") or nil
+    eq(got and got:match("%a+"), want[2], "under " .. want[1] .. "/deny the job's bash connects: "
+      .. want[2] .. " (" .. tostring(err or res and res.why) .. ")")
+  end
+  srv.stop()
 end
 
 io.write(string.format("runjob: %d passed, %d failed\n", passed, failed))

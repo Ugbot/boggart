@@ -84,6 +84,10 @@ end
 -- suite routinely outlives bash's 120 s. info = { run_dir=, dropped=,
 -- code=, timed_out=, cleanup_error= } when the command ran; cleanup_error is
 -- set only when the run dir could not be removed.
+-- It runs in the sandbox a bash call would (M.exec): info.sandbox_denied is
+-- set when the command failed and the sandbox refused it something, and
+-- info.sandbox_refused when a sandbox was asked for and there is none, so that
+-- nothing was run.
 -- Because invoke is given a runner, only the runner's own bounds apply: a
 -- policy that puts limit or quota obligations (other than calls) on bash
 -- fails closed here with unsupported_limit, where the bash tool would
@@ -110,12 +114,13 @@ function M.run(cmd, timeout_sec, opts)
   return code == "0", out, info
 end
 
--- Where a verification command runs: the named project's root (as the bash
--- tool does), else the process cwd.
+-- Where a verification command runs: where the bash tool starts, which is the
+-- agent's own worktree, the bound thread's, or the project's root; else the
+-- process cwd.
 local function workdir()
   local okt, tools = pcall(require, "tools")
-  if okt and tools.project_root then
-    local okr, root = pcall(tools.project_root)
+  if okt and tools.bash_dir then
+    local okr, root = pcall(tools.bash_dir)
     if okr and root and root ~= "" and sys.stat(root) == "dir" then return root end
   end
   return sys.cwd and sys.cwd() or nil
@@ -126,17 +131,28 @@ end
 -- "[exit=N]\n<output>" string and info. opts.allow / opts.set / opts.secret_ok
 -- go to testrun.env.build; opts.cwd overrides the working directory;
 -- opts.on_start(h) gets the process handle once it is running.
+--
+-- The tests and makefiles it runs are the agent's own, so it runs in the OS
+-- jail (lua/jail.lua) as a bash call does: it may write where it runs, in the
+-- temp dirs and in its run dir, and reach what the network policy allows. Only
+-- the caller's cwd moves the workspace, never a `cd` in the command.
 function M.exec(cmd, timeout_sec, opts)
   opts = opts or {}
   local tenv = require("testrun.env")
   local run, err = tenv.mkrun(opts.base)
   if not run then return "[exit=127]\ncannot create a run dir: " .. tostring(err), nil end
   local env, report = tenv.build({ run = run, allow = opts.allow, set = opts.set, secret_ok = opts.secret_ok })
-  local okp, r = pcall(require("proc").run,
-    { cmd = cmd, cwd = opts.cwd or workdir(), env = env, timeout_s = timeout_sec or M.TIMEOUT,
-      on_start = opts.on_start })
+  local cwd, jail = opts.cwd or workdir(), require("jail")
+  local spec, jinfo = jail.wrap({ cmd = cmd, cwd = cwd, env = env, timeout_s = timeout_sec or M.TIMEOUT,
+    on_start = opts.on_start }, cwd, { run.dir })
+  local okp, r
+  if spec then okp, r = pcall(require("proc").run, spec) end
   local removed, rm_err = tenv.rmrun(run.dir)
   local info = { run_dir = run.dir, dropped = report.dropped, secret_ok = report.secret_ok }
+  if not spec then
+    info.code, info.sandbox_refused = 126, jinfo
+    return "[exit=126]\n" .. tostring(jinfo), info
+  end
   -- A run dir that could not be removed is reported, never dropped silently.
   local note = ""
   if not removed then
@@ -149,6 +165,10 @@ function M.exec(cmd, timeout_sec, opts)
   local okc, util = pcall(require, "util")
   local shaped = (okc and util.shape_result) and util.shape_result(out, { max_bytes = 6000, head_lines = 100 }) or out
   local status = string.format("[exit=%d%s]", r.code, r.timed_out and " TIMED OUT" or "")
+  -- last, so that a caller that keeps the end of a long output keeps it
+  local said, denied = jail.denial(jinfo, r)
+  if denied then info.sandbox_denied = said end
+  if said then note = "\n" .. said .. note end
   if shaped == "" then return status .. " (no output)" .. note, info end
   return status .. "\n" .. shaped .. note, info
 end

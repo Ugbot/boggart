@@ -74,6 +74,11 @@ options:
                       0 leaves reviews to a person)
   --await-review S    once CI is green, wait up to S seconds for a review
                       (default 0: end at green); an approval ends the wait
+  --sandbox MODE      what the agent's commands and CMD may write: workspace-write
+                      (the worktree and the temp dirs; the default where the OS
+                      has a jail), read-only or off
+  --sandbox-network P  what they may reach: loopback, deny or allow (default:
+                      loopback, or deny on Linux)
   --json              print the build's result as JSON
   -h, --help          this text
 
@@ -130,6 +135,8 @@ function M.parse(args)
     elseif a == "--base" then o.base, err = value(a)
     elseif a == "--remote" then o.remote, err = value(a)
     elseif a == "--model" then o.model, err = value(a)
+    elseif a == "--sandbox" then o.sandbox, err = value(a)
+    elseif a == "--sandbox-network" then o.sandbox_network, err = value(a)
     elseif a == "--local-fixes" or a == "--ci-fixes" or a == "--review-fixes" or a == "--poll"
       or a == "--watch-timeout" or a == "--await-review" then
       v, err = value(a)
@@ -389,6 +396,7 @@ function M.build(o)
   -- 4-6: agent turns until verify passes (or the local budget is spent), then
   -- a commit. -> sha | nil, stage, why
   local function work(prompt, round, kind)
+    local refused
     for attempt = 0, o.local_fixes do
       ctx.round = round
       J:record("agent", { round = round, kind = kind, attempt = attempt, prompt = prompt })
@@ -398,7 +406,9 @@ function M.build(o)
       if not ar.ok then return nil, "agent", ar.why or "the agent did not finish" end
       local v = runjob.verify(row.cwd, o.verify)
       J:record("verify", { round = round, attempt = attempt, verdict = v.verdict, cmd = v.cmd, exit = v.exit,
-        timed_out = v.timed_out or nil, tail = tail(v.tail, M.TAIL) })
+        timed_out = v.timed_out or nil, reason = v.reason, tail = tail(v.tail, M.TAIL) })
+      if v.not_run then return nil, "verify", v.reason end -- no turn of the agent's mends that
+      refused = v.reason
       if v.verdict == "PASS" then
         if (git(row.cwd, { "status", "--porcelain" }) or "") == "" then
           return nil, "commit", "the agent changed nothing"
@@ -414,6 +424,7 @@ function M.build(o)
       prompt = verify_prompt(v)
     end
     return nil, "verify", "`" .. o.verify .. "` still fails after " .. o.local_fixes .. " fix turn(s)"
+      .. (refused and ("; " .. refused) or "")
   end
 
   local head, stage, why = work(work_prompt(issue, plan, o.verify), 0, "issue")
@@ -570,6 +581,12 @@ function M.main(args)
   if not o.issue then return M.USAGE, 2 end
   if not M.issue_number(o.issue) then return "build: not an issue number or URL: " .. one_line(o.issue), 2 end
   if not o.verify then return "build: --verify CMD is required: nothing is pushed that was not tested\n" .. M.USAGE, 2 end
+  -- the flags mean what they mean before any other mode (lua/jail.lua); one
+  -- that cannot be applied stops the build before it starts anything
+  if o.sandbox then boggart.sandbox = o.sandbox end
+  if o.sandbox_network then boggart.sandbox_network = o.sandbox_network end
+  local can, cannot = require("jail").wrap("true")
+  if not can then return "build: " .. cannot, 2 end
   local res, err, J, partial = M.build(o)
   local r = res or partial or { ok = false, why = err }
   if o.json then

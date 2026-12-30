@@ -794,13 +794,9 @@ primitive_runners["sys.exec"] = function(cmd, timeout_sec)
     M.bash_dir() or sys.cwd())
   if not spec then error(info, 0) end
   local r = require("proc").run(spec, timeout_sec)
-  if info and r.code ~= 0 and require("jail").denied(r.out) then
-    r.out = (r.out or "") .. "\n" .. require("jail").explain(info) .. "\n"
-    r.sandbox_denied = true
-  elseif info and r.code ~= 0 then
-    local note = require("jail").network_note(info, r.out)
-    if note then r.out = (r.out or "") .. "\n" .. note .. "\n" end
-  end
+  local said, denied = require("jail").denial(info, r)
+  if said then r.out = (r.out or "") .. "\n" .. said .. "\n" end
+  if denied then r.sandbox_denied = true end
   return r
 end
 local primitive_effects={read="read",write="write",listdir="read",stat="read",glob="read",cwd="pure",home="pure",tmpdir="pure",pid="pure",re_find="pure",re_gsub="pure",width="pure",wtake="pure"}

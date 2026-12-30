@@ -129,12 +129,15 @@ the project's tests. It:
 
 1. admits the command exactly as a `bash` tool call (permission rules, headless policy, approvals, evidence), so a
    run the bash tool would refuse is refused here too and nothing executes;
-2. creates a run dir, builds the environment above, and runs `cmd` under the shell in the project root;
+2. creates a run dir, builds the environment above, and runs `cmd` under the shell where the agent's `bash` starts
+   (its worktree, else the project root), in the [sandbox](sandbox.md#verify-commands) that `bash` runs in. The run
+   dir stays writable;
 3. removes the run dir with `rmrun`, whatever the outcome. If the dir still cannot be removed, `info.cleanup_error`
    holds the reason and the output ends with a `[testrun] run dir not removed: <dir>: <reason>` line. The
    verdict is unchanged;
 4. returns `ok, output, info`. `output` starts with the bash tool's `[exit=N]` header, and `info` holds `run_dir`,
-   `dropped`, `code`, `timed_out` and, when removal failed, `cleanup_error`.
+   `dropped`, `code`, `timed_out` and, when removal failed, `cleanup_error`. `sandbox_denied` says what the sandbox
+   refused a command that failed, `sandbox_refused` why none could be applied: then nothing ran and `code` is 126.
 
 The timeout defaults to 900 seconds.
 
