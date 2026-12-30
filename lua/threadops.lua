@@ -913,10 +913,51 @@ local function rgit(cwd, args, env)
   return ((r.out or ""):gsub("%s+$", ""))
 end
 
+-- in_the_way(cwd, tree, dest, only?) -> files | nil, why, code
+-- What `tree` (a snapshot of the worktree) lacks, being ignored, but moving the
+-- worktree to dest would destroy (BMUX-353; restore_tree in src/lgit.c does the
+-- same): the files and links standing at one of dest's paths, or at a parent
+-- of one, to be put in the snapshot; a directory of ignored files standing at
+-- one refuses the move ("conflict"). A file the snapshot has under another
+-- name is a case-only rename on a disk that ignores case. only = these paths.
+local function in_the_way(cwd, tree, dest, only)
+  -- a dest that cannot be read moves nothing: the step that uses it says so
+  if not rgit(cwd, { "rev-parse", "--verify", "-q", tostring(dest) .. "^{tree}" }) then return {} end
+  local args = { "--literal-pathspecs", "diff-tree", "-r", "-z", "--name-status", "--no-renames", "--diff-filter=AD",
+    dest .. "^{tree}", tree }
+  if only then args[#args + 1] = "--"; for _, p in ipairs(only) do args[#args + 1] = p end end
+  local list, lerr = rgit(cwd, args)
+  if not list then return nil, "listing the changed paths failed: " .. tostring(lerr) end
+  local function id_of(p) local s = uv.fs_lstat(cwd .. "/" .. p); return s and s.type ~= "directory" and s.dev .. ":" .. s.ino end
+  local held, files, dirs, seen = {}, {}, {}, {}
+  for st, p in list:gmatch("(%a)%z([^%z]+)") do if st == "A" then held[id_of(p) or ""] = true end end
+  for st, p in list:gmatch("(%a)%z([^%z]+)") do
+    if st == "D" then
+      local at, kind = nil, nil
+      for seg in p:gmatch("[^/]+") do
+        at = at and at .. "/" .. seg or seg
+        kind = sys.lstat(cwd .. "/" .. at)
+        if kind ~= "dir" then break end
+      end
+      if kind == "dir" then dirs[#dirs + 1] = ":(literal,icase)" .. p
+      elseif kind and not seen[at] and not held[id_of(at) or ""] then seen[at] = true; files[#files + 1] = at end
+    end
+  end
+  for i = 1, #dirs, 200 do
+    local largs = { "ls-files", "-o", "-i", "--exclude-standard", "--", table.unpack(dirs, i, math.min(i + 199, #dirs)) }
+    local found, ferr = rgit(cwd, largs)
+    if not found then return nil, "listing the ignored files failed: " .. tostring(ferr) end
+    if found ~= "" then return nil, "ignored files are in the way: " .. found:sub(1, 500):gsub("\n", ", "), "conflict" end
+  end
+  return files
+end
+
 -- The worktree (tracked and untracked, minus ignored) as a tree object,
 -- through a throwaway index next to the worktree's own; nothing else touched.
+-- dests = the commits the worktree is about to be moved to: ignored files that
+-- would be lost in it are in the tree too, or refuse it (in_the_way).
 local snap_seq = 0
-local function snapshot_async(cwd)
+local function snapshot_async(cwd, dests, only)
   local gitpath, gerr = rgit(cwd, { "rev-parse", "--git-path", "boggart-snap" })
   if not gitpath then return nil, gerr end
   if gitpath:sub(1, 1) ~= "/" and not gitpath:match("^%a:[/\\]") then gitpath = cwd .. "/" .. gitpath end
@@ -934,19 +975,32 @@ local function snapshot_async(cwd)
     local oka, aerr = rgit(cwd, { "add", "-A", "--", "." }, env)
     if not oka then why = aerr else tree, why = rgit(cwd, { "write-tree" }, env) end
   end
+  local wcode
+  for _, dest in ipairs(tree and dests or {}) do
+    local files
+    files, why, wcode = in_the_way(cwd, tree, dest, only)
+    for i = 1, files and #files or 0, 200 do
+      local okf, ferr = rgit(cwd, { "--literal-pathspecs", "update-index", "--add", "--",
+        table.unpack(files, i, math.min(i + 199, #files)) }, env)
+      if not okf then files, why = nil, ferr; break end
+    end
+    if files and #files > 0 then tree, why = rgit(cwd, { "write-tree" }, env) end
+    if not files or not tree then tree = nil; break end
+  end
   os.remove(idx); os.remove(idx .. ".lock")
-  if not tree or not tree:match("^%x+$") then return nil, "snapshot failed: " .. tostring(why) end
+  if not tree or not tree:match("^%x+$") then return nil, "snapshot failed: " .. tostring(why), wcode end
   return tree
 end
 
--- checkpoint_async(cwd, ref) -> commit sha | nil, why: git.checkpoint's work
--- (the worktree as a commit with HEAD as parent, at ref) as proc children.
-local function checkpoint_async(cwd, ref)
+-- checkpoint_async(cwd, ref, dests?, only?) -> commit sha | nil, why, code:
+-- git.checkpoint's work (the worktree as a commit with HEAD as parent, at ref)
+-- as proc children; dests and only as snapshot_async's.
+local function checkpoint_async(cwd, ref, dests, only)
   if type(ref) ~= "string" or ref:sub(1, 13) ~= "refs/boggart/" then
     return nil, "checkpoint ref must live under refs/boggart/"
   end
-  local tree, why = snapshot_async(cwd)
-  if not tree then return nil, why end
+  local tree, why, wcode = snapshot_async(cwd, dests, only)
+  if not tree then return nil, why, wcode end
   local head = rgit(cwd, { "rev-parse", "--verify", "-q", "HEAD" })
   local args = { "commit-tree", tree, "-m", "boggart checkpoint" }
   if head then args[#args + 1] = "-p"; args[#args + 1] = head end
@@ -1245,9 +1299,9 @@ function M.revert(id, n, opts)
     for n2 in have:gmatch("/pre%-revert%-(%d+)") do k = math.max(k, tonumber(n2)) end
     k = k + 1
     local safety_ref = "refs/boggart/" .. row.id .. "/pre-revert-" .. k
-    local safety, serr = checkpoint_async(cwd, safety_ref)
+    local safety, serr, scode = checkpoint_async(cwd, safety_ref, { target, turn.sha })
     if not safety then
-      return nil, "internal", "could not checkpoint the current state: " .. tostring(serr)
+      return nil, scode or "internal", "could not checkpoint the current state: " .. tostring(serr)
     end
 
     -- files: the branch back to the turn's HEAD, untracked files cleared, then
@@ -1286,9 +1340,9 @@ function M.revert(id, n, opts)
       local xhave = git1(xc, { "for-each-ref", "--format=%(refname)", "refs/boggart/" .. row.id .. "/" }) or ""
       for n2 in xhave:gmatch("/pre%-revert%-(%d+)") do xk = math.max(xk, tonumber(n2)) end
       local xref = "refs/boggart/" .. row.id .. "/pre-revert-" .. (xk + 1)
-      local xsafe, xserr = checkpoint_async(xc, xref)
+      local xsafe, xserr, xcode = checkpoint_async(xc, xref, { x.target, x.sha })
       if not xsafe then
-        skipped[#skipped + 1] = { name = x.e.name, code = "internal",
+        skipped[#skipped + 1] = { name = x.e.name, code = xcode or "internal",
           why = "could not checkpoint the current state: " .. tostring(xserr) }
       else
         local failed
@@ -1763,8 +1817,11 @@ function M.reject(id, opts)
     for n2 in have:gmatch("/pre%-reject%-(%d+)") do k = math.max(k, tonumber(n2)) end
     k = k + 1
     local safety_ref = "refs/boggart/" .. row.id .. "/pre-reject-" .. k
-    local safety, serr = checkpoint_async(cwd, safety_ref)
-    if not safety then return nil, "internal", "could not checkpoint the current state: " .. tostring(serr) end
+    local named = {}
+    for _, p in ipairs(paths) do named[#named + 1] = p end
+    for _, h in ipairs(hunks) do named[#named + 1] = h.path end
+    local safety, serr, scode = checkpoint_async(cwd, safety_ref, { target }, named)
+    if not safety then return nil, scode or "internal", "could not checkpoint the current state: " .. tostring(serr) end
     -- The only paths a reject may touch: those that differ between the target
     -- and the worktree as it is now (the safety checkpoint). git records no
     -- path below a symlink, nothing ignored and nothing in .git, so a name the

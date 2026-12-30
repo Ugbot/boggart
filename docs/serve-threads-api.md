@@ -1202,7 +1202,9 @@ lease is held while they run. The op's `result` is the revert (below), and
 - the refs and rows of later turns are dropped, so the next turn is N+1.
 
 Before anything moves, the current state (uncommitted work included, with
-the old HEAD as parent) is checkpointed to `refs/boggart/<id>/pre-revert-<k>`.
+the old HEAD as parent) is checkpointed to `refs/boggart/<id>/pre-revert-<k>`,
+with any ignored file the revert is about to overwrite; a directory holding
+ignored files where the turn has a file refuses the revert (`conflict`).
 The result names it as `safety_ref`/`safety_sha`, with `turn`,
 `sha`, `head`, `messages`, `dropped_commits`, `removed_turns`, `exact`
 (the worktree now matches the checkpoint's tree), `pruned_refs` and

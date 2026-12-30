@@ -70,6 +70,17 @@ local function rev(cwd, what)
   return nil
 end
 
+-- What the model calls a checkpoint, as git knows it: a label it gave one, or a
+-- ref under refs/boggart/, wins over a branch or an abbreviated sha of the same
+-- name, as in the file store (snapshot.resolve). Anything else is git's to read.
+local function checkpoint_ref(cwd, what)
+  if type(what) ~= "string" or what == "" or what == "HEAD" or #what == 40 and what:match("^%x+$") then return what end
+  for _, ref in ipairs({ "refs/boggart/" .. what, "refs/boggart/checkpoints/" .. sanitize(what) }) do
+    if rev(cwd, ref .. "^{commit}") then return ref end
+  end
+  return what
+end
+
 -- The session's existing turn numbers, highest last.
 local function session_turns(cwd, prefix)
   local out, code = git.run(cwd, { "for-each-ref", "--format=%(refname)", prefix })
@@ -277,18 +288,19 @@ M.tools = {
       .. "added since are removed (ignored files are kept). The tree before is checkpointed "
       .. "first and named in the reply, so this can be undone; git_diff shows what would change.",
     input_schema = { type = "object",
-      properties = { sha = { type = "string", description = "a checkpoint sha or ref" } },
+      properties = { sha = { type = "string", description = "a checkpoint sha, ref or label" } },
       required = { "sha" } },
     run = function(a)
       local b, why = backend()
       if not b then return "Tool error: [host_capability_error] " .. tostring(why) end
       if type(a.sha) ~= "string" then return "Tool error: [validation_error] restore requires 'sha'" end
       local r, err
-      if b == "files" then r, err = require("snapshot").restore(repo(), a.sha)
-      else r, err = git.restore(repo(), a.sha) end
+      local what = a.sha
+      if b == "files" then r, err = require("snapshot").restore(repo(), what)
+      else what = checkpoint_ref(repo(), what); r, err = git.restore(repo(), what) end
       if not r then return "Tool error: [host_capability_error] " .. tostring(err) end
       -- a sha is shortened for reading; a ref is named in full
-      local to = r.id or a.sha
+      local to = r.id or what
       if to:match("^%x+$") then to = to:sub(1, 12) end
       return string.format("restored working tree to %s (%d file%s written, %d removed; "
         .. "the tree before is %s)", to, r.written, r.written == 1 and "" or "s",
@@ -333,13 +345,13 @@ M.tools = {
     description = "Show what changed in the working tree versus a checkpoint sha, a "
       .. "ref, or HEAD (the default; in a folder with no repo, the newest checkpoint).",
     input_schema = { type = "object",
-      properties = { ref = { type = "string", description = "sha/ref to diff against (default HEAD)" } } },
+      properties = { ref = { type = "string", description = "sha, ref or checkpoint label to diff against (default HEAD)" } } },
     run = function(a)
       local b, why = backend()
       if not b then return "Tool error: [host_capability_error] " .. tostring(why) end
       local out, code
       if b == "files" then out, code = require("snapshot").diff(repo(), a.ref)
-      else out, code = git.diff(repo(), a.ref) end
+      else out, code = git.diff(repo(), checkpoint_ref(repo(), a.ref)) end
       if out == nil then return "Tool error: [host_capability_error] " .. tostring(code) end
       return out ~= "" and out or "(no differences)"
     end,

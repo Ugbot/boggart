@@ -112,6 +112,35 @@ local result_ok, err = xpcall(function()
   ok(tools.registry.restore.run({ sha = id:sub(1, 10) }):find("^restored"), "restore by id prefix")
   ok(tools.registry.restore.run({ sha = "no-such" }):find("no checkpoint no%-such"), "an unknown name is an error")
 
+  -- a label is found as it was given, spaces and all (BMUX-353)
+  tools.registry.checkpoint.run({ label = "two words" })
+  ok(tools.registry.restore.run({ sha = "two words" }):find("^restored"), "restore by a label with a space")
+
+  -- restores in one second: each safety checkpoint keeps its own name
+  do
+    local real_time, now = os.time, os.time()
+    os.time = function(t) if t then return real_time(t) end return now end
+    write(plain .. "/new.txt", "first\n")
+    local s1 = assert(SN.restore(plain, "before")).safety
+    write(plain .. "/new.txt", "second\n")
+    local s2 = assert(SN.restore(plain, "before")).safety
+    os.time = real_time
+    ok(s1 ~= s2, "two restores in one second have two safety refs (" .. s1 .. ")")
+    assert(SN.restore(plain, s1))
+    eq(read(plain .. "/new.txt"), "first\n", "the first one's tree is still there")
+    assert(SN.restore(plain, s2))
+    eq(read(plain .. "/new.txt"), "second\n", "and the second's")
+    assert(SN.restore(plain, "before"))
+  end
+
+  -- a file renamed by case only is one file on a disk that ignores case: it
+  -- must be there after the restore
+  if read(plain .. "/A.TXT") then
+    assert(uv.fs_rename(plain .. "/a.txt", plain .. "/A.txt"))
+    assert(SN.restore(plain, "before"))
+    eq(read(plain .. "/a.txt"), "one\ntwo\nthree\n", "a case-only rename is undone and the file kept")
+  end
+
   -- the stat cache: a same-size edit in the same second is still seen
   write(plain .. "/a.txt", "one\ntwX\nthree\n")
   ok(tools.run("git_diff", { ref = id }):find("+twX", 1, true), "a same-size, same-second edit is diffed")

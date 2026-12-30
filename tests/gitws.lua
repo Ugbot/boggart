@@ -647,6 +647,19 @@ do
   local out8 = tool.run({ op = "add", path = wt6, branch = "x", detach = true })
   ok(out8:find("Tool error: [validation_error]", 1, true), "branch and detach together are refused")
 
+  -- a checkpoint is restored and diffed by the label it was given (BMUX-353)
+  write(join(repo, "label.txt"), "then\n")
+  ok(gittools.tools.checkpoint.run({ label = "my label" }):find("refs/boggart/checkpoints/my_label", 1, true), "a labelled checkpoint")
+  write(join(repo, "label.txt"), "now\n")
+  has(gittools.tools.git_diff.run({ ref = "my label" }), "-then", "git_diff takes a label")
+  has(gittools.tools.restore.run({ sha = "my label" }), "restored working tree to refs/boggart/checkpoints/my_label",
+    "restore takes a label")
+  do
+    local f = assert(io.open(join(repo, "label.txt"), "rb"))
+    eq(f:read("a"), "then\n", "and the file is back"); f:close()
+  end
+  has(gittools.tools.restore.run({ sha = "no such" }), "Tool error", "an unknown label is an error")
+
   -- remove still works, and branches survive the worktree
   for _, p in ipairs({ wt2, wt3, wt4 }) do
     ok(tool.run({ op = "remove", path = p }):find("worktree removed", 1, true), "remove " .. p)

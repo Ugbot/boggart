@@ -239,6 +239,34 @@ local result_ok, err = xpcall(function()
     eq(sys.lstat(x.cwd .. "/new name.txt"), nil, "which is the whole new file")
   end
 
+  -- a file ignored since the turn: no diff shows it, so the revert that
+  -- overwrites it keeps it in the pre-revert ref; a directory of ignored files
+  -- where the turn has a file refuses (BMUX-353)
+  do
+    local x = assert(T.open({ repo = repo, title = "ignored since" }))
+    assert(T.bind(x.id))
+    assert(T.begin_turn(nil)); write(x.cwd .. "/b.txt", "b1\n"); T.end_turn()
+    assert(T.begin_turn(nil)); write(x.cwd .. "/b.txt", "precious\n"); write(x.cwd .. "/.gitignore", "b.txt\n*.log\n"); T.end_turn()
+    local rv, c1, w1 = T.revert(x.id, 1)
+    ok(rv ~= nil, "revert over a file ignored since (" .. tostring(c1) .. ": " .. tostring(w1) .. ")")
+    eq(read(x.cwd .. "/b.txt"), "b1\n", "the turn's file is back")
+    eq(sh("git -C " .. q(x.cwd) .. " show " .. tostring(rv and rv.safety_ref) .. ":b.txt"), "precious",
+      "and the ignored one is in the pre-revert ref")
+    -- a discard of one path the same way
+    sh("git -C " .. q(x.cwd) .. " rm -q --cached a.txt; git -C " .. q(x.cwd) .. " commit -q -m untrack")
+    write(x.cwd .. "/a.txt", "mine\n"); write(x.cwd .. "/.gitignore", "a.txt\n*.log\n")
+    local rj, c2, w2 = T.reject(x.id, { paths = { "a.txt" } })
+    ok(rj ~= nil, "discard of a file ignored since (" .. tostring(c2) .. ": " .. tostring(w2) .. ")")
+    eq(read(x.cwd .. "/a.txt"), "one\n", "it is the base's again")
+    eq(sh("git -C " .. q(x.cwd) .. " show " .. tostring(rj and rj.safety_ref) .. ":a.txt"), "mine", "and the pre-reject ref has it")
+    -- a directory in the way
+    os.remove(x.cwd .. "/b.txt"); assert(sys.mkdir_p(x.cwd .. "/b.txt")); write(x.cwd .. "/b.txt/only.log", "precious\n")
+    local r3, c3, w3 = T.revert(x.id, 1, { discard_foreign = true, force = true })
+    ok(r3 == nil and tostring(w3):find("only.log", 1, true) ~= nil, "ignored files in the way are named: " .. tostring(w3))
+    eq(c3, "conflict", "... code conflict")
+    eq(read(x.cwd .. "/b.txt/only.log"), "precious\n", "... and kept")
+  end
+
   -- a directory swapped for a symlink around a reject's git step (BMUX-270)
   local proc = require("proc")
   local real_run = proc.run

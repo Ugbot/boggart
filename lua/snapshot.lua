@@ -306,7 +306,9 @@ end
 -- one (7+ hex), a full ref, a ref under refs/boggart/, or a checkpoint label.
 local function resolve(st, what)
   if type(what) ~= "string" or what == "" then return nil, "no checkpoint named" end
-  for _, ref in ipairs({ what, "refs/boggart/" .. what, "refs/boggart/checkpoints/" .. what }) do
+  -- the last is the label as the checkpoint tool writes it (gittools.sanitize)
+  for _, ref in ipairs({ what, "refs/boggart/" .. what, "refs/boggart/checkpoints/" .. what,
+      "refs/boggart/checkpoints/" .. what:gsub("[^%w_%-%.]", "_") }) do
     local id = read_ref(st, ref)
     if id then
       local m = load_manifest(st, id)
@@ -349,7 +351,7 @@ end
 -- Puts the files back as they were at the checkpoint: changed and deleted
 -- files rewritten, files made since removed. Files too big to snapshot are
 -- left alone. The tree as it stood is checkpointed first (refs/boggart/
--- checkpoints/pre-restore-<time>), so a restore is itself undoable.
+-- checkpoints/pre-restore-<time>[-<k>]), so a restore is itself undoable.
 function M.restore(cwd, what)
   local st, err = store_for(cwd, true)
   if not st then return nil, err end
@@ -357,9 +359,21 @@ function M.restore(cwd, what)
   if not target then return nil, terr end
   local cur, cerr = snapshot(st)
   if not cur then return nil, "cannot checkpoint the current tree first: " .. tostring(cerr) end
-  local safety = "refs/boggart/checkpoints/pre-restore-" .. os.time()
-  write_ref(st, safety, cur.id)
+  -- on a name no earlier restore holds: two in one second are two undo points
+  local stamp = "refs/boggart/checkpoints/pre-restore-" .. os.time()
+  local safety, k = stamp, 1
+  while sys.lstat(st.dir .. "/" .. safety) do k = k + 1; safety = stamp .. "-" .. k end
+  local oks, serr = write_ref(st, safety, cur.id)
+  if not oks then return nil, "cannot checkpoint the current tree first: " .. tostring(serr) end
   local written, removed, failed = 0, 0, {}
+  -- removed first: on a disk that ignores case, a file renamed by case only is
+  -- the one about to be written, and removing it after would lose it
+  for p in pairs(cur.files) do
+    if not target.files[p] and not target.skipped[p] then
+      if os.remove(st.root .. "/" .. p) then removed = removed + 1
+      else failed[#failed + 1] = p .. " (could not remove)" end
+    end
+  end
   local paths = {}
   for p in pairs(target.files) do paths[#paths + 1] = p end
   table.sort(paths)
@@ -385,12 +399,6 @@ function M.restore(cwd, what)
       end
     elseif c.p ~= e.p and sys.chmod then
       pcall(sys.chmod, full, math.tointeger(e.p) or 420)
-    end
-  end
-  for p in pairs(cur.files) do
-    if not target.files[p] and not target.skipped[p] then
-      if os.remove(st.root .. "/" .. p) then removed = removed + 1
-      else failed[#failed + 1] = p .. " (could not remove)" end
     end
   end
   if #failed > 0 then

@@ -183,7 +183,8 @@ borrowing from t3code, generalised so it does not require git.
   ref. It returns `{removed, written, safety}`; the counts are of files, and a
   repository or worktree nested inside is neither touched nor counted. A bad ref, or
   a directory holding ignored files where the checkpoint has a file, is refused
-  with nothing changed.
+  with nothing changed. The `restore` and `git_diff` tools take a checkpoint's
+  label too, in either backend; it wins over a branch of the same name.
 - **git-free backend (built, `lua/snapshot.lua`).** For a folder with no repo,
   a checkpoint is a manifest of `path → content-hash` (plus size, mtime and
   mode) for every file under the root, with the contents content-addressed
@@ -196,7 +197,8 @@ borrowing from t3code, generalised so it does not require git.
   same-second edit is still caught) and identical contents are stored once.
   `restore` rewrites changed and deleted files, removes files made since and
   resets modes, after checkpointing the tree it replaces
-  (`refs/boggart/checkpoints/pre-restore-<time>`); `diff` is a line diff of the
+  (`refs/boggart/checkpoints/pre-restore-<time>`, with `-2`, `-3` for more in
+  the same second); `diff` is a line diff of the
   snapshot against the tree. Symlinks are never followed; `.git`, `.hg`,
   `.svn`, `node_modules` and a data directory inside the root are skipped;
   files over 16 MB are left out and left alone; a tree of more than 20,000
