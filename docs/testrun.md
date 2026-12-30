@@ -556,19 +556,23 @@ the uv loop itself.
 
 On Linux with cgroup v2 a step starts in a cgroup of its own, when this user may add one to the runner's (`lua/testrun/cgroup.lua`).
 A process cannot leave it by leaving its session, clearing its environment and changing directory, so what the sweep
-of `/proc` misses is found there, listed in `stray_killed` with `via = "cgroup"` and killed with the group. A user may add
-one in a `systemd-run --user --scope`, a user service or a container with its own cgroup; in a plain login session
+of `/proc` misses is found there, or in a group it made below, listed in `stray_killed` with `via = "cgroup"` and killed
+with the group. A step that cannot join its group does not run: it is an `error`. A user may add one in a `systemd-run --user --scope`, a user service or a container with its own cgroup; in a plain login session
 usually not, and then the sweep is all there is.
 
 `rlimits = { pids = 64 }` limits the processes and threads of the suite together. One that hits the limit is an `error`,
 whatever it exited with. The kernel gives this limit only to children of a cgroup that has no process itself: the
-runner moves itself one down when it is alone there, and otherwise the limit is listed as `unenforced`. There is no limit
+runner moves itself one down when it is alone there, and otherwise the limit is listed as `unenforced`. It is alone in
+`systemd-run --user --scope ./boggart test`, and not when a shell or `ctest` starts it in the scope. There is no limit
 by default, since a JVM or Node suite passes 64 threads easily.
 
 An unconfined step can move itself to another cgroup of the same user. A confined one cannot: it may not write there.
 
-This has not been run on Linux yet. `tests/testrun_cgroup.lua` has the cases, a daemon and a fork bomb, and runs them
-there; on other systems it checks the runner's side against a directory that stands in for the kernel's.
+`tests/testrun_cgroup.lua` has the cases. Where there is a systemd user manager it runs them on the kernel, in a scope of
+its own that holds 500 processes; elsewhere it checks the runner's side against a directory that stands in for the
+kernel's. They ran on Linux 7.0 (arm64, Landlock ABI 8) in the container that
+[research/qualification](research/qualification/README.md#a-real-systemd-unit) describes. Kernels before 6.11 count a hit
+limit differently and those before 5.14 have no `cgroup.kill`; neither has been tried.
 
 ## Adapters
 

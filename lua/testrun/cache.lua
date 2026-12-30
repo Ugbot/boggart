@@ -16,16 +16,8 @@ local function store() return (bog and bog.db) and require("runstore").tests or 
 
 -- Which program a name is now: an upgraded one is another tool.
 local function program(name, root, path)
-  local uv = require("uv")
-  local tries = {}
-  if name:find("/", 1, true) then tries[1] = name:sub(1, 1) == "/" and name or root .. "/" .. name
-  else for d in tostring(path):gmatch("[^:]+") do tries[#tries + 1] = d .. "/" .. name end end
-  for _, p in ipairs(tries) do
-    local st = uv.fs_stat(p)
-    if st and st.type == "file" then
-      return string.format("%s %d %d.%d", uv.fs_realpath(p), st.size, st.mtime.sec, st.mtime.nsec)
-    end
-  end
+  local p, st = require("testrun.env").program(name, root, path)
+  return p and string.format("%s %d %d.%d", require("uv").fs_realpath(p), st.size, st.mtime.sec, st.mtime.nsec)
 end
 
 -- s with the tokens a plan has values for.

@@ -361,12 +361,14 @@ local function start_step(ctx, kind, step, parent)
   for k, v in pairs(step.rlimits or {}) do
     if k ~= "pids" then limits = limits or {}; limits[k] = v end
   end
-  local group = ctx.cgroups and ctx.cgroups:step(pids)
-  r.pids_held = group and group.pids
   argv = box.wrap(argv)
   -- when its time is up, on the clock every process here shares: a program that
   -- was slow to start has less than TEST_TIMEOUT left. Not in the digest above.
   env.TEST_ENDS_NS = string.format("%d", uv.hrtime() + math.floor(r.timeout_s * 1e9))
+  -- The shell that joins a group starts in any case, and its exit code for a program
+  -- that is not there is one a test can have. Without the group the OS itself says so.
+  local group = ctx.cgroups and tenv.program(argv[1], ctx.plan.root, env.PATH) and ctx.cgroups:step(pids) or nil
+  r.pids_held = group and group.pids
   local h = proc.start{
     argv = group and group.wrap(argv) or argv, cwd = ctx.plan.root, env = env,
     timeout_s = r.timeout_s, grace_s = ctx.grace,
@@ -450,6 +452,8 @@ local function finish_step(ctx, kind, step, h)
     r.status, r.reason = "timeout", string.format("timed out after %g s", r.timeout_s)
   elseif r.sandbox and confine.unstarted(res.code, r.log) then
     r.status, r.reason = "error", confine.unstarted(res.code, r.log)
+  elseif h.cgroup and cgroup.unstarted(res.code, r.log) then
+    r.status, r.reason = "error", cgroup.unstarted(res.code, r.log)
   elseif over then
     r.status, r.reason = "error", string.format("over its limit of %d processes and threads", step.rlimits.pids)
   elseif limit_reason(step, res.code) then
@@ -916,7 +920,11 @@ function M.run(plan, opts)
     pcall(sys.chmod, res.dir, 448)
   end
 
-  ctx.cgroups = cgroup.open()
+  local limited = false
+  for _, list in ipairs({ builds, suites }) do
+    for _, s in ipairs(list) do limited = limited or (s.rlimits and s.rlimits.pids ~= nil) end
+  end
+  ctx.cgroups = cgroup.open(limited)
   ctx.tick = uv.new_timer()
   uv.timer_start(ctx.tick, 50, 50, function() end)
   local ok, err = pcall(function()

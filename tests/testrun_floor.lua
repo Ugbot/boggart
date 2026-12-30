@@ -121,7 +121,9 @@ local function body()
   manifest(connects:format("any"))
   out = by_tool({ mode = "workspace-write", network = "deny" })
   ok(has(out, "sandbox (workspace-write, network deny)"), "and the text says the sandbox may be why" .. show(out))
+  jail.set({ network = "allow" })               -- the process's own: none on Linux, and no thread widens it
   out = by_tool({ mode = "workspace-write", network = "allow" })
+  jail.set(nil)
   ok(has(out, "status: pass") and there(work .. "/connected"), "a thread with a network connects and writes in its workspace" .. show(out))
   os.remove(work .. "/connected")
 
@@ -189,7 +191,7 @@ local function body()
 
   -- ---- 7. a cached result, a retry and the baseline ---------------------------------------------------------
   assert(util.write_file(work .. "/in.txt", "1\n"))
-  manifest('suite "s" { adapter = "exit", inputs = { "in.txt" }, cmd = { "touch", "made" } }')
+  manifest('suite "s" { adapter = "exit", inputs = { "in.txt" }, cmd = { "sh", "-c", "echo x > made" } }')
   local keep = { disk_floor = 0, evidence = false }
   local function again(limit)
     return limited(limit, function() return (testrun.test(assert(testrun.plan(assert(testrun.load(work)), {})), keep)) end)

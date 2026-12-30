@@ -233,4 +233,20 @@ function M.build(opts)
   return env, { dropped = dropped, passed = passed, secret_ok = used_ok }
 end
 
+-- program(name, root, path) -> the file that starting `name` in root runs, looked for on
+-- `path` as execvp does, and its stat | nil.
+function M.program(name, root, path)
+  local uv = require("uv")
+  local function at(p)
+    if p:sub(1, 1) ~= "/" then p = root .. "/" .. p end
+    local st = uv.fs_stat(p)
+    if st and st.type == "file" and uv.fs_access(p, "X") then return p, st end
+  end
+  if name:find("/", 1, true) then return at(name) end
+  for dir in (tostring(path or "/bin:/usr/bin") .. ":"):gmatch("([^:]*):") do
+    local p, st = at((dir == "" and "." or dir) .. "/" .. name)
+    if p then return p, st end
+  end
+end
+
 return M
