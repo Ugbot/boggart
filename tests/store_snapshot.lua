@@ -133,6 +133,38 @@ if sys.caps().shell_kind ~= "cmd" then
   eq(sys.stat(dir .. "/snapshots"), nil, "...so there is no snapshots directory")
 end
 
+-- ---- a store is moved aside for damage, not for being busy ----------------------
+do
+  local dir = ROOT .. "/busy"
+  sys.mkdir_p(dir)
+  local path = dir .. "/boggart.db"
+  open_at(path)
+  bog.db:run("INSERT INTO meta(key,value) VALUES('kept','yes')")
+  bog.db:close(); bog.db = nil
+  local holder = db.open(path)
+  holder:exec("PRAGMA journal_mode=DELETE; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;")
+  store.BUSY_MS, store.DAMAGE_WAIT_S = 100, 0.3
+  local good, err = open_at(path)
+  ok(not good and tostring(err):find("in use", 1, true), "a store held by another program is not opened, and says so ("
+    .. tostring(err) .. ")")
+  local moved = 0
+  for _, f in ipairs(sys.listdir(dir) or {}) do
+    if tostring(type(f) == "table" and f.name or f):find("corrupt", 1, true) then moved = moved + 1 end
+  end
+  eq(moved, 0, "...and is not moved aside")
+  holder:exec("COMMIT"); holder:close()
+  store.BUSY_MS, store.DAMAGE_WAIT_S = 5000, 6
+  good = open_at(path)
+  local kept = good and bog.db:query("SELECT value FROM meta WHERE key='kept'")
+  eq(kept and kept[1] and kept[1].value, "yes", "it opens with all it had once it is free")
+
+  bog.db:close(); bog.db = nil
+  bog.util.write_file(path, string.rep("this is no database\n", 400))
+  good = open_at(path)
+  ok(good and store.state.recovered and sys.stat(store.state.recovered) == "file",
+    "a file that is no database is moved aside and a new store made")
+end
+
 -- ---- only the newest KEEP are kept ------------------------------------------
 do
   local path = schema1(ROOT .. "/keep")

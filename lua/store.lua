@@ -481,6 +481,40 @@ local function integrity(conn)
   return false, tostring(verdict)
 end
 
+-- damaged(conn, path) -> false | true, why | nil, why (could not be told)
+-- Moving a store aside takes it from every process that has it open, so one
+-- bad answer is not enough: another process may hold it locked for a moment,
+-- or be making it. What a damaged file says about itself is believed at once,
+-- from a second connection; anything else is asked again for a few seconds.
+-- A store that stays locked is busy, not damaged.
+M.DAMAGE_WAIT_S = 6
+M.BUSY_MS = 5000 -- how long one statement waits for another process's lock
+function M.damaged(conn, path)
+  local uv = require("uv")
+  local until_at = uv.hrtime() + M.DAMAGE_WAIT_S * 1e9
+  while true do
+    local sound, why = integrity(conn)
+    if sound then return false end
+    local l = why:lower()
+    local own_word = not l:find("locked", 1, true) and not l:find("busy", 1, true)
+      and not l:find("vtable constructor", 1, true) and not l:find("schema", 1, true)
+    if own_word or uv.hrtime() >= until_at then
+      local again = db.open(path)
+      local good, still
+      if again then
+        again:run("PRAGMA busy_timeout=" .. M.BUSY_MS)
+        good, still = integrity(again)
+        again:close()
+      end
+      if good then return false end
+      still = tostring(still or why)
+      if still:lower():find("locked", 1, true) or still:lower():find("busy", 1, true) then return nil, still end
+      return true, still
+    end
+    uv.sleep(50)
+  end
+end
+
 -- Move a damaged store aside. Renamed, never removed: it is the user's data,
 -- it may still be salvageable with the sqlite3 CLI, and a program that deletes
 -- a file it has just declared unreadable is a program you cannot trust with the
@@ -529,9 +563,17 @@ function M.open(path_override)
         "Check that " .. (dir or bog.userdir) .. " is writable, or set BOGGART_HOME\n" ..
         "(or BOGGART_STORE, for the database alone) to somewhere boggart may use.")
     end
+    -- Before the first read: another process may hold the write lock, and a
+    -- read that does not wait for it fails.
+    c:run("PRAGMA busy_timeout=" .. M.BUSY_MS)
     if not state.first_run then
-      local sound, why = integrity(c)
-      if not sound then
+      local bad, why = M.damaged(c, path)
+      if bad == nil then
+        c:close()
+        lifecycle.fail("the local store at " .. path .. " is in use and did not come free: " .. tostring(why) .. ".",
+          "Nothing has been changed. Another program holds it; try again in a moment.")
+      end
+      if bad then
         c:close()
         local dest, rerr = M.quarantine(path)
         if not dest then
@@ -581,8 +623,6 @@ function M.open(path_override)
     -- fsync per commit. Every send/publish writes a journal row, so this is on
     -- the hot path of the bus.
     c:run("PRAGMA synchronous=NORMAL")
-    -- Don't fail instantly if another connection holds the write lock; wait.
-    c:run("PRAGMA busy_timeout=5000")
     c:run("PRAGMA foreign_keys=ON")
     -- The store can hold an API key, so it is owner-only. The -wal and -shm
     -- sidecars carry the same data before a checkpoint, so they get the same
@@ -638,11 +678,16 @@ function M.open(path_override)
   -- Marks a store made by a build that keeps a version, before it has any
   -- table: a process that starts beside this one can see the tables before the
   -- version is there, and must not take them for an old store.
-  if found == nil then
-    local any = bog.db:query("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1")
-    if not (any and any[1]) then assert(bog.db:run("PRAGMA user_version=1")) end
+  -- All of it in one transaction, so nobody sees half a store.
+  local any = bog.db:query("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1")
+  if found == nil and not (any and any[1]) then
+    assert(bog.db:exec("BEGIN IMMEDIATE"))
+    local made, merr = bog.db:exec("PRAGMA user_version=1;" .. SCHEMA)
+    if not made then bog.db:exec("ROLLBACK"); error(merr, 0) end
+    assert(bog.db:exec("COMMIT"))
+  else
+    assert(bog.db:exec(SCHEMA))
   end
-  assert(bog.db:exec(SCHEMA))
   -- migrate older DBs to the agent/thread columns
   ensure_column(bog.db, "sessions", "parent_id", "INTEGER")
   ensure_column(bog.db, "sessions", "status", "TEXT")
