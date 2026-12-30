@@ -478,7 +478,8 @@ function AgentView:reconsider_pending()
   -- decide, not policy_for: the mode alone would wave through a call that a
   -- guard (outside the workspace) or a rule still wants a human to see.
   local verdict = perm.decide(p.name, p.input)
-  if verdict == "allow" then p.decision = "approve"
+  -- a yes from the mode is not a person's (invoke.approval)
+  if verdict == "allow" then p.decision, p.approval = "approve", { kind = "policy" }
   elseif verdict == "deny" then p.decision = "reject" end
 end
 

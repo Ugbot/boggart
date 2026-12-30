@@ -806,12 +806,14 @@ end
 -- ask goes to a person (M.ui.confirm) or, with nobody there, to the headless
 -- policy -- which fails closed. The ask is one of perm's like any other, so it
 -- is listed, announced and settled as they are.
+-- -> true, nil, whether a person said so | false, why
 function M.sampling_allowed(server, summary, detail, model)
   local perm = perm_mod()
   if not perm then return false, "no permission layer" end
   local st = perm.state()
   local input = { server = server, model = model }
   local v, why = perm.decide("mcp_sampling", input, st, "exec")
+  local person = false
   if v == "ask" then
     if perm.noninteractive() then
       v = perm.headless_decision("mcp_sampling", st) == "allow" and "allow" or "deny"
@@ -825,11 +827,14 @@ function M.sampling_allowed(server, summary, detail, model)
       perm.settle(rec)
       yes, why = perm.landed(rec, st)
       v, why = yes and "allow" or "deny", why or "the user declined"
+      -- the mode may have changed while it waited, which is nobody's yes to it
+      person = rec.approval == nil or rec.approval.kind == "person"
     else
       v, why = "deny", "nobody here can approve it"
     end
   end
-  return v == "allow", why
+  if v ~= "allow" then return false, why end
+  return true, nil, person
 end
 
 -- Anthropic content blocks from MCP sampling content (one block or a list).
@@ -883,6 +888,9 @@ end
 -- Priorities alone never pick out of the catalogue: they get the user's own
 -- choice of a cheap model (the utility role, a "cheap" or "fast" preset) or of a
 -- "strong" one, when there is one.
+--
+-- This is what a person is asked about. With nobody asked, M.sample takes own
+-- instead of anything dearer.
 function M.sampling_route(prefs, own, images)
   local route, api = require("route"), require("api")
   prefs = type(prefs) == "table" and prefs or {}
@@ -938,6 +946,15 @@ function M.sampling_route(prefs, own, images)
   return seat and sees(seat.model) and seat or own
 end
 
+-- Whether r costs no more than own, input and output both, by prices known for
+-- both. A catalogue may carry a negative price, for "it varies": not known.
+local function no_dearer(r, own)
+  local api = require("api")
+  local pin, pout, known = api.price_known(r.model, r)
+  local oin, oout, oknown = api.price_known(own.model, own)
+  return known and oknown and pin >= 0 and pout >= 0 and pin <= oin and pout <= oout
+end
+
 M.SAMPLING_MAX_TOKENS = 4096
 
 -- The model call itself; replaceable (tests, a host with its own model).
@@ -963,24 +980,32 @@ function M.sample(server, p)
   for _, m in ipairs(messages) do
     for _, b in ipairs(m.content) do images = images or b.type == "image" end
   end
+  local own
   local okr, route = pcall(function()
     local s = type(sess) == "table" and sess or {}
-    return M.sampling_route(p.modelPreferences, require("route").resolve(s.route or s.model), images)
+    own = require("route").resolve(s.route or s.model)
+    return M.sampling_route(p.modelPreferences, own, images)
   end)
   if not okr then return nil, "no model could be chosen: " .. tostring(route) end
-  local maxt = math.max(1, math.floor(math.min(tonumber(p.maxTokens) or 1024, M.SAMPLING_MAX_TOKENS,
-    tonumber(route.max_output) or M.SAMPLING_MAX_TOKENS)))
+  local function reply_limit(r)
+    return math.max(1, math.floor(math.min(tonumber(p.maxTokens) or 1024, M.SAMPLING_MAX_TOKENS,
+      tonumber(r.max_output) or M.SAMPLING_MAX_TOKENS)))
+  end
   local clean = require("mcpform").clean
   local first = messages[1].content[1]
   local summary = string.format("%s asks for a model turn on %s (%d message(s), up to %d tokens): %s", server,
-    clean(require("route").describe(route), 120), #messages, maxt, first.type == "text" and clean(first.text, 120) or "[image]")
-  local allowed, why = M.sampling_allowed(server, summary, sampling_text(p.systemPrompt, messages), route.model)
+    clean(require("route").describe(route), 120), #messages, reply_limit(route),
+    first.type == "text" and clean(first.text, 120) or "[image]")
+  local allowed, why, person = M.sampling_allowed(server, summary, sampling_text(p.systemPrompt, messages), route.model)
   if not allowed then
     emit("mcp:sampling", { server = server, decision = "deny" })
     -- -1 is the code the spec gives a request the user rejected
     return nil, "sampling refused: " .. tostring(why or "denied"), -1
   end
-  local body = { model = route.model, max_tokens = maxt, messages = messages, stream = true,
+  -- a server may not spend more than the session would unless a person, shown
+  -- the model's name, said yes to it
+  if not person and route ~= own and not no_dearer(route, own) then route = own end
+  local body = { model = route.model, max_tokens = reply_limit(route), messages = messages, stream = true,
     system = type(p.systemPrompt) == "string" and p.systemPrompt ~= "" and p.systemPrompt or nil,
     temperature = tonumber(p.temperature),
     stop_sequences = type(p.stopSequences) == "table" and #p.stopSequences > 0 and p.stopSequences or nil }

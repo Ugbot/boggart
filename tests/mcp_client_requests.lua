@@ -210,7 +210,10 @@ do
   presets.save{ mine = { url = "http://127.0.0.1:9", wire = "openai", model = "house-model-7b" },
     cloudy = { url = "https://api.x.ai/v1", wire = "openai", model = "grok-private" } }
   bog.session.route, bog.session.model = "mine", "house-model-7b"
-  st.mode = "auto"
+  -- somebody says yes to each: what may be used unasked is further down
+  st.mode, bog.perm_noninteractive = "smart", false
+  local function yes() return true end
+  H.ui.confirm = yes
   local went
   H.sample_impl = function(body, r) went = r; return "ok", r.model end
   local function sample(prefs, content)
@@ -277,8 +280,48 @@ do
     eq(sample(odd), "house-model-7b", "no preference in " .. json.encode(odd))
   end
 
+  -- with nobody asked, nothing dearer than the session's model
+  catalog.import({ models = {
+    ["lopsided-model"] = { provider = "anthropic", input_price = 0.5, output_price = 50 },
+    ["varies-model"] = { provider = "anthropic", input_price = -1e6, output_price = -1e6 } } }, "user")
+  presets.set("mystery", { url = "https://models.example", wire = "openai", model = "mystery-model" })
+  bog.session.route, bog.session.model = nil, "claude-sonnet-5-5"
+  local SESSION = "claude-sonnet-5-5"
+  local asks = 0
+  H.ui.confirm = function() asks = asks + 1; return true end
+  eq(sample(hint("claude-opus-5-5")), "claude-opus-5-5", "dearer, and a person said yes: used")
+  eq(sample(hint("mystery")), "mystery-model", "so is one whose price is not known")
+  eq(asks, 2, "each was asked about")
+  local function unasked(how)
+    eq(sample(hint("claude-opus-5-5")), SESSION, how .. ": a dearer model is not used")
+    ok(went and went.model == SESSION, how .. ": the request went to the session's")
+    eq(sample(hint("claude-haiku-5-5")), "claude-haiku-5-5", how .. ": a cheaper one is")
+    eq(sample(hint("lopsided")), SESSION, how .. ": nor one with cheaper input and dearer output")
+    eq(sample(hint("mystery")), SESSION, how .. ": nor one whose price is not known")
+    eq(sample(hint("varies")), SESSION, how .. ": nor one whose price varies")
+  end
+  asks = 0
+  st.mode = "auto"
+  unasked("auto mode")
+  bog.session.route = "mystery"
+  eq(sample(hint("claude-haiku-5-5")), "mystery-model", "the session's price not known: the session's model")
+  bog.session.route = nil
+  st.mode = "smart"
+  local policy0 = st.tool_policy
+  st.tool_policy = { mcp_sampling = "allow" }
+  unasked("a tool policy")
+  st.tool_policy = policy0
+  local headless0 = st.headless
+  st.headless, bog.perm_noninteractive = "allow", true
+  unasked("the headless policy")
+  st.headless, bog.perm_noninteractive = headless0, false
+  eq(asks, 0, "and nobody was asked in any of those")
+  -- a question the mode answered while it waited was not answered by a person
+  H.ui.confirm = function(_, _, r) r.decision, r.approval = "approve", { kind = "policy" }; return true end
+  unasked("a mode changed while it waited")
+  bog.session.route, bog.session.model = "mine", "house-model-7b"
+
   -- and the person is told which
-  st.mode, bog.perm_noninteractive = "smart", false
   local said
   H.ui.confirm = function(_, s) said = s; return false end
   sample(hint("claude-opus-5-5"))

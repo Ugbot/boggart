@@ -121,6 +121,17 @@ local ok, err = xpcall(function()
   assert((r.got.sampling.error or {}).code == -1 and sent == nil, 'a no is a refusal: ' .. tostring(r.raw))
   assert(view:input_text() == '', 'and the key was not typed too')
 
+  -- switching to Autonomous with it on screen lets it run, as nobody's yes
+  r = call('sampler')
+  run_until('it asks again', function() return view.pending end)
+  local parked = view.pending
+  st.recent = nil -- the same call a few times running would be asked about even so
+  view:set_mode('auto')
+  assert(parked.decision == 'approve', 'the mode answers it')
+  assert(parked.approval and parked.approval.kind == 'policy', 'which is not a person answering')
+  run_until('the call ends', function() return r.done end)
+  view:set_mode('smart')
+
   -- ---- a form ----
   add('booker', '--ask', 'form')
   r = call('booker')

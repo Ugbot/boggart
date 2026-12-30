@@ -76,9 +76,16 @@ fits several, the priorities pick by price; with none, the session's model if it
 fits, else the cheapest. Priorities with no hint that fits never pick from the
 catalogue: cost or speed gets the `utility` role or a `cheap` or `fast` preset,
 intelligence a `strong` preset, and without one the session's model. The
-approval names the model and where it is. In auto mode nobody is asked, so a
-server may then use any of these; give it `client_caps = {roots = true,
-elicitation = true}` in `mcp_servers.lua` to leave sampling out.
+approval names the model and where it is.
+
+Where nobody is asked (auto mode, a rule, tool policy or headless policy that
+allows `mcp_sampling`, or a change to such a mode while the question waits), the
+preferred model is used only if it costs no more than the session's, input and
+output both. If either model's price is not known, the session's model is used.
+So a server can move its own requests to something cheaper, and to something
+dearer only when a person says yes to it by name. To leave sampling out for a
+server, give it `client_caps = {roots = true, elicitation = true}` in
+`mcp_servers.lua`.
 
 How a server asks depends on its generation (next section). An older one sends
 requests of its own over stdio, SSE, or the event stream a Streamable HTTP
