@@ -6,6 +6,8 @@
 --             did, and says where the record is
 --   export    the task exports as one training line: goal, invocations,
 --             outcome, feedback
+--   caller    who asked is on the run, its log rows and its refusals; one
+--             caller's notifications/cancelled does not reach another's run
 --   no db     with no evidence database the runs still work
 -- Run: boggart --eval tests/exec_task_log.lua
 local json = require("json")
@@ -96,6 +98,84 @@ do
   eq(bad.kind, "not_found", "an ended task cannot be ended again")
   local typed = call(ctx, "end_task", { task_id = other.task_id, outcome = 5 })
   eq(typed.kind, "validation_error", "outcome must be a string")
+end
+
+-- the caller (BBONE-182): over HTTP the host says who sent each request
+do
+  local P = require("principals")
+  local http = S.context({ code_mode = true, config_allow = false, transport = "http" })
+  local me = P.local_id()
+  local function wait(id)
+    local sched, deadline = bog.sched, os.time() + 60
+    local v
+    repeat
+      sched.step(false)
+      v = call(http, "wait", { run_id = id, wait_ms = 0 })
+    until v.status ~= "running" or os.time() > deadline
+    return v
+  end
+  http.caller = { token = "tok_a1" }
+  local prog = "return tools.call('_task_echo', { text = 'who' })"
+  local a = call(http, "exec", { program = prog, intent = "who am i", task_id = "ca" })
+  eq(a.caller, "token:tok_a1", "caller: a token with no principal is its own")
+  eq(a.caller_token, "tok_a1", "caller: and names the token")
+  http.caller = { principal = "human:ana", token = "tok_b2" }
+  local b = call(http, "exec", { program = prog, intent = "who am i", task_id = "cb" })
+  eq(b.caller, "human:ana", "caller: a token bound to a principal is that principal")
+  local seen = wait(a.run_id)
+  eq(seen.status, "done", "caller: the run finished")
+  eq(seen.caller, "token:tok_a1", "caller: a wait by someone else does not change it")
+  wait(b.run_id)
+  for id, want in pairs({ ca = "token:tok_a1", cb = "human:ana" }) do
+    local n, bad = 0, 0
+    for _, r in ipairs(log.query{ run_id = call(http, "end_task", { task_id = id }).log_run_id }) do
+      n = n + 1
+      if r.account ~= want then bad = bad + 1; io.write("  ", r.call_path, " account ", tostring(r.account), "\n") end
+    end
+    ok(n >= 2, "caller: the program and its tool call are logged")
+    eq(bad, 0, "caller: every row of the run is charged to " .. want)
+  end
+  local mine = call(ctx, "exec", { program = "return 1", intent = "stdio" })
+  eq(mine.caller, me, "caller: over stdio it is the person this process runs for")
+  eq(mine.caller_token, nil, "caller: with no token")
+
+  -- a refusal says whose run needs the approval
+  http.caller = { principal = "human:ana", token = "tok_b2" }
+  local g = call(http, "exec", { program = "return tools.call('bash', { command = 'true' })", intent = "gated", task_id = "cg" })
+  wait(g.run_id)
+  local act = (call(http, "show_required_actions", { task_id = "cg" }).actions or {})[1] or {}
+  eq(act.tool, "bash", "caller: the refusal is listed")
+  eq(act.caller, "human:ana", "caller: with whose run it was")
+
+  -- JSON-RPC ids are each client's own: 7 from one is not 7 from another
+  bog.tools.register("_park", { description = "waits", effect = "pure",
+    input_schema = { type = "object", properties = {} }, run = function()
+      local uv = require("uv"); local t = uv.new_timer(); local done = false
+      t:start(60000, 0, function() done = true end)
+      while not done do coroutine.yield("io", t) end
+    end })
+  local function send(who, msg)
+    http.caller = who
+    local r = S.dispatch(msg, http)
+    return r and r.result and r.result.structuredContent or {}
+  end
+  local ana, bob = { principal = "human:ana" }, { principal = "human:bob" }
+  local function exec7(who) return send(who, { jsonrpc = "2.0", id = 7, method = "tools/call",
+    params = { name = "exec", arguments = { program = "tools.call('_park', {})", intent = "park" } } }).run_id end
+  local ra = exec7(ana)
+  local rb = exec7(bob)
+  send(ana, { jsonrpc = "2.0", method = "notifications/cancelled", params = { requestId = 7 } })
+  eq(call(http, "wait", { run_id = ra, wait_ms = 0 }).status, "cancelled", "caller: a cancelled request ends its sender's run")
+  for i = 1, 5 do send(bob, { jsonrpc = "2.0", method = "notifications/cancelled", params = { requestId = "never-" .. i } }) end
+  ok(next(http.code.interrupted) == nil, "caller: cancelling requests that never were leaves nothing behind on serve")
+  eq(call(http, "wait", { run_id = rb, wait_ms = 0 }).status, "running", "caller: and not another caller's with the same id")
+  call(http, "cancel", { run_id = rb })
+  -- a serve's run ids are not used again by the next serve
+  local again = S.context({ code_mode = true, config_allow = false, transport = "http" })
+  local r1 = call(again, "exec", { program = "return 1", intent = "x" })
+  ok(r1.run_id ~= a.run_id and call(again, "wait", { run_id = a.run_id }).kind == "not_found",
+    "caller: an earlier serve's run id names nothing here")
+  call(again, "cancel", { run_id = r1.run_id })
 end
 
 if failed == 0 then

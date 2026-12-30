@@ -89,7 +89,8 @@ function M.with_correlation(correlation,fn,...)
   assert(not ancestor.scope or not correlation.scope or ancestor.scope==correlation.scope,'retention_scope_mismatch')
   local k=key();local old=evidence_active[k]
   evidence_active[k]={run_id=correlation.run_id or ancestor.run_id,scope=correlation.scope or ancestor.scope,
-    invocation_id=correlation.correlation_id or correlation.parent_id}
+    invocation_id=correlation.correlation_id or correlation.parent_id,
+    account=correlation.account or (old and old.account)}
   local result=table.pack(pcall(fn,...))
   local hook,mask,count=debug.gethook();debug.sethook()
   evidence_active[k]=old
@@ -560,7 +561,8 @@ function M.call(context, name, args, options)
     parent=(prior_evidence and prior_evidence.otlp) or otlp.current(),trace_key=span.run_id,
     attrs={['gen_ai.operation.name']='execute_tool',['gen_ai.tool.name']=tostring(name),
       ['boggart.invocation.id']=id,['boggart.call_path']=call_path,['boggart.run_id']=tostring(span.run_id)}} or nil
-  evidence_active[k]={run_id=span.run_id,scope=span.scope,invocation_id=id,path=call_path,otlp=ospan}
+  evidence_active[k]={run_id=span.run_id,scope=span.scope,invocation_id=id,path=call_path,otlp=ospan,
+    account=options.account or (prior_evidence and prior_evidence.account)}
   local prior_approved,prior_approval=approved_calls[k],approvals[k]
   local receipt={invocation_id=id,operation_id=options.operation_id or id,id=name,dispatched=false,status="failed",usage={}}
   local execution_meta, dispatched_descriptor
@@ -1000,8 +1002,9 @@ function M.call(context, name, args, options)
     policy={decision=receipt.dispatched and "admitted" or "not_dispatched",revisions=revisions}})
   receipt.evidence={run_id=span.run_id,start_event_id=span.event_id,terminal_event_id=terminal_event,
     coverage=span.event_id and terminal_event and "observed" or "incomplete",error=capture_error or span.error}
-  -- The account is who the call is charged to: an explicit host account, else
-  -- the running agent, else the session. Control routes log their observed
+  -- The account is who the call is charged to: an explicit host account (its
+  -- own, or the one the enclosing call or with_correlation has), else the
+  -- running agent, else the session. Control routes log their observed
   -- summary, never the raw HTTP request (same rule as tool:before), and an
   -- operator route logs no response: it may carry a token shown once on purpose.
   local agent=bog and bog.sched and bog.sched.current and bog.sched.current()
@@ -1009,7 +1012,7 @@ function M.call(context, name, args, options)
   local operator_route=log_binding~=nil and log_binding.operator
   invocation_log.record{invocation_id=id,run_id=span.run_id,scope=span.scope,
     parent_id=prior_evidence and prior_evidence.invocation_id or correlation.parent_id,
-    call_path=call_path,name=tostring(name),account=options.account or agent or session_id,
+    call_path=call_path,name=tostring(name),account=options.account or (prior_evidence and prior_evidence.account) or agent or session_id,
     args=observed_input,result=(not operator_route) and result or nil,status=receipt.status,error_code=err and err.code,
     started_at=started_at,duration_ns=evidence.now()-span.started}
   if ospan then

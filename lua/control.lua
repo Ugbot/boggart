@@ -1264,6 +1264,7 @@ end
 
 -- One code-mode POST: answered at once, or held while its run goes on.
 local function mcp_code_post(req, ctx)
+  ctx.caller = require("approvals").decider(req)   -- whose run an exec starts (lua/mcpcode.lua)
   local r = require("mcpserve").handle_line(req.body or "", ctx, nil)
   if r == nil then return 202, "", { content_type = "application/json" } end
   if type(req.reply) == "userdata" then

@@ -22,7 +22,7 @@ export off even when the environment sets one.
 | model call | `chat <model>` | the turn | `gen_ai.operation.name=chat`, `gen_ai.request.model`, `gen_ai.provider.name`, `gen_ai.response.finish_reasons`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, cache and reasoning tokens, `boggart.ttfb_ms` |
 | model tool call | `execute_tool <tool>` | the turn | `gen_ai.tool.name`, `gen_ai.tool.call.id`; error status on a `Tool error:` result |
 | gated invocation (`invoke.call`) | `invoke <tool>` | the enclosing invocation, else the current span (a tool call, an exec run), else a root in the run's trace | `boggart.invocation.id`, `boggart.call_path`, `boggart.run_id`, `boggart.status`, `error.type` |
-| code-mode run (`exec`) | `exec` | root of its task's trace | `boggart.exec.run_id`, `boggart.exec.task_id`, `boggart.exec.intent` (credential-scanned), `boggart.exec.status` |
+| code-mode run (`exec`) | `exec` | root of its task's trace | `boggart.exec.run_id`, `boggart.exec.task_id`, `boggart.exec.caller`, `boggart.exec.intent` (credential-scanned), `boggart.exec.status` |
 
 The trace id is derived from the run id, so every agent of a fan-out (they
 share `run_id`) lands in one trace. All the runs of one code-mode task share

@@ -129,7 +129,9 @@ Every attempted invocation also writes one row to the `invocation_log` table
 (`lua/invocation_log.lua`) on the evidence database: invocation ID, run and
 retention scope, parent invocation, call path (tool names from the outermost
 invocation on the coroutine, e.g. `lua/bash`), account (`options.account`, else
-the running agent, else the session), arguments and result JSON, their byte
+the enclosing call's or `with_correlation{account=...}`'s, else the running
+agent, else the session; a code-mode run's rows carry its caller,
+[be-driven](be-driven.md)), arguments and result JSON, their byte
 sizes, status, error code, start time and duration. Arguments and results are
 redacted with the evidence secret list and the credential scanner before they
 are stored; one stored value is capped at 64 KiB (the byte count keeps the true

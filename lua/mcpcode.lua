@@ -35,6 +35,12 @@
 -- notifications/cancelled naming an exec request cancels the run it started;
 -- naming a wait in flight, it ends that wait early (BBONE-125).
 --
+-- Every run has a caller (BBONE-182): the principal who sent the exec, or the
+-- scoped serve token when it is bound to none, as approvals names a decider.
+-- It comes from the bearer, never from the client's own words, so it is the
+-- same after the serve restarts. The run, its refusals and every row it writes
+-- to the invocation log carry it.
+--
 -- Output is paged by bytes: each reply carries at most page_bytes of the
 -- run's output from its cursor, with has_more and next_cursor; the run's
 -- error (when it failed) rides on the last page only, so a client reading
@@ -115,7 +121,11 @@ local function now_ms() return require("uv").hrtime() / 1e6 end
 local function fail(kind, msg) return TR.mcp(TR.error_text(kind, msg)) end
 
 local function state(ctx)
-  ctx.code = ctx.code or { runs = {}, order = {}, seq = 0, tasks = 0, task_log = {},
+  -- serve's run and task ids carry a tag of this process: a client that asks
+  -- for run-1 after a restart must not be shown another client's run-1. A
+  -- stdio server has one client, which knows when it ended.
+  ctx.code = ctx.code or { tag = ctx.transport == "http" and require("evidence").id("t"):sub(3, 10) .. "-" or "",
+                           runs = {}, order = {}, seq = 0, tasks = 0, task_log = {},
                            by_request = {}, interrupted = {} }
   return ctx.code
 end
@@ -221,10 +231,19 @@ end
 
 function M.tick(st) reap(st) end
 
--- JSON-RPC ids are numbers or strings; 5 and "5" are different requests.
-local function request_key(id)
+-- Who is asking. serve sets ctx.caller per request, in the shape approvals
+-- records who decided ({principal?, token?}); over stdio it is the person (or
+-- agent, BOGGART_PRINCIPAL) this process runs for.
+local function caller_of(ctx)
+  local by = ctx.caller or { principal = require("principals").local_id() }
+  return { id = by.principal or ("token:" .. tostring(by.token)), token = by.token }
+end
+
+-- JSON-RPC ids are numbers or strings; 5 and "5" are different requests, and
+-- so is the 5 of another caller.
+local function request_key(ctx, id)
   if id == nil then return nil end
-  return type(id) .. ":" .. tostring(id)
+  return caller_of(ctx).id .. " " .. type(id) .. ":" .. tostring(id)
 end
 
 -- Forget the oldest finished runs past KEEP_DONE, so a long session's memory
@@ -383,6 +402,7 @@ local function view(run, offset, page_bytes)
   local has_more = last < #out
   local v = {
     run_id = run.id, task_id = run.task_id, intent = run.intent, goal = run.goal,
+    caller = run.caller.id, caller_token = run.caller.token,
     status = run.status,
     elapsed_ms = math.floor((run.ended_ms or now_ms()) - run.started_ms),
     output = text, offset = offset, total_bytes = #out, has_more = has_more,
@@ -408,17 +428,17 @@ end
 local function start(ctx, st, a)
   local perm = require("perm")
   st.seq = st.seq + 1
-  local id = "run-" .. st.seq
+  local id = "run-" .. st.tag .. st.seq
   local task_id = a.task_id
   if type(task_id) ~= "string" or task_id == "" then
     st.tasks = st.tasks + 1
-    task_id = "task-" .. st.tasks
+    task_id = "task-" .. st.tag .. st.tasks
   end
   local run_ms = clamp(a.run_timeout_ms, 1, M.MAX_RUN_MS, M.DEFAULT_RUN_MS)
   local t0 = now_ms()
   local task = task_of(st, task_id, a)
   local run = { id = id, task_id = task_id, intent = a.intent,
-                goal = type(a.goal) == "string" and a.goal or nil,
+                goal = type(a.goal) == "string" and a.goal or nil, caller = caller_of(ctx),
                 status = "running", started_ms = t0, run_ms = run_ms, deadline_ms = t0 + run_ms,
                 actor = "exec:" .. id .. ":" .. tostring({}), output = "" }
   st.runs[id] = run
@@ -430,6 +450,7 @@ local function start(ctx, st, a)
   run.span = otlp.start{ name = "exec", trace_key = task.log_run, attrs = {
     ["gen_ai.operation.name"] = "invoke_agent", ["boggart.exec.run_id"] = id,
     ["boggart.exec.task_id"] = task_id, ["boggart.run_id"] = task.log_run,
+    ["boggart.exec.caller"] = run.caller.id,
     ["boggart.exec.intent"] = require("secretscan").redact(tostring(a.intent)):sub(1, 200) } }
   -- The program's report (lua/tools.lua open_report): declared successes
   -- only, its results logged for shapes, its refusals noted.
@@ -446,7 +467,8 @@ local function start(ctx, st, a)
     if run.span then otlp.push(run.span) end
     -- The lua tool's own running-time deadline is the shorter of its host cap
     -- and run_timeout_ms; the wall-clock one is reap's.
-    local okc, res = pcall(require("invoke").with_correlation, { run_id = task.log_run },
+    local okc, res = pcall(require("invoke").with_correlation,
+      { run_id = task.log_run, account = run.caller.id },
       runner, "lua", { code = a.program, timeout_ms = run_ms, _report = run.report_token })
     if terminal(run) then return end -- cancelled while parked
     run.ended_ms = now_ms()
@@ -523,7 +545,7 @@ local exec = {
     local ctx = env.ctx
     local st = state(ctx)
     local run = start(ctx, st, a)
-    local key = request_key(env.request_id)
+    local key = request_key(ctx, env.request_id)
     if key then st.by_request[key] = run.id end
     -- On serve's loop the run is an actor the loop already turns, and the
     -- reply is held off the loop instead (M.http_hold).
@@ -552,7 +574,8 @@ local wait = {
     if not offset then return ce end
     local st = state(env.ctx)
     if not env.inline then
-      pump(st, run, clamp(a.wait_ms, 0, M.MAX_WAIT_MS, M.DEFAULT_WAIT_MS), request_key(env.request_id))
+      pump(st, run, clamp(a.wait_ms, 0, M.MAX_WAIT_MS, M.DEFAULT_WAIT_MS),
+        request_key(env.ctx, env.request_id))
     end
     return answer(view(run, offset, clamp(a.page_bytes, 1, M.MAX_PAGE_BYTES, M.PAGE_BYTES)))
   end,
@@ -661,7 +684,7 @@ local show_required_actions = {
         end
         for _, r in ipairs(refused or {}) do
           actions[#actions + 1] = { kind = "permission", run_id = run.id, task_id = run.task_id,
-            run_status = run.status, tool = r.tool, message = r.message,
+            caller = run.caller.id, run_status = run.status, tool = r.tool, message = r.message,
             resolve = "allow " .. r.tool .. " for this server (BOGGART_HEADLESS_POLICY, or a perm rule "
               .. "for the tool), then run the program again" }
         end
@@ -679,9 +702,11 @@ M.TOOLS = { exec, wait, cancel, end_task, show_required_actions }
 -- this server never saw is ignored, as the protocol asks.
 function M.cancel_request(ctx, request_id, reason)
   local st = ctx.code
-  local key = request_key(request_id)
+  local key = request_key(ctx, request_id)
   if not st or not key then return false end
-  st.interrupted[key] = true
+  -- only pump reads this, and serve holds a reply off the loop instead: kept
+  -- there it would grow by one for every id a client cares to name
+  if ctx.transport ~= "http" then st.interrupted[key] = true end
   local run = st.runs[st.by_request[key] or ""]
   if not run then return false end
   return stop(run, "cancelled", { kind = "cancelled", status = 499,

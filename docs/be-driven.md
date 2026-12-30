@@ -218,6 +218,17 @@ at a time, because the worker waits for each answer.
 - `notifications/cancelled` naming an `exec` request cancels that run, even
   after its reply went or while the reply is still held. Naming a `wait`
   that is in flight, it ends that wait at once and the run goes on.
+- **The caller.** Every run names who asked for it: `caller` in each reply, in
+  each `show_required_actions` entry, on its OTLP span, and as the `account` of
+  every invocation log row the run writes. On serve it comes from the bearer,
+  never from what the client says about itself: the principal a scoped token is
+  bound to, else `token:<id>` (`boggart serve tokens list`), and
+  `caller_token` names the token. This is who `decided_by` names when the same
+  token answers an approval, and it is the same after the serve restarts. The
+  serve's own token and a stdio server act for the local principal; start a
+  stdio server with `BOGGART_PRINCIPAL=agent:<name>` to give that client an
+  identity of its own. On serve, run ids are not used again after a restart,
+  and a `notifications/cancelled` reaches only its own caller's requests.
 - serve offers code mode on `POST /mcp/code` (below).
 
 ## 3. `POST /mcp` on `boggart serve` (BTEAM-58)

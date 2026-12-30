@@ -11,6 +11,9 @@
 --     while the other tokens keep working (#6258)
 --   * the store holds hashes only: no secret appears in tokens.json, the serve
 --     log or `serve tokens list`; the file is 0600
+--   * a code-mode run records which token asked for it, and the same token is
+--     the same caller after the serve restarts: on the run and on every
+--     invocation log row (BBONE-182)
 --   * an expired pairing code is refused (every wait has a deadline)
 local json = require("json")
 local F = dofile("tests/serve_fixture.lua")("serve_pair")
@@ -236,6 +239,35 @@ print("RACE " .. require("json").encode({ made = made, gone = gone }))
     F.eq(lost, 0, "no token minted by one process was lost to another's write")
     F.eq(back, 0, "no removed token came back")
   end
+
+  -- the exec caller across a restart
+  local function exec_as(tok)
+    local sc, r = http_as(tok, "POST", "/mcp/code", { jsonrpc = "2.0", id = 1, method = "tools/call",
+      params = { name = "exec", arguments = { program = "return #tools.search('read')", intent = "who", wait_ms = 30000 } } })
+    r = type(r) == "table" and r.result and r.result.structuredContent or {}
+    F.eq(sc, 200, "exec with the write token")
+    F.eq(r.status, "done", "the run is done [" .. F.oneline(json.encode(r)) .. "]")
+    return r
+  end
+  local r1 = exec_as(wtok)
+  F.eq(r1.caller, "token:" .. tostring(wid), "the run names its token as the caller")
+  local own = exec_as(F.token)
+  F.ck(tostring(own.caller):find("^human:"), "the serve's own token is the local principal (" .. tostring(own.caller) .. ")")
+  F.stop_serve()
+  F.write(F.out, "")
+  if not F.start_serve() then return end
+  local r2 = exec_as(wtok)
+  F.eq(r2.caller, r1.caller, "the same token is the same caller after a restart")
+  F.ck(r2.run_id ~= r1.run_id, "a run id is not used again after a restart")
+  F.eq(exec_as(F.token).caller, own.caller, "and the local principal is still the local principal")
+  F.stop_serve()
+  out = F.eval([[
+    local n, runs = 0, {}
+    for _, r in ipairs(require("invocation_log").query{}) do
+      if r.account == "token:]] .. tostring(wid) .. [[" and r.name == "lua" and not runs[r.run_id] then runs[r.run_id] = true; n = n + 1 end
+    end
+    print("ROWS " .. n)]])
+  F.eq(out:match("ROWS (%d+)"), "2", "the log holds both runs under one account [" .. F.oneline(out) .. "]")
 
   -- a usage error is exit 2
   out, code = serve_cmd("pair --scope admin")
