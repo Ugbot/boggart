@@ -403,5 +403,7 @@ papering over them:
 - Spawned foreign agents (`backend = "claude" | "codex"`) keep their own
   read-only/edit policy and are not run through `boggart jail`. Under a
   `read-only` sandbox, or with `sandbox = "read-only"`, they get their
-  read-only one. A network limit does not reach them.
+  read-only one, asked for again at every start. Nothing else on this page
+  reaches them: not a network limit, nor what keeps a command from the serve's
+  token. Below auto mode a person is asked before one that can edit starts.
 - A Fleet agent launched without `sandbox` runs unconfined, as before.

@@ -9,6 +9,7 @@
 --     become a Claude allow (no --allowedTools, no Bash(...) rule)
 --   * a read-only codex spawn (perms deny edits and commands) needs no ask
 --     and runs in the read-only sandbox
+--   * in a thread whose own sandbox is read-only the CLI is read-only too
 local json = require("json")
 local F = dofile("tests/serve_fixture.lua")("spawn_ask")
 local ck, eq = F.ck, F.eq
@@ -47,6 +48,11 @@ F.start_model({ routes = {
       backend = "codex", perms = ro } } },
     { await_spawned = { id = "toolu_r2", timeout_s = 120 } },
     { text = "ro done" } } },
+  { match = "ASK-BOX", replies = {
+    { tool_use = { id = "toolu_b1", name = "spawn", input = { task = "BX WRITE boxed.txt", name = "bx",
+      backend = "claude", perms = wide } } },
+    { await_spawned = { id = "toolu_b2", timeout_s = 120 } },
+    { text = "box done" } } },
 } })
 
 local function thread(id) local s, b = F.http("GET", "/threads/" .. id); return s == 200 and b.thread or nil end
@@ -67,8 +73,8 @@ local function has(argv, a, b)
   for i = 1, #argv do if argv[i] == a and (b == nil or argv[i + 1] == b) then return true end end
   return false
 end
-local function smart_thread(title, prompt)
-  local s, b = F.http("POST", "/threads", { repo = F.repo, title = title })
+local function smart_thread(title, prompt, sandbox)
+  local s, b = F.http("POST", "/threads", { repo = F.repo, title = title, sandbox = sandbox })
   eq(s, 201, "open " .. title)
   local T = type(b) == "table" and b.thread or {}
   eq((F.http("POST", "/threads/" .. tostring(T.id) .. "/mode", { mode = "smart" })), 200, title .. ": smart mode")
@@ -197,4 +203,14 @@ F.finish(xpcall(function()
   ck(ended(R), "and runs to the end")
   local x = stub_calls("XR only")[1]
   ck(x and has(x.argv, "-s", "read-only"), "it runs in the read-only sandbox")
+
+  -- a thread in the read-only sandbox: whatever the spawn asks for and a person allows
+  if require("jail").backend() then
+    local B = smart_thread("ask box", "ASK-BOX go", "read-only")
+    local ask6 = parked(B)
+    if ask6 then F.http("POST", "/approvals/" .. tostring(ask6.id), { decision = "allow" }) end
+    ck(F.wait_for(function() return ended(B) end, 900), "the turn in a read-only sandbox ends")
+    local y = stub_calls("BX WRITE")[1]
+    ck(y and has(y.argv, "--permission-mode", "plan"), "its claude runs in plan mode [" .. json.encode(y and y.argv or {}) .. "]")
+  end
 end, debug.traceback))

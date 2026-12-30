@@ -149,6 +149,14 @@ function M.policy(mode, edit_capable)
     sandbox = read_only and "read-only" or "workspace-write" }
 end
 
+-- held(asked) -> true when the sandbox here, or the one a spawn asks for, is
+-- read-only. No sandbox of Boggart's is put round another agent's CLI, so its
+-- own read-only is what holds it to one.
+function M.held(asked)
+  local sb = require("jail").settings()
+  return not sb or sb.mode == "read-only" or asked == "read-only"
+end
+
 -- Arguments no argv may carry, whatever built it.
 local function bypass(arg)
   local a = tostring(arg)
@@ -328,6 +336,8 @@ function M.run(rec, task)
     local inbox = rec.session.inbox or {}
     prompt = table.concat(inbox, "\n\n"); rec.session.inbox = nil
   end
+  -- asked at every start: its thread's sandbox may have changed since the spawn
+  if not (fo.policy and fo.policy.read_only) and M.held() then fo.policy = M.policy("plan", false) end
   local mcp = fo.backend == "claude" and M.empty_mcp_config() or nil
   if fo.backend == "claude" and not mcp then error("foreign agent: cannot write the empty MCP config", 0) end
   local argv, why = M.argv(fo.backend, { prompt = prompt, cwd = cwd, policy = fo.policy,

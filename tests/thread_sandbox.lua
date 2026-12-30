@@ -184,6 +184,18 @@ eq(asked and asked.foreign and asked.foreign.policy.sandbox, "read-only", "also 
 foreign({})
 eq(asked and asked.foreign and asked.foreign.policy.sandbox, "workspace-write", "and otherwise edits as before")
 bog.thread.spawn = real_spawn
+-- and when it is started, or started again by the exit contract, not only when spawned
+do
+  local FA = require("foreignagent")
+  local argv, was = FA.argv, nil
+  FA.argv = function(_, o) was = o.policy.sandbox; return nil, "not started" end
+  local function start() pcall(FA.run, { foreign = { backend = "codex", cwd = sys.cwd(), policy = FA.policy("smart", true) }, session = {} }, "t") end
+  start()
+  eq(was, "workspace-write", "one that may edit starts so")
+  held(start)
+  eq(was, "read-only", "but not once its thread is read-only")
+  FA.argv = argv
+end
 
 -- what an agent held on its own account leaves behind, or has main run for it
 kid = bog.thread.new_agent({ sandbox = "read-only" })
