@@ -28,13 +28,30 @@ local function program(name, root, path)
   end
 end
 
+-- s with the tokens a plan has values for.
+local function expand(plan, s)
+  local cell = plan.cell or {}
+  return dsl.expand(s, { root = plan.root, ["cell.os"] = cell.os, ["cell.arch"] = cell.arch, ["cell.tier"] = cell.tier })
+end
+
+-- The patterns of some `inputs` and `files` values, relative to the root.
+function M.globs(plan, lists)
+  local out = {}
+  for _, list in ipairs(lists) do
+    for _, g in ipairs(type(list) == "table" and list or { list }) do
+      g = expand(plan, g)
+      out[#out + 1] = g:sub(1, #plan.root + 1) == plan.root .. "/" and g:sub(#plan.root + 2) or g
+    end
+  end
+  return out
+end
+
 -- key(plan, suite, x) -> key | nil, why its result cannot be reused
 local function key(plan, s, x)
-  local steps, globs = { s }, {}
+  local steps, lists = { s }, { s.files or {} }
   for _, n in ipairs(s.needs or {}) do
     for _, b in ipairs(plan.builds) do if b.name == n then steps[#steps + 1] = b end end
   end
-  local vars = { root = plan.root, ["cell.os"] = plan.cell and plan.cell.os, ["cell.tier"] = plan.cell and plan.cell.tier }
   local parts = { version = M.VERSION, harness = require("testrun.golden").digest(), exe = program(require("uv").exepath(), "", ""),
                   root = plan.root, cell = x.cell, sandbox = x.sandbox, project = plan.project, settings = plan.settings, steps = {} }
   for i, st in ipairs(steps) do
@@ -42,16 +59,12 @@ local function key(plan, s, x)
     if not st.inputs or #st.inputs == 0 then return nil, what .. "it declares no inputs" end
     if not st.argv then return nil, what .. "its cmd does not name the program" end
     if st.trust == "shell" or st.trust == "inferred" then return nil, what .. "what a shell command runs is not known" end
-    local tool = program(dsl.expand(st.argv[1], vars), plan.root, x.path)
+    local tool = program(expand(plan, st.argv[1]), plan.root, x.path)
     if not tool then return nil, what .. "there is no " .. tostring(st.argv[1]) end
     parts.steps[i] = { spec = st, tool = tool, env = x.env[(i == 1 and "suite " or "build ") .. st.name] }
-    for _, list in ipairs({ st.inputs, i == 1 and st.files or {} }) do
-      for _, g in ipairs(type(list) == "table" and list or { list }) do
-        g = dsl.expand(g, vars)
-        globs[#globs + 1] = g:sub(1, #plan.root + 1) == plan.root .. "/" and g:sub(#plan.root + 2) or g
-      end
-    end
+    lists[#lists + 1] = st.inputs
   end
+  local globs = M.globs(plan, lists)
   local protect = require("testrun.protect")
   local files, cut = protect.collect(plan.root, globs)
   if cut then return nil, "too many files are inputs" end

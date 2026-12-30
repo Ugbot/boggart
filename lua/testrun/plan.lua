@@ -97,6 +97,7 @@ local function holds(when, host, cell)
   for _, c in ipairs(when) do
     local actual
     if c.key == "os" then actual = cell.os or host.os
+    elseif c.key == "arch" then actual = cell.arch or host.arch
     elseif c.key == "tier" then actual = cell.tier end
     local match = actual == c.value
     if c.negate then match = not match end
@@ -120,11 +121,56 @@ local function flatten(kind, name, spec)
   return out
 end
 
+-- What a cell is called: os[-arch][-tier].
+function M.cell_name(cell)
+  local out = { cell.os }
+  out[#out + 1] = cell.arch
+  out[#out + 1] = cell.tier
+  return table.concat(out, "-")
+end
+
+-- cells(m) -> the cells of the manifest's `matrix`, in declared order: every os with
+-- every arch with every tier; an axis it leaves out is this host's, or no tier.
+-- here = this host can run it.
+function M.cells(m)
+  local x, host, out = m.project and m.project.matrix, m.host or {}, {}
+  if not x then return out end
+  for _, os in ipairs(x.os or { host.os }) do
+    for _, arch in ipairs(x.arch or { false }) do
+      for _, tier in ipairs(x.tier or { false }) do
+        local c = { os = os, arch = arch or nil, tier = tier or nil }
+        out[#out + 1] = { cell = c, name = M.cell_name(c), here = os == host.os and (not arch or arch == host.arch) }
+      end
+    end
+  end
+  return out
+end
+
+-- stamp(plan): its digest, over everything else in it.
+function M.stamp(p)
+  p.plan_digest = nil
+  p.plan_digest = require("hash_c").sha256(M.encode(p))
+  return p
+end
+
 function M.make(m, opts)
   opts = opts or {}
   if type(m) ~= "table" or type(m.decls) ~= "table" then return nil, "plan: not a loaded manifest" end
   local host = opts.host or m.host or {}
-  local cell = { os = (opts.cell and opts.cell.os) or host.os, tier = opts.cell and opts.cell.tier }
+  -- A run is one cell; of a matrix, the first this host can run unless one is asked for.
+  local ask = opts.cell
+  if type(ask) == "string" or ask == nil and m.project and m.project.matrix then
+    local names, want = {}, ask
+    for _, c in ipairs(M.cells(m)) do
+      names[#names + 1] = c.name
+      if type(ask) ~= "table" and (want == c.name or want == nil and c.here) then ask = c.cell end
+    end
+    if type(ask) ~= "table" then
+      return nil, string.format("plan: %s (cells: %s)", want and "no cell '" .. want .. "' in the matrix"
+        or "no cell of the matrix is for this machine", #names > 0 and table.concat(names, ", ") or "the project declares no matrix")
+    end
+  end
+  local cell = { os = ask and ask.os or host.os, arch = ask and ask.arch, tier = ask and ask.tier }
 
   -- 1 + 2: resolve declarations for this host and cell.
   local entries, order, settings = {}, {}, {}
@@ -283,8 +329,7 @@ function M.make(m, opts)
     manifest_digest = m.source_digest,
     manifest_source = m.source_kind or "inline",
   }
-  p.plan_digest = require("hash_c").sha256(M.encode(p))
-  return p
+  return M.stamp(p)
 end
 
 return M

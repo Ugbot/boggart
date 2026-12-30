@@ -28,7 +28,8 @@ Built so far:
   (`lua/testrun/contract.lua`) and the `testrun.remote` backend registry (`lua/testrun/remote.lua`);
 - events, a telemetry span and `/test` for a run that is going on (`lua/testrun/live.lua`);
 - builds and suites in the OS sandbox (`lua/testrun/confine.lua`), and on Linux in a cgroup each (`lua/testrun/cgroup.lua`);
-- results reused in loop mode, and runs done twice (`lua/testrun/cache.lua`).
+- results reused in loop mode, and runs done twice (`lua/testrun/cache.lua`);
+- cells of a matrix, only the suites a change touches, and the plan as a ctest file (`lua/testrun/{affected,export}.lua`).
 
 ## Spawn: `proc.start`
 
@@ -246,7 +247,7 @@ profile "gate"  { labels = { "gate" }, flaky = "inconclusive", no_tests = "fail"
 ```lua
 local testrun = require("testrun")
 local m, err, kind = testrun.load("/path/to/project")     -- reads boggart.tests.lua
-local p, perr = testrun.plan(m, { profile = "gate" })      -- also host = {os=}, cell = {os=, tier=}
+local p, perr = testrun.plan(m, { profile = "gate" })      -- also host = {os=}, cell = {os=, arch=, tier=}
 ```
 
 ### Inferred manifests
@@ -318,11 +319,11 @@ checkout.
 
 | Verb | Fields |
 |---|---|
-| `project "<name>" {...}` | `env_allow` (variable names), `protect` (globs), `caches` (directories outside the project) |
+| `project "<name>" {...}` | `env_allow` (variable names), `protect` (globs), `caches` (directories outside the project), `matrix` (`os`, `arch`, `tier`) |
 | `build "<name>" {...}` | `cmd`, `inputs`, `outputs`, `size`, `env`, `timeout_s` |
 | `suite "<name>" {...}` | `adapter`, `cmd`, `args`, `needs` (build names), `files`, `size`, `labels`, `min_tests`, `retries`, `locks`, `network` (`none`, `localhost`, `any`), `expect` (`pass`, `fail`), `env`, `timeout_s`, `rlimits` (`cpu`, `as`, `nofile`, `fsize`, `pids`), `inputs` |
 | `profile "<name>" {...}` | `labels`, `retries`, `select` (`all`, `affected`), `flaky` (`inconclusive`, `fail`), `no_tests` (`fail`, `inconclusive`), `require_trust` (`parsed`, `exit_only`, `shell`, `inferred`), `shuffle`, `sandbox` (`none`, `best`, `required`), `timeout_mult` |
-| `when { "<key>:<value>", ... } { decls..., setting = v }` | conditions `os:` and `tier:`, `!` to negate; setting `timeout_mult` |
+| `when { "<key>:<value>", ... } { decls..., setting = v }` | conditions `os:`, `arch:` and `tier:`, `!` to negate; setting `timeout_mult` |
 
 `size` is `small`, `medium`, `large` or `enormous`. An unknown field, a wrong type, a name declared twice or a verb
 left without its body (`suite "x"` alone) is a load error.
@@ -346,9 +347,10 @@ has a rule):
 | `suite.retries`, `profile.retries`, `profile.flaky` | retries and the `flaky` rule |
 | `suite.network` | `none` and `localhost` confine the suite (Confinement); **unenforced**, with the reason, where the OS did not hold it. `any` is the host's network |
 | `suite.rlimits` | the scheduler, through `proc.start`; a suite one of them killed is `error`, not a failure. `as` is **unenforced** on macOS, `pids` wherever the step had no cgroup to hold it, and all of them on Windows |
-| `suite.files` | **unenforced**: affected selection is not built |
+| `suite.files` | with `inputs`: files the suite depends on (Reusing a result, Affected selection); alone **unenforced**: nothing reads it |
+| `project.matrix` | the cells (Matrix); a run is one of them, so the others are listed as **unenforced** |
 | `profile.labels` | selection |
-| `profile.select` | `all` is what every run does; `affected` is **unenforced** and every selected suite runs |
+| `profile.select` | `all` is what every run does; `affected` leaves out what a change does not touch in loop mode (Affected selection), and is **unenforced** where every suite ran |
 | `profile.no_tests`, `require_trust` | the verdict rules |
 | `profile.shuffle` | the seeded start order |
 | `profile.sandbox` | `best` and `required` confine every step, `none` no step (Confinement). Where there is no sandbox `required` is infra and nothing starts, and `best` runs, which the record's `sandbox` says |
@@ -358,7 +360,7 @@ has a rule):
 `trust = "shell"`, because what it does depends on a shell's parsing.
 
 **Tokens.** Strings in `cmd`, `args`, `env` values, `files`, `inputs` and `outputs` may use a fixed set of tokens:
-`${root}`, `${run.home}`, `${run.tmp}`, `${run.out}`, `${cell.os}`, `${cell.tier}` and `$TEST_REPORT`. Any other
+`${root}`, `${run.home}`, `${run.tmp}`, `${run.out}`, `${cell.os}`, `${cell.arch}`, `${cell.tier}` and `$TEST_REPORT`. Any other
 `${...}` is a load error, including a shell-style `${HOME}`: in a shell command write `$HOME`. `%{...}` means
 nothing and stays as written; no Lua is ever evaluated from a string. The plan keeps tokens as written;
 `testrun.expand(s, vars)` substitutes them by plain text.
@@ -379,7 +381,7 @@ stands alone if there is none.
 | `profile` | the selected profile, when `opts.profile` was given |
 | `selection` | `{ suites, labels, tests }` as given in `opts.suites`, `opts.labels` and `opts.tests`, when any was |
 | `settings` | `when` settings that apply (`timeout_mult`) |
-| `host`, `cell` | what the plan was resolved for; `cell.os` defaults to the host's |
+| `host`, `cell` | what the plan was resolved for; `opts.cell` is `{ os, arch, tier }` or the name of a cell of the matrix; `cell.os` defaults to the host's |
 | `manifest_digest` | sha256 of the manifest source |
 | `plan_digest` | sha256 of `testrun.encode(plan)` without this field |
 
@@ -430,7 +432,7 @@ local res = testrun.run(p, {
    of them are. See "Flakes and the ratchet".
 
 Each step runs in its own directory, `<base>/<run_id>/<cell>/<suite>` (builds: `<cell>/+build/<name>`), with the
-cell `os` or `os-tier` and `:` in a name written as `~`:
+cell `os[-arch][-tier]` and `:` in a name written as `~`:
 
 | Path | Holds |
 |---|---|
@@ -876,7 +878,7 @@ The table between the markers is read by `tests/testrun_verdict.lua`, which chec
 | `base_sha` | `string\|null` | the commit the criteria's tests were compared with (see "Baseline proof"); null without one |
 | `profile` | `string\|null` | the selected profile |
 | `mode` | `enum:loop,gate` | the run's mode |
-| `selection` | `object` | `labels` (the profile's), `suites` and `builds` (names in the plan), when the caller narrowed the plan, `requested` (`suites`, `labels`), and, when the profile shuffled the suites, `order` (the order they started in) |
+| `selection` | `object` | `select` (`all`, or `affected` when a change narrowed the run, with `affected` = `{ base, changed, left_out, unclaimed }`), `labels` (the profile's), `suites` and `builds` (names in the plan), when the caller narrowed the plan, `requested` (`suites`, `labels`), and, when the profile shuffled the suites, `order` (the order they started in) |
 | `seed` | `integer` | `TEST_RANDOM_SEED` |
 | `manifest_digest` | `string` | sha256 of the manifest source |
 | `manifest_source` | `enum:file,inline,inferred` | where the manifest came from: `boggart.tests.lua`, source text, or guessed |
@@ -890,7 +892,7 @@ The table between the markers is read by `tests/testrun_verdict.lua`, which chec
 | `env_dropped` | `array` | `{ name, reason }` for every parent variable kept from a step, once per name and reason; names only |
 | `secret_ok` | `object` | secret-looking names admitted on purpose, name to reason |
 | `toolchain` | `object` | `os`, `lua` |
-| `cell` | `string` | the cell the run used (`os` or `os-tier`) |
+| `cell` | `string` | the cell the run used (`os[-arch][-tier]`) |
 | `status` | `enum:pass,fail,inconclusive,infra` | the overall status |
 | `exit_code` | `integer` | 0, 1, 2 or 3, from `status` |
 | `reasons` | `array` | strings: why the run did not pass |
@@ -953,6 +955,8 @@ this command: `boggart "test the parser"` is still a prompt. No agent session, M
 | `--init` | write `boggart.tests.lua` at `--root DIR` or the current directory from the inference; run nothing. Exit 2 when one exists or nothing can be inferred |
 | `--json` | print the verdict record instead of the summary |
 | `--accept-drop` | fewer tests than the last green run is intended: do not hold the run for it, and take its count as the new mark |
+| `--since COMMIT` | run only the suites that what changed since then can touch (see "Affected selection") |
+| `--cell NAME` | run this cell of the project's matrix (see "Matrix") |
 | `--no-cache` | run every suite, also one whose inputs have not changed since it passed (see "Reusing a result") |
 | `--twice` | run it all a second time with the same seed and compare; any difference is a failure |
 | `--clear-tamper WHY` | with `--mode gate`: accept the test changes this run flags, with the reason kept in the verdict |
@@ -1113,6 +1117,42 @@ a string (what a shell runs is not known), an input pattern that names no file, 
 `--twice` asks the other question, whether a run says the same when nothing changed. It runs builds and suites again with
 the same seed, and fails with "not reproducible" when a suite's status, a test's, or a file left in `${run.out}`
 differs. Build outputs are not compared: the second build usually finds nothing to do.
+
+### Affected selection
+
+`boggart test --since COMMIT`, or a profile with `select = "affected"`, runs in loop mode only the suites a change can touch.
+The profile compares with the commit the checkout's task started from, or `HEAD` where none is recorded. What changed is what
+git says: files that differ from that commit, committed or not, and new ones it does not ignore.
+
+A suite is selected when such a file is among its `inputs`, its `files` or the `inputs` of a build it needs. It is also
+selected when that cannot be known: it or such a build declares no `inputs`, or a pattern names no file git knows. A change
+to the manifest or a test tool's configuration, or inside a submodule, selects every suite, and so does git not answering.
+
+The verdict's `selection` has `select = "affected"`, the `suites` that ran and `affected`: the commit compared with, how
+many files changed, the suites `left_out`, and in `unclaimed` the changed files no suite declares (at most 100): look there
+for an input somebody forgot. If nothing is selected the run is inconclusive. Gate mode, the check on an agent that says it is
+done and `--no-cache` leave nothing out.
+
+### Matrix
+
+```lua
+project "engine" { matrix = { os = { "linux", "macos" }, tier = { "debug", "asan" } } }
+when { "tier:asan" } { build "engine" { env = { CFLAGS = "-fsanitize=address" } }, timeout_mult = 3 }
+```
+
+The cells are every `os` with every `arch` (`x86_64`, `arm64`) with every `tier`, 64 at most. Each has its own plan and
+`plan_digest`, for `when` and `${cell.*}` are decided per cell. A run is one cell: the first this machine can run, or the one
+`--cell linux-asan` names. Its `unenforced` says how many there are, so a pass is not taken for a pass of them all.
+`--list` shows the cells with their digests. The runner sends no cell to another machine: run it there.
+
+### Exporting to ctest
+
+`boggart test export ctest` writes the plan (of `--profile`, `--suite`, `--label`, `--cell`) to `CTestTestfile.cmake` at the
+root, or in `--out DIR`, so that `ctest --test-dir .` runs the same suites on a machine that has no Boggart. Each suite is
+one test, and each build is one that the suites needing it require. Commands, `env`, labels, locks, size limits, `expect` and
+exit 77 carry over; a `not ok` fails a TAP suite. The private environment, retries, `min_tests`, sandbox and the other
+verdict rules do not, and the file says so. A step that needs `${run.out}` or `$TEST_REPORT`, or whose command the adapter
+makes, cannot be exported: that is an error. A file the command did not write is never replaced.
 
 ### Following a run
 

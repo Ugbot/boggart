@@ -309,8 +309,8 @@ profile "gate" { select = "affected", sandbox = "none" }
   ok(v.network_enforced == false, "network = none: network_enforced stays false")
   ok(unenforced(v, "suite", "open", "network") == nil, "network = any is not stamped")
   ok(unenforced(v, "suite", "open", "locks") == nil, "locks are enforced, not stamped")
-  ok(unenforced(v, "suite", "closed", "files") ~= nil, "files is stamped (no affected selection)")
-  ok(unenforced(v, "profile", "gate", "select") ~= nil, "select = affected is stamped")
+  ok(unenforced(v, "suite", "closed", "files") ~= nil, "files without inputs is stamped (tests/testrun_matrix.lua)")
+  ok(unenforced(v, "profile", "gate", "select") ~= nil, "select = affected is stamped when nothing narrowed the run")
   ok(unenforced(v, "profile", "gate", "sandbox") == nil and v.sandbox == "none",
     "sandbox = none is what ran, and the record says so")
   ok(unenforced(v, "build", "b", "outputs") ~= nil, "outputs nothing was held to are stamped")

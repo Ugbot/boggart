@@ -12,6 +12,8 @@ local json = require("json")
 local M = {}
 
 M.USAGE = [[usage: boggart test [options]
+       boggart test export ctest [options]
+                    write the plan as CTestTestfile.cmake at the root (or --out DIR)
   --profile NAME    the manifest's profile (its labels, retries, policies)
   --suite NAME      run only this suite (repeatable)
   --label LABEL     run only suites carrying this label (repeatable)
@@ -24,6 +26,8 @@ M.USAGE = [[usage: boggart test [options]
   --json            print verdict.json (with --list: the plan) instead of the summary
   --accept-drop     fewer tests than the last green run is intended: count this run
   --no-cache        run every suite, also one whose inputs have not changed since it passed
+  --since COMMIT    run only the suites whose inputs changed since then (loop mode)
+  --cell NAME       run this cell of the project's matrix (default: the first for this machine)
   --twice           run it all a second time with the same seed; any difference is a failure
   --clear-tamper WHY  you looked at the test changes this gate run flags and accept them
   --until-fail ID   run one test (<suite>::<test>) up to --times N times (default 20),
@@ -42,7 +46,13 @@ M.EXIT = EXIT
 function M.parse(args)
   -- A copy: --flag=value is split in place below.
   args = { table.unpack(args) }
-  local o = { suites = nil, labels = nil, mode = "loop" }
+  local export = args[1] == "export"
+  if export then
+    if args[2] ~= "ctest" then return nil, "export writes ctest: boggart test export ctest" end
+    table.remove(args, 1)
+    table.remove(args, 1)
+  end
+  local o = { suites = nil, labels = nil, mode = "loop", export = export }
   local i = 1
   local function value(flag)
     local v = args[i + 1]
@@ -77,7 +87,7 @@ function M.parse(args)
       if v and (not n or n < 1) then err = a .. " wants a whole number >= 1" end
       o[a:sub(3):gsub("%-", "_")] = n
     elseif a == "--explain-env" then o.explain_env = true
-    elseif a == "--profile" then v, err = value(a); o.profile = v
+    elseif a == "--profile" or a == "--since" or a == "--cell" or a == "--out" then v, err = value(a); o[a:sub(3)] = v
     elseif a == "--suite" then
       v, err = value(a)
       if v then o.suites = o.suites or {}; o.suites[#o.suites + 1] = v end
@@ -100,6 +110,8 @@ function M.parse(args)
     if err then return nil, err end
     i = i + 1
   end
+  if o.since and o.mode == "gate" then return nil, "--since is for loop mode: a gate run leaves nothing out" end
+  if o.out and not export then return nil, "--out goes with export" end
   -- What overrules the runner is a person's to say, not the worker's.
   local switch = o.accept_drop and "--accept-drop" or o.clear_tamper and "--clear-tamper"
     or o.quarantine_approve and "--quarantine-approve"
@@ -150,14 +162,13 @@ function M.until_fail(m, want, opts)
 end
 
 -- The plan as lines: what would run, and nothing is started to find out.
-local function list_text(p)
+local function list_text(p, cells)
   local out = {}
   if p.manifest_source == "inferred" then
     out[#out + 1] = "manifest inferred (no boggart.tests.lua): every step is trust inferred; gate mode counts none"
   end
-  out[#out + 1] = string.format("plan %s profile %s cell %s%s", p.plan_digest:sub(1, 12),
-    p.profile and p.profile.name or "-", tostring(p.cell and p.cell.os),
-    p.cell and p.cell.tier and ("-" .. p.cell.tier) or "")
+  out[#out + 1] = string.format("plan %s profile %s cell %s", p.plan_digest:sub(1, 12),
+    p.profile and p.profile.name or "-", require("testrun.sched").cell_name(p.cell))
   for _, b in ipairs(p.builds) do
     out[#out + 1] = string.format("build %s [%s] %s", b.name, b.trust or "-", argv_text(b.argv or b.cmd))
   end
@@ -166,6 +177,13 @@ local function list_text(p)
     out[#out + 1] = string.format("suite %s adapter=%s labels=%s needs=%s%s", s.name, tostring(s.adapter),
       labels ~= "" and labels or "-", #(s.needs or {}) > 0 and table.concat(s.needs, ",") or "-",
       s.cmd and (" cmd: " .. argv_text(s.argv or s.cmd)) or "")
+  end
+  if p.affected then
+    out[#out + 1] = string.format("left out, not touched since %s: %s", p.affected.base:sub(1, 12),
+      #p.affected.left_out > 0 and table.concat(p.affected.left_out, ", ") or "none")
+  end
+  for _, c in ipairs(cells) do
+    out[#out + 1] = string.format("cell %s plan %s%s", c.name, c.digest:sub(1, 12), c.here and "" or " (not for this machine)")
   end
   if #p.suites == 0 then out[#out + 1] = "no suites selected: a run would be inconclusive" end
   return table.concat(out, "\n")
@@ -261,8 +279,15 @@ function M.main(args, ctx)
     if not r then return "boggart test: " .. uerr, 2 end
     return o.json and json.encode(r) or testrun.until_fail_text(r), EXIT[r.status]
   end
-  local p, plerr = testrun.plan(m, { profile = o.profile, suites = o.suites, labels = o.labels })
+  local popts = { profile = o.profile, suites = o.suites, labels = o.labels, cell = o.cell }
+  local p, plerr = testrun.plan(m, popts)
   if not p then return "boggart test: " .. tostring(plerr), 2 end
+  if o.export then
+    local path, werr = require("testrun.export").write(p, o.out and o.out:gsub("(.)/+$", "%1") or p.root)
+    if not path then return "boggart test export: " .. werr, 2 end
+    return string.format("wrote %s: %d builds, %d suites\nrun them with: ctest --test-dir %s", path, #p.builds, #p.suites,
+      argv_text({ path:match("^(.*)/") })), 0
+  end
 
   if o.explain_env then
     local x = require("testrun.sched").explain_env(p, ctx.run_opts)
@@ -270,11 +295,22 @@ function M.main(args, ctx)
     return explain_text(x), 0
   end
   if o.list then
+    p = testrun.narrow(p, { mode = o.mode, since = o.since, cache = not o.no_cache })
     if o.json then return testrun.encode(p), 0 end
-    return list_text(p), 0
+    local cells = testrun.cells(m)
+    for _, c in ipairs(cells) do
+      popts.cell = c.cell
+      local cp, cerr = testrun.plan(m, popts)
+      if not cp then return "boggart test: cell " .. c.name .. ": " .. tostring(cerr), 2 end
+      c.digest = cp.plan_digest
+    end
+    return list_text(p, cells), 0
   end
 
-  local ropts = { mode = o.mode, jobs = o.jobs, accept_drop = o.accept_drop, clear_tamper = o.clear_tamper,
+  for _, c in ipairs(testrun.cells(m)) do
+    if c.name == o.cell and not c.here then return "boggart test: cell " .. c.name .. " is not for this machine", 2 end
+  end
+  local ropts = { since = o.since, mode = o.mode, jobs = o.jobs, accept_drop = o.accept_drop, clear_tamper = o.clear_tamper,
                   twice = o.twice }
   if o.no_cache then ropts.cache = false end
   for k, v in pairs(ctx.run_opts or {}) do ropts[k] = v end

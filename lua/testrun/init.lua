@@ -45,6 +45,9 @@ function M.infer(root, opts) return infer.load(root, opts) end
 -- review. Never overwrites one. Returns the path, spec or nil, err.
 function M.init(root, opts) return infer.init(root, opts) end
 
+-- The cells of the manifest's matrix; opts.cell of testrun.plan takes one by name.
+M.cells = plan.cells
+
 -- Resolve a loaded manifest for a host, cell and profile.
 function M.plan(m, opts) return plan.make(m, opts) end
 
@@ -80,6 +83,9 @@ M.EXIT = verdict.EXIT
 --                   what this run collects becomes the new mark
 --   opts.cache      false: run every suite, also one whose inputs are what they were
 --                   when it last passed (loop mode only; testrun.cache)
+--                   Every suite of a profile with select = "affected" runs too
+--   opts.since      loop mode: only the suites that what changed since this commit can
+--                   touch (testrun.affected); such a profile asks for it as well
 --   opts.twice      true: run the plan a second time with the same seed; a test, a
 --                   status or a file in ${run.out} that differs fails the run
 --   opts.agent      { run_id, agent_id, parent_id } of the agent it runs for
@@ -153,7 +159,17 @@ function M.test(p, opts)
   return test(p, opts)
 end
 
+-- narrow(plan, opts) -> the plan a run with these opts would run
+function M.narrow(p, opts)
+  if (opts.mode or "loop") ~= "loop" or p.affected then return p end
+  if opts.since or p.profile and p.profile.select == "affected" and opts.cache ~= false then
+    return require("testrun.affected").narrow(p, opts.since)
+  end
+  return p
+end
+
 function test(p, opts)
+  p = M.narrow(p, opts)
   if opts.mode == "gate" and p.manifest_source == "inferred" then
     -- The verdict is inconclusive whatever runs (testrun.verdict), so nothing
     -- is started, and nothing is written: there is no run to point at.

@@ -360,7 +360,8 @@ end
 -- did not apply.
 function M.unenforced(plan, res)
   local dsl = require("testrun.dsl")
-  local out, by, some = {}, { build = {}, suite = {} }, {}
+  local out, by = {}, { build = {}, suite = {} }
+  local some = { affected = plan.affected, unnarrowed = res and res.mode == "gate" and "gate mode runs them" or plan.unnarrowed }
   for kind, list in pairs({ build = res and res.builds or {}, suite = res and res.suites or {} }) do
     for _, s in ipairs(list) do
       by[kind][s.name] = s
@@ -376,7 +377,9 @@ function M.unenforced(plan, res)
       local v = decl[f]
       if f == "cmd" then v = decl.argv end
       if v ~= nil then
-        local why = dsl.unenforced(kind, f, v, by[kind] and by[kind][name] or some)
+        local r = by[kind] and by[kind][name] or some
+        if f == "files" then r = decl end
+        local why = dsl.unenforced(kind, f, v, r)
         if why then
           out[#out + 1] = { decl = kind, name = name or json.null, field = f,
                             value = type(v) == "table" and json.null or v, reason = why }
@@ -458,7 +461,12 @@ function M.make(plan, res, opts)
   local sel_suites, sel_builds = {}, {}
   for _, s in ipairs(plan.suites or {}) do sel_suites[#sel_suites + 1] = s.name end
   for _, b in ipairs(plan.builds or {}) do sel_builds[#sel_builds + 1] = b.name end
-  v.selection = { labels = arr(labels), suites = arr(sel_suites), builds = arr(sel_builds) }
+  v.selection = { select = plan.affected and "affected" or "all", labels = arr(labels), suites = arr(sel_suites),
+                  builds = arr(sel_builds) }
+  if plan.affected then
+    local a = plan.affected
+    v.selection.affected = { base = a.base, changed = a.changed, left_out = arr(a.left_out), unclaimed = arr(a.unclaimed) }
+  end
   if plan.selection then
     -- What the caller asked for on top of the profile (`--suite`, `--label`).
     v.selection.requested = { suites = arr(plan.selection.suites), labels = arr(plan.selection.labels) }
@@ -544,7 +552,7 @@ function M.make(plan, res, opts)
     reason("run: the profile requires a sandbox and not every step had one (sandbox = \"none\")")
   elseif #(plan.suites or {}) == 0 then
     status = "inconclusive"
-    reason("run: empty selection: no suite was selected, so nothing was proven")
+    reason("run: empty selection: " .. (plan.affected and "no suite's inputs changed" or "no suite was selected") .. ", so nothing was proven")
   else
     local any, proven = { fail = false, infra = false, inconclusive = false }, false
     for _, e in ipairs(builds) do

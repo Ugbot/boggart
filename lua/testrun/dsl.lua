@@ -29,12 +29,12 @@
 local M = {}
 
 M.SIZES = { small = 60, medium = 300, large = 900, enormous = 3600 }
-M.WHEN_KEYS = { os = true, tier = true }
+M.WHEN_KEYS = { os = true, arch = true, tier = true }
 -- The fixed token grammar. Nothing else inside ${...} is accepted, and no Lua
 -- is ever evaluated: '%{...}' (premake's loadstring tokens) is plain text.
 M.TOKENS = {
   root = true, ["run.home"] = true, ["run.tmp"] = true, ["run.out"] = true,
-  ["cell.os"] = true, ["cell.tier"] = true, TEST_REPORT = true,
+  ["cell.os"] = true, ["cell.arch"] = true, ["cell.tier"] = true, TEST_REPORT = true,
 }
 
 -- ---- value checks ---------------------------------------------------------------
@@ -60,7 +60,7 @@ function M.check_tokens(s)
     local name = s:sub(a + 2, b - 1)
     if not M.TOKENS[name] then
       return nil, string.format("unknown token '${%s}' in %q (known: ${root} ${run.home} ${run.tmp} "
-        .. "${run.out} ${cell.os} ${cell.tier} $TEST_REPORT)", name, s)
+        .. "${run.out} ${cell.os} ${cell.arch} ${cell.tier} $TEST_REPORT)", name, s)
     end
     i = b + 1
   end
@@ -200,12 +200,38 @@ local function files(what, v)
   return list_of(tokstr)(what, v)
 end
 
+-- { os = { ... }, arch = { ... }, tier = { ... } }: the names go into paths.
+M.MAX_CELLS = 64
+local function matrix(what, v)
+  if type(v) ~= "table" then return nil, what .. " must be a table of os, arch and tier" end
+  local out, n, axes = {}, 1, 0
+  for _, axis in ipairs({ "os", "arch", "tier" }) do
+    if v[axis] ~= nil then
+      local list, err = list_of(str)(what .. "." .. axis, v[axis])
+      if not list then return nil, err end
+      local seen = {}
+      for _, x in ipairs(list) do
+        if not x:find("^%w[%w_.]*$") or #x > 40 or seen[x] then
+          return nil, string.format("%s.%s: %q must be letters, digits, '_' and '.', and there once", what, axis, x)
+        end
+        seen[x] = true
+      end
+      if #list == 0 then return nil, what .. "." .. axis .. " must not be empty" end
+      out[axis], n, axes = list, n * #list, axes + 1
+    end
+  end
+  for _ in next, v do axes = axes - 1 end
+  if axes ~= 0 then return nil, what .. " takes os, arch and tier" end
+  if n > M.MAX_CELLS then return nil, string.format("%s has %d cells; at most %d", what, n, M.MAX_CELLS) end
+  return out
+end
+
 local SIZE = one_of({ small = true, medium = true, large = true, enormous = true })
 
 M.FIELDS = {
   project = {
     env_allow = list_of(env_name),
-    protect = list_of(str), caches = list_of(str),
+    protect = list_of(str), caches = list_of(str), matrix = matrix,
   },
   build = {
     cmd = command, inputs = list_of(tokstr), outputs = list_of(tokstr),
@@ -237,14 +263,18 @@ M.FIELDS = {
 --   true                 the plan, scheduler or verdict acts on it
 --   function(value, r)   nil when this value is acted on, else the reason it
 --                        is not; the verdict lists it under `unenforced`. r is
---                        what the run did with the step ({ sandbox, ... })
+--                        what the run did with the step ({ sandbox, ... }); of
+--                        a project or a profile, with the run
 -- tests/testrun_enforce.lua checks every field in M.FIELDS has an entry.
-local NO_SELECT = "affected selection is not built, so it does not narrow the run"
 M.ENFORCEMENT = {
   project = {
     env_allow = true,
     protect = true,
     caches = function(_, r) if not (r and r.sandbox) then return "no step was confined: they may write anywhere" end end,
+    matrix = function(v)
+      local n = #(v.os or { 1 }) * #(v.arch or { 1 }) * #(v.tier or { 1 })
+      if n > 1 then return string.format("a run is one cell of %d: the others are for other runs", n) end
+    end,
   },
   build = {
     cmd = true, size = true, env = true, timeout_s = true,
@@ -264,7 +294,9 @@ M.ENFORCEMENT = {
       if #out > 0 then return "this OS holds no limit on " .. table.concat(out, ", ") .. ": the suite ran without it" end
     end,
     inputs = function(_, r) if r and r.uncached then return "its result is not reused: " .. r.uncached end end,
-    files = function() return NO_SELECT end,
+    files = function(_, r)
+      if not (r and r.inputs) then return "without `inputs` beside it nothing reads it" end
+    end,
     network = function(v, r)
       if v == "any" or (r and (r.network_enforced or r.status == "not_run")) then return nil end
       return tostring(r and r.unheld or "the profile runs it unconfined") .. "; the suite had the host's network"
@@ -276,9 +308,9 @@ M.ENFORCEMENT = {
     -- best runs without one where there is none, and the verdict's `sandbox`
     -- says so; required does not run at all then.
     sandbox = true,
-    select = function(v)
-      if v == "all" then return nil end
-      return NO_SELECT .. ": every selected suite ran"
+    select = function(v, r)
+      if v == "all" or r and r.affected then return nil end
+      return "every selected suite ran: " .. tostring(r and r.unnarrowed or "the run was asked for all of them")
     end,
   },
   settings = { timeout_mult = true },
@@ -329,7 +361,7 @@ function M.check_cond(c)
   local neg, key, val = c:match("^(!?)(%a+):([%w_.%-]+)$")
   if not key then return nil, string.format("bad when condition %q (expected 'key:value' or '!key:value')", c) end
   if not M.WHEN_KEYS[key] then
-    return nil, string.format("unknown when key '%s' in %q (known: os, tier)", key, c)
+    return nil, string.format("unknown when key '%s' in %q (known: os, arch, tier)", key, c)
   end
   return { key = key, value = val, negate = neg == "!" }
 end

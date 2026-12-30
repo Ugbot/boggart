@@ -102,9 +102,7 @@ end
 
 local function cell_name(cell)
   cell = cell or {}
-  local n = tostring(cell.os or caps.os or "host")
-  if cell.tier then n = n .. "-" .. tostring(cell.tier) end
-  return n
+  return require("testrun.plan").cell_name({ os = cell.os or caps.os or "host", arch = cell.arch, tier = cell.tier })
 end
 M.cell_name = cell_name
 
@@ -266,6 +264,7 @@ local function step_env(ctx, kind, step, run)
   local vars = {
     root = ctx.plan.root, ["run.home"] = run.home, ["run.tmp"] = run.tmp, ["run.out"] = run.out,
     ["cell.os"] = ctx.plan.cell and ctx.plan.cell.os, ["cell.tier"] = ctx.plan.cell and ctx.plan.cell.tier,
+    ["cell.arch"] = ctx.plan.cell and ctx.plan.cell.arch,
     TEST_REPORT = report,
   }
 

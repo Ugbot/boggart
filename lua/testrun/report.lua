@@ -228,7 +228,7 @@ end
 -- ---- summary -----------------------------------------------------------------------
 
 local function line_of(s)
-  s = tostring(s):gsub("[\r\n]+", " ")
+  s = tostring(s):gsub("%c+", " ")
   if #s > M.MAX_LINE then s = s:sub(1, M.MAX_LINE - 3) .. "..." end
   return s
 end
@@ -259,6 +259,11 @@ function M.summary(v, paths, max_lines)
   local cached = {}
   for _, s in ipairs(list(v.suites)) do if s.cached then cached[#cached + 1] = s.name .. " (" .. s.cached_from .. ")" end end
   if #cached > 0 then head[#head + 1] = line_of("not run again, their inputs have not changed since: " .. table.concat(cached, ", ")) end
+  local a = v.selection.affected
+  if a and #list(a.left_out) > 0 then
+    head[#head + 1] = line_of(string.format("not touched by the %d files changed since %s: %s", a.changed, a.base:sub(1, 12), table.concat(a.left_out, ", ")))
+  end
+  if a and #list(a.unclaimed) > 0 then head[#head + 1] = line_of("changed, and no suite's input: " .. table.concat(a.unclaimed, ", ")) end
   if paths and paths.verdict then tailv[#tailv + 1] = path_line("verdict: ", paths.verdict) end
 
   for _, r in ipairs(list(v.reasons)) do body[#body + 1] = { kind = "reason", text = "- " .. r } end

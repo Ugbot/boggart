@@ -32,7 +32,9 @@ M.LIMITS = {
 
 local function host_from_caps()
   local caps = sys.caps()
-  return { os = caps.name, shell_kind = caps.shell_kind, path_sep = caps.path_sep }
+  local arch = tostring(require("uv").os_uname().machine):lower()
+  arch = ({ amd64 = "x86_64", x64 = "x86_64", aarch64 = "arm64" })[arch] or arch
+  return { os = caps.name, arch = arch, shell_kind = caps.shell_kind, path_sep = caps.path_sep }
 end
 
 -- Load a manifest from its source text.
@@ -65,7 +67,7 @@ function M.source(src, opts)
     path = opts.path,
     source_digest = require("hash_c").sha256(src),
     source_kind = opts.source_kind or (opts.path and "file" or "inline"),
-    host = { os = host.os, shell_kind = host.shell_kind, path_sep = host.path_sep },
+    host = { os = host.os, arch = host.arch, shell_kind = host.shell_kind, path_sep = host.path_sep },
     project = state.project,
     decls = state.decls,
   }
