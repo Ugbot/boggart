@@ -172,7 +172,11 @@ boggart team artifacts [--json]             # what you may see, with conflicts a
 boggart team list | mine | leave TEAM
 ```
 
-`share` without `--team` writes to `_private`. A skill shared from the
+`share` without `--team` writes to `_private`. That only decides who Boggart
+shows the artifact to. The file itself is plain JSON in the repository, so
+`git add .boggart/team` commits it and anyone who can read the repository can
+read it. Leave `.boggart/team/_private/` out of the commit, or out of git, for
+anything they should not see. A skill shared from the
 binding loads by name like any other (`source` `team:<teams>` in the skill
 list); a local skill of the same name comes first.
 
@@ -182,7 +186,7 @@ list); a local skill of the same name comes first.
 # ana, in her clone
 boggart team join eng
 boggart team share skill review_notes --team eng
-git add .boggart/team && git commit -m "team: review_notes" && git push
+git add .boggart/team/eng && git commit -m "team: review_notes" && git push
 
 # bo, in his clone (bo is in eng too)
 git pull
