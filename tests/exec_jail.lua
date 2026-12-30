@@ -53,6 +53,8 @@ do
   s = assert(jail.settings())
   ck(s.mode == (jail.backend() and "workspace-write" or "off"),
      "-p defaults to workspace-write where there is a backend, else off (got " .. s.mode .. ")")
+  bog.mode = "extension"
+  ck(assert(jail.settings()).mode == s.mode, "so does a mode an extension registered")
   -- Landlock holds ports, not addresses, so without ports it can only deny
   local want = jail.backend() == "landlock" and "deny" or "loopback"
   ck(s.network == want, "the default network policy is " .. want .. " (got " .. tostring(s.network) .. ")")

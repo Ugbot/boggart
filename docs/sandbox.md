@@ -288,7 +288,8 @@ Highest first:
 2. `--sandbox <mode>` and `--sandbox-network <policy>` on the command line
 3. `BOGGART_SANDBOX`, `BOGGART_SANDBOX_NETWORK`
 4. the default: `workspace-write` + `loopback` for unattended runs (`serve`,
-   `-p`, `--headless`, `build`) where the build has a jail backend; `off` for
+   `-p`, `--headless`, `build`, and a [mode an extension
+   registered](extending.md)) where the build has a jail backend; `off` for
    interactive sessions and everywhere there is no backend
 
 `--sandbox off` (or `BOGGART_SANDBOX=off`) is the opt-out. A mode other than

@@ -317,6 +317,9 @@ there is one.
 agent layer is built; a mode that runs turns calls `bog.activate_agents()`.
 Configured MCP servers are not connected unless the spec says `mcp = true`.
 While it runs, `bog.mode` is `"extension"` and `bog.extension_mode` its name.
+The commands a model asks for in it run in the [OS sandbox](sandbox.md), as
+under `-p`. A mode with a person at it who sees each command can start with
+`require("jail").set{ mode = "off" }`, and `--sandbox` works as everywhere.
 
 A built-in subcommand (`boggart.builtin_subcommands`, listed in
 [be-driven.md](be-driven.md)) cannot be registered: C dispatches those words

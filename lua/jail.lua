@@ -19,7 +19,7 @@
 --   BOGGART_SANDBOX / BOGGART_SANDBOX_NETWORK / BOGGART_SANDBOX_WRITE /
 --   BOGGART_SANDBOX_SOCKETS
 --   the default: workspace-write + loopback for unattended runs (serve, -p,
---   --headless, build) where this build has a jail backend; off otherwise, so
+--   --headless, build, an extension's own mode) where this build has a jail backend; off otherwise, so
 --   an interactive session behaves as it always did.
 --
 -- Modes: off; workspace-write (the workspace, its git metadata and the temp
@@ -34,8 +34,9 @@ local M = {}
 
 M.MODES = { off = true, ["workspace-write"] = true, ["read-only"] = true }
 M.NETWORKS = { allow = true, loopback = true, deny = true }
--- unattended run modes, where nobody is watching each command
-M.UNATTENDED = { serve = true, oneshot = true, headless = true, build = true }
+-- unattended run modes, where nobody is watching each command. "extension" is a
+-- mode an extension registered (lua/modes.lua): a worker, a daemon, a sync job
+M.UNATTENDED = { serve = true, oneshot = true, headless = true, build = true, extension = true }
 
 M.override = nil -- set by M.set
 
