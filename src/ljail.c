@@ -72,6 +72,8 @@
 #include "lauxlib.h"
 
 #ifndef _WIN32
+#include <signal.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #else
 #include <process.h>
@@ -718,4 +720,66 @@ int boggart_jail_main(int argc, char **argv) {
 #endif
   if (p.has_env) restrict_env(&p);
   return run(argv + i);
+}
+
+/* ---- `boggart exec-limits`: run one program under resource limits -----------
+ *
+ *   boggart exec-limits [--cpu=SECONDS] [--as=BYTES] [--nofile=N] [--fsize=BYTES] -- argv...
+ *
+ * How proc.start{ rlimits = } (lua/proc.lua) puts a limit on the child and not
+ * on us: like the jail, it re-execs this binary, which sets the limits on itself
+ * and becomes the program. What it cannot set it does not run (exit 125).
+ *
+ * Each limit holds for every process of the child by itself, not for their
+ * sum. Over cpu the kernel sends SIGXCPU and, on Linux, SIGKILL two seconds
+ * later; a write past fsize gets SIGXFSZ. macOS has no RLIMIT_AS that holds, so
+ * --as is refused there and the caller says so (sys.caps().rlimits). */
+int boggart_limits_main(int argc, char **argv) {
+#ifdef _WIN32
+  (void)argc; (void)argv;
+  fputs("limits: this platform has no resource limits; nothing was run\n", stderr);
+  return JAIL_EXIT_REFUSED;
+#else
+  static const struct { const char *name; int what; } KNOWN[] = {
+    { "--cpu=", RLIMIT_CPU },
+#ifndef __APPLE__
+    { "--as=", RLIMIT_AS },
+#endif
+    { "--nofile=", RLIMIT_NOFILE }, { "--fsize=", RLIMIT_FSIZE },
+  };
+  int i = 0;
+  for (; i < argc && strcmp(argv[i], "--") != 0; i++) {
+    size_t k = 0, n = sizeof KNOWN / sizeof KNOWN[0];
+    while (k < n && strncmp(argv[i], KNOWN[k].name, strlen(KNOWN[k].name)) != 0) k++;
+    const char *digits = k < n ? argv[i] + strlen(KNOWN[k].name) : "";
+    char *end = NULL;
+    errno = 0;
+    unsigned long long v = *digits >= '0' && *digits <= '9' ? strtoull(digits, &end, 10) : 0;
+    if (v == 0 || errno || *end || v > LLONG_MAX) {
+      fprintf(stderr, "limits: %s is not a limit this platform holds; nothing was run\n", argv[i]);
+      return JAIL_EXIT_REFUSED;
+    }
+    struct rlimit r;
+    if (getrlimit(KNOWN[k].what, &r) != 0) { perror("limits: getrlimit"); return JAIL_EXIT_REFUSED; }
+    /* never above what we are held to ourselves */
+    rlim_t soft = (rlim_t)v, hard = soft + (KNOWN[k].what == RLIMIT_CPU ? 2 : 0);
+    if (r.rlim_max != RLIM_INFINITY && hard > r.rlim_max) hard = r.rlim_max;
+    r.rlim_cur = soft < hard ? soft : hard;
+    r.rlim_max = hard;
+    if (setrlimit(KNOWN[k].what, &r) != 0) {
+      fprintf(stderr, "limits: %s: %s; nothing was run\n", argv[i], strerror(errno));
+      return JAIL_EXIT_REFUSED;
+    }
+  }
+  if (i + 1 >= argc) {
+    fputs("usage: boggart exec-limits [--cpu=N] [--as=N] [--nofile=N] [--fsize=N] -- program [args...]\n", stderr);
+    return JAIL_EXIT_REFUSED;
+  }
+  /* an ignored signal stays ignored across exec, and the limit with it */
+  signal(SIGXCPU, SIG_DFL);
+  signal(SIGXFSZ, SIG_DFL);
+  execvp(argv[i + 1], argv + i + 1);
+  fprintf(stderr, "limits: cannot run %s: %s\n", argv[i + 1], strerror(errno));
+  return JAIL_EXIT_NOEXEC;
+#endif
 }

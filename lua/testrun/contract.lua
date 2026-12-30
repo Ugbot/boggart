@@ -70,6 +70,8 @@ end
 local MAX_IDS = 10
 local function failing_of(v)
   local ids, seen = {}, {}
+  -- a quarantined test's failure is not what holds the run back
+  for _, q in ipairs(v.quarantined or {}) do seen[q.suite .. "::" .. q.test] = true end
   for _, t in ipairs(v.tests or {}) do
     if t.status == "fail" or t.status == "error" or t.status == "timeout" then
       local id = tostring(t.suite) .. "::" .. tostring(t.id)

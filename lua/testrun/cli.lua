@@ -24,6 +24,12 @@ M.USAGE = [[usage: boggart test [options]
   --json            print verdict.json (with --list: the plan) instead of the summary
   --accept-drop     fewer tests than the last green run is intended: count this run
   --clear-tamper WHY  you looked at the test changes this gate run flags and accept them
+  --until-fail ID   run one test (<suite>::<test>) up to --times N times (default 20),
+                    stop at the first failure and say which run it was
+  --quarantine ID   propose that this test runs without gating; needs --owner WHO,
+                    --ticket KEY, --days N (at most 90) and --why TEXT
+  --quarantine-approve N, --quarantine-end N, --quarantine-list
+                    a person's yes to proposal N, its end, and all of them
   --explain-env     print each step's environment names and what was dropped; run nothing
 exit: 0 pass, 1 fail, 2 inconclusive (or a usage or manifest error), 3 infra]]
 
@@ -57,6 +63,15 @@ function M.parse(args)
     elseif a == "--json" then o.json = true
     elseif a == "--accept-drop" then o.accept_drop = true
     elseif a == "--clear-tamper" then v, err = value(a); o.clear_tamper = v
+    elseif a == "--until-fail" then v, err = value(a); o.until_fail = v
+    elseif a == "--quarantine" then v, err = value(a); o.quarantine = v
+    elseif a == "--quarantine-list" then o.quarantine_list = true
+    elseif a == "--owner" or a == "--ticket" or a == "--why" then v, err = value(a); o[a:sub(3)] = v
+    elseif a == "--times" or a == "--days" or a == "--quarantine-approve" or a == "--quarantine-end" then
+      v, err = value(a)
+      local n = v and math.tointeger(tonumber(v))
+      if v and (not n or n < 1) then err = a .. " wants a whole number >= 1" end
+      o[a:sub(3):gsub("%-", "_")] = n
     elseif a == "--explain-env" then o.explain_env = true
     elseif a == "--profile" then v, err = value(a); o.profile = v
     elseif a == "--suite" then
@@ -83,6 +98,7 @@ function M.parse(args)
   end
   -- What overrules the runner is a person's to say, not the worker's.
   local switch = o.accept_drop and "--accept-drop" or o.clear_tamper and "--clear-tamper"
+    or o.quarantine_approve and "--quarantine-approve"
   if switch and require("story.view").agent_invoked() then
     return nil, switch .. " is a person's to give, and this shell is an agent's"
   end
@@ -116,6 +132,17 @@ local function argv_text(argv)
     parts[i] = a:match("^[%w%-%./_=:,@+%%${}]+$") and a or ("'" .. a:gsub("'", "'\\''") .. "'")
   end
   return table.concat(parts, " ")
+end
+
+-- until_fail(m, { id, n }, opts) -> testrun.until_fail's result, planned from a
+-- loaded manifest
+function M.until_fail(m, want, opts)
+  local testrun = require("testrun")
+  local suite, test = tostring(want.id):match("^([^:]+)::(.+)$")
+  if not suite then return nil, "until_fail runs one test, as <suite>::<test>" end
+  local p, err = testrun.plan(m, { suites = { suite }, tests = { [suite] = { test } } })
+  if not p then return nil, tostring(err) end
+  return testrun.until_fail(p, want, opts)
 end
 
 -- The plan as lines: what would run, and nothing is started to find out.
@@ -154,6 +181,32 @@ local function explain_text(x)
   end
   if #x.steps == 0 then out[#out + 1] = "no steps selected" end
   return table.concat(out, "\n")
+end
+
+-- The quarantine switches: text, exit code. m: the loaded manifest.
+local function quarantine(m, o)
+  local q = require("testrun.quarantine")
+  local p, perr = require("testrun").plan(m, {})
+  if not p then return "boggart test: " .. tostring(perr), 2 end
+  local okq, e, err = pcall(function()
+    local name = os.getenv("USER") or os.getenv("USERNAME") or "?"
+    if o.quarantine_approve then return q.approve(p, o.quarantine_approve, name) end
+    if o.quarantine_end then return q.finish(p, o.quarantine_end, name) end
+    if o.quarantine then
+      return q.propose(p, { test = o.quarantine, owner = o.owner, ticket = o.ticket, days = o.days, reason = o.why,
+                            by = require("story.view").agent_invoked() and "agent" or "human" })
+    end
+    return { list = q.list(p) }
+  end)
+  if not okq then return "boggart test: the quarantine list cannot be read: " .. tostring(type(e) == "table" and e.code or e), 2 end
+  if not e then return "boggart test: " .. tostring(err), 2 end
+  if e.list then
+    if o.json then return json.encode(#e.list > 0 and e.list or json.array), 0 end
+    local lines = {}
+    for i, x in ipairs(e.list) do lines[i] = q.line(x) end
+    return #lines > 0 and table.concat(lines, "\n") or "no test is in quarantine", 0
+  end
+  return q.line(e) .. (e.state == "pending" and "\n" .. q.PENDING:format(e.id) or ""), 0
 end
 
 -- main(args, ctx) -> text, exit code
@@ -198,6 +251,12 @@ function M.main(args, ctx)
     end
   end
   if not m then return string.format("boggart test: manifest (%s): %s", tostring(kind), tostring(lerr)), 2 end
+  if o.quarantine or o.quarantine_approve or o.quarantine_end or o.quarantine_list then return quarantine(m, o) end
+  if o.until_fail then
+    local r, uerr = M.until_fail(m, { id = o.until_fail, n = o.times or 20 }, ctx.run_opts)
+    if not r then return "boggart test: " .. uerr, 2 end
+    return o.json and json.encode(r) or testrun.until_fail_text(r), EXIT[r.status]
+  end
   local p, plerr = testrun.plan(m, { profile = o.profile, suites = o.suites, labels = o.labels })
   if not p then return "boggart test: " .. tostring(plerr), 2 end
 

@@ -44,6 +44,7 @@ local h = proc.start{
   grace_s = 1,                                 -- TERM -> KILL grace (default 1)
   out_path = "/path/to/test.log",              -- spool output to this file instead of memory
   out_cap = 16 * 1024 * 1024,                  -- bytes kept in the file (default 16 MiB)
+  rlimits = { cpu = 60, fsize = 1 << 30 },     -- resource limits (default: ours)
 }
 local r = h:wait()   -- { out=, code=, timed_out=, truncated=, out_path=, out_bytes= }
 ```
@@ -61,6 +62,14 @@ local r = h:wait()   -- { out=, code=, timed_out=, truncated=, out_path=, out_by
   `[testrun] output truncated at N bytes; the rest was dropped`, and the rest is read and counted (`out_bytes`)
   but not kept. The child is not killed for its output and the Lua heap does not grow with it.
 - A program that cannot be started gives code 127.
+- `rlimits` takes `cpu` (seconds), `as` (address space, bytes), `nofile` (open files) and `fsize` (bytes a file may
+  grow to), each a whole number above 0. The child runs `boggart exec-limits ... -- program` (`src/ljail.c`), which sets
+  them on itself and becomes the program, so this process keeps its own. A limit that cannot be set runs nothing: exit
+  125. Each holds for every process of the child by itself, not for their sum, and never exceeds what Boggart is held
+  to. Over `cpu` a process gets SIGXCPU, and on Linux SIGKILL two seconds later; a write past `fsize` gets SIGXFSZ. A
+  program that ignores those signals (Python ignores SIGXFSZ) sees the write fail instead. macOS holds no limit on
+  address space and Windows none at all: what is not set is listed in `h.rlimits_unenforced`, and
+  `sys.caps().rlimits` says what is. There is no process limit: `RLIMIT_NPROC` counts a user's processes, not a run's.
 - `proc.run` takes either form and runs to completion. Under the scheduler it yields between polls.
 
 ## Child environment: `testrun.env`
@@ -296,7 +305,7 @@ checkout.
 |---|---|
 | `project "<name>" {...}` | `env_allow` (variable names), `protect` (globs) |
 | `build "<name>" {...}` | `cmd`, `inputs`, `outputs`, `size`, `env`, `timeout_s` |
-| `suite "<name>" {...}` | `adapter`, `cmd`, `args`, `needs` (build names), `files`, `size`, `labels`, `min_tests`, `retries`, `locks`, `network` (`none`, `localhost`, `any`), `expect` (`pass`, `fail`), `env`, `timeout_s` |
+| `suite "<name>" {...}` | `adapter`, `cmd`, `args`, `needs` (build names), `files`, `size`, `labels`, `min_tests`, `retries`, `locks`, `network` (`none`, `localhost`, `any`), `expect` (`pass`, `fail`), `env`, `timeout_s`, `rlimits` (`cpu`, `as`, `nofile`, `fsize`) |
 | `profile "<name>" {...}` | `labels`, `retries`, `select` (`all`, `affected`), `flaky` (`inconclusive`, `fail`), `no_tests` (`fail`, `inconclusive`), `require_trust` (`parsed`, `exit_only`, `shell`, `inferred`), `shuffle`, `sandbox` (`none`, `best`, `required`), `timeout_mult` |
 | `when { "<key>:<value>", ... } { decls..., setting = v }` | conditions `os:` and `tier:`, `!` to negate; setting `timeout_mult` |
 
@@ -320,6 +329,7 @@ has a rule):
 | `suite.min_tests`, `expect` | the verdict rules |
 | `suite.retries`, `profile.retries`, `profile.flaky` | retries and the `flaky` rule |
 | `suite.network` | `any` is what every suite gets; `none` and `localhost` are **unenforced**: there is no network sandbox yet, and `network_enforced` stays `false` |
+| `suite.rlimits` | the scheduler, through `proc.start`; a suite one of them killed is `error`, not a failure. `as` is **unenforced** on macOS, and all of them on Windows |
 | `suite.files` | **unenforced**: affected selection is not built |
 | `profile.labels` | selection |
 | `profile.select` | `all` is what every run does; `affected` is **unenforced** and every selected suite runs |
@@ -680,7 +690,8 @@ Then, on a suite that reached `pass` or `fail`:
 |---|---|---|
 | `expect_fail_passed` | `expect = "fail"` and the suite passed | `fail`, fail |
 | `expect_fail_failed` | `expect = "fail"` and the suite failed | `pass`, pass |
-| `flaky` | a pass that came on a retry after a failed attempt (checked first) | verdict by the profile's `flaky`, inconclusive or fail; without one, inconclusive in gate mode and pass in loop mode, with the flake named in `reasons` |
+| `quarantined` | every test that failed or flaked is in an approved quarantine (see "Quarantine") | keeps its status, pass, with the tests named in `reasons`; the rules below still apply |
+| `flaky` | a pass that came on a retry after a failed attempt | verdict by the profile's `flaky`, inconclusive or fail; without one, inconclusive in gate mode and pass in loop mode, with the flake named in `reasons` |
 | `trust_floor` | a pass whose trust is weaker than the profile's `require_trust` | verdict inconclusive |
 | `ratchet` | a pass with fewer tests than the suite's last green run (`opts.last_green[suite]`, else the history) | verdict inconclusive, "collected count dropped" |
 
@@ -705,6 +716,31 @@ start is inconclusive.
 
 A store that cannot be read or written does not lose the run: `info.history_error` says why, and `boggart test`
 prints it.
+
+### Quarantine
+
+A known-bad test can run without gating for a while (`lua/testrun/quarantine.lua`). An entry names one test
+(`<suite>::<test>`), an owner, a ticket, a reason and an end, at most 90 days off. It lives in the run store and belongs
+to the repository, so all its checkouts share it.
+
+```sh
+boggart test --quarantine unit::test_slow --owner sam --ticket DEMO-1 --days 14 --why "races on slow disks"
+boggart test --quarantine-approve 3     # a person
+boggart test --quarantine-list
+boggart test --quarantine-end 3
+```
+
+- Anybody may propose one, an agent with `test_run{ quarantine = {...} }`. A proposal changes nothing until a person
+  approves it; `--quarantine-approve` is refused in an agent's shell, and `bash` denies an agent the switch.
+- The test still runs and still shows as failed. When every failed or flaky test of a suite is quarantined, the suite
+  passes by the rule `quarantined`. Any other failure decides as before, and so does a timeout or an error of the
+  suite. A run in which only quarantined tests had a result is inconclusive.
+- It proves nothing: a criterion whose test is quarantined and fails has failed.
+- The tests of a suite with `expect = "fail"` guard the harness itself. A quarantine for one is refused, and ignored
+  if the suite came to expect failure later.
+- Past its end the entry has no effect and the test gates again. At most 200 are open in a project.
+- The verdict's `quarantined` lists the entries in force and who approved them. They are not `tamper` flags: a person has
+  accepted them already.
 
 ### The run
 
@@ -836,6 +872,7 @@ The table between the markers is read by `tests/testrun_verdict.lua`, which chec
 | `tamper` | `array\|null` | how the tests were weakened since then, one string each (see "Tamper flags"); null when no start was recorded |
 | `review` | `boolean` | a gate run with `tamper` flags that a judge or a person must look at before it counts |
 | `cleared` | `object\|null` | who accepted those flags: `by` (`judge`, `human`), `name`, `reason`, `at`; null when nobody did or there was nothing to accept |
+| `quarantined` | `array` | the approved quarantines of the plan's suites: `{ id, suite, test, owner, ticket, reason, expires, approved_by }` (see "Quarantine") |
 | `started` | `integer` | wall clock, Unix seconds, when the run started |
 | `ms` | `integer` | how long the run took |
 <!-- /verdict-schema-1 -->
@@ -882,6 +919,9 @@ this command: `boggart "test the parser"` is still a prompt. No agent session, M
 | `--json` | print the verdict record instead of the summary |
 | `--accept-drop` | fewer tests than the last green run is intended: do not hold the run for it, and take its count as the new mark |
 | `--clear-tamper WHY` | with `--mode gate`: accept the test changes this run flags, with the reason kept in the verdict |
+| `--until-fail ID`, `--times N` | run the test `<suite>::<test>` up to N times (default 20, at most 1000), stop at the first run it does not pass and say which run that was, with its seed and log. The builds run once, nothing is retried, and no evidence is kept. Exit 0 when every run passed, 1 on a failure |
+| `--quarantine ID`, `--owner`, `--ticket`, `--days`, `--why` | propose a quarantine (see "Quarantine") |
+| `--quarantine-approve N`, `--quarantine-end N`, `--quarantine-list` | a person's yes, its end, and all of them |
 | `--explain-env` | print, per step, the names the child would get and every dropped name with its reason; values are never printed. Built by the code the scheduler uses, with run dirs shown as `<run>/...`; nothing is created or started |
 
 Without `--json` the output is the bounded summary. The exit code is the overall status: 0 pass, 1 fail,
@@ -900,6 +940,10 @@ a strict close accepts it. `criterion` picks its own tests, so it refuses `suite
 `root`, or else the working directory, not the nearest manifest upward, and returns the path and the text so the
 model can review it. It never overwrites a manifest, runs nothing, and refuses `criterion`, `suites`, `labels` and
 `list` beside it.
+
+`until_fail = { id = "<suite>::<test>", n = 20 }` hunts a flake as `boggart test --until-fail` does, and
+`quarantine = { test, owner, ticket, days, reason }` proposes a quarantine, which a person has to approve. Each names its
+own test and refuses the other selections.
 
 `remote = true` hands the run to a registered remote backend instead (see "Remote backends" below) and returns its
 verdict the same way: `status: <status> (exit N)`, then the backend, its run id and verdict digest, and its reasons.

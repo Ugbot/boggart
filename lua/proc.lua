@@ -295,7 +295,7 @@ end
 -- Normalise both call forms to (exe, args, cwd, env_list|nil, timeout).
 --   proc.start(cmd, timeout_sec): `cmd` under the platform shell, the parent's
 --     whole environment inherited. Every caller before BTEST-2 uses this form.
---   proc.start{ argv=, cmd=, cwd=, env=, timeout_s= }: argv runs the program
+--   proc.start{ argv=, cmd=, cwd=, env=, timeout_s=, rlimits= }: argv runs the program
 --     directly (PATH lookup in the child's env); cmd runs under the shell. When
 --     `env` is given it is the child's EXACT environment -- nothing inherited --
 --     which is how test and verification runs keep the parent's credentials
@@ -320,6 +320,33 @@ local function spec_of(a, b)
   return exe, args, a.cwd, env, a.timeout_s, a
 end
 
+-- Resource limits for the child (spec.rlimits): cpu seconds, as (address space)
+-- and fsize bytes, nofile descriptors, each for every process of it by itself.
+-- This binary execs itself as `boggart exec-limits ... -- program` (src/ljail.c), so
+-- a program that cannot start is exit 127, and a limit that cannot be set 125,
+-- not a spawn_error. What this OS does not hold is not set and is
+-- listed in the handle's rlimits_unenforced.
+M.RLIMITS = { "as", "cpu", "fsize", "nofile" }
+local function limited(exe, args, limits)
+  local have, argv, unenforced, known = caps.rlimits or {}, { "exec-limits" }, {}, 0
+  if type(limits) ~= "table" then error("proc.start: rlimits must be a table", 3) end
+  for _, k in ipairs(M.RLIMITS) do
+    local v = limits[k]
+    if v ~= nil then
+      known = known + 1
+      if math.type(v) ~= "integer" or v < 1 then error("proc.start: rlimits." .. k .. " must be a whole number above 0", 3) end
+      if have[k] then argv[#argv + 1] = string.format("--%s=%d", k, v) else unenforced[#unenforced + 1] = k end
+    end
+  end
+  for _ in pairs(limits) do known = known - 1 end
+  if known ~= 0 then error("proc.start: rlimits takes " .. table.concat(M.RLIMITS, ", "), 3) end
+  if #argv == 1 then return exe, args, unenforced end
+  argv[#argv + 1] = "--"
+  argv[#argv + 1] = exe
+  table.move(args, 1, #args, #argv + 1, argv)
+  return uv.exepath(), argv, unenforced
+end
+
 -- Start a child: `cmd` under the platform shell (the positional form), or the
 -- table form above. A shell command goes to the shell as a single argument,
 -- which is what lets us sidestep Win32 argv quoting entirely: cmd.exe does the
@@ -341,6 +368,8 @@ function M.start(cmd, timeout_sec)
     grace_s = tonumber(spec.grace_s) or 1,
     on_chunk = type(spec.on_chunk) == "function" and spec.on_chunk or nil,
   }, Proc)
+
+  if spec.rlimits ~= nil then exe, args, self.rlimits_unenforced = limited(exe, args, spec.rlimits) end
 
   if spec.out_path then
     self.out_path = spec.out_path

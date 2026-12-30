@@ -181,6 +181,20 @@ local function command(what, v)
   return { argv = argv }
 end
 
+local function rlimits(what, v)
+  if type(v) ~= "table" then return nil, what .. " must be a table of limits" end
+  local known, out, n = require("proc").RLIMITS, {}, 0
+  for _, k in ipairs(known) do
+    if v[k] ~= nil then
+      if math.type(v[k]) ~= "integer" or v[k] < 1 then return nil, what .. "." .. k .. " must be a whole number above 0" end
+      out[k], n = v[k], n + 1
+    end
+  end
+  for _ in next, v do n = n - 1 end
+  if n ~= 0 then return nil, what .. " takes " .. table.concat(known, ", ") end
+  return out
+end
+
 local function files(what, v)
   if type(v) == "string" then return tokstr(what, v) end
   return list_of(tokstr)(what, v)
@@ -201,7 +215,7 @@ M.FIELDS = {
     adapter = name_str, cmd = command, args = list_of(tokstr), needs = list_of(name_str),
     files = files, size = SIZE, labels = list_of(name_str), min_tests = count, retries = count,
     locks = list_of(str), network = one_of({ none = true, localhost = true, any = true }),
-    expect = one_of({ pass = true, fail = true }), env = env_map, timeout_s = positive,
+    expect = one_of({ pass = true, fail = true }), env = env_map, timeout_s = positive, rlimits = rlimits,
   },
   profile = {
     labels = list_of(name_str), retries = count, select = one_of({ all = true, affected = true }),
@@ -237,6 +251,11 @@ M.ENFORCEMENT = {
   suite = {
     adapter = true, cmd = true, args = true, needs = true, size = true, labels = true, min_tests = true,
     retries = true, locks = true, expect = true, env = true, timeout_s = true,
+    rlimits = function(v)
+      local have, out = sys.caps().rlimits or {}, {}
+      for _, k in ipairs(require("proc").RLIMITS) do if v[k] and not have[k] then out[#out + 1] = k end end
+      if #out > 0 then return "this OS holds no limit on " .. table.concat(out, ", ") .. ": the suite ran without it" end
+    end,
     files = function() return NO_SELECT end,
     network = function(v)
       if v == "any" then return nil end

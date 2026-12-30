@@ -118,6 +118,12 @@ function test(p, opts)
     end)
     if not okh then past = nil; vopts.history_error = type(herr) == "table" and herr.code or tostring(herr) end
   end
+  if opts.quarantine == nil and p.root then
+    -- Without the store no test is in quarantine: every one counts.
+    local okq, q = pcall(function() return require("testrun.quarantine").active(p.root) end)
+    if okq then vopts.quarantine = q
+    else vopts.history_error = vopts.history_error or (type(q) == "table" and q.code or tostring(q)) end
+  end
   local seen, flags
   if p.root then
     local okt, terr = pcall(function()
@@ -163,6 +169,75 @@ function test(p, opts)
   end
   info.summary = report.summary(v, info.paths)
   return v, info
+end
+
+-- until_fail(p, { id = "suite::test", n = 20 }, opts) -> result | nil, err
+-- Run one test up to n times and stop at the first run it does not pass: how
+-- often does it flake, and with which seed? p: a plan of that suite, narrowed to
+-- the test (opts.tests of testrun.plan). An adapter that cannot run one test
+-- alone runs its suite and this looks at the one. The builds run once. There
+-- are no retries, and nothing is kept as evidence: it hunts, it proves nothing.
+-- result = { id, n, attempt, status ("pass" | "fail" | "inconclusive" |
+--   "infra"), reason, seed, run_id, dir, log, ms }
+M.UNTIL_FAIL_MAX = 1000
+function M.until_fail(p, want, opts)
+  local suite, test = tostring(want.id):match("^([^:]+)::(.+)$")
+  local n = math.tointeger(tonumber(want.n))
+  if not suite then return nil, "until_fail runs one test, as <suite>::<test>" end
+  if not n or n < 1 or n > M.UNTIL_FAIL_MAX then return nil, "until_fail needs n from 1 to " .. M.UNTIL_FAIL_MAX end
+  if #p.suites ~= 1 or p.suites[1].name ~= suite then return nil, "until_fail needs a plan of suite '" .. suite .. "' alone" end
+  local out = { id = want.id, n = n, attempt = 0, status = "pass", ms = 0 }
+  local one = {}
+  for k, x in pairs(p) do one[k] = x end
+  one.profile = { retries = 0, name = p.profile and p.profile.name, timeout_mult = p.profile and p.profile.timeout_mult }
+  for i = 1, n do
+    local o = {}
+    for k, x in pairs(opts or {}) do o[k] = x end
+    o.mode, o.run_id = "loop", nil
+    local res = sched.run(one, o)
+    local v = verdict.make(one, res, { sha = false })
+    out.attempt, out.seed, out.run_id, out.dir, out.ms = i, v.seed, v.run_id, res.dir, out.ms + v.ms
+    local s = res.suites[1] or {}
+    out.log = s.log
+    local status, why
+    for _, t in ipairs(v.tests) do               -- the verdict's: secrets are scrubbed there
+      if t.id == test then status, why = t.status, t.message ~= require("json").null and t.message or nil break end
+    end
+    if status == "pass" and v.status ~= "pass" then
+      -- another test's failure is not this one's; a run that broke is no pass
+      local other = false
+      for _, t in ipairs(s.tests) do other = other or t.status == "fail" or t.status == "error" end
+      if not other then status = nil end
+    end
+    if status == "fail" or status == "error" or s.status == "timeout" then
+      out.status, out.reason = "fail", why or s.reason
+      return out
+    elseif status ~= "pass" then
+      -- not a run of the test: a failed build, no such test, a skip, a crash
+      out.status = v.status == "infra" and "infra" or "inconclusive"
+      out.reason = status == "skip" and "the test was skipped" or v.reasons[1] or "no result for this test"
+      return out
+    end
+    if i < n and res.dir then pcall(require("testrun.env").rmrun, res.dir) end
+    if i == 1 then
+      one.builds, one.suites = {}, { {} }
+      for k, x in pairs(p.suites[1]) do one.suites[1][k] = x end
+      one.suites[1].needs = nil
+    end
+  end
+  return out
+end
+
+function M.until_fail_text(r)
+  local lines = {}
+  if r.status == "pass" then lines[1] = string.format("until_fail %s: passed %d of %d", r.id, r.attempt, r.n)
+  else
+    lines[1] = string.format("until_fail %s: %s on attempt %d of %d (seed %s)%s", r.id,
+      r.status == "fail" and "failed" or r.status, r.attempt, r.n, tostring(r.seed),
+      r.reason and ": " .. tostring(r.reason):gsub("%c+", " "):sub(1, 500) or "")
+    if r.log then lines[2] = "log: " .. r.log end
+  end
+  return table.concat(lines, "\n")
 end
 
 M.report = report

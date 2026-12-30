@@ -329,7 +329,7 @@ end
 -- What the test runner remembers between runs (testrun.history decides what it
 -- means): each suite's green runs with the number of tests collected, for the
 -- ratchet, and its flakes. Bounded per suite and in all, oldest dropped.
-M.tests={GREEN_KEEP=50,FLAKE_KEEP=200,ROWS_KEEP=20000,START_KEEP=1000,BASELINE_KEEP=50,REVIEW_KEEP=5000}
+M.tests={GREEN_KEEP=50,FLAKE_KEEP=200,ROWS_KEEP=20000,START_KEEP=1000,BASELINE_KEEP=50,REVIEW_KEEP=5000,QUARANTINE_KEEP=2000}
 local tests_ready=setmetatable({},{__mode='k'})
 local function tests_db()
   local db=connection()
@@ -341,6 +341,8 @@ CREATE TABLE IF NOT EXISTS testrun_flakes (id INTEGER PRIMARY KEY AUTOINCREMENT,
 CREATE INDEX IF NOT EXISTS testrun_flakes_by ON testrun_flakes(project,selector,id);
 CREATE TABLE IF NOT EXISTS testrun_starts (root TEXT PRIMARY KEY, task TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS testrun_reviews (key TEXT PRIMARY KEY, root TEXT NOT NULL, task TEXT NOT NULL, flags TEXT NOT NULL, at INTEGER NOT NULL, by TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', cleared INTEGER NOT NULL DEFAULT 0, decided INTEGER);
+CREATE TABLE IF NOT EXISTS testrun_quarantine (id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, suite TEXT NOT NULL, test TEXT NOT NULL, owner TEXT NOT NULL, ticket TEXT NOT NULL, reason TEXT NOT NULL, expires INTEGER NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending', decided_by TEXT NOT NULL DEFAULT '', decided INTEGER);
+CREATE INDEX IF NOT EXISTS testrun_quarantine_by ON testrun_quarantine(project,state,expires);
 CREATE TABLE IF NOT EXISTS testrun_baselines (key TEXT PRIMARY KEY, at INTEGER NOT NULL, body TEXT NOT NULL);
 ]]))
     tests_ready[db]=true
@@ -405,6 +407,34 @@ end
 function M.tests.review_stats()
   return checked(tests_db():query("SELECT count(*) AS flagged,coalesce(sum(cleared),0) AS cleared,"..
     "coalesce(sum(by<>'' AND cleared=0),0) AS refused FROM testrun_reviews"))[1]
+end
+-- Quarantined tests (testrun.quarantine): state pending, approved or ended; one
+-- past its end is over whatever its state says.
+local OPEN="state IN ('pending','approved') AND expires>"
+function M.tests.add_quarantine(project,e,max)
+  local db,now=tests_db(),os.time()
+  local row=checked(db:query('INSERT INTO testrun_quarantine(project,suite,test,owner,ticket,reason,expires,by,at) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9 '..
+    'WHERE NOT EXISTS (SELECT 1 FROM testrun_quarantine WHERE project=?1 AND suite=?2 AND test=?3 AND '..OPEN..'?9) '..
+    'AND (SELECT count(*) FROM testrun_quarantine WHERE project=?1 AND '..OPEN..'?9)<?10 RETURNING id',
+    {project,e.suite,e.test,e.owner,e.ticket,e.reason,e.expires,e.by,now,max}))[1]
+  if not row then return nil end
+  checked(db:run('DELETE FROM testrun_quarantine WHERE id<=?-? AND NOT ('..OPEN..'?)',{row.id,M.tests.QUARANTINE_KEEP,now}))
+  return row.id
+end
+function M.tests.quarantine(project,id)
+  return checked(tests_db():query('SELECT * FROM testrun_quarantine WHERE project=? AND id=?',{project,id}))[1]
+end
+function M.tests.quarantines(project)
+  return checked(tests_db():query('SELECT * FROM testrun_quarantine WHERE project=? ORDER BY id DESC LIMIT 1000',{project}))
+end
+function M.tests.any_quarantine()
+  return checked(tests_db():query("SELECT 1 FROM testrun_quarantine WHERE state='approved' AND expires>? LIMIT 1",{os.time()}))[1]~=nil
+end
+-- set_quarantine(...) -> true when it was open and in state `from`
+function M.tests.set_quarantine(project,id,from,to,name)
+  local now=os.time()
+  return checked(tests_db():query('UPDATE testrun_quarantine SET state=?,decided_by=?,decided=? WHERE project=? AND id=? AND state=? AND expires>? RETURNING id',
+    {to,name,now,project,id,from,now}))[1]~=nil
 end
 -- What a base commit's suites gave (testrun.baseline), by action key.
 function M.tests.baseline(key)

@@ -17,7 +17,7 @@ first word does not: `boggart review the auth code` runs the `review` command,
 and only says on stderr how to send the words as a prompt. These words are
 reserved, and no extension can register a mode under one: `acp`, `auth`,
 `bmux`, `build`, `config`, `connect`, `ctl`, `doctor`, `export`,
-`extension-host`, `init`, `jail`, `keys`, `mcp`, `models`, `review`, `role`,
+`exec-limits`, `extension-host`, `init`, `jail`, `keys`, `mcp`, `models`, `review`, `role`,
 `serve`, `service`, `sessions`, `ssh`, `store`, `story`, `swarm`, `team`,
 `test`, `thread`, `threads`, `tracker`, `uninstall`, `update`. Extensions add
 commands of their own (`boggart --help` lists them), so a program should use

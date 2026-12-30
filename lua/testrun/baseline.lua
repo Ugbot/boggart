@@ -229,14 +229,15 @@ end
 
 -- ---- what it shows ------------------------------------------------------------------------
 
--- judge(b, refs, tests) -> { f2p, p2p, reasons }
---   tests   the verdict's tests ({ suite, id, status })
+-- judge(b, refs, tests, quarantined) -> { f2p, p2p, reasons }
+--   tests         the verdict's tests ({ suite, id, status })
+--   quarantined   the verdict's list of that name: such a test may have gone red
 -- f2p has a row per test a criterion names ({ ref, suite, id, base, head,
 -- red_at_base }), p2p one per other test that passed at base ({ suite, id, base,
 -- head }). `base` is "absent" for a test that was not there, `head` for one that is
 -- gone. A flaky test did pass at the base, so it is not red there. Every reason
 -- makes the run inconclusive.
-function M.judge(b, refs, tests)
+function M.judge(b, refs, tests, quarantined)
   local out = { f2p = {}, p2p = {}, reasons = {} }
   local function reason(s) out.reasons[#out.reasons + 1] = "baseline: " .. s end
   if b.error then reason(b.error) return out end
@@ -246,7 +247,8 @@ function M.judge(b, refs, tests)
   for _, s in ipairs(b.suites) do
     for _, t in ipairs(s.tests) do at[key(s.name, t.id)] = t.status end
   end
-  local criterion = {}
+  local criterion, excused = {}, {}
+  for _, q in ipairs(quarantined or {}) do excused[key(q.suite, q.test)] = true end
   for _, t in ipairs(tests) do now[key(t.suite, t.id)] = t.status end
   for _, ref in ipairs(refs) do
     local hit, red, ran = false, false, false
@@ -273,7 +275,7 @@ function M.judge(b, refs, tests)
       if t.status == "pass" and not criterion[k] then
         local head = now[k] or "absent"
         out.p2p[#out.p2p + 1] = { suite = s.name, id = t.id, base = "pass", head = head }
-        if head ~= "pass" then
+        if head ~= "pass" and not excused[k] then
           reason(string.format("%s::%s passed at %s and is %s now", s.name, t.id, short, head))
         end
       end

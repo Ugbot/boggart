@@ -352,7 +352,7 @@ local function start_step(ctx, kind, step, parent)
   local h = proc.start{
     argv = argv, cwd = ctx.plan.root, env = env,
     timeout_s = r.timeout_s, grace_s = ctx.grace,
-    out_path = r.log, out_cap = ctx.out_cap,
+    out_path = r.log, out_cap = ctx.out_cap, rlimits = step.rlimits,
   }
   -- The OS says only "ENOENT". An adapter picks its own program (nextest runs
   -- cargo), so without the names nobody can tell what to install.
@@ -387,6 +387,19 @@ function M.sweep(marker, dir, pgid, stdio)
   return found
 end
 
+-- A step under rlimits that they ended or kept from starting: why, or nil. Not
+-- a test's failure: the suite did not finish.
+local function limit_reason(step, code)
+  local l = step.rlimits
+  if not l or type(code) ~= "number" then return nil end
+  if l.cpu and code == 128 + (caps.SIGXCPU or 0) then return string.format("killed by SIGXCPU: over its cpu limit of %d s", l.cpu) end
+  if l.cpu and code == 128 + caps.SIGKILL then return string.format("killed under a cpu limit of %d s", l.cpu) end
+  if l.fsize and code == 128 + (caps.SIGXFSZ or 0) then
+    return string.format("killed by SIGXFSZ: wrote a file past its fsize limit of %d bytes", l.fsize)
+  end
+  if code == 125 or code == 127 then return "did not start under its rlimits (exit " .. code .. "): see its log" end
+end
+
 local function finish_step(ctx, kind, step, h)
   local r = ctx.results[kind][step.name]
   -- Escaped processes are found before anything is killed or removed: their
@@ -408,6 +421,8 @@ local function finish_step(ctx, kind, step, h)
     r.status, r.reason = "error", h.spawn_error
   elseif res.timed_out then
     r.status, r.reason = "timeout", string.format("timed out after %g s", r.timeout_s)
+  elseif limit_reason(step, res.code) then
+    r.status, r.reason = "error", limit_reason(step, res.code)
   elseif res.code == 0 then
     r.status = "pass"
   elseif res.code == 77 then

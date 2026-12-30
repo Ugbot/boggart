@@ -137,7 +137,7 @@ static const char *const BUILTIN_SUBCOMMANDS[] = {
   "init", "swarm", "doctor", "serve", "bmux", "models", "tracker", "story",
   "config", "mcp", "connect", "service", "thread", "threads", "acp", "ctl", "review", "build",
   "keys", "update", "uninstall", "ssh", "store", "sessions", "test", "export", "role", "team",
-  "auth", "jail", "extension-host", NULL
+  "auth", "jail", "exec-limits", "extension-host", NULL
 };
 
 static int is_builtin_subcommand(const char *w) {
@@ -796,6 +796,7 @@ int main(int argc, char **argv) {
   /* `boggart jail` runs before any Lua state or store exists: it is the
    * sandboxed child of a bash call, and must cost one exec, not a boot. */
   if(argc>1 && !strcmp(argv[1],"jail"))return boggart_jail_main(argc-2,argv+2);
+  if(argc>1 && !strcmp(argv[1],"exec-limits"))return boggart_limits_main(argc-2,argv+2);
   /* `boggart extension-host` likewise: an isolated native plugin needs a
    * process to crash in, not a Lua boot (docs/native-extensions.md). */
   if(argc>1 && !strcmp(argv[1],"extension-host"))return boggart_extension_host_main(argc-2,argv+2);

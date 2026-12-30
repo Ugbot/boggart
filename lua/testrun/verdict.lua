@@ -68,6 +68,8 @@ M.RULES = {
     text = "a pass whose trust is below the profile's require_trust" },
   { id = "ratchet", status = nil, verdict = "inconclusive",
     text = "fewer tests than the last green run of the same suite" },
+  { id = "quarantined", status = nil, verdict = "pass",
+    text = "every test that failed is in an approved quarantine" },
   { id = "flaky", status = nil, verdict = "flaky",
     text = "failed, then passed on a retry: by the profile's flaky, else inconclusive (reported only, in loop mode)" },
 }
@@ -104,13 +106,30 @@ local function apply(out, id, reason)
   return out
 end
 
+-- The step's failed and flaky tests that a quarantine covers, and how many of
+-- each it does not; nil when it covers none, or when the report does not name
+-- every one.
+local function quarantined(step, c, entries)
+  local held, fails, flakes = {}, 0, 0
+  for _, t in ipairs(entries and step.tests or {}) do
+    if t.status == "fail" or t.status == "error" or t.status == "flaky" then
+      if entries[tostring(t.id)] then held[#held + 1] = tostring(t.id)
+      elseif t.status == "flaky" then flakes = flakes + 1
+      else fails = fails + 1 end
+    end
+  end
+  if #held == 0 or #held + fails + flakes ~= c.fail + c.error + c.flaky then return nil end
+  return held, fails, flakes
+end
+
 -- judge(spec, step, policy) -> { status, verdict, rule, reasons }
 --   spec    the plan's suite (expect, min_tests, adapter)
 --   step    the scheduler's result for it
 --   policy  { no_tests = "fail"|"inconclusive", require_trust = level,
 --             flaky = "fail"|"inconclusive"|"report" (a flake is named but
 --                     does not hold the suite back),
---             last_green = number|nil (tests in the last green run) }
+--             last_green = number|nil (tests in the last green run),
+--             quarantine = { [test id] = entry } (testrun.quarantine) }
 function M.judge(spec, step, policy)
   spec, step, policy = spec or {}, step or {}, policy or {}
   local out = { status = step.status, reasons = {}, no_tests_verdict = no_tests_verdict(policy),
@@ -166,15 +185,26 @@ function M.judge(spec, step, policy)
   if spec.expect == "fail" then
     if raw == "pass" then apply(out, "expect_fail_passed") else apply(out, "expect_fail_failed") end
   end
+  -- A quarantined test runs and is reported, and does not decide. A suite that
+  -- expects to fail has none.
+  local flaky = step.flaky
+  local held, fails, flakes = quarantined(step, c, spec.expect ~= "fail" and policy.quarantine or nil)
+  if held and fails == 0 then
+    local n = #held
+    apply(out, "quarantined", "quarantined, does not count: " .. table.concat(held, ", ", 1, math.min(n, 5))
+      .. (n > 5 and string.format(" and %d more", n - 5) or ""))
+    flaky = flakes > 0
+  end
   if out.verdict == "pass" then
     local floor = policy.require_trust
-    if step.flaky then
+    if flaky then
       -- First, so flaky = "fail" is a fail even when a weaker rule would
       -- also have held the pass back.
       local tries = step.attempt or #(step.attempts or {}) + 1
       local names = {}
       for _, t in ipairs(step.tests or {}) do
-        if t.status == "flaky" and #names < 5 then names[#names + 1] = tostring(t.id) end
+        local out_of_it = held and policy.quarantine[tostring(t.id)]
+        if t.status == "flaky" and #names < 5 and not out_of_it then names[#names + 1] = tostring(t.id) end
       end
       if c.flaky > #names and #names > 0 then names[#names + 1] = string.format("%d more", c.flaky - #names) end
       local before = tonumber(policy.flaked) or 0
@@ -354,6 +384,7 @@ end
 --   opts.tamper       testrun.tamper.flags: how the tests were weakened
 --   opts.cleared      who looked at those flags and let them pass, { by, name,
 --                     reason, at }; without it, opts.uncleared says why nobody did
+--   opts.quarantine   testrun.quarantine.active: suite -> test id -> entry
 --   opts.started      wall seconds the run started (default res.started)
 function M.make(plan, res, opts)
   opts = opts or {}
@@ -387,7 +418,7 @@ function M.make(plan, res, opts)
     base_sha = opts.base_sha or json.null,
     f2p = json.null, p2p = json.null, baseline = json.null,
     protected = opts.protected or json.null, tamper = opts.tamper and arr(opts.tamper) or json.null,
-    review = false, cleared = opts.cleared or json.null,
+    review = false, cleared = opts.cleared or json.null, quarantined = {},
     ms = res.ms or 0,
   }
   local sha, dirty = opts.sha, opts.dirty
@@ -436,7 +467,13 @@ function M.make(plan, res, opts)
     local spec = specs.suite[s.name] or {}
     local p = { no_tests = policy.no_tests, require_trust = policy.require_trust, flaky = policy.flaky,
                 last_green = opts.last_green and opts.last_green[s.name],
-                flaked = opts.flaked and opts.flaked[s.name] }
+                flaked = opts.flaked and opts.flaked[s.name],
+                quarantine = opts.quarantine and spec.expect ~= "fail" and opts.quarantine[s.name] or nil }
+    for _, id in ipairs(sorted_keys(p.quarantine)) do
+      local q = p.quarantine[id]
+      v.quarantined[#v.quarantined + 1] = { id = q.id, suite = s.name, test = id, owner = q.owner, ticket = q.ticket,
+                                            reason = q.reason, expires = q.expires, approved_by = q.decided_by }
+    end
     local j = M.judge(spec, s, p)
     suites[#suites + 1] = step_entry("suite", spec, s, j, lits, redact)
     -- A flake a loop run lets by is still not a pass to count.
@@ -451,7 +488,7 @@ function M.make(plan, res, opts)
       }
     end
   end
-  v.builds, v.suites, v.tests = arr(builds), arr(suites), arr(tests)
+  v.builds, v.suites, v.tests, v.quarantined = arr(builds), arr(suites), arr(tests), arr(v.quarantined)
   v.counts = { suites = sc, tests = tc }
   table.sort(dropped, function(a, b)
     if a.name ~= b.name then return tostring(a.name) < tostring(b.name) end
@@ -483,7 +520,7 @@ function M.make(plan, res, opts)
     status = "inconclusive"
     reason("run: empty selection: no suite was selected, so nothing was proven")
   else
-    local any = { fail = false, infra = false, inconclusive = false }
+    local any, proven = { fail = false, infra = false, inconclusive = false }, false
     for _, e in ipairs(builds) do
       if e.verdict ~= "pass" then
         any[e.verdict] = true
@@ -496,10 +533,18 @@ function M.make(plan, res, opts)
         reason(string.format("suite '%s': %s: %s", e.name, e.status, tostring(e.reasons[#e.reasons] or e.rule)))
       elseif e.rule == "flaky" then
         reason(string.format("suite '%s': flaky: %s", e.name, tostring(e.reasons[#e.reasons])))
+      elseif e.rule == "quarantined" then
+        reason(string.format("suite '%s': %s", e.name, tostring(e.reasons[#e.reasons])))
       end
+      -- a suite whose only results are quarantined says nothing either way
+      proven = proven or (e.verdict == "pass" and (e.rule ~= "quarantined" or e.counts.pass > 0))
+    end
+    if not proven and not any.fail and not any.infra and not any.inconclusive then
+      any.inconclusive = true
+      reason("run: only quarantined tests ran, so nothing was proven")
     end
     if opts.baseline then
-      local proof = require("testrun.baseline").judge(opts.baseline, opts.criteria or {}, tests)
+      local proof = require("testrun.baseline").judge(opts.baseline, opts.criteria or {}, tests, v.quarantined)
       local b = opts.baseline
       v.baseline = { sha = b.sha or json.null, key = b.key or json.null, cached = b.cached == true,
                      error = b.error and redact.text(clip(tostring(b.error), M.MESSAGE_BYTES), lits) or json.null,
@@ -589,6 +634,7 @@ M.FIELDS = {
   { "tamper", "array|null" },
   { "review", "boolean" },
   { "cleared", "object|null" },
+  { "quarantined", "array" },
   { "started", "integer" },
   { "ms", "integer" },
 }

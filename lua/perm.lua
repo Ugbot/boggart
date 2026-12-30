@@ -1635,7 +1635,7 @@ end
 -- person_only(command) -> the switch a command gives, or nil. The commands
 -- refuse them by themselves in a shell an agent drives; this also sees a call
 -- that first drops the mark of such a shell (env -i boggart ...).
-M.PERSON_SWITCHES = { test = { "--accept-drop", "--clear-tamper" }, criteria = { "tests_may_change=" } }
+M.PERSON_SWITCHES = { test = { "--accept-drop", "--clear-tamper", "--quarantine-approve" }, criteria = { "tests_may_change=" } }
 function M.person_only(command)
   if type(command) ~= "string" then return nil end
   local left = 200

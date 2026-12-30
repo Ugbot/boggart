@@ -3,6 +3,8 @@
 --
 --   test_run{ profile, suites, labels, mode, jobs, list }   run the manifest
 --   test_run{ criterion = N }                              prove one criterion
+--   test_run{ until_fail = { id, n } }                     hunt one flaky test
+--   test_run{ quarantine = { test, ... } }                 propose, never approve
 --   test_run{ init = true }                                write a draft manifest
 --
 -- The same runner `boggart test` and `boggart tracker prove` drive, so what the
@@ -100,6 +102,8 @@ function M.run(a, ctx)
     return "wrote " .. path .. ": a draft inferred from what is at the root; review it, then commit it\n" .. text
   end
 
+  if a.until_fail ~= nil or a.quarantine ~= nil then return M.one_test(a, ctx) end
+
   if a.remote then
     if a.criterion ~= nil and a.criterion ~= "" then
       -- a criterion's result is recorded as the runner's; a remote verdict
@@ -138,6 +142,33 @@ function M.run(a, ctx)
   if a.list then return text end
   local status = ({ [0] = "pass", "fail", "inconclusive", "infra" })[code] or "inconclusive"
   return string.format("status: %s (exit %d)\n%s", status, code, text)
+end
+
+-- until_fail and quarantine: both are about one test of this checkout.
+function M.one_test(a, ctx)
+  local want = a.until_fail or a.quarantine
+  if a.until_fail and a.quarantine or type(want) ~= "table" then
+    return "Error: until_fail is { id, n } and quarantine { test, owner, ticket, days, reason }, one of them at a time"
+  end
+  if a.remote or a.list or a.mode == "gate" or (a.criterion ~= nil and a.criterion ~= "") or list_of(a.suites) or list_of(a.labels) then
+    return "Error: until_fail and quarantine name their own test; drop remote, list, mode, criterion, suites and labels"
+  end
+  local testrun = require("testrun")
+  local m, err = testrun.load((root_of(a, ctx)))
+  if not m then return "Error: manifest: " .. tostring(err) end
+  if a.until_fail then
+    local r, uerr = require("testrun.cli").until_fail(m, { id = want.id, n = want.n or 20 }, ctx.run_opts)
+    if not r then return "Error: " .. uerr end
+    return string.format("status: %s\n%s", r.status, testrun.until_fail_text(r))
+  end
+  local q = require("testrun.quarantine")
+  local p, perr = testrun.plan(m, {})
+  if not p then return "Error: " .. tostring(perr) end
+  local okq, e, qerr = pcall(q.propose, p, { test = want.test, owner = want.owner, ticket = want.ticket, days = want.days,
+                                             reason = want.reason, by = "agent" })
+  if not okq then return "Error: the quarantine list cannot be written: " .. tostring(type(e) == "table" and e.code or e) end
+  if not e then return "Error: " .. tostring(qerr) end
+  return q.line(e) .. "\n" .. q.PENDING:format(e.id)
 end
 
 -- remote(args, ctx) -> verdict table from testrun.remote.call: status, exit,
@@ -190,6 +221,13 @@ M.tool = {
       jobs = { type = "integer", description = "suites at once (default 1)" },
       list = { type = "boolean", description = "print the plan and run nothing" },
       criterion = { type = "integer", description = "tracker criterion id: run its test_ref and record the result" },
+      until_fail = { type = "object", description = "run one test up to n times and stop at the first failure, to find a flake",
+        properties = { id = { type = "string", description = "<suite>::<test>" },
+                       n = { type = "integer", description = "most runs (default 20, at most 1000)" } }, required = { "id" } },
+      quarantine = { type = "object", description = "propose that a known-bad test runs without gating for a while; nothing changes until a person approves it",
+        properties = { test = { type = "string", description = "<suite>::<test>" }, owner = { type = "string" }, ticket = { type = "string" },
+                       days = { type = "integer", description = "1 to 90" }, reason = { type = "string" } },
+        required = { "test", "owner", "ticket", "days", "reason" } },
       init = { type = "boolean", description = "write a draft boggart.tests.lua at root (default: the working directory) inferred from its files; runs nothing" },
       root = { type = "string", description = "project root (default: nearest boggart.tests.lua upward)" },
       remote = { type = "boolean", description = "run on a registered remote backend instead of this machine (it tests the pushed commit); infra when none is registered" },

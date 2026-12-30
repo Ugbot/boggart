@@ -38,6 +38,7 @@
 #ifndef _WIN32
 #include <regex.h>
 #include <glob.h>
+#include <signal.h>
 #endif
 #ifdef __APPLE__
 #include <errno.h>
@@ -534,6 +535,20 @@ static int l_caps(lua_State *L) {
   if (boggart_jail_backend()) { lua_pushstring(L, boggart_jail_backend()); lua_setfield(L, -2, "jail"); }
   /* Landlock's ABI decides what a Linux jail can hold (TCP ports from 4). */
   if (boggart_jail_abi() > 0) { lua_pushinteger(L, boggart_jail_abi()); lua_setfield(L, -2, "jail_abi"); }
+#ifndef _WIN32
+  /* The limits `boggart exec-limits` can hold a child to (src/ljail.c), and the
+   * signals two of them kill with. */
+  lua_newtable(L);
+  lua_pushboolean(L, 1); lua_setfield(L, -2, "cpu");
+  lua_pushboolean(L, 1); lua_setfield(L, -2, "nofile");
+  lua_pushboolean(L, 1); lua_setfield(L, -2, "fsize");
+#ifndef __APPLE__
+  lua_pushboolean(L, 1); lua_setfield(L, -2, "as");
+#endif
+  lua_setfield(L, -2, "rlimits");
+  lua_pushinteger(L, SIGXCPU); lua_setfield(L, -2, "SIGXCPU");
+  lua_pushinteger(L, SIGXFSZ); lua_setfield(L, -2, "SIGXFSZ");
+#endif
   lua_pushinteger(L, 15); lua_setfield(L, -2, "SIGTERM");
   lua_pushinteger(L, 9);  lua_setfield(L, -2, "SIGKILL");
   return 1;

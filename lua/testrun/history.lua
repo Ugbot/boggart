@@ -21,10 +21,11 @@ local git = function(root, args) return require("testrun.verdict").git(root, arg
 
 local function store() return require("runstore").tests end
 
-function M.open(plan, cell, sha)
-  if not (bog and bog.db) or type(plan.root) ~= "string" then return nil end
-  if sha == nil then sha = require("testrun.verdict").git_state(plan.root) end
-  local root = require("uv").fs_realpath(plan.root) or plan.root
+-- project(root[, sha]) -> the key every checkout of a repository shares, the
+-- real root, HEAD
+function M.project(root, sha)
+  if sha == nil then sha = require("testrun.verdict").git_state(root) end
+  root = require("uv").fs_realpath(root) or root
   local project = root
   if sha then
     -- The common dir is one per repository, whichever worktree this is; the
@@ -33,6 +34,13 @@ function M.open(plan, cell, sha)
     local prefix = git(root, { "rev-parse", "--show-prefix" })
     if common and prefix then project = common:gsub("%s+$", "") .. "\0" .. prefix:gsub("%s+$", "") end
   end
+  return project, root, sha
+end
+
+function M.open(plan, cell, sha)
+  if not (bog and bog.db) or type(plan.root) ~= "string" then return nil end
+  local project, root
+  project, root, sha = M.project(plan.root, sha)
   return setmetatable({ root = root, project = project, sha = sha or nil, cell = tostring(cell or ""), plan = plan,
                         ancestors = {} }, M)
 end
@@ -94,7 +102,7 @@ function M:record(v)
   for _, s in ipairs(self.plan.suites or {}) do specs[s.name] = s end
   for _, e in ipairs(v.suites == json.array and {} or v.suites) do
     local sel = self:selector(specs[e.name] or e)
-    if e.verdict == "pass" and not e.flaky and e.expect ~= "fail" then
+    if e.verdict == "pass" and not e.flaky and e.rule ~= "quarantined" and e.expect ~= "fail" then
       store().add_green(self.project, sel, { root = self.root, sha = self.sha, dirty = v.dirty == true, run_id = v.run_id,
                                              collected = require("testrun.verdict").collected(e) })
     end

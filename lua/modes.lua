@@ -191,7 +191,7 @@ end
 local TAKES_WORDS = { swarm = true, bmux = true, models = true, tracker = true, story = true,
   config = true, thread = true, threads = true, export = true, role = true, team = true,
   auth = true, store = true, keys = true, connect = true, service = true, mcp = true,
-  ctl = true, ssh = true, jail = true, ["extension-host"] = true }
+  ctl = true, ssh = true, jail = true, ["exec-limits"] = true, ["extension-host"] = true }
 local PROSE = {}
 for w in ("the a an this that these those my our your all every some to for in on if and how why "
   .. "what when where which is are it whether"):gmatch("%S+") do PROSE[w] = true end
