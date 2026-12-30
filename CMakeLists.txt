@@ -1112,6 +1112,10 @@ add_test(NAME headless COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURR
 # waiting on its subprocess; the jail cases (BSWARM-34) and mcp_add (BSWARM-24)
 # each add more, so 120 and then 180 s left no room.
 set_tests_properties(headless PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 240)
+# swarm_resume: kill a real `boggart swarm` in a worker's turn and resume it
+# (BSWARM-112).
+add_test(NAME swarm_resume COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/swarm_resume BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/swarm_resume.lua)
+set_tests_properties(swarm_resume PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 240)
 # `boggart update` / `uninstall` against a file:// feed (lua/update.lua,
 # BMUX-173): install, check, refuse tampered releases, update, roll back.
 add_test(NAME update_e2e COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/update_e2e BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/update_e2e.lua)

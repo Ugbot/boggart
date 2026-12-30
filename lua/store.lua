@@ -1797,6 +1797,35 @@ function M.thread_set_status(id, status)
   return bog.db:run("UPDATE sessions SET status=?, updated=? WHERE id=?", { status, now(), id })
 end
 
+-- thread_claim(id, status) -> bool: this process takes over a thread at rest in
+-- `status`. One statement, so of two processes that resume the same thread at
+-- once one gets it and the other is told it did not.
+function M.thread_claim(id, status)
+  local pid, host, started = owner_of("running")
+  local r = bog.db:run("UPDATE sessions SET status='running', updated=?, owner_pid=NULLIF(?,-1), "
+    .. "owner_host=NULLIF(?,''), owner_started=NULLIF(?,'') "
+    .. "WHERE id=? AND COALESCE(status,'')=? AND (status IS NOT 'running' OR owner_pid IS NULL)",
+    { now(), pid or -1, host or "", started or "", id, status or "" })
+  return r ~= nil and r.changes == 1
+end
+
+-- The newest coordinator of this project whose swarm was cut off (reap_orphans
+-- marks it). -> id | nil
+function M.swarm_unfinished(project)
+  local p = proj_or_global(project or require("project").current())
+  local r = bog.db:query("SELECT id FROM sessions WHERE parent_id IS NULL "
+    .. "AND status='interrupted' AND messages<>'[]' "
+    .. "AND CASE WHEN json_valid(spec) THEN json_extract(spec,'$.agent')='coordinator' END "
+    .. "AND COALESCE(project,'')=? "
+    .. "ORDER BY updated DESC, id DESC LIMIT 1", { p or "" })[1]
+  return r and r.id
+end
+
+-- A thread's children, oldest first, without their transcripts.
+function M.thread_children(id)
+  return bog.db:query("SELECT id,title,status FROM sessions WHERE parent_id=? ORDER BY id", { id })
+end
+
 -- ---- credentials -----------------------------------------------------------
 -- Deliberately NOT here. Credentials live in src/lauth.c, in their own 0600
 -- file, precisely so they are not in this database -- the `sql` tool can read

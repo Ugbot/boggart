@@ -1191,8 +1191,17 @@ end
 -- body is the child's own turn, and every verify FUNCTION and finally gates
 -- what it hands back. A skill's code `run` is not used here: its input is the
 -- skill's own args, and the child's input is a task in prose. Unknown names
--- are skipped (new_agent has already refused them).
-function M.unit(names, body)
+-- are skipped (new_agent has already refused them). opts.resumed: the child
+-- is in the middle of its work, so a before gathers its facts again and no
+-- longer answers in its place ("nothing to do" was judged when it started).
+function M.unit(names, body, opts)
+  local function setup(fn)
+    if not (fn and opts and opts.resumed) then return fn end
+    return function(ctx)
+      local pre = fn(ctx)
+      return type(pre) == "table" and { set = pre.set } or nil
+    end
+  end
   local callable = require("callable")
   local set = {}
   for _, n in ipairs(names or {}) do set[n] = true end
@@ -1203,11 +1212,12 @@ function M.unit(names, body)
     local sk = M.load(n)
     if sk then
       if sk.before or sk.finally then
-        node:attach({ name = n, before = sk.before, finally = sk.finally }); any = true
+        node:attach({ name = n, before = setup(sk.before), finally = sk.finally }); any = true
       end
       for _, c in ipairs(sk.components or {}) do
         local copy = {}
         for k, v in pairs(c) do if k ~= "run" then copy[k] = v end end
+        copy.before = setup(copy.before)
         node:attach(copy); any = true
       end
       if type(sk.verify) == "function" then node:attach(verify_component(n, sk.verify)); any = true end

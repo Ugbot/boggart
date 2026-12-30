@@ -343,6 +343,28 @@ do
     "saved_paths lists every file written, in order, and no failed write")
 end
 
+-- ===== 10. a child resumed in the middle of its work =========================
+-- Its befores gather their facts again, but one that would answer "nothing to
+-- do" (the conflicts it was to resolve are resolved) does not end it there.
+do
+  local ran, facts, closed
+  skill("__u_mid", {
+    description = "may have nothing to do", instructions = "x",
+    before = function() return { done = "nothing to do", set = { fact = "f" } } end,
+    finally = function() closed = true end,
+  })
+  local function unit(opts)
+    ran, facts, closed = nil, nil, nil
+    return bog.skills.unit({ "__u_mid" }, function(_, ctx) ran, facts = true, ctx.fact; return "worked" end, opts):result({})
+  end
+  local res = unit()
+  ok(not ran and res.value == "nothing to do", "a new child is answered by its before")
+  res = unit({ resumed = true })
+  ok(ran and res.value == "worked", "a resumed one goes on with its turn")
+  eq(facts, "f", "with the facts the before found")
+  ok(closed, "and its finally runs")
+end
+
 if bog.db then bog.db:close() end
 sys.rmtree(bog.userdir)
 io.write(string.format("\n%d passed, %d failed\n", passed, failed))

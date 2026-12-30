@@ -1063,8 +1063,11 @@ end
 -- gain tool results) to the end.
 local post_tail
 if cfg.live_transcript then
-  local sent, checkpoint = 0, run_opts.checkpoint
+  local sent, held, checkpoint = 0, nil, run_opts.checkpoint
   post_tail = function(save)
+    -- a compaction puts a new list in place of the old one: all of it goes,
+    -- or the owner would keep the old messages under the new last one
+    if sess.messages ~= held then sent, held = 0, sess.messages end
     local from = math.max(1, math.min(sent, #sess.messages))
     local tail = {}
     for i = from, #sess.messages do tail[#tail + 1] = sess.messages[i] end
@@ -1543,6 +1546,21 @@ local function plain(v, depth)
   return out
 end
 
+-- lay_tail(msgs, from, tail) -> msgs: a live_transcript event laid over the
+-- owner's copy, in place. A message that says the same keeps its table: the
+-- session log (sessionlog.sync) tells a rewritten transcript by its tables, and
+-- would store the whole conversation again for one that was not.
+function M.lay_tail(msgs, from, tail)
+  local json = require("json")
+  local old = {}
+  for i = #msgs, from, -1 do old[i], msgs[i] = msgs[i], nil end
+  for k, m in ipairs(tail) do
+    local was = old[from + k - 1]
+    msgs[#msgs + 1] = (was ~= nil and json.encode(was) == json.encode(m)) and was or m
+  end
+  return msgs
+end
+
 -- The actor's session state (sess_state in COORD_SRC) onto the owner's.
 local function take_state(S, st)
   if type(st) ~= "table" then return end
@@ -1724,10 +1742,7 @@ function M.session_turn(S, text, on_text, opts, wopts)
         -- the session follows the turn, so a cancel or a drain mid-turn
         -- repairs and stores what was really said, and the owner's own
         -- checkpoint persists it as run_on's would on main
-        local msgs = S.messages or {}
-        for i = #msgs, ev.from, -1 do msgs[i] = nil end
-        for _, m in ipairs(ev.tail) do msgs[#msgs + 1] = m end
-        S.messages = msgs
+        S.messages = M.lay_tail(S.messages or {}, ev.from, ev.tail)
         take_state(S, ev.state)
         if ev.save and opts.checkpoint then pcall(opts.checkpoint) end
       elseif ev.kind == "event" and type(ev.name) == "string" then

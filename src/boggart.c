@@ -622,6 +622,7 @@ static void print_core_help(void) {
         "      --sandbox-network <p>  jailed commands' network: loopback (default) | deny | allow\n"
         "      --resume [id]          resume a saved session (bare: the newest); with -p or\n"
         "                             --headless the prompt continues it (unknown id: exit 2)\n"
+        "                             swarm: go on with one that was cut off\n"
         "      --eval <file.lua>      run a Lua file in the harness\n"
         "      --tui                  full-screen UI (the cTUI: transcript + agents pane)\n"
         "      --no-color             no colour (as NO_COLOR=1)\n"

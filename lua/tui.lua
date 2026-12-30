@@ -1231,7 +1231,7 @@ function M.run(opts)
     -- pane joins that server's Fleet as an attached agent (BMUX-162)
     st.bridge = require('tui.agentbridge').attach(st) or require('tui.fleetattach').attach(st)
     draw(st)
-    if type(opts.prompt) == "string" and opts.prompt:match("%S") then
+    if (type(opts.prompt) == "string" and opts.prompt:match("%S")) or opts.go_on then
       local reply = run_turn(st, opts.prompt)
       while reply do reply = run_turn(st, reply) end
       gate.sync(st)

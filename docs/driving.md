@@ -25,6 +25,35 @@ them it is refused and reported.
 is for people. `--deadline S` bounds it. Exit codes: 0 done, 1 failed, 2 bad
 flags, 3 a gated call was refused.
 
+## A task for several agents: `boggart swarm`
+
+`boggart swarm -p "TASK"` gives the task to a coordinator, which may start other
+agents; the run ends when all of them have. It exits 1 when any agent failed.
+
+### A swarm that was cut off
+
+`boggart swarm --resume` goes on with the newest swarm of this project that was
+cut off, because its process was killed; `--resume ID` names one. The coordinator and every worker that had not
+finished go on under the same ids, from their stored transcripts, with the
+limits they were started with (tools, permissions, sandbox, what they must
+deliver).
+
+- With `-p TEXT`, the text is a new message to the resumed coordinator. Without
+  it, the coordinator goes on with the turn that was cut off, and at a terminal
+  you then have its prompt.
+- No tool call is run a second time. One that was waiting for an approval still
+  waits for it. One that had started, and may have changed something, is given
+  to the model as "outcome unknown". One that had not started, or only reads, is
+  given as "not executed".
+- An answer a worker had given and the coordinator had not read still reaches it.
+- `deadline_s`, `budget` and `budget_usd` count again from the resume.
+- A worker run by another program (`backend`) or on another machine is not
+  continued, nor is one started by a version of Boggart that did not store its
+  limits. The coordinator is told that it failed, and why.
+- With nothing to go on with it says so, exits 2 and starts nothing. So does an
+  id that is not a swarm's, or a swarm another process is running. A finished
+  swarm named by its id takes a new message.
+
 ## A running serve
 
 `boggart serve` listens on loopback, or on a private unix socket with

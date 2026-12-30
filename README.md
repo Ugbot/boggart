@@ -83,7 +83,9 @@ default for unattended runs and off for interactive ones
 Every conversation runs on the same scheduler, so any chat can hand work to
 sub-agents and wait for them. Each has its own transcript, mailbox, skills and
 permitted tools. They run concurrently, message each other over an internal bus,
-and are journalled so an interrupted swarm can resume. The built-in agents are a
+and are journalled so an interrupted swarm can resume: `boggart swarm --resume`
+goes on with the same coordinator and its unfinished workers, from their saved
+transcripts ([how](docs/driving.md#a-swarm-that-was-cut-off)). The built-in agents are a
 coordinator, planner, researcher, coder and critic. The cap is 16 at once unless
 you set `BOGGART_MAX_AGENTS`. Children can also run on
 [your other machines](docs/machines.md), with their approvals and their work

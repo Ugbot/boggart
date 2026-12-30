@@ -221,6 +221,55 @@ ok(#SP.messages == 2 and lastp.role == "assistant",
   "the session keeps what the checkpoint left: it ends on the unanswered call (" .. #SP.messages .. ")")
 ok(saves >= 1, "the checkpoint ran on main")
 
+-- ---- what a checkpoint stores after a compaction --------------------------------
+-- A compaction puts a new, shorter list in place of the transcript. The copy
+-- the owner stores as the turn goes has to follow it, or a process that dies
+-- before the turn ends leaves the old messages with the new last one after them.
+bog.api.actor_setup = TOOLS .. [=[
+local round = 0
+bog.api.maybe_compact = function(sess)
+  if round == 1 then
+    local n = #sess.messages
+    sess.messages = { { role = "user", content = "THE SUMMARY" }, sess.messages[n - 1], sess.messages[n] }
+  end
+end
+return { stream = function(_, sink)
+  round = round + 1
+  if round < 3 then
+    return { role = "assistant", content = { { type = "tool_use", id = "k" .. round,
+      name = "probe", input = { tag = "k" .. round } } }, usage = {} }, "tool_use"
+  end
+  if sink then sink("compacted") end
+  return { role = "assistant", content = { { type = "text", text = "compacted" } }, usage = {} }, "end_turn"
+end }
+]=]
+bog.new_session(); local SC = bog.session
+for i = 1, 3 do
+  SC.messages[#SC.messages + 1] = { role = "user", content = "old question " .. i }
+  SC.messages[#SC.messages + 1] = { role = "assistant", content = "old answer " .. i }
+end
+local stored, errc = {}, nil
+bog.sched.add("front:compact", coroutine.create(function()
+  local okr, e = pcall(bog.api.run_on, SC, "go on", nil, { tools = function() return {} end,
+    run_tool = function(name, input) return bog.tools.run(name, input) end,
+    checkpoint = function() stored[#stored + 1] = json.encode(SC.messages) end })
+  errc = (not okr) and e or nil
+end))
+local tc0 = os.time()
+bog.sched.run({ should_stop = function()
+  return bog.sched.by_id["front:compact"] == nil or os.time() - tc0 > 20
+end })
+ok(errc == nil, "the compacted turn finished (" .. tostring(errc) .. ")")
+local after, mixed = 0, nil
+for _, m in ipairs(stored) do
+  if m:find('"k2"', 1, true) then
+    after = after + 1
+    if m:find("old question", 1, true) or not m:find("THE SUMMARY", 1, true) then mixed = mixed or m end
+  end
+end
+ok(after >= 2, "the turn was stored as it went on after the compaction (" .. after .. ")")
+ok(mixed == nil, "and what was stored is the compacted transcript (" .. tostring(mixed) .. ")")
+
 -- ---- an actor that dies before it reports ---------------------------------------
 bog.api.actor_setup = 'error("setup blew up")'
 bog.new_session(); local S3 = bog.session

@@ -521,8 +521,14 @@ function M.new_agent(p)
     local s = bog.store.sess_load(p.resume_id)
     if s then
       id, resumed_messages = s.id, s.messages or {}
-      model = s.model or model
-      if s.model then route = require("route").resolve(s.model) end
+      -- keep_model: the caller named the model this row goes on with (a
+      -- child's spawn may name a preset, of which the row holds only the
+      -- model id; a person may resume with --model). A route to the model the
+      -- row names is kept as well: it knows the endpoint, the id alone may not.
+      if s.model and s.model ~= model and not (p.keep_model and p.model) then
+        model = s.model
+        route = require("route").resolve(s.model)
+      end
       pcall(bog.store.thread_save, id, { status = "running" })
     end
   end
@@ -1024,8 +1030,16 @@ local function actor_turn(rec, task, sink)
     -- own: asked and counted under the child's session, as on main
     relay = { "model:usage" }, gate_session = s.id,
     on_log = function(t) bog.log(t, rec.id) end,
+    -- The transcript is stored as the turn goes, as run_on stores it on main:
+    -- a call's intent is on its row before the call runs, so a process that
+    -- dies in this turn leaves what an agent needs to go on (swarmresume).
+    -- With no scheduler actor to wait on, it is stored as the news arrives.
+    live_transcript = true, checkpoint_fn = yieldable and o.checkpoint or nil,
     on_event = function(ev)
       if ev.kind == "text" and ev.text then sink(ev.text)
+      elseif ev.kind == "transcript" and type(ev.tail) == "table" and math.type(ev.from) == "integer" then
+        s.messages = workers.lay_tail(s.messages or {}, ev.from, ev.tail)
+        if ev.save and o.checkpoint then o.checkpoint() end
       elseif ev.kind == "event" and ev.name == "model:usage" then
         local data = type(ev.data) == "table" and ev.data or {}
         if s.id ~= nil then data.session = s.id end
@@ -1056,7 +1070,7 @@ local function actor_turn(rec, task, sink)
   actor_turns[rec.id] = nil
   c:close()
   if c.err then return false, c.err end
-  if type(c.messages) == "table" then s.messages = c.messages end
+  if type(c.messages) == "table" then s.messages = workers.lay_tail(s.messages or {}, 1, c.messages) end
   if o.checkpoint then pcall(o.checkpoint) end
   return true, nil, c.stop
 end
@@ -1072,7 +1086,10 @@ local function attempts(rec, task)
   for attempt = 1, max_attempts do
     local buf = {}
     local ran, _msg, _stop
-    if rec.foreign then
+    if rec.answered then
+      -- cut off after its last reply and before anyone judged it: judged now
+      ran, buf[1], rec.answered = true, rec.answered, nil
+    elseif rec.foreign then
       ran, _msg, _stop = pcall(require("foreignagent").run, rec, task)
       if ran then buf[1] = _msg end
     elseif M.on_actor(rec) then
@@ -1145,12 +1162,12 @@ local function unit_attempts(rec, task)
     turn = table.pack(attempts(rec, task))
     if not turn[1] then error(turn[3] or "the agent failed", 0) end
     return turn[2]
-  end)
+  end, { resumed = task == nil })
   -- Code compiled for this shape and promoted (lua/costledger.lua) answers
   -- ahead of the model as a prefer before: an answer it declines, raises on
   -- or that fails a skill's verify still reaches the model.
   local shape, eq = rec.task_shape, require("equivalence").shared()
-  if shape and eq:promoted_code(shape) then
+  if shape and task ~= nil and eq:promoted_code(shape) then
     node:attach({ name = "compiled", prefer = true, before = function(ctx)
       local code = eq:promoted_code(shape)
       local v = code and code({ task = ctx.args and ctx.args.task })
@@ -1333,9 +1350,8 @@ function M.fork_parent(id)
   return nil
 end
 
--- Spawn a child actor; returns its id immediately (it runs when the scheduler
--- next resumes it).
-function M.spawn(p)
+-- However a spawned agent's actor stops, its row and its slot are settled.
+local function watch_stops()
   if not M.lifecycle_sub then
     M.lifecycle_sub=require('events').on('swarm:actor_stopped',function(_,ev)
       local rec=M.live_recs[ev.id]
@@ -1350,6 +1366,38 @@ function M.spawn(p)
         ev.reason=='killed' and 'cancelled' or 'failed', ev.detail or ev.reason) end)
     end)
   end
+end
+
+-- The call that made this child, kept on its row (sessions.spec) so a swarm
+-- that is cut off can go on with it (lua/swarmresume.lua) under the same
+-- limits: everything the caller gave, not a list of what matters. A child
+-- given something that cannot be stored as it is says so and is not resumed,
+-- rather than being resumed without it. A model given as a table may carry a
+-- credential in its headers, so it is not stored either.
+local function keep_spawn(rec, p, task)
+  local args = {}
+  for k, v in pairs(p) do args[k] = v end
+  args.parent_id, args.task = nil, task
+  local cannot
+  if p.foreign then cannot = "another program ran it (" .. tostring(p.foreign.backend) .. ")"
+  elseif type(p.model) == "table" then cannot = "its model was given as a table, which is not stored" end
+  local spec = { agent = p.agent, skills = rec.skills, spawn = cannot and { cannot = cannot } or args }
+  if not pcall(bog.json.encode, spec) then
+    spec.spawn = { cannot = "it was started with settings that cannot be stored" }
+  end
+  pcall(bog.store.thread_save, rec.id, { spec = spec })
+end
+
+-- Start a child's record on the scheduler: it runs when that next resumes it.
+function M.start(rec, task)
+  watch_stops()
+  rec.spawned = true
+  bog.sched.add(rec.id, coroutine.create(function() M._run(rec, task) end))
+end
+
+-- Spawn a child actor; returns its id immediately (it runs when the scheduler
+-- next resumes it).
+function M.spawn(p)
   -- Spawned in a thread's turn: the child is a thread of its own, with its
   -- own worktree when asked (BMUX-206, BMUX-148). Prepared before the agent
   -- so a refused worktree refuses the spawn.
@@ -1362,7 +1410,6 @@ function M.spawn(p)
     kids.abandon(kid, rec)
     error(rec, 0)
   end
-  rec.spawned=true
   if kid then
     rec.parent_thread = kid.parent_thread
     kids.started(kid, rec)
@@ -1379,8 +1426,8 @@ function M.spawn(p)
       .. (okj and shape or "{}")
       .. "\nProse before it is fine; the object must be last."
   end
-  local co = coroutine.create(function() M._run(rec, task) end)
-  bog.sched.add(rec.id, co)
+  keep_spawn(rec, p, task)
+  M.start(rec, task)
   bog.log(string.format("spawned agent %d (%s): %s", rec.id, p.agent or "agent",
     (p.task or ""):gsub("%s+", " "):sub(1, 60)))
   return rec.id
