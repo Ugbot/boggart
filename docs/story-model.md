@@ -15,6 +15,11 @@ through `require("story")`, which exposes `register` (the tool), `command`
 broken or removed module costs `/story` and nothing else. It can be overlaid
 file by file from `~/.boggart/lua/story/`.
 
+**Which books.** `/story` and `story book list` show the book in the working
+directory (a folder with `.boggart/story.json`, which `/story book init` writes)
+and every project whose root holds a book. A book you want listed from anywhere
+needs a project: `/project new <name> <folder>`.
+
 **Who is the author.** A write is applied as canon only when a person made
 it: `/story` typed at the prompt, or `boggart story` run from a person's
 shell. The `story` tool always proposes. So does `boggart story` when the

@@ -152,6 +152,8 @@ function M.resolve(spec)
         return nil, "project '" .. spec .. "' has no " .. M.MANIFEST .. " in its roots (story book init)"
       end
     end
+    local here = try_root(sys.cwd())
+    if here and here.name == spec then return here end
     return nil, "no book called '" .. spec .. "'"
   end
   for _, r in ipairs(default_roots()) do
@@ -161,19 +163,23 @@ function M.resolve(spec)
   return nil, "no book here: open a book's project, pass book=<name or path>, or run story book init"
 end
 
--- Every book boggart knows: projects whose roots hold a manifest.
+-- Every book boggart knows: projects whose roots hold a manifest, and the one
+-- in the working directory, which is a book before it is anybody's project.
 function M.list()
-  local out = {}
-  local okp, proj = pcall(require, "project")
-  if not (okp and proj.list) then return out end
+  local out, seen = {}, {}
+  local proj = require("project")
   for _, p in ipairs(proj.list()) do
     for _, r in ipairs(p.roots or {}) do
       if sys.stat(r .. "/" .. M.MANIFEST) == "file" then
         local b = M.load(r, p.name)
-        if b then out[#out + 1] = b end
+        if b then out[#out + 1] = b; seen[proj.canon(r) or r] = true end
         break
       end
     end
+  end
+  local cwd = sys.cwd()
+  if sys.stat(cwd .. "/" .. M.MANIFEST) == "file" and not seen[proj.canon(cwd) or cwd] then
+    out[#out + 1] = M.load(cwd)
   end
   table.sort(out, function(a, b) return a.name < b.name end)
   return out

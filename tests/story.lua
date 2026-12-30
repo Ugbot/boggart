@@ -162,6 +162,30 @@ has(init, "2 chapters", "init proposes a flat manifest that finds the chapters")
 iserr(T{ noun = "book", action = "init", path = ib }, "init refuses to overwrite")
 has(T{ noun = "book", action = "init", path = S, dry_run = true }, "Error:", "init on a book with a manifest refuses even a dry run")
 
+-- ---- a new book is listed where it was made ------------------------------------------------------------
+do
+  local uv, back = require("uv"), sys.cwd()
+  local nb = fresh_dir("newbook")
+  sys.mkdir_p(nb .. "/chapters")
+  local f = io.open(nb .. "/chapters/01.md", "wb"); f:write("# One\n\nIt began.\n"); f:close()
+  uv.chdir(nb)
+  local name = nb:match("([^/]+)$")
+  hasnt(sv.command("", 200), name, "a folder with no manifest is not a book")
+  sv.command("book init", 200, { author = true })
+  has(sv.command("", 200), name, "/story lists the book /story book init just made here")
+  has(T{ noun = "book", action = "list" }, name, "and so does book list")
+  has(sv.command("chapters " .. name, 80), "1 chapters", "the name it is listed under finds it")
+  -- as a project's root it is that project's book, once
+  local P = require("project")
+  assert(P.create("newbook-proj", { nb }))
+  local n = 0
+  for _, b in ipairs(sb.list()) do if P.canon(b.root) == P.canon(nb) then n = n + 1; name = b.name end end
+  ok(n == 1 and name == "newbook-proj", "a book that is a project is listed once, by its project: " .. n .. " " .. name)
+  P.delete("newbook-proj")
+  uv.chdir(back)
+  hasnt(sv.command("", 200), nb, "elsewhere it is not listed unless it is a project")
+end
+
 -- ---- views -----------------------------------------------------------------------------------------
 local nav = sv.command("chapters " .. S, 60)
 has(nav, "2 chapters: 1 done, 1 in draft", "navigator summary")
