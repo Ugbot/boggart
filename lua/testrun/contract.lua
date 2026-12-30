@@ -50,19 +50,20 @@ local function root_of(rec)
   return nil
 end
 
--- want(rec) -> { kind, root, explicit } | nil
+-- want(rec) -> { kind, root, explicit, task } | nil
 function M.want(rec)
   if type(rec) ~= "table" then return nil end
   local kind = asked(rec.verify)
   local root = root_of(rec)
+  local task = (type(rec.task_key) == "string" and rec.task_key ~= "") and rec.task_key or nil
   if kind then
     -- Asked for outright: with no checkout named, the nearest manifest up
     -- from the process directory, as `boggart test` would find it.
     root = root or require("testrun.cli").find_root(require("uv").cwd())
-    return { kind = kind, root = root, explicit = true }
+    return { kind = kind, root = root, explicit = true, task = task }
   end
   if os.getenv("BOGGART_RUN_MARKER") or not has_manifest(root) then return nil end
-  return { kind = (rec.task_key ~= nil and rec.task_key ~= "") and "gate" or "quick", root = root }
+  return { kind = task and "gate" or "quick", root = root, task = task }
 end
 
 -- The failing tests, as suite::id, then any failing suite that named none.
@@ -115,6 +116,19 @@ local function run(w, opts)
   end
   if not p then return nil, tostring(perr) end
   local ro = { mode = mode }
+  -- Closing a task: its criteria's tests must have failed where the work began
+  -- (testrun.baseline).
+  if mode == "gate" and w.task then
+    local start = require("testrun.protect").start(w.root)
+    local refs, done = {}, {}
+    if start and start.task == w.task and start.sha then
+      for _, ref in ipairs(start.proven) do done[ref] = true end
+      for _, ref in ipairs(require("tracker_core").test_refs(w.task)) do
+        if not done[ref] then refs[#refs + 1] = ref end
+      end
+    end
+    if #refs > 0 then ro.base_sha, ro.criteria = start.sha, refs end
+  end
   for k, v in pairs(opts or {}) do ro[k] = v end
   local v, info = testrun.test(p, ro)
   return v, info, profile, mode

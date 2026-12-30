@@ -2183,6 +2183,7 @@ list(APPEND BOGGART_LUA_SUITES testrun_verdict)
 # BTEST-30: every manifest field is enforced or stamped unenforced in the verdict
 list(APPEND BOGGART_LUA_SUITES testrun_enforce)
 list(APPEND BOGGART_LUA_SUITES testrun_protect)
+list(APPEND BOGGART_LUA_SUITES testrun_baseline)
 list(APPEND BOGGART_LUA_SUITES testrun_cli)
 list(APPEND BOGGART_LUA_SUITES testrun_infer)
 list(APPEND BOGGART_LUA_SUITES swarmbench)

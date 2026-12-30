@@ -85,6 +85,12 @@ local function cases_of(t)
   return out
 end
 
+-- matches(ref, t) -> true when a test_ref names this verdict test.
+function M.matches(ref, t)
+  for _, c in ipairs(cases_of(t)) do if tf.ref_matches(ref, c) then return true end end
+  return false
+end
+
 -- judge(ref, v) -> "pass" | "fail" | "inconclusive", reason
 function M.judge(ref, v)
   local believed = {}
@@ -93,9 +99,7 @@ function M.judge(ref, v)
   end
   local any, passes, why = false, 0, nil
   for _, t in ipairs(v.tests or {}) do
-    local hit = false
-    for _, c in ipairs(cases_of(t)) do if tf.ref_matches(ref, c) then hit = true; break end end
-    if hit then
+    if M.matches(ref, t) then
       any = true
       if t.status == "fail" or t.status == "error" then
         return "fail", string.format("%s::%s %s", t.suite, t.id, t.status)

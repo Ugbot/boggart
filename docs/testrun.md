@@ -749,8 +749,7 @@ A gate verdict has to come from Boggart's own code. Every `--mode gate` run is g
 `harness_digest` is the sha256 of the version and every baked-in module, in both modes: two runs of one build agree,
 and a build with any other Lua does not.
 
-Not applied yet: F2P/P2P come with the baseline proof; until then `f2p` and `p2p` are `null`. What the tamper guard
-finds is recorded in `tamper` and does not change the status, and `review` is `false`. There are no shards yet, so no merge check.
+Not applied yet: what the tamper guard finds is recorded in `tamper` and does not change the status, and `review` is `false`. There are no shards yet, so no merge check.
 
 ### Files
 
@@ -760,7 +759,7 @@ finds is recorded in `tamper` and does not change the status, and `review` is `f
 |---|---|
 | `verdict.json` | the record below, one JSON object |
 | `merged.junit.xml` | one `<testsuite>` per suite, one `<testcase classname="<suite>" name="<test id>">` per parsed test; a build or suite that did not pass and has no records of its own (timed out, not run, an unbelievable report) is one testcase `build:<name>` or `suite:<name>` under classname `testrun`, with an `<error>` or `<failure>`, so the file is never greener than the verdict. It reads back with `testrun.junit` and `tracker_file.parse_junit` |
-| `testlog.jsonl` | a `run` line, a `step` line per build and suite (each followed by a `rerun` line per failed test run again alone, `ran` naming the tests that process ran), a `test` line per test and a closing `verdict` line. Written when the run ends |
+| `testlog.jsonl` | a `run` line, a `step` line per build and suite (with `tree` `base` for one run at the baseline; each of the others followed by a `rerun` line per failed test run again alone, `ran` naming the tests that process ran), a `test` line per test and a closing `verdict` line. Written when the run ends |
 
 A run stopped by the disk floor creates no run dir, and its verdict writes no files.
 
@@ -804,7 +803,7 @@ The table between the markers is read by `tests/testrun_verdict.lua`, which chec
 | `root` | `string` | the project root |
 | `sha` | `string\|null` | `HEAD` of the root, null when it is not a git work tree |
 | `dirty` | `boolean\|null` | the work tree had changes (tracked or untracked) |
-| `base_sha` | `string\|null` | the baseline commit for F2P/P2P; null until that is built |
+| `base_sha` | `string\|null` | the commit the criteria's tests were compared with (see "Baseline proof"); null without one |
 | `profile` | `string\|null` | the selected profile |
 | `mode` | `enum:loop,gate` | the run's mode |
 | `selection` | `object` | `labels` (the profile's), `suites` and `builds` (names in the plan), when the caller narrowed the plan, `requested` (`suites`, `labels`), and, when the profile shuffled the suites, `order` (the order they started in) |
@@ -829,8 +828,9 @@ The table between the markers is read by `tests/testrun_verdict.lua`, which chec
 | `builds` | `array` | one step entry per build |
 | `suites` | `array` | one step entry per suite |
 | `tests` | `array` | one entry per parsed test |
-| `f2p` | `array\|null` | fail-to-pass results; null until the baseline proof is built |
-| `p2p` | `array\|null` | pass-to-pass results; null until then |
+| `f2p` | `array\|null` | the criteria's tests, `{ ref, suite, id, base, head, red_at_base }`; null when there was no baseline to compare with |
+| `p2p` | `array\|null` | the other tests that passed at the base, `{ suite, id, base, head }`; null when `f2p` is |
+| `baseline` | `object\|null` | the run at `base_sha`: `sha`, `key`, `cached`, `error`, `builds`, `suites`; null when none was asked for |
 | `tamper` | `object\|null` | the protected files at the task's start and what changed since (see "Protected paths"); null when no start was recorded |
 | `review` | `boolean` | a human or judge must look before this counts; false for now |
 | `started` | `integer` | wall clock, Unix seconds, when the run started |
@@ -958,6 +958,33 @@ a child in the checkout would start the same run again, without end.
 The completion record carries the run: `rec.testrun = { status, kind, profile, mode, run_id, digest, failing }` on
 the child, in its `agent:exit` telemetry record and in the result message its parent receives. `digest` is the
 sha256 of the run's `verdict.json` (`testrun.digest`), as `tracker prove` records it.
+
+### Baseline proof
+
+A test that passes shows that a change fixed something only if it did not pass before it. `testrun.test` takes
+`base_sha` and `criteria` (the criteria's `test_ref`s); a child that closes a ticket gets both from its exit contract:
+the commit its worktree was at when its work began, and those of its ticket's criteria that were not proven by then.
+When the run would otherwise pass, the suites holding a criterion's tests, and the builds they need, are run once more
+in a git worktree of that commit, `<run dir>/base` (`lua/testrun/baseline.lua`), with the same commands as now. Then
+
+- a criterion whose tests all passed there (a flake counts as passing) makes the run inconclusive: `test does not
+  prove the fix`. A test that is not there counts as red;
+- a test that passed there and does not pass now, or is gone, makes it inconclusive;
+- so does a criterion no collected test matches, and a base with no result to believe: no such commit, a build that
+  fails there, a suite that ends in an error or a timeout.
+
+The worktree holds what is committed and nothing else. A suite that needs untracked files (`node_modules`, a virtual
+environment inside the checkout, submodules) has to make them in a `build`, or its tests fail at the base for that
+reason and look red. A child whose tests are declared only in a manifest the base does not have gets them counted as
+absent.
+
+The result is kept in the run store under a key of the commit, the builds and suites with their commands, the project
+settings and the admitted environment; the next run with the same key starts nothing at the base and `testlog.jsonl`
+has no `step` line with `tree` `base`. A baseline that failed to give a result is not kept.
+
+The worktree is removed when the baseline is done. A runner that was killed cannot do that, so every run starts by
+removing the runner worktrees of this repository under its run base whose process is gone, with whatever that runner
+left running in them; one whose runner is alive stays.
 
 ### Protected paths
 

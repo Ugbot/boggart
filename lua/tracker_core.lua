@@ -434,13 +434,18 @@ function M.tests_may_change(key)
     { t.id }) ~= nil
 end
 
--- test_refs(key) -> the test_refs of the task's criteria.
-function M.test_refs(key)
+-- test_refs(key[, proven]) -> the test_refs of the task's criteria; proven: only
+-- of those with a passing result that lets the task close.
+function M.test_refs(key, proven)
   if not M.ensure_schema() then return {} end
   local t = task_row(key)
   local out = {}
-  for _, c in ipairs(t and q("SELECT test_ref FROM trk_criteria WHERE task_id = ? AND test_ref <> '' ORDER BY id",
-    { t.id }) or {}) do out[#out + 1] = c.test_ref end
+  for _, c in ipairs(t and q("SELECT test_ref, last_result, source FROM trk_criteria WHERE task_id = ? AND test_ref <> '' ORDER BY id",
+    { t.id }) or {}) do
+    if not proven or (c.last_result == "pass" and (M.PROOF_SOURCES[c.source] or c.source == "legacy")) then
+      out[#out + 1] = c.test_ref
+    end
+  end
   return out
 end
 

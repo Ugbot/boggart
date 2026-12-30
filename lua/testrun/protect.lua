@@ -57,6 +57,17 @@ local function real(root)
   return require("uv").fs_realpath(root) or root
 end
 
+-- Which directory this is: a worktree removed and made again at the same path
+-- is another checkout, and what was recorded for the first says nothing of it.
+-- Linux without statx reports the last change as the birth time, so there it is
+-- the inode alone.
+local function identity(root)
+  local st = require("uv").fs_stat(root)
+  if not st then return "" end
+  local b = sys.caps().name ~= "linux" and st.birthtime or {}
+  return string.format("%s:%s:%s", tostring(st.ino), tostring(b.sec), tostring(b.nsec))
+end
+
 -- ---- what the manifest says ------------------------------------------------------
 
 -- The one `protect = { "a", "b" }` in a manifest's text, or nil when it is not
@@ -102,15 +113,15 @@ end
 -- ---- the task's start ------------------------------------------------------------
 
 -- The recorded start of a checkout: { task, at, sha, globs, files = { {path, sha256} },
--- truncated } | nil.
+-- proven = { test_ref }, truncated } | nil.
 function M.start(root)
   if not (bog and bog.db) then return nil end
   local ok, row = pcall(function() return require("runstore").tests.start(real(root)) end)
   if not ok or not row then return nil end
   local okj, s = pcall(json.decode, row.body)
-  if not okj or type(s) ~= "table" then return nil end
+  if not okj or type(s) ~= "table" or s.dir ~= identity(real(root)) then return nil end
   s.task, s.at = row.task, row.at
-  for _, k in ipairs({ "globs", "files" }) do if s[k] == nil or s[k] == json.array then s[k] = {} end end
+  for _, k in ipairs({ "globs", "files", "proven" }) do if s[k] == nil or s[k] == json.array then s[k] = {} end end
   return s
 end
 
@@ -220,14 +231,21 @@ function M.begin(root, opts)
   if sys.stat(root .. "/" .. MANIFEST) ~= "file" then return nil, "no manifest" end
   local task = tostring(opts.task or "")
   local store = require("runstore").tests
-  local had = store.start(root)
+  local had = M.start(root)
   if had and had.task == task then return true end
   local globs = M.globs(root) or {}
   local files, truncated = collect(root, globs, criterion_files(root, task))
   local list = {}
   for rel, h in pairs(files) do list[#list + 1] = { path = rel, sha256 = h } end
   table.sort(list, function(a, b) return a.path < b.path end)
+  local sha, code = require("ship").git_any(root, { "rev-parse", "--verify", "-q", "HEAD" })
+  local okr, proven = pcall(function() return require("tracker_core").test_refs(task, true) end)
+  if not okr or task == "" then proven = {} end
   store.set_start(root, task, json.encode({
+    dir = identity(root),
+    sha = code == 0 and sha:match("^%x+") or nil,
+    -- criteria an earlier child proved: their tests are green here already
+    proven = #proven > 0 and proven or json.array,
     globs = #globs > 0 and globs or json.array, files = #list > 0 and list or json.array, truncated = truncated,
   }))
   return true

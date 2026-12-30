@@ -70,6 +70,9 @@ M.EXIT = verdict.EXIT
 --                   Without last_green, the run store's history says what each
 --                   suite last collected when green (testrun.history)
 --   opts.history    false: neither read nor add to that history
+--   opts.base_sha, opts.criteria  a commit and the criteria's test_refs: a run
+--                   that would pass must also show that those tests did not
+--                   pass there (testrun.baseline)
 --   opts.accept_drop  true: fewer tests than the last green run is intended;
 --                   what this run collects becomes the new mark
 -- info = { res, paths = {verdict, junit, jsonl} | nil, write_error, summary,
@@ -95,6 +98,9 @@ function test(p, opts)
     local v = verdict.make(p, res, opts)
     return v, { res = nil, summary = report.summary(v, nil) }
   end
+  local rbase = opts.base or (bog and type(bog.userdir) == "string" and bog.userdir ~= "" and bog.userdir .. "/testrun")
+  -- a runner that was killed left its baseline worktree in the repository
+  if rbase and p.root then pcall(require("testrun.baseline").prune, p.root, rbase) end
   local res = sched.run(p, opts)
   local vopts, past = {}, nil
   for k, x in pairs(opts) do vopts[k] = x end
@@ -114,6 +120,12 @@ function test(p, opts)
     if okt then vopts.tamper = t end
   end
   local v = verdict.make(p, res, vopts)
+  -- Only a run that would pass has anything to prove.
+  if opts.base_sha and #(opts.criteria or {}) > 0 and v.status == "pass" then
+    vopts.baseline = require("testrun.baseline").get(p, res, opts)
+    vopts.base_sha = vopts.baseline.sha or opts.base_sha
+    v = verdict.make(p, res, vopts)
+  end
   local info = { res = res, history_error = vopts.history_error }
   if past then
     local okr, rerr = pcall(past.record, past, v)

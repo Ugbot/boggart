@@ -127,6 +127,17 @@ function M.jsonl(v)
       end
     end
   end
+  if not null(v.baseline) then
+    emit({ event = "baseline", sha = v.baseline.sha, key = v.baseline.key, cached = v.baseline.cached,
+           error = v.baseline.error })
+    -- what ran in the base worktree; nothing did when the result was cached
+    for _, kind in ipairs({ "builds", "suites" }) do
+      for _, s in ipairs(v.baseline.cached and {} or list(v.baseline[kind])) do
+        emit({ event = "step", tree = "base", kind = kind == "builds" and "build" or "suite", name = s.name,
+               status = s.status, new = s.new, code = s.code, ms = s.ms })
+      end
+    end
+  end
   for _, t in ipairs(list(v.tests)) do
     emit({ event = "test", suite = t.suite, id = t.id, status = t.status, ms = t.ms })
   end
@@ -176,6 +187,12 @@ end
 function M.evidence_payload(v)
   local p = {}
   for k, x in pairs(v) do if k ~= "tests" and k ~= "secret_ok" then p[k] = x end end
+  -- the tests that stayed green are only counted
+  if not null(v.p2p) then
+    p.p2p, p.p2p_count = {}, #list(v.p2p)
+    for _, t in ipairs(list(v.p2p)) do if t.head ~= "pass" then p.p2p[#p.p2p + 1] = t end end
+    if #p.p2p == 0 then p.p2p = json.array end
+  end
   -- the start hashes can be thousands; start_digest stands for them
   if not null(v.tamper) then
     p.tamper = {}

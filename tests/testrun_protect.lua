@@ -157,6 +157,10 @@ do
     "a manifest that lost its protect still protects what the start did")
   assert(protect.begin(root, { task = "T-2" }))
   ok(#verdict(root).tamper.changed == 0, "another task starts from what is there")
+  sh(base, "mv hashes hashes.old && cp -R hashes.old hashes && echo z >> hashes/tests/test_a.py")
+  ok(protect.compare(root) == nil, "a checkout made again at the same path has no recorded start")
+  assert(protect.begin(root, { task = "T-2" }))
+  ok(#protect.compare(root).changed == 0, "and the same task starts afresh in it")
 end
 
 -- ---- 3. tests_may_change --------------------------------------------------------------

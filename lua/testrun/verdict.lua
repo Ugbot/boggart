@@ -349,6 +349,7 @@ end
 --   opts.last_green   suite name -> tests in its last green run (ratchet)
 --   opts.flaked       suite name -> recorded runs in which it was flaky
 --   opts.sha, opts.dirty, opts.base_sha   override what git reports
+--   opts.baseline     testrun.baseline.get's result, judged against opts.criteria
 --   opts.tamper       what testrun.protect.compare found since the task started
 --   opts.started      wall seconds the run started (default res.started)
 function M.make(plan, res, opts)
@@ -381,7 +382,7 @@ function M.make(plan, res, opts)
     network_enforced = false,
     toolchain = { os = (plan.cell and plan.cell.os) or (plan.host and plan.host.os) or json.null, lua = _VERSION },
     base_sha = opts.base_sha or json.null,
-    f2p = json.null, p2p = json.null, tamper = opts.tamper or json.null, review = false,
+    f2p = json.null, p2p = json.null, baseline = json.null, tamper = opts.tamper or json.null, review = false,
     ms = res.ms or 0,
   }
   local sha, dirty = opts.sha, opts.dirty
@@ -492,6 +493,20 @@ function M.make(plan, res, opts)
         reason(string.format("suite '%s': flaky: %s", e.name, tostring(e.reasons[#e.reasons])))
       end
     end
+    if opts.baseline then
+      local proof = require("testrun.baseline").judge(opts.baseline, opts.criteria or {}, tests)
+      local b = opts.baseline
+      v.baseline = { sha = b.sha or json.null, key = b.key or json.null, cached = b.cached == true,
+                     error = b.error and redact.text(clip(tostring(b.error), M.MESSAGE_BYTES), lits) or json.null,
+                     builds = arr(b.builds), suites = {} }
+      for i, s in ipairs(b.suites) do
+        v.baseline.suites[i] = { name = s.name, status = s.status, new = s.new == true, code = s.code or json.null,
+                                 ms = s.ms or 0, tests = #s.tests }
+      end
+      v.baseline.suites = arr(v.baseline.suites)
+      if not b.error then v.f2p, v.p2p = arr(proof.f2p), arr(proof.p2p) end
+      for _, r in ipairs(proof.reasons) do any.inconclusive = true; reason(r) end
+    end
     status = any.fail and "fail" or any.infra and "infra" or any.inconclusive and "inconclusive" or "pass"
   end
   if v.mode == "gate" and status == "pass" and #overlay > 0 then
@@ -549,6 +564,7 @@ M.FIELDS = {
   { "tests", "array" },
   { "f2p", "array|null" },
   { "p2p", "array|null" },
+  { "baseline", "object|null" },
   { "tamper", "object|null" },
   { "review", "boolean" },
   { "started", "integer" },
