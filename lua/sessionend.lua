@@ -106,7 +106,9 @@ end
 -- studio). Called before the session is replaced, while current_id still
 -- names it.
 function M.leave(reason)
-  return M.finish(M.current_id(), reason)
+  local out, why = M.finish(M.current_id(), reason)
+  if reason == "new" then require("threadmode").hold_session(nil) end
+  return out, why
 end
 
 -- Opening another session ends the one left behind, but only once the open
@@ -116,6 +118,8 @@ end
 function M.switch(to_id, open)
   local from = M.current_id()
   local opened = open(to_id)
+  -- a thread's session keeps the thread's sandbox (lua/threadmode.lua)
+  if opened then require("threadmode").hold_session(to_id) end
   if opened and from ~= nil and from ~= M.current_id() then M.finish(from, "switch") end
   return opened
 end

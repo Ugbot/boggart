@@ -191,6 +191,17 @@ function M.pack_context(floor,parent)
   contexts[handle]={parent=parent or M.current(),state={mode="auto",guards=false,rules={}},pack=floor}
   return handle
 end
+-- A sandbox limit (lua/jail.lua, BSWARM-34): a context that decides no call and
+-- holds the commands run under it to resolve()'s { mode=, network= }, read again
+-- for each command. Children inherit it like any ancestor. agent: it is an
+-- agent's own and not a thread's.
+function M.sandbox_context(resolve,parent,agent)
+  assert(type(resolve)=='function', 'sandbox limit required')
+  local handle={}
+  contexts[handle]={parent=parent or M.current(),state={mode="auto",guards=false,rules={}},sandbox=resolve,
+    sandbox_agent=agent==true}
+  return handle
+end
 -- Trusted host callback only. The initial floor remains an ancestor forever;
 -- current authority is resolved again for every admission (including providers).
 function M.live_context(resolve, initial)
@@ -279,6 +290,17 @@ local function chain(context)
   add(M.current()); add(context)
   return out
 end
+-- sandbox(context) -> the strictest limit of the threads and of the agents over
+-- the context and the running call, each may be nil. Raises when the chain no
+-- longer holds.
+function M.sandbox(context)
+  local thread,agent
+  for _,s in ipairs(chain(context)) do
+    if s.sandbox and s.sandbox_agent then agent=require('jail').narrow(agent,s.sandbox())
+    elseif s.sandbox then thread=require('jail').narrow(thread,s.sandbox()) end
+  end
+  return thread,agent
+end
 -- portable(context[, opts]) -> { {state=, allow=, ask=}, ... } | nil, why
 -- The whole chain of a context as plain data, for a turn that runs on a
 -- worker actor (thread.actor_turn): there the states become one chain of
@@ -289,7 +311,8 @@ end
 -- crosses too, and every link is marked ask=true for the actor to send its
 -- asks back as messages. A link that is code or live and has no plain form (a
 -- follow hook, live authority, a code-mode floor, a quota ledger or usage
--- estimator) still says no: dropping it would let the turn do more.
+-- estimator) still says no: dropping it would let the turn do more. A sandbox
+-- limit goes with the worker's settings instead (workers.coordinator).
 function M.portable(context, opts)
   local ok, states = pcall(chain, context)
   if not ok then return nil, tostring(states) end
@@ -504,7 +527,8 @@ function M.durable_restrictions(context)
       'durable authority unsupported')
     local ledger=s.ledger and assert(require('quota').identity(s.ledger),'durable ledger unsupported')
     out[#out+1]={state=copy(s.state),allow=copy(s.allow),ledger=ledger,
-      scopes=s.policy and require('policy').describe(s.policy).scopes or nil}
+      scopes=s.policy and require('policy').describe(s.policy).scopes or nil,
+      sandbox=s.sandbox and s.sandbox() or nil}
     if s.source then
       local live={}
       for _,k in ipairs({'mode','approve_all','tool_policy','rules','guards','agent_rules','headless'}) do live[k]=copy(s.source[k]) end
@@ -530,6 +554,7 @@ function M.restrict_durable(current, restrictions)
   for _,r in ipairs(restrictions) do
     local ledger=r.ledger and M.durable_ledger(current,r.ledger)
     authority=M.context({state=r.state,allow=r.allow,policy_scopes=r.scopes,ledger=ledger},authority)
+    if r.sandbox~=nil then authority=M.sandbox_context(function() return r.sandbox end,authority,true) end
   end
   return authority
 end

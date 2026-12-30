@@ -137,7 +137,8 @@ function M.start(opts)
         local S
         local turn_actor = "serve:turn:" .. tostring(job.id)
         bog.sched.add(turn_actor, coroutine.create(function()
-          turn.okr, turn.res = bog.try(function()
+          -- held to the thread's own sandbox, whatever the turn starts
+          turn.okr, turn.res = require("threadmode").hold(job, function() return bog.try(function()
             local first = opts.before_first_turn
             if first then opts.before_first_turn = nil; first() end
             if job.replay then return M.replay(job) end
@@ -211,7 +212,7 @@ function M.start(opts)
               return M.run_turn(S, (not job.resume) and job.text or nil,
                 function(chunk) out[#out + 1] = chunk end, opts)
             end)
-          end)
+          end) end)
           turn.done = true
         end))
         local cancelled = false

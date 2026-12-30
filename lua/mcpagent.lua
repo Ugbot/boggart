@@ -207,8 +207,10 @@ tool {
       if not bog.resume_session(tonumber(a.session_id)) then
         return tool_error("not_found", "no session " .. tostring(a.session_id))
       end
+      require("threadmode").hold_session(a.session_id)
     else
       bog.new_session()
+      require("threadmode").hold_session(nil)
     end
     local S = bog.active_session()
     if type(a.model) == "string" and a.model ~= "" then S.model = a.model end

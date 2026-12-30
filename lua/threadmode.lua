@@ -16,6 +16,7 @@
 --   meta.plan_prev_source  perm_mode_source of plan_prev
 --   meta.plan       the newest plan: {text, turn, state = proposed | accepted
 --                   | rejected | superseded, created, decided}
+--   meta.sandbox    {mode, network?}: the thread's own sandbox (see below)
 --
 -- A new thread starts in the mode it is opened with, else the `perm_mode` of
 -- its repository's .boggart/project.json, else none (the process mode).
@@ -29,6 +30,15 @@
 -- thread, as in any other (BMUX-254). A mode set by an authenticated client (POST
 -- /threads {mode}, POST /threads/:id/mode, PATCH) replaces it and is the
 -- thread's mode authority as before.
+--
+-- The sandbox (BSWARM-34). A thread can run its commands in a stricter sandbox
+-- than the serve does, never in a looser one: what a command gets is the
+-- stricter of the two, mode and network apart (lua/jail.lua). It holds for
+-- everything the thread's turns start, the agents they spawn included, here or
+-- on another machine; a thread made by that work gets it as its own
+-- (threadstore), and a fork, a move and a restart keep it. It is read again for
+-- each command, so a change counts from the next one; an agent whose turn runs
+-- on a worker thread takes it at its next turn.
 local M = {}
 
 M.PLAN_MAX = 64 * 1024        -- bytes of plan text kept on the row
@@ -127,7 +137,104 @@ end
 local function emit(row, previous, why)
   local m = M.get(row)
   bog.events.emit("thread:mode", { thread_id = row.id, mode = m or require("json").null,
-    effective = M.effective(row), previous = previous or require("json").null, why = why })
+    effective = M.effective(row), previous = previous or require("json").null, why = why,
+    sandbox = M.sandbox(row) or require("json").null, effective_sandbox = M.effective_sandbox(row) })
+end
+
+-- ---- the thread's own sandbox -------------------------------------------------
+
+-- The thread's own, or nil when it runs in the serve's. One that cannot be read
+-- is the strictest there is.
+function M.sandbox(row)
+  local v = require("jail").limit(meta_of(row).sandbox)
+  if v and (v.mode == nil or v.mode == "off") then v.mode = "read-only" end
+  return v
+end
+
+-- What the thread's commands run under: {mode, network, source}, or with
+-- `refused` when none of them can run.
+function M.effective_sandbox(row) return require("jail").effective(M.sandbox(row)) end
+
+-- valid_sandbox(v) -> {mode, network?} | nil, why: what a client may give a
+-- thread, "read-only" or {mode = "read-only", network = "deny"}.
+function M.valid_sandbox(v)
+  local jail = require("jail")
+  if type(v) == "string" then v = { mode = v } end
+  if type(v) ~= "table" then return nil, "a sandbox is a mode name or {mode, network?}" end
+  for k in pairs(v) do
+    if k ~= "mode" and k ~= "network" then return nil, "unknown sandbox field " .. tostring(k) end
+  end
+  if v.mode == "off" then
+    return nil, "a thread's own sandbox only narrows the serve's; \"process\" takes it away"
+  end
+  if type(v.mode) ~= "string" or not jail.MODES[v.mode] then
+    return nil, "unknown sandbox mode " .. tostring(v.mode) .. " (workspace-write, read-only or process)"
+  end
+  if v.network ~= nil and not jail.NETWORKS[v.network] then
+    return nil, "unknown sandbox network " .. tostring(v.network) .. " (allow, loopback or deny)"
+  end
+  if not jail.backend() then return nil, "this platform has no sandbox for commands, so they would all be refused" end
+  return { mode = v.mode, network = v.network }
+end
+
+-- set_sandbox(id, v, opts) -> row | nil, code, why. v nil or "process" takes
+-- the thread's own away. opts.why, opts.quiet: as for set.
+function M.set_sandbox(id, v, opts)
+  opts = opts or {}
+  local limit, why
+  if v ~= nil and v ~= "process" then
+    limit, why = M.valid_sandbox(v)
+    if not limit then return nil, "bad_request", why end
+  end
+  local row = TS().get(id)
+  if not row then return nil, "not_found", "no thread " .. tostring(id) end
+  local meta = meta_of(row)
+  meta.sandbox = limit
+  local new, swhy = TS().set(id, { meta = meta }, { sandbox = true })
+  if not new then return nil, "internal", tostring(swhy) end
+  if not opts.quiet then emit(new, M.get(new), opts.why or "sandbox") end
+  return new
+end
+
+-- sandbox_of(id[, last]) -> the limit stored for the thread now. A thread that
+-- is gone or cannot be read keeps the last one known, else the strictest.
+function M.sandbox_of(id, last)
+  local ok, row = pcall(TS().get, id)
+  if ok and row then return M.sandbox(row) end
+  if last ~= nil then return last or nil end
+  return { mode = "read-only", network = "deny" }
+end
+
+-- hold(job, fn) -> fn(), with everything it starts under the job's thread's
+-- sandbox (lua/serveloop.lua runs each turn, and each replayed call, in it).
+function M.hold(job, fn)
+  local id = job.thread_id or (type(job.replay) == "table" and job.replay.thread_id) or nil
+  if id == nil and not job.workflow_job and not job.replay then
+    -- a job for a session runs in the thread the session belongs to
+    pcall(function()
+      local sid = require("serveloop").job_session(job)
+      local row = sid ~= nil and TS().by_session(tonumber(sid) or sid) or nil
+      id = row and row.id
+    end)
+  end
+  if id == nil then return fn() end
+  local last
+  local invoke = require("invoke")
+  return invoke.with_context(invoke.sandbox_context(function()
+    local now = M.sandbox_of(id, last)
+    last = now or false
+    return now
+  end), fn)
+end
+
+-- hold_session(sid): this whole process now continues session sid outside the
+-- serve (`--resume`, /resume), or a new one (nil). While it is a thread's, the
+-- process runs in the thread's sandbox.
+function M.hold_session(sid)
+  local ok, row = true, nil
+  if sid ~= nil then ok, row = pcall(TS().by_session, tonumber(sid) or sid) end
+  -- one that cannot be looked up is held as a thread that is gone (sandbox_of)
+  require("jail").thread_id = not ok and "?" or row and row.id or nil
 end
 
 -- A turn running now sees a new mode at its next call; "always" grants end

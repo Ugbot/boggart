@@ -98,16 +98,14 @@ if not jail.backend() then
   os.exit(fails == 0 and 77 or 1)
 end
 
-local base = (os.getenv("BOGGART_HOME") or sys.cwd()) .. "/exec-jail-" .. tostring(sys.pid())
-if jail.in_temp(base) then
-  -- an escape into a temp dir is allowed by design, so the escape checks
-  -- below could only fail here
-  io.write(string.format("exec_jail: %d passed, %d failed; the jailed runs skipped (build tree under a temp dir: %s)\n",
-    passes, fails, base))
+-- an escape into a temp dir is allowed by design, so the escape checks below
+-- need a folder outside them, wherever this was built
+local base, nowhere = dofile("tests/jail_fixture.lua")("exec_jail")
+if not base then
+  io.write(string.format("exec_jail: %d passed, %d failed; the jailed runs skipped (%s)\n", passes, fails, nowhere))
   os.exit(fails == 0 and 77 or 1)
 end
 local work = base .. "/work"
-sys.rmtree(base)
 sys.mkdir_p(work)
 local real_bash_dir = tools.bash_dir
 tools.bash_dir = function() return work end

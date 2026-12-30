@@ -55,7 +55,8 @@ commands:
                             the same branch in each more repository, or
                             --repos project: every other git root of --project,
                             --setup: run the repo's setup command, --trust-setup,
-                            --mode MODE); start it from a source with one of
+                            --mode MODE, --sandbox MODE, --sandbox-network N as
+                            for `mode`); start it from a source with one of
                             --pr N (an open PR: its head branch, linked; a push
                             updates the PR), --issue N (a GitHub issue: its text
                             seeds the first prompt, the PR says Fixes #N),
@@ -84,7 +85,11 @@ commands:
                             (--stat, --file PATH, --turn N, --max-bytes N)
   mode <id> [MODE]          show the thread's permission mode, or set it:
                             auto, edits, smart, manual, chat, plan, or
-                            process (follow the serve's mode)
+                            process (follow the serve's mode);
+                            --sandbox read-only|workspace-write gives it a
+                            sandbox of its own, stricter than the serve's
+                            (--sandbox-network deny|loopback|allow with it;
+                            --sandbox process takes it away)
   model <id> [MODEL]        show the thread's model, or switch it (a model id,
                             a preset, provider/model; --provider P; serve
                             follows the serve's model); the next turn runs on
@@ -209,7 +214,7 @@ local VALUE = { view = true, repo = true, state = true, limit = true, project = 
   body = true, ["older-than"] = true, mode = true, question = true, hunk = true, to = true,
   line = true, side = true, method = true, sha = true, pr = true, issue = true, task = true,
   provider = true, ["in"] = true, ["to-url"] = true, ["to-token"] = true, ["to-token-file"] = true, ["to-repo"] = true,
-  ["to-socket"] = true, q = true, attach = true, repos = true }
+  ["to-socket"] = true, q = true, attach = true, repos = true, sandbox = true, ["sandbox-network"] = true }
 local FLAG = { json = true, stat = true, ["local"] = true, yes = true, y = true,
   detach = true, discard = true, help = true, h = true, force = true, ["discard-foreign"] = true, ["delete-branch"] = true,
   ["dry-run"] = true, orphans = true, fetch = true, setup = true, ["trust-setup"] = true, trust = true,
@@ -681,6 +686,7 @@ local function show_thread(t)
     { "dirty", isnull(t.dirty) and "?" or (t.dirty and ("yes, " .. tostring(t.dirty_files) .. " file(s)") or "no") },
     { "active turn", isnull(t.active_turn) and "-" or (t.active_turn.id .. " " .. t.active_turn.state) },
     { "mode", isnull(t.perm_mode) and ("(serve) " .. tostring(t.effective_mode or "?")) or t.perm_mode },
+    { "sandbox", (isnull(t.sandbox) and "(serve) " or "") .. require("jail").text(t.effective_sandbox) },
     { "model", isnull(t.model) and ("(serve) " .. tostring(isnull(t.effective_model) and "?" or t.effective_model))
       or (isnull(t.provider) and t.model or (tostring(t.provider) .. "/" .. tostring(t.model))) },
     { "forked from", type(t.forked_from) == "table" and (tostring(t.forked_from.thread) .. " @ turn "
@@ -959,7 +965,8 @@ local function follow_turn(ctx, id, start_turn)
     elseif name == "question:expired" then
       errw("[question expired] " .. tostring(d.id) .. ": " .. plain(d.reason or "") .. "\n")
     elseif name == "thread:mode" then
-      errw("[mode] " .. tostring(isnull(d.mode) and ("serve " .. tostring(d.effective)) or d.mode) .. "\n")
+      errw("[mode] " .. tostring(isnull(d.mode) and ("serve " .. tostring(d.effective)) or d.mode)
+        .. (isnull(d.sandbox) and "" or (", sandbox " .. plain(require("jail").text(d.sandbox)))) .. "\n")
     elseif name == "permission:resolved" and d.decision == "expired" then
       errw("[approval expired] " .. tostring(d.request_id) .. ": " .. plain(d.reason or "") .. "\n")
     elseif name == "thread:turn_cancel_requested" then
@@ -1181,10 +1188,23 @@ local function wait_op(ctx, op, oppath, what)
   return op
 end
 
+-- --sandbox MODE [--sandbox-network N] -> what the serve takes | nil (not given)
+-- | nil, why
+local function sandbox_option(o)
+  if o.sandbox == nil then
+    if o["sandbox-network"] then return nil, "--sandbox-network goes with --sandbox workspace-write or read-only" end
+    return nil
+  end
+  if o["sandbox-network"] == nil then return o.sandbox end
+  return { mode = o.sandbox, network = o["sandbox-network"] }
+end
+
 function C.new(ctx, pos)
   local o = ctx.o
+  local sandbox, sbwhy = sandbox_option(o)
+  if sbwhy then errw("boggart thread: " .. sbwhy .. "\n"); return M.EXIT.usage end
   local b = { title = o.title or pos[1], base = o.base, branch = o.branch, model = o.model, provider = o.provider,
-    mode = o.mode }
+    mode = o.mode, sandbox = sandbox }
   for _, k in ipairs({ "pr", "issue" }) do
     if o[k] then
       local n = math.tointeger(tonumber((tostring(o[k]):gsub("^#", ""))))
@@ -1200,7 +1220,8 @@ function C.new(ctx, pos)
         .. "--repo, --project, --base, --branch, --repos, --pr, --issue and --task\n")
       return M.EXIT.usage
     end
-    b = { reuse_worktree_of = o["in"], title = b.title, model = b.model, provider = b.provider, mode = b.mode }
+    b = { reuse_worktree_of = o["in"], title = b.title, model = b.model, provider = b.provider, mode = b.mode,
+      sandbox = sandbox }
   end
   if (b.pr and 1 or 0) + (b.issue and 1 or 0) + (b.task_key and 1 or 0) > 1 then
     errw("boggart thread: one of --pr, --issue or --task\n"); return M.EXIT.usage
@@ -1437,9 +1458,16 @@ function C.deny(ctx, pos) return decide(ctx, pos, "deny") end
 function C.mode(ctx, pos)
   local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
   local want = pos[2] or ctx.o.mode
+  local sandbox, sbwhy = sandbox_option(ctx.o)
+  if sbwhy then errw("boggart thread: " .. sbwhy .. "\n"); return M.EXIT.usage end
+  -- an agent would otherwise lift its own limit from its own shell
+  if sandbox and (os.getenv("BOGGART_AGENT_SHELL") or "") ~= "" then
+    errw("boggart thread mode: --sandbox is a person's to give, and this shell is an agent's\n")
+    return M.EXIT.refused
+  end
   local body, code
-  if want then
-    body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/mode", { mode = want }, 200)
+  if want or sandbox then
+    body, code = api(ctx, "POST", "/threads/" .. esc(id) .. "/mode", { mode = want, sandbox = sandbox }, 200)
   else
     body, code = api(ctx, "GET", "/threads/" .. esc(id) .. "/mode", nil, 200)
   end
@@ -1447,6 +1475,11 @@ function C.mode(ctx, pos)
   if ctx.o.json then emit_json(body); return 0 end
   if isnull(body.mode) then out("serve (" .. tostring(body.effective) .. ")\n")
   else out(tostring(body.mode) .. "\n") end
+  -- a second line only for a thread with a sandbox of its own, or when asked
+  if type(body.effective_sandbox) == "table" and (sandbox or not isnull(body.sandbox)) then
+    out("sandbox " .. (isnull(body.sandbox) and "serve (" or "") .. plain(require("jail").text(body.effective_sandbox))
+      .. (isnull(body.sandbox) and ")" or "") .. "\n")
+  end
   return 0
 end
 
@@ -1615,6 +1648,15 @@ function C.move(ctx, pos)
   end
   local ir = iop.result or {}
   local nt = type(ir.thread) == "table" and ir.thread or {}
+  -- its own sandbox went with it; a serve too old to know of one dropped it
+  local src, c4b = api(ctx, "GET", "/threads/" .. esc(id), nil, 200)
+  if not src then return c4b end
+  local own = type(src.thread) == "table" and src.thread.sandbox or nil
+  if type(own) == "table" and not require("jail").at_least(nt.effective_sandbox, own) then
+    errw("boggart thread move: the target did not keep the thread's sandbox (" .. plain(require("jail").text(own))
+      .. "), so " .. id .. " was not marked moved; the target holds " .. tostring(nt.id) .. ". Update boggart there\n")
+    return M.EXIT.failed
+  end
 
   -- 3. confirm on the source
   local cdec, c5 = api(ctx, "POST", "/threads/" .. esc(id) .. "/move/confirm", { sha256 = ex.sha256,

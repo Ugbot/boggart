@@ -593,8 +593,8 @@ M.route("GET", "/permissions", function()
   local st = perm.state()
   return ok({ mode = st.mode, tool_policy = st.tool_policy or {},
               rules = st.rules or perm.rules or {},
-              modes = perm.MODES })
-end, "the current permission mode and rules")
+              sandbox = require("jail").effective(), modes = perm.MODES })
+end, "the current permission mode and rules, and the sandbox commands run in")
 
 M.route("POST", "/permissions", function(req)
   local perm = require "perm"

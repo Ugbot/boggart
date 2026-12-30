@@ -123,6 +123,17 @@ if not explicit then
   if can then ok(sys.stat(wd .. "/own.txt") == nil, "and its bash writes nothing") end
 end
 
+-- ---- the thread the agent was spawned for ---------------------------------------
+jail.set({ mode = "off" })
+do
+  local invoke = require("invoke")
+  local ctx = invoke.sandbox_context(function() return { mode = "read-only", network = "deny" } end)
+  out = invoke.with_context(ctx, child, nil, "echo x > thread.txt")
+  ok(out:find("mode=read-only network=deny", 1, true), "a thread's own sandbox holds on its child's worker (" .. out .. ")")
+  if can then ok(sys.stat(wd .. "/thread.txt") == nil, "and its bash writes nothing") end
+end
+jail.set(nil)
+
 -- ---- a setting that cannot be applied is refused there too ---------------------
 jail.set({ mode = "nonsense" })
 out = child(nil, "echo x > bad.txt")

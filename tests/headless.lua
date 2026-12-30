@@ -214,18 +214,17 @@ do
 end
 
 -- ---- an unattended bash call is held to the workspace by the OS jail (BSWARM-34) --
--- -p jails bash by default where the OS has a jail. The scenarios live under
--- BOGGART_HOME, not the temp dir (writable inside the jail), and
--- GIT_CEILING_DIRECTORIES keeps the source checkout around the build tree
--- from becoming the workspace.
-local jail_home = (os.getenv("BOGGART_HOME") or cwd) .. "/jail-scenarios-" .. tostring(sys.pid())
-if sys.caps().jail and require("jail").in_temp(jail_home) then
-  -- a temp dir is writable inside the jail, so the escape would land by design
-  io.write("headless: jail scenarios skipped (build tree under a temp dir: ", jail_home, ")\n")
-elseif sys.caps().jail then
+-- -p jails bash by default where the OS has a jail. The scenarios live outside
+-- the temp dirs (writable inside the jail, so the escape would land there by
+-- design), and GIT_CEILING_DIRECTORIES keeps the source checkout around the
+-- build tree from becoming the workspace.
+local jail_home, nowhere
+if sys.caps().jail then jail_home, nowhere = dofile(cwd .. "/tests/jail_fixture.lua")("headless") end
+if nowhere then
+  io.write("headless: jail scenarios skipped (", nowhere, ")\n")
+elseif jail_home then
   local saved_root = root
   root = jail_home
-  sys.mkdir_p(root)
   local ESCAPE = { { tool_use = { id = "toolu_j1", name = "bash", input = { command = "echo x > ../escape" } } },
                    { text = "tried" } }
   local sc = scenario(ESCAPE)

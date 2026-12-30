@@ -41,20 +41,74 @@ M.override = nil -- set by M.set
 -- How strict each mode is. An agent's own sandbox (a spawned child's, a
 -- thread's) only ever narrows the process's: the stricter of the two wins.
 M.RANK = { off = 0, ["workspace-write"] = 1, ["read-only"] = 2 }
-function M.stricter(a, b)
+local function stricter(rank, a, b)
   if a == nil then return b end
   if b == nil then return a end
-  return (M.RANK[b] or 0) > (M.RANK[a] or 0) and b or a
+  return (rank[b] or 0) > (rank[a] or 0) and b or a
+end
+function M.stricter(a, b) return stricter(M.RANK, a, b) end
+
+-- ---- limits: what some work is held to on top of the process's settings --------
+-- A limit is { mode =, network = }; one left out is not limited. Limits only
+-- ever add up to the strictest of them, so none can loosen another.
+--   an agent's own   lua/thread.lua rec.sandbox (spawn{sandbox=}), and what the
+--                    work that spawned it was held to
+--   a thread's own   its row's meta.sandbox (lua/threadmode.lua)
+-- Both are in the invocation context (lua/invoke.lua) of the agent's or the
+-- thread's turns, so whatever a turn starts, spawns or leaves behind is under them.
+M.NETWORK_RANK = { allow = 0, loopback = 1, deny = 2 }
+
+-- limit(v) -> { mode=, network= } | nil. What cannot be read holds the work to
+-- the strictest there is, never to nothing.
+function M.limit(v)
+  if v == nil then return nil end
+  if type(v) == "string" then v = { mode = v } end
+  if type(v) ~= "table" then return { mode = "read-only", network = "deny" } end
+  local mode, network = v.mode, v.network
+  if mode ~= nil and not M.MODES[mode] then mode = "read-only" end
+  if network ~= nil and not M.NETWORKS[network] then network = "deny" end
+  return { mode = mode, network = network }
 end
 
--- The sandbox mode of the agent running now (lua/thread.lua rec.sandbox), or
--- nil for the session's own agent and for code outside any agent.
-function M.agent_mode()
+-- narrow(a, b) -> the strictest of two limits, part by part; nil is none.
+function M.narrow(a, b)
+  a, b = M.limit(a), M.limit(b)
+  if not (a and b) then return a or b end
+  return { mode = stricter(M.RANK, a.mode, b.mode), network = stricter(M.NETWORK_RANK, a.network, b.network) }
+end
+
+-- The agent running now, or nil for the session's own agent and for code
+-- outside any agent.
+local function agent_rec()
   local B = rawget(_G, "bog")
   if type(B) ~= "table" or type(B.thread) ~= "table" or type(B.thread.live_recs) ~= "table" then return nil end
   local okc, id = pcall(function() return B.sched and B.sched.current() end)
-  local rec = okc and id and B.thread.live_recs[id]
-  return rec and rec.sandbox or nil
+  return okc and id and B.thread.live_recs[id] or nil
+end
+
+-- The thread whose conversation this whole process continues (`--resume` or
+-- /resume of a thread's session outside the serve, threadmode.hold_session).
+M.thread_id = nil
+
+-- limits() -> the running agent's limit, the thread's; each may be nil.
+local function limits()
+  local rec = agent_rec()
+  local thread, agent
+  local okt = pcall(function()
+    local invoke = package.loaded.invoke
+    if invoke then thread, agent = invoke.sandbox(rec and rec.invocation_context or nil) end
+    if M.thread_id then thread = M.narrow(thread, require("threadmode").sandbox_of(M.thread_id)) end
+  end)
+  if not okt then thread = { mode = "read-only", network = "deny" } end
+  if rec then agent = M.narrow(agent, M.narrow(rec.sandbox, rec.sandbox_floor)) end
+  return agent, thread
+end
+
+-- floor() -> the limit the work running now is under, or nil: what anything it
+-- makes that outlives it (a child, a thread, an MCP server) has to be held to.
+function M.floor()
+  local agent, thread = limits()
+  return M.narrow(M.narrow(agent, thread), M.inherited and M.inherited.limit)
 end
 
 function M.backend()
@@ -77,11 +131,16 @@ end
 -- its owner sends carry() when it starts the turn, and inherit() makes that
 -- the worker's settings. A refusal is carried too, so a setting that cannot
 -- be applied runs nothing there either. A job's child process (lua/runjob.lua),
--- whose run mode is "eval", gets its parent's the same way.
+-- whose run mode is "eval", gets its parent's the same way. limit is the part
+-- of it that was not the process's own, for what is made over there (floor).
 M.inherited = nil
-function M.carry()
+-- own: one more limit, when what is started has its own (a job's thread).
+function M.carry(own)
   local s, why = M.settings()
-  return s or { refused = tostring(why) }
+  if not s then return { refused = tostring(why) } end
+  s = M.held(s, own, "thread")
+  s.limit = M.narrow(M.floor(), own)
+  return s
 end
 function M.inherit(t)
   if type(t) ~= "table" or (t.refused == nil and t.mode == nil) then
@@ -90,15 +149,67 @@ function M.inherit(t)
   M.inherited = t
 end
 
--- settings() -> { mode=, network=, write_roots=, source= } | nil, why
+-- held(s, limit, source) -> s, narrowed by a limit. source names who narrowed
+-- it ("thread", "agent") when it changed something.
+function M.held(s, limit, source)
+  limit = M.limit(limit)
+  if not limit then return s end
+  local mode = M.stricter(s.mode, limit.mode)
+  local network = stricter(M.NETWORK_RANK, s.network, limit.network)
+  if mode ~= s.mode or network ~= s.network then s.mode, s.network, s.source = mode, network, source end
+  -- Landlock cannot state a loopback without its ports: deny is the nearest
+  -- policy that is no wider
+  if mode ~= "off" and network == "loopback" and #s.ports == 0 and M.backend() == "landlock" then s.network = "deny" end
+  return s
+end
+
+-- settings() -> { mode=, network=, write_roots=, source= } | nil, why: what a
+-- command started now runs under.
 function M.settings()
+  local s, why = M.process_settings()
+  if not s then return nil, why end
+  local agent, thread = limits()
+  return M.held(M.held(s, thread, "thread"), agent, "agent")
+end
+
+-- effective(limit) -> { mode=, network=, source= } | { refused = why }: what
+-- work under this limit would run under in this process, for a view.
+function M.effective(limit)
+  local s, why = M.process_settings()
+  if not s then return { refused = why } end
+  s = M.held(s, limit, "thread")
+  if s.mode ~= "off" and not M.backend() then
+    return { mode = s.mode, network = s.network, source = s.source,
+      refused = "this platform has no sandbox: commands are refused" }
+  end
+  return { mode = s.mode, network = s.network, source = s.source }
+end
+
+-- at_least(got, want) -> true when got (what another process says its commands
+-- run under) is as strict as the limit want.
+function M.at_least(got, want)
+  want = M.limit(want)
+  if not want then return true end
+  if type(got) ~= "table" then return false end
+  local function holds(rank, g, w) return w == nil or (rank[g] or -1) >= rank[w] end
+  return holds(M.RANK, got.mode, want.mode) and holds(M.NETWORK_RANK, got.network, want.network)
+end
+
+-- text(s) -> "workspace-write, network loopback" | "off" | "refused: ..."
+function M.text(s)
+  if type(s) ~= "table" then return "?" end
+  if type(s.refused) == "string" then return "refused: " .. s.refused end
+  if s.mode == "off" then return "off" end
+  return tostring(s.mode) .. (type(s.network) == "string" and ", network " .. s.network or "")
+end
+
+-- process_settings() -> the same before any limit.
+function M.process_settings()
   local h = M.inherited
   if h then
     if h.refused then return nil, h.refused end
-    local mode, source, am = h.mode, h.source, M.agent_mode()
-    if am and M.stricter(mode, am) ~= mode then mode, source = am, "agent" end
-    return { mode = mode, network = h.network, write_roots = h.write_roots or {},
-      ports = h.ports or {}, source = source }
+    return { mode = h.mode, network = h.network, write_roots = h.write_roots or {},
+      ports = h.ports or {}, source = h.source }
   end
   local o = M.override or {}
   local B = rawget(_G, "boggart") or {}
@@ -114,8 +225,6 @@ function M.settings()
   if not M.MODES[mode] then
     return nil, string.format("sandbox: unknown mode %q from %s (off, workspace-write or read-only)", tostring(mode), source)
   end
-  local am = M.agent_mode()
-  if am and M.stricter(mode, am) ~= mode then mode, source = am, "agent" end
   local ports = {}
   for _, p in ipairs(o.ports or {}) do ports[#ports + 1] = math.tointeger(p) end
   for p in tostring(os.getenv("BOGGART_SANDBOX_PORTS") or ""):gmatch("[^,%s]+") do
@@ -221,7 +330,8 @@ function M.wrap(spec, root, also)
   if s.mode == "off" then return spec, nil end
   if not M.backend() then
     return nil, string.format("sandbox: %s was asked for (%s) but this platform has no jail backend; "
-      .. "nothing was run. Use --sandbox off to run commands unsandboxed.", s.mode, s.source)
+      .. "nothing was run. %s", s.mode, s.source,
+      M.SWITCH[s.source] or "Use --sandbox off to run commands unsandboxed.")
   end
   local t = type(spec) == "table" and spec or { cmd = spec }
   if type(t.cmd) ~= "string" then return nil, "sandbox: only shell commands can be jailed" end
@@ -235,7 +345,7 @@ function M.wrap(spec, root, also)
   if prof.tmp and t.env then prof.write_roots[#prof.write_roots + 1] = sys.tmpdir() end
   for _, d in ipairs(also or {}) do prof.write_roots[#prof.write_roots + 1] = d end
   out.argv = { exe(), "jail", "--profile", require("json").encode(prof), "--", sh, flag, t.cmd }
-  return out, { mode = s.mode, network = s.network, root = root }
+  return out, { mode = s.mode, network = s.network, root = root, source = s.source }
 end
 
 -- ---- a per-process policy (MCP servers, agents) -------------------------------
@@ -243,9 +353,10 @@ end
 --
 -- The bash tool follows the session's mode; a long-running child (an MCP stdio
 -- server, a Fleet or spawned agent) can carry its own. sb is nil (the
--- session's settings), a mode string, or a table of POLICY_KEYS:
+-- process's settings: a server is shared by every thread), a mode string, or a
+-- table of POLICY_KEYS:
 --   mode         off | workspace-write (default) | read-only
---   network      allow | loopback | deny (default: the session's)
+--   network      allow | loopback | deny (default: the process's)
 --   write_roots  absolute paths; when given they replace the workspace
 --   tmp          bool; default true only for workspace-write without roots
 --   ports        TCP ports loopback allows (required on Linux)
@@ -254,7 +365,7 @@ end
 M.POLICY_KEYS = { mode = true, network = true, write_roots = true, tmp = true, ports = true }
 
 function M.policy(sb, root)
-  local s, why = M.settings()
+  local s, why = M.process_settings()
   if not s then return nil, why end
   if sb == nil then
     if s.mode == "off" then return nil end
@@ -356,14 +467,20 @@ function M.network_note(info, out)
   local low = out:lower()
   for _, s in ipairs(M.NETWORK_FAILURES) do
     if low:find(s, 1, true) then
-      return string.format("sandbox (%s, network %s): %s, which may be why this could not connect; "
-        .. "the person running this can change it with --sandbox-network or BOGGART_SANDBOX_NETWORK.",
+      return string.format("sandbox (%s, network %s): %s, which may be why this could not connect; %s",
         info.mode, info.network, info.network == "deny" and "commands have no network"
-          or "commands reach this machine only")
+          or "commands reach this machine only", M.SWITCH[info.source]
+          or "the person running this can change it with --sandbox-network or BOGGART_SANDBOX_NETWORK.")
     end
   end
   return nil
 end
+
+-- How the person allows more when the limit is not the process's.
+M.SWITCH = {
+  thread = "This is the thread's own limit: a person can drop it with `boggart thread mode ID --sandbox process`.",
+  agent = "This is the limit this agent was started with.",
+}
 
 -- The line a tool result carries when the jail refused something, so the
 -- model knows it was the sandbox and not the command, and does not retry it.
@@ -372,9 +489,10 @@ function M.explain(info)
     or ("writes are limited to " .. tostring(info.root or "the workspace") .. " and the temp dir")
   local reads = M.backend() == "landlock" and "network beyond the policy is refused too."
     or "reads of credential files and network beyond the policy are refused too."
-  return string.format("sandbox (%s, network %s) refused an operation: %s; %s The person running this can "
-    .. "allow more with BOGGART_SANDBOX_WRITE=/folder, --sandbox-network (or BOGGART_SANDBOX_PORTS) or --sandbox.",
-    info.mode, info.network, where, reads)
+  return string.format("sandbox (%s, network %s) refused an operation: %s; %s %s",
+    info.mode, info.network, where, reads, M.SWITCH[info.source]
+      or "The person running this can allow more with BOGGART_SANDBOX_WRITE=/folder, --sandbox-network (or "
+        .. "BOGGART_SANDBOX_PORTS) or --sandbox.")
 end
 
 -- denial(info, r) -> the line above, true | the network note | nil: what the

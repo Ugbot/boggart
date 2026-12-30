@@ -66,7 +66,7 @@ review` runs none of the model's commands: it reads the diff and answers.
 
 | `sandbox` | the server runs |
 |---|---|
-| absent | under the session's mode (`--sandbox`, the unattended default) |
+| absent | under the process's mode (`--sandbox`, the unattended default) |
 | `"off"` | unconfined |
 | a mode | in that mode, rooted at the spec's `cwd` (else the current dir) |
 | `{ mode, network, write_roots, tmp, ports }` | as stated; `write_roots` replaces the workspace, and `tmp` then defaults to false |
@@ -74,7 +74,10 @@ review` runs none of the model's commands: it reads the diff and answers.
 An unknown key is refused and nothing starts. A server the model adds with
 `mcp_add` is always jailed (`workspace-write`, the session's network) unless
 it asks for `sandbox="off"`, and that asks a person below auto mode (with
-nobody to ask, it is refused). The policy shows as `mode/network` (or `off`)
+nobody to ask, it is refused). Under a thread's or an agent's own sandbox the
+server gets the stricter of that and what was asked, `"off"` included. A server
+a person set up is shared by every thread, so it follows the process and not the
+thread that first calls it. The policy shows as `mode/network` (or `off`)
 in `mcphost.list()`, `mcphost.servers()` (doctor, `/mcp`) and the `mcp` tool.
 
 ## Modes
@@ -140,13 +143,57 @@ child's commands too, on a worker thread or not: in an unattended run
 Fetches the agent makes itself (`web_fetch`) are not jailed commands; they
 follow the egress policy in [egress.md](egress.md).
 
+### A thread's own sandbox
+
+One thread of a serve can run its commands in a stricter sandbox than the serve
+does:
+
+    boggart thread new "read the code" --sandbox read-only
+    boggart thread mode t_... --sandbox workspace-write --sandbox-network deny
+    boggart thread mode t_... --sandbox process     # back to the serve's
+
+or `{"sandbox": "read-only"}` / `{"sandbox": {"mode": ..., "network": ...}}` on
+`POST /threads` and `POST /threads/:id/mode`. It only narrows. A command gets
+the stricter mode and the stricter network (`allow` < `loopback` < `deny`) of the
+process's and the thread's, so `off` is refused here and a serve in `read-only`
+stays read-only whatever a thread asks for. Where there is no sandbox a thread
+cannot be given one.
+
+It holds for everything the thread's turns start: `bash`, `sys.exec`, verify
+commands, a job, an event handler or a workflow set up in the turn, a call
+approved after a restart, and the agents it spawns, here or
+[on another machine](machines.md). A thread that work makes (a child's, a
+worktree's) gets it as its own, and so do a fork, a second thread on the same
+checkout and a thread moved to another serve. It is kept over a restart, and
+when the thread's conversation is resumed outside the serve with `--resume` or
+`/resume`.
+
+A change counts from the next command. An agent whose turn runs on a worker
+thread takes it at its next turn, and an agent already running never gets a
+looser one than it was started with. A stored value this version cannot read counts
+as `read-only` without a network.
+
+`GET /threads/:id` (`sandbox`, `effective_sandbox`), `boggart thread show` and
+`boggart thread mode` say what a thread has. An agent cannot change it from its
+own shell: `thread mode --sandbox` is refused there. That is no wall by itself.
+A command that can reach the serve's port and read its token file can call the
+API as its owner, so give a thread that must not `--sandbox-network deny`.
+
+Like the rest of this page it is about commands. The file tools (`write`,
+`edit`, `apply_patch`) follow the thread's permission mode, so a thread that is
+to change nothing also needs `--mode plan`.
+
+A `boggart` in a terminal and a `boggart -p` run one session, so there
+`--sandbox` is that session's own setting. Give it again when you resume.
+
 ### Spawned and Fleet agents
 
 `spawn{ sandbox = "read-only" | "workspace-write" | "off" }` sets the jail
 mode for that child's commands. It only narrows: the child runs at the
 stricter of what it asked for and what its parent runs under (`off` <
-`workspace-write` < `read-only`), so a child of a read-only agent that asks for
-`off` stays read-only, and its own children inherit the same floor. The mode
+`workspace-write` < `read-only`, its thread's own included), so a child of a
+read-only agent that asks for `off` stays read-only, and its own children
+inherit the same floor. The mode
 is on the agent record (`rec.sandbox`), the spawn result says it, and the
 child's `bash` and `sys.exec` apply the stricter of it and the process's mode.
 An unknown mode refuses the spawn.
@@ -278,5 +325,7 @@ papering over them:
 
 - A Windows backend.
 - Spawned foreign agents (`backend = "claude" | "codex"`) keep their own
-  read-only/edit policy and are not run through `boggart jail`.
+  read-only/edit policy and are not run through `boggart jail`. Under a
+  `read-only` sandbox, or with `sandbox = "read-only"`, they get their
+  read-only one. A network limit does not reach them.
 - A Fleet agent launched without `sandbox` runs unconfined, as before.

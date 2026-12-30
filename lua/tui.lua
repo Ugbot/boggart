@@ -1115,6 +1115,7 @@ function M.run(opts)
       local recent = bog.store.sess_list and bog.store.sess_list(1)
       resume_id = recent and recent[1] and recent[1].id
     end
+    if resume_id then require("threadmode").hold_session(resume_id) end
   end
   local ok0, coord = pcall(function()
     setup_swarm()

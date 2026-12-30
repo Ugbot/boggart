@@ -1710,11 +1710,13 @@ function M.bash_writes(command, base)
 end
 
 -- The switches of Boggart's own commands by which a person overrules the test
--- runner: `boggart test` flags, and fields of `boggart tracker criteria`.
+-- runner: `boggart test` flags, and fields of `boggart tracker criteria`. And
+-- the one that changes a thread's sandbox, `boggart thread mode ID --sandbox`.
 -- person_only(command) -> the switch a command gives, or nil. The commands
 -- refuse them by themselves in a shell an agent drives; this also sees a call
 -- that first drops the mark of such a shell (env -i boggart ...).
-M.PERSON_SWITCHES = { test = { "--accept-drop", "--clear-tamper", "--quarantine-approve" }, criteria = { "tests_may_change=" } }
+M.PERSON_SWITCHES = { test = { "--accept-drop", "--clear-tamper", "--quarantine-approve" }, criteria = { "tests_may_change=" },
+  mode = { "--sandbox" } }
 function M.person_only(command)
   if type(command) ~= "string" then return nil end
   local left = 200
@@ -2294,7 +2296,8 @@ function M.guard(name, input, st)
   if pv then return pv, pwhy, "boundary" end
   local switch = name == "bash" and M.person_only(input.command)
   if switch then
-    return "deny", "person-only: " .. switch .. " overrules the test runner, so a person gives it, in their own terminal", "boundary"
+    return "deny", "person-only: " .. switch .. (switch == "--sandbox" and " changes a thread's sandbox" or " overrules the test runner")
+      .. ", so a person gives it, in their own terminal", "boundary"
   end
 
   -- a secret, read or written, is denied unless a rule says otherwise

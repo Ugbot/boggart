@@ -138,6 +138,16 @@ end
 -- Insert a row under `id` (a fresh one when nil).
 local function insert(fields, id)
   fields = fields or {}
+  -- Work held to a sandbox of its own (a thread's, an agent's) makes only
+  -- threads held to it: one it opens is not a way out (lua/threadmode.lua).
+  local floor = require("jail").floor()
+  if floor then
+    local with, meta = {}, {}
+    for k, v in pairs(fields) do with[k] = v end
+    for k, v in pairs(type(fields.meta) == "table" and fields.meta or {}) do meta[k] = v end
+    meta.sandbox = require("jail").narrow(meta.sandbox, floor)
+    with.meta, fields = meta, with
+  end
   local cols, marks, vals = { "id", "created", "updated" }, { "?", "?", "?" }, {}
   local t = os.time()
   id = id or M.new_id()
@@ -169,17 +179,25 @@ function M.create(fields) return insert(fields) end
 -- meta.queued (the follow-ups waiting on the thread) has one writer,
 -- threadapi's fu_save, which passes opts.queued. Any other meta write keeps
 -- the list stored now, in the same statement: a snapshot read before a yield
--- must not bring back a follow-up already sent (BSWARM-64).
-local KEEP_QUEUED = "meta=CASE WHEN json_valid(meta) AND json_type(meta,'$.queued') IS NOT NULL "
-  .. "THEN json_set(?,'$.queued',json_extract(meta,'$.queued')) ELSE json_remove(?,'$.queued') END"
+-- must not bring back a follow-up already sent (BSWARM-64). meta.sandbox is
+-- kept the same way, so that no such snapshot loosens a thread: after the
+-- insert only threadmode.set_sandbox writes it (opts.sandbox).
+local function keep(key, value)
+  return (("CASE WHEN json_valid(meta) AND json_type(meta,'$.KEY') IS NOT NULL "
+    .. "THEN json_set(VALUE,'$.KEY',json_extract(meta,'$.KEY')) ELSE json_remove(VALUE,'$.KEY') END")
+    :gsub("KEY", key):gsub("VALUE", value))
+end
 function M.set(id, fields, opts)
   local sets, vals = {}, {}
   for name, v in pairs(fields or {}) do
     local c, err = coerce(name, v)
     if err then return nil, err end
-    if c ~= nil and name == "meta" and not (opts and opts.queued) then
-      sets[#sets + 1] = KEEP_QUEUED
-      vals[#vals + 1] = c; vals[#vals + 1] = c
+    if c ~= nil and name == "meta" then
+      local value = "?"
+      if not (opts and opts.queued) then value = keep("queued", value) end
+      if not (opts and opts.sandbox) then value = keep("sandbox", value) end
+      sets[#sets + 1] = "meta=" .. value
+      for _ in value:gmatch("%?") do vals[#vals + 1] = c end
     elseif c ~= nil then sets[#sets + 1], vals[#vals + 1] = name .. "=?", c end
   end
   sets[#sets + 1], vals[#vals + 1] = "updated=?", os.time()
@@ -535,13 +553,14 @@ local function add_extra(id, spec, branch, taken, modes)
 end
 
 -- create_worktree{repo, title?, base='HEAD', branch?, branch_prefix?, path?, model?,
--- provider?, session_id?, parent_thread?, repos?, cow?, sparse?, submodules?}
+-- provider?, session_id?, parent_thread?, repos?, cow?, sparse?, submodules?, sandbox?}
 --   -> row, warning|nil | nil, why
 -- repos: more repositories for a multi-repo thread (BMUX-221), each a path or
 -- {repo, base?}; all or nothing with the first.
 -- cow, sparse, submodules: checkout modes (BSWARM-89, ship.worktree_open);
 -- what happened is meta.checkout = {mode = "clone"|"worktree", fallback?,
 -- sparse?, submodules?}.
+-- sandbox: the thread's own (lua/threadmode.lua).
 function M.create_worktree(o)
   o = o or {}
   if type(_G.git) ~= "table" or type(git.worktree_add) ~= "function" then
@@ -614,7 +633,7 @@ function M.create_worktree(o)
     model = o.model, provider = o.provider, session_id = o.session_id,
     parent_thread = o.parent_thread, managed = true, state = "draft",
     meta = { checkout = { mode = added.checkout, fallback = added.fallback, sparse = added.sparse,
-      submodules = added.submodules } },
+      submodules = added.submodules }, sandbox = o.sandbox },
   }, id)
   if not row then return rollback("thread row: " .. tostring(ierr)) end
 

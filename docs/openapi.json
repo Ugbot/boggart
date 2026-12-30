@@ -2073,7 +2073,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "the current permission mode and rules",
+        "summary": "the current permission mode and rules, and the sandbox commands run in",
         "tags": [
           "permissions"
         ]
@@ -5216,7 +5216,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "the thread's permission mode (null: it follows the serve), the mode its turns run in, and the modes",
+        "summary": "the thread's permission mode (null: it follows the serve), the mode its turns run in, the modes, and the thread's own sandbox (null: the serve's) with the one its commands get",
         "tags": [
           "threads"
         ]
@@ -5248,7 +5248,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "set the thread's permission mode: {mode: auto|edits|smart|manual|chat|plan|process}; a running turn sees it at its next tool call",
+        "summary": "set the thread's permission mode: {mode: auto|edits|smart|manual|chat|plan|process}; a running turn sees it at its next tool call. And, or instead, its own sandbox: {sandbox: \"read-only\" | \"workspace-write\" | {mode, network: allow|loopback|deny} | \"process\"}, which only narrows the serve's and counts from the next command",
         "tags": [
           "threads"
         ]

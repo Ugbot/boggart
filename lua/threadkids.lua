@@ -111,6 +111,10 @@ function M.prepare(p)
     parent_agent = p.parent_id ~= nil and tostring(p.parent_id) or nil, started = os.time(),
     outcome = "running", worktree = p.worktree == true or nil,
     backend = type(p.foreign) == "table" and p.foreign.backend or nil } }
+  -- the sandbox it was spawned with is its thread's own, so a person who later
+  -- prompts that thread does not run it in a looser one (threadstore adds the
+  -- spawning work's)
+  if p.sandbox ~= nil and p.sandbox ~= "off" then meta.sandbox = require("jail").limit(p.sandbox) end
   local row, why
   if p.worktree then
     local src = prow.cwd or prow.repo
@@ -123,7 +127,7 @@ function M.prepare(p)
     meta.child.base_note = p.base and "cut from " .. tostring(p.base):sub(1, 12)
       or "cut from the parent's HEAD; its uncommitted changes are not in the child's tree"
     row, why = TS().create_worktree{ repo = prow.repo, title = title, base = head,
-      parent_thread = parent, model = p.model }
+      parent_thread = parent, model = p.model, sandbox = meta.sandbox }
     if not row then return nil, "child worktree: " .. tostring(why) end
     local merged = type(row.meta) == "table" and row.meta or {}
     for k, v in pairs(meta) do merged[k] = v end

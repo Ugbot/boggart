@@ -58,7 +58,7 @@ local function TS() return require("threadstore") end
 local function T() return require("threadops") end
 
 -- the meta keys a person set that mean the same thing on the target
-M.META_KEYS = { "perm_mode", "perm_mode_source", "handoff", "seed_prompt", "issue", "task_key", "prs",
+M.META_KEYS = { "perm_mode", "perm_mode_source", "sandbox", "handoff", "seed_prompt", "issue", "task_key", "prs",
   "pr_source", "pr_watch", "comments", "comment_seq", "pinned", "settled" }
 
 local function shq(v) return "'" .. tostring(v):gsub("'", "'\\''") .. "'" end
@@ -480,7 +480,7 @@ function M.import(o)
   local title = (type(o.title) == "string" and o.title ~= "") and o.title or thread.title or "moved thread"
   local branch = (type(o.branch) == "string" and o.branch ~= "") and o.branch or man.branch
   local new, warn = TS().create_worktree({ repo = repo, title = title, base = head, branch = branch,
-    model = thread.model, provider = thread.provider })
+    model = thread.model, provider = thread.provider, sandbox = require("threadmode").sandbox(thread) })
   drop_tmpref()
   if not new then
     warn = tostring(warn)
@@ -576,7 +576,7 @@ local function tree_diff_digest(cwd, from, to, path)
   return h, herr
 end
 
--- pack{cwd, head, branch, title?, model?, mode?, have?}
+-- pack{cwd, head, branch, title?, model?, mode?, sandbox?, have?}
 --   -> {dir, sha256, manifest, base} | nil, code, why
 -- A bundle of the commit `head` of the checkout at cwd, to be imported there as
 -- a thread on `branch`. Uncommitted edits are not in it. The caller removes it
@@ -604,7 +604,7 @@ function M.pack(o)
   local dhash, derr = tree_diff_digest(cwd, base, head, dir .. "/.thread.diff")
   if not dhash then return fail("internal", "diff: " .. tostring(derr)) end
   local thread = { title = o.title, base = base, base_sha = base, branch = o.branch, model = o.model,
-    meta = o.mode and { perm_mode = o.mode } or nil }
+    meta = { perm_mode = o.mode, sandbox = o.sandbox } }
   local files = {}
   for name, text in pairs({ ["uncommitted.patch"] = "", ["transcript.json"] = "[]", ["thread.json"] = json.encode(thread) }) do
     if not write_file(dir .. "/" .. name, text) then return fail("internal", "cannot write " .. name) end

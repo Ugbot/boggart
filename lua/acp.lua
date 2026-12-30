@@ -656,7 +656,8 @@ local function run_command(s, name, args)
     local m = args ~= "" and args or nil
     if not m then
       local th = get_thread(s.id)
-      say("mode: " .. tostring(th.effective_mode) .. (isnull(th.perm_mode) and " (the process's)" or ""))
+      say("mode: " .. tostring(th.effective_mode) .. (isnull(th.perm_mode) and " (the process's)" or "")
+        .. "\nsandbox: " .. require("jail").text(th.effective_sandbox) .. (isnull(th.sandbox) and " (the process's)" or ""))
       return
     end
     local st, b = api("POST", "/threads/" .. esc(s.id) .. "/mode", { mode = m })

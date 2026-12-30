@@ -60,7 +60,7 @@ the in-process serve core that `boggart thread` uses.
 | `models` on `session/new` and `session/load` | `{currentModelId, availableModels}`: the thread's model first, then presets, then the catalog (at most 100). This is the shape t3code reads. The same list also goes out as a `model` config option. |
 | `session/set_model {modelId}` and `session/set_config_option {configId: "model", value}` | `POST /threads/:id/model`. |
 | `modes`, `session/set_mode` | The permission modes `smart`, `edits`, `manual`, `auto`, `plan` and `chat` (`POST /threads/:id/mode`). |
-| `available_commands_update` | Sent after `session/new` and `session/load`: `/mode`, `/model` and `/diff`. The adapter handles these itself. They work as the whole prompt, or as t3code's `<user_request>`. |
+| `available_commands_update` | Sent after `session/new` and `session/load`: `/mode`, `/model` and `/diff`. The adapter handles these itself. `/mode` alone also says which [sandbox](sandbox.md#a-threads-own-sandbox) the thread runs in. They work as the whole prompt, or as t3code's `<user_request>`. |
 
 Because sessions are threads, they show up in `boggart thread list` and in
 bmux, and `boggart thread diff <id>` shows what a session changed.

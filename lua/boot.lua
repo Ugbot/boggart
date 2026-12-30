@@ -379,7 +379,10 @@ function bog.resume_startup()
     local recent = bog.store.sess_list(1)
     id = recent and recent[1] and recent[1].id
   end
-  if id and bog.resume_session(id) then return bog.session end
+  if id and bog.resume_session(id) then
+    if bog.mode ~= "serve" then require("threadmode").hold_session(id) end
+    return bog.session
+  end
   return nil
 end
 
@@ -1465,6 +1468,8 @@ local function handle_command(line)
     if id == "" then
       local m = bog.perm.mode_at(bog.perm.state().mode)
       io.write("mode: ", m.id, " (", m.label, ") -- ", m.help, "\n")
+      local sb, sbwhy = require("jail").settings()
+      io.write("  sandbox: ", require("jail").text(sb or { refused = sbwhy }), "\n")
       io.write("  /mode ", bog.perm.mode_names(" | "), "\n")
     else
       local m, okm = bog.perm.set_mode(id)

@@ -403,6 +403,10 @@ local function view(row)
   p.perm_mode = TM().get(row) or json.null
   p.perm_mode_source = TM().source(row) or json.null
   p.effective_mode = TM().effective(row)
+  -- its own sandbox (null: it runs in the serve's), and the one its commands
+  -- get: {mode, network, source} (BSWARM-34)
+  p.sandbox = TM().sandbox(row) or json.null
+  p.effective_sandbox = TM().effective_sandbox(row)
   -- the model its turns run on: its own, else the serve's (BMUX-204)
   local okm, em = pcall(function() return require("threadmodel").effective(row) end)
   p.effective_model = okm and em or json.null
@@ -1603,6 +1607,10 @@ local function routes(C)
   R("POST", "/threads", function(req)
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
+    if b.sandbox ~= nil then
+      local oks, swhy = TM().valid_sandbox(b.sandbox)
+      if not oks then return err(400, "bad_request", swhy) end
+    end
     -- a new thread in an existing thread's worktree (BMUX-208): its repo,
     -- branch and base are the other thread's
     if b.reuse_worktree_of ~= nil then
@@ -1632,7 +1640,7 @@ local function routes(C)
       local by = opener(req)
       return offloop(req, "open", function()
         local row, code, why = T().open({ reuse_worktree_of = src.id, title = b.title or (b.task and b.task:sub(1, 80)),
-          model = b.model, provider = b.provider, perm_mode = b.mode, principal = by })
+          model = b.model, provider = b.provider, perm_mode = b.mode, sandbox = b.sandbox, principal = by })
         if not row then return op_err(code, why) end
         return ok(opened(row, nil, b), 201)
       end)
@@ -1685,7 +1693,7 @@ local function routes(C)
     end
     local spec = { repo = repo, title = title, base = b.base, branch = b.branch, model = b.model, provider = b.provider,
       repos = repos, project = b.project, principal = opener(req),
-      perm_mode = b.mode, pr = b.pr and math.tointeger(b.pr), issue = b.issue and math.tointeger(b.issue),
+      perm_mode = b.mode, sandbox = b.sandbox, pr = b.pr and math.tointeger(b.pr), issue = b.issue and math.tointeger(b.issue),
       task_key = b.task_key, remote = b.remote, cow = b.cow, sparse = b.sparse, submodules = b.submodules }
     local okm, mwhy = require("ship").check_worktree_modes(spec)
     if not okm then return err(400, "bad_request", mwhy) end
@@ -3114,20 +3122,34 @@ local function routes(C)
       effective = TM().effective(row), source = TM().source(row) or json.null,
       project_default = TM().project_default(row.repo) or json.null,
       project_requested = TM().project_requested(row.repo) or json.null,
+      sandbox = TM().sandbox(row) or json.null, effective_sandbox = TM().effective_sandbox(row),
       modes = modes })
-  end, "the thread's permission mode (null: it follows the serve), the mode its turns run in, and the modes")
+  end, "the thread's permission mode (null: it follows the serve), the mode its turns run in, the modes, and the "
+    .. "thread's own sandbox (null: the serve's) with the one its commands get")
 
   R("POST", "/threads/([^/]+)/mode", function(req, raw)
     local row, e1, e2, e3 = load(raw)
     if not row then return e1, e2, e3 end
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
-    if type(b.mode) ~= "string" then return err(400, "bad_request", "`mode` must be a mode name or \"process\"") end
+    if type(b.mode) ~= "string" and (b.mode ~= nil or b.sandbox == nil) then
+      return err(400, "bad_request", "`mode` must be a mode name or \"process\"")
+    end
+    local sandbox = b.sandbox == json.null and "process" or b.sandbox
+    if sandbox ~= nil and sandbox ~= "process" then
+      local oks, swhy = TM().valid_sandbox(sandbox)
+      if not oks then return err(400, "bad_request", swhy) end
+    end
     if row.state == "removed" then return err(409, "conflict", "thread " .. row.id .. " is removed") end
-    local new, code, why = TM().set(row.id, b.mode)
+    local new, code, why = row, nil, nil
+    if b.mode ~= nil then new, code, why = TM().set(row.id, b.mode) end
+    if new and sandbox ~= nil then new, code, why = TM().set_sandbox(row.id, sandbox) end
     if not new then return op_err(code, why) end
-    return ok({ api = M.API, thread_id = row.id, mode = TM().get(new) or json.null, effective = TM().effective(new) })
-  end, "set the thread's permission mode: {mode: auto|edits|smart|manual|chat|plan|process}; a running turn sees it at its next tool call")
+    return ok({ api = M.API, thread_id = row.id, mode = TM().get(new) or json.null, effective = TM().effective(new),
+      sandbox = TM().sandbox(new) or json.null, effective_sandbox = TM().effective_sandbox(new) })
+  end, "set the thread's permission mode: {mode: auto|edits|smart|manual|chat|plan|process}; a running turn sees it at its "
+    .. "next tool call. And, or instead, its own sandbox: {sandbox: \"read-only\" | \"workspace-write\" | {mode, network: "
+    .. "allow|loopback|deny} | \"process\"}, which only narrows the serve's and counts from the next command")
 
   R("GET", "/threads/([^/]+)/plan", function(req, raw)
     local row, e1, e2, e3 = load(raw)

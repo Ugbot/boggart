@@ -185,6 +185,11 @@ function M.agent_opts(rec)
       rules = deep_copy(pp.rules) or {}, tool_policy = deep_copy(pp.tool_policy) or {},
       guards = pp.guards == true } }, parent)
   end
+  -- its sandbox, for what its calls start or leave behind: an event handler or a
+  -- workflow of its own runs outside its turn
+  if rec.sandbox or rec.sandbox_floor then
+    parent = invoke.sandbox_context(function() return require("jail").narrow(rec.sandbox, rec.sandbox_floor) end, parent, true)
+  end
   local context=invoke.context({state=st, follow=follow, base=rec.perm_base ~= nil,
     -- anchored: what a program it runs reads and writes by relative path is
     -- its own tree's too, not the process's folder
@@ -423,14 +428,16 @@ function M.adopt_session_agent(opts, S, text, st)
 end
 
 -- start a coroutine. p: { agent?, skills?, model?, title?, parent_id? }
--- child_sandbox(prec, asked) -> mode | nil. A mode the jail does not know is
--- an error, so a typo cannot read as "no narrowing".
+-- child_sandbox(prec, asked) -> mode | nil: the strictest of what it asks for
+-- and what the agent or thread that spawns it is held to. A mode the jail does
+-- not know is an error, so a typo cannot read as "no narrowing".
 function M.child_sandbox(prec, asked)
   local jail = require("jail")
   if asked ~= nil and not jail.MODES[asked] then
     error(string.format("sandbox: unknown mode %q (off, workspace-write or read-only)", tostring(asked)), 0)
   end
-  local inherited = prec and prec.sandbox or nil
+  local floor = jail.floor()
+  local inherited = jail.stricter(prec and prec.sandbox or nil, floor and floor.mode)
   local mode = jail.stricter(inherited, asked)
   if mode == "off" then return nil end
   return mode
@@ -632,6 +639,8 @@ function M.new_agent(p)
     -- of what it asked for and what its parent runs under, so a child of a
     -- read-only agent that asks for "off" is still read-only.
     sandbox = M.child_sandbox(prec, p.sandbox),
+    -- all that the work spawning it was held to then, the network included
+    sandbox_floor = require("jail").floor(),
     -- A base permission state for this agent alone, in place of the shared
     -- global one (see agent_opts / perm_base_state). Set by the host that
     -- creates the agent, never by the model: the spawn tool does not pass it.

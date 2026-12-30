@@ -90,7 +90,7 @@ function studio.resume_last(view)
   if require("core.welcomeview").is_first_run() then return end
   if not (bog.resume_startup and bog.resume_startup()) then
     local id = bog.store and bog.store.kv_get and tonumber(bog.store.kv_get(studio.last_key()))
-    if id then bog.resume_session(id) end
+    if id and bog.resume_session(id) then require("threadmode").hold_session(id) end
   end
   if view and bog.session and bog.session.id then view:repaint(bog.session.messages) end
 end

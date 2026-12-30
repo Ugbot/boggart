@@ -155,13 +155,14 @@ function M.list(filter)
   return out
 end
 
--- open{repo, title?, base?, branch?, model?, perm_mode?, pr? | issue? | task_key?,
---   cow?, sparse?, submodules?} -> public row, warning | nil, code, why
+-- open{repo, title?, base?, branch?, model?, perm_mode?, sandbox?, pr? | issue? |
+--   task_key?, cow?, sparse?, submodules?} -> public row, warning | nil, code, why
 -- A managed thread: worktree + branch + row + turn-0 checkpoint, all or
 -- nothing (threadstore.create_worktree). It is not bound; bind it to run turns
 -- in it. Its permission mode is perm_mode, else the repository's
 -- .boggart/project.json `perm_mode`, else none: it follows the process
--- (lua/threadmode.lua, BMUX-194).
+-- (lua/threadmode.lua, BMUX-194). sandbox is its own sandbox, stricter than
+-- the process's (threadmode.valid_sandbox).
 --
 -- At most one source (lua/threadsource.lua):
 --   pr = N        work on an open pull request (BMUX-200): the worktree is on
@@ -193,6 +194,11 @@ function M.open(o)
   -- passed over: the thread would open looser than somebody meant it to
   local mwrong = o.perm_mode == nil and require("threadconfig").mode_problem(o.repo) or nil
   if mwrong then return nil, "bad_request", mwrong end
+  local sandbox, sbwhy
+  if o.sandbox ~= nil then
+    sandbox, sbwhy = TM.valid_sandbox(o.sandbox)
+    if not sandbox then return nil, "bad_request", sbwhy end
+  end
   if (o.pr ~= nil or o.issue ~= nil) and not coroutine.isyieldable() and uv.loop_mode() ~= nil then
     return nil, "internal", "threadops.open from a pull request or issue runs gh: call it from an actor"
   end
@@ -222,7 +228,7 @@ function M.open(o)
   end
   local spec = { repo = o.repo, title = o.title, base = o.base, branch = o.branch, model = model,
     provider = provider, branch_prefix = C.resolve("thread.branch_prefix", o.repo), repos = o.repos,
-    cow = o.cow, sparse = o.sparse, submodules = o.submodules }
+    cow = o.cow, sparse = o.sparse, submodules = o.submodules, sandbox = sandbox }
   if o.repos ~= nil and (o.pr ~= nil or o.issue ~= nil) then
     return nil, "bad_request", "a thread from a pull request or an issue works in one repository; drop repos"
   end
@@ -345,7 +351,7 @@ function M.open(o)
   return M.public(row), warn
 end
 
--- open_in{reuse_worktree_of = id, title?, model?, provider?, perm_mode?}
+-- open_in{reuse_worktree_of = id, title?, model?, provider?, perm_mode?, sandbox?}
 --   -> public row | nil, code, why
 -- A new thread in an existing thread's worktree (BMUX-208): a second
 -- conversation on the same checkout and branch, say a review beside the work,
@@ -385,6 +391,13 @@ function M.open_in(o)
   if o.provider ~= nil and o.provider ~= "" and not require("threadmodel").known_provider(o.provider) then
     return nil, "bad_request", "unknown provider " .. tostring(o.provider) .. " (a preset or a catalog provider)"
   end
+  -- its own sandbox: the client's, else the source thread's
+  local TM = require("threadmode")
+  local sandbox, sbwhy = TM.sandbox(src), nil
+  if o.sandbox ~= nil then
+    sandbox, sbwhy = TM.valid_sandbox(o.sandbox)
+    if not sandbox then return nil, "bad_request", sbwhy end
+  end
   local C = require("threadconfig")
   local repo = src.repo or src.cwd
   -- the model as for any new thread in this repository (BMUX-215, BMUX-336)
@@ -402,11 +415,10 @@ function M.open_in(o)
     or ((src.title or "thread") .. " (2)"):sub(1, 200)
   local row, cwhy = ts().create({ title = title, repo = src.repo, cwd = src.cwd, branch = src.branch,
     base = src.base, base_sha = src.base_sha, managed = false, state = "idle", model = model,
-    provider = provider, meta = { worktree_of = src.id, principal = o.principal } })
+    provider = provider, meta = { worktree_of = src.id, principal = o.principal, sandbox = sandbox } })
   if not row then return nil, "internal", tostring(cwhy) end
   -- the mode: the client's, else the source thread's own (the same checkout
   -- keeps the same rules), capped at the process mode as any stored mode is
-  local TM = require("threadmode")
   local mode, source = o.perm_mode, nil
   if mode == nil then
     local sm = TM.get(src)
@@ -474,7 +486,7 @@ function M.attach(o)
   end
   local fields = { title = (type(o.title) == "string" and o.title ~= "") and o.title:sub(1, 200) or "thread",
     cwd = real, managed = false, state = "idle", model = o.model,
-    meta = { source = type(o.source) == "string" and o.source or nil } }
+    meta = { source = type(o.source) == "string" and o.source or nil, sandbox = o.sandbox } }
   if git_out(real, { "rev-parse", "--is-inside-work-tree" }) == "true" then
     fields.repo = git_out(real, { "rev-parse", "--show-toplevel" })
     local head = git_out(real, { "rev-parse", "--verify", "-q", "HEAD" })
@@ -1508,7 +1520,8 @@ local function fork_attached(row, n, opts)
   if not okc or type(copy) ~= "table" then return nil, "internal", "the transcript could not be copied" end
   local smeta = type(row.meta) == "table" and row.meta or {}
   local title = opts.title or (string.format("%s (fork)", tostring(row.title or row.id))):sub(1, M.FORK_TITLE_MAX)
-  local new, code, why = M.attach({ cwd = row.cwd, title = title, model = row.model, source = smeta.source })
+  local new, code, why = M.attach({ cwd = row.cwd, title = title, model = row.model, source = smeta.source,
+    sandbox = require("threadmode").sandbox(row) })
   if not new then return nil, code, why end
   local sid
   if kept > 0 then
@@ -1586,7 +1599,8 @@ function M.fork(id, n, opts)
   local title = opts.title or (string.format("%s (fork @ turn %d)", tostring(row.title or row.id), n)):sub(1, M.FORK_TITLE_MAX)
   local prefix = require("threadconfig").resolve("thread.branch_prefix", repo)
   local new, warn = ts().create_worktree({ repo = repo, title = title, base = base, branch = opts.branch,
-    branch_prefix = prefix, model = row.model, provider = row.provider, parent_thread = row.id })
+    branch_prefix = prefix, model = row.model, provider = row.provider, parent_thread = row.id,
+    sandbox = require("threadmode").sandbox(row) })
   if not new then
     warn = tostring(warn)
     local c = (warn:find("^invalid branch name:") or warn:find("^base does not resolve:")) and "bad_request"

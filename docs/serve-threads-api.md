@@ -149,6 +149,8 @@ dot segment gets `400`, never a file or another route.
   "issue": {"number": 12, "url": "https://github.com/o/r/issues/12"},
   "perm_mode": "edits",
   "effective_mode": "edits",
+  "sandbox": null,
+  "effective_sandbox": {"mode": "workspace-write", "network": "loopback", "source": "default"},
   "plan": null,
   "pending_questions": 0,
   "handoffs": 0,
@@ -203,6 +205,12 @@ dot segment gets `400`, never a file or another route.
   `effective_mode` is the mode its turns run in. `plan` is the newest plan's
   `{state, turn, created}` or `null`. `pending_questions` counts the agent's
   open questions. See [Modes, plans and questions](#modes-plans-and-questions).
+- `sandbox` is the thread's own sandbox, `{mode, network?}`, or `null` when its
+  commands run in the serve's. `effective_sandbox` is what they get:
+  `{mode, network, source}`, where `source` is `thread` when the thread's own
+  narrowed it, else where the serve's comes from. With `refused` no command of
+  the thread can run, and it says why. See
+  [Modes, plans and questions](#modes-plans-and-questions).
 - `handoffs` counts the open handoffs that point at the thread (see
   [team](team.md#handoffs)); the sidebar shows them as `h<n>`.
 - `terminals` lists the thread's server terminals still held by this serve
@@ -234,9 +242,9 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | method | path | body / query | success |
 |---|---|---|---|
 | GET | `/threads` | `?view=active\|all\|archived\|settled\|removed&repo=&state=&limit=&q=` | 200 `{api, threads:[thread]}` |
-| POST | `/threads` | `{repo\|project, title?, task?, base?, branch?, model?, mode?, prompt?, run?, approvals?, setup?, trust_setup?, task_key?, cow?, sparse?, submodules?}` (checkout modes: docs/workspace.md) | 201 `{api, thread, warning?, seed?, turn?, turn_error?, setup?, turn_deferred?}` |
-| POST | `/threads` | `{repo\|project, pr\|issue, title?, model?, mode?, prompt?, run?, approvals?, remote?}` | 202 `{accepted, op}` (kind `open`) |
-| POST | `/threads` | `{reuse_worktree_of, title?, model?, provider?, mode?, prompt?}` | 201 `{api, thread}`: a new thread in that thread's worktree, on its branch and base (`worktree_of`, unmanaged); 409 `turn_active` while a turn runs there |
+| POST | `/threads` | `{repo\|project, title?, task?, base?, branch?, model?, mode?, sandbox?, prompt?, run?, approvals?, setup?, trust_setup?, task_key?, cow?, sparse?, submodules?}` (checkout modes: docs/workspace.md) | 201 `{api, thread, warning?, seed?, turn?, turn_error?, setup?, turn_deferred?}` |
+| POST | `/threads` | `{repo\|project, pr\|issue, title?, model?, mode?, sandbox?, prompt?, run?, approvals?, remote?}` | 202 `{accepted, op}` (kind `open`) |
+| POST | `/threads` | `{reuse_worktree_of, title?, model?, provider?, mode?, sandbox?, prompt?}` | 201 `{api, thread}`: a new thread in that thread's worktree, on its branch and base (`worktree_of`, unmanaged); 409 `turn_active` while a turn runs there |
 | GET | `/threads/open/:op` | | 200 `{api, op}`; on success `op.result` is the 201 body above and `op.thread_id` the thread |
 | POST | `/threads/attach` | `{cwd, title?, model?, source?}` | 201 `{api, thread}` (unmanaged: no worktree or branch of its own) |
 | GET | `/threads/:id/commands` | | 200 `{api, thread_id, commands:[{name, run, trusted}], problems}` (BMUX-53) |
@@ -302,8 +310,8 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/threads/:id/pr/fix` | `{checks?}` | 202 `{accepted, op}`; the op's result names the turn |
 | POST | `/threads/:id/merge` | `{method?, confirm?, force?, sha?, cleanup?}` | 202 `{accepted, op}` |
 | GET | `/threads/:id/ops/:op` | | 200 `{api, op}` |
-| GET | `/threads/:id/mode` | | 200 `{api, thread_id, mode, effective, source, project_default, project_requested, modes}` |
-| POST | `/threads/:id/mode` | `{mode}` | 200 `{api, thread_id, mode, effective}` |
+| GET | `/threads/:id/mode` | | 200 `{api, thread_id, mode, effective, source, project_default, project_requested, sandbox, effective_sandbox, modes}` |
+| POST | `/threads/:id/mode` | `{mode?, sandbox?}` (one at least) | 200 `{api, thread_id, mode, effective, sandbox, effective_sandbox}` |
 | POST | `/threads/:id/plan` | `{text, approvals?}` | 202 `{accepted, id, turn, thread_id}` |
 | GET | `/threads/:id/plan` | | 200 `{api, thread_id, plan, mode}` |
 | POST | `/threads/:id/plan/accept` | `{approvals?}` | 202 `{api, thread_id, plan, mode, effective, id, turn}` |
@@ -973,7 +981,15 @@ until the serve stops or its mode changes, and so does `always` on a thread
 that follows the serve's mode (no mode of its own): it never widens the serve
 process or another thread. `perm.lua` decides all of this;
 the thread only stores the mode (`meta.perm_mode`). `thread:mode {thread_id,
-mode, effective, previous, why?}` reports a change.
+mode, effective, previous, why?, sandbox, effective_sandbox}` reports a change.
+
+**The sandbox.** A thread may also have its own
+[sandbox](sandbox.md#a-threads-own-sandbox), stricter than the serve's:
+`sandbox: "read-only"`, `"workspace-write"` or `{mode, network?}` on
+`POST /threads` or `POST /threads/:id/mode`; `"process"` or `null` on the latter
+takes it away. `off`, an unknown mode or network, any other field, and a serve
+on a platform with no sandbox answer 400. A client with scoped capabilities may
+open a thread in one, and gets `403` for `/threads/:id/mode` as for any mode.
 
 **Plan mode (BMUX-195).** `POST /threads/:id/plan {text}` puts the thread in
 `plan` (remembering its mode) and runs a turn that may only read: it is

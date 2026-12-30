@@ -80,7 +80,7 @@ With at least one machine set up, `spawn` accepts it as a placement:
 
 Arguments another machine cannot honour are refused, not ignored: `verify`,
 `deliverables`, `agent`, `skills`, `fork`, budgets and the rest. `task`,
-`name`, `model` and `deadline_s` are taken.
+`name`, `model`, `sandbox` and `deadline_s` are taken.
 
 A goal run as tasks can send one of them to a machine: `machine` on the task in
 `POST /goals` ([serve-threads-api.md](serve-threads-api.md)). The work is
@@ -89,7 +89,11 @@ reviewed and merged here, like that of the tasks done here.
 ## Approvals
 
 The child runs in the parent's permission mode, or a stricter one if the other
-serve is set to that. When a call of its needs a yes, the question appears
+serve is set to that. The same goes for the [sandbox](sandbox.md) its commands
+run in: the parent's, this serve's own included, becomes the child's thread's
+own there, with the other serve's own write folders. If that serve would run
+them in a looser one, or does not say (a boggart from before threads had a
+sandbox), the child is not started. When a call of its needs a yes, the question appears
 where the parent's own questions appear, under the child's name, with the
 machine, the tool and the diff. Nothing runs there until you answer.
 
@@ -104,8 +108,8 @@ still caps the child.
 - A question the child asks in words is answered with "decide yourself".
 
 An agent that is held to more than a mode cannot start a child elsewhere: a
-rule that asks or denies, an allow list, a policy, a profile, a sandbox or a
-budget is enforced by this process, and the other machine would not know of it.
+rule that asks or denies, an allow list, a policy, a profile or a budget is
+enforced by this process, and the other machine would not know of it.
 `spawn` says which limit it was.
 
 ## When something stops

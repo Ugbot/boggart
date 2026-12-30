@@ -210,6 +210,8 @@ function M.rows(threads)
         -- BMUX-194/195/197: the thread's own mode (nil: the serve's), the mode
         -- its turns run in, its plan's state, its open questions
         mode = str(t.perm_mode), effective_mode = str(t.effective_mode),
+        -- its own sandbox (nil: the serve's)
+        sandbox = type(t.sandbox) == "table" and str(t.sandbox.mode) and clean(t.sandbox.mode):sub(1, 20) or nil,
         -- BMUX-204: the thread's own model (nil: the serve's), and the one
         -- its turns run on
         model = str(t.model) and clean(str(t.provider) and (t.provider .. "/" .. t.model) or t.model):sub(1, 48) or nil,
@@ -303,14 +305,15 @@ function M.row_text(row, width)
   return head .. title .. string.rep(" ", math.max(0, room - cells(title) - cells(tail))) .. tail
 end
 
--- detail_text(row, width): the second line, branch, state, mode and model
--- (the serve's mode or model in parentheses when the thread has none of its
--- own).
+-- detail_text(row, width): the second line, branch, state, mode, the thread's
+-- own sandbox, and model (the serve's mode or model in parentheses when the
+-- thread has none of its own).
 function M.detail_text(row, width)
   local mode = row.mode or (row.effective_mode and ("(" .. row.effective_mode .. ")"))
   local model = row.model or (row.effective_model and ("(" .. row.effective_model .. ")"))
   local prt = M.pr_text(row.pr)
   local s = "  " .. row.branch .. "  " .. row.state .. (mode and ("  " .. mode) or "")
+    .. (row.sandbox and ("  sandbox " .. row.sandbox) or "")
     .. (model and ("  " .. model) or "") .. (prt and ("  " .. prt) or "")
   return take(s, width)
 end

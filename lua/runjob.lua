@@ -397,7 +397,7 @@ function M.start(o)
     worktree = row.cwd, agent = agent, setup = o.setup,
     result_path = dir .. "/result.json",
     -- the child is `boggart --eval`, which by itself would run commands bare
-    sandbox = require("jail").carry(),
+    sandbox = require("jail").carry(require("threadmode").sandbox(row)),
     -- In the spec, not a TRACEPARENT variable: the environment would reach
     -- every tool the agent runs, and an instrumented one would hang its spans
     -- under the job instead of under the tool call that started it.

@@ -4097,6 +4097,14 @@ M.register("mcp_add", {
     if spec.sandbox == nil and spec.url == nil and spec.transport ~= "http" and spec.transport ~= "sse" then
       spec.sandbox = { mode = "workspace-write" }
     end
+    -- nor in a looser one than this thread's or agent's own, "off" included
+    local floor = require("jail").floor()
+    if floor and spec.sandbox ~= nil then
+      local sb = {}
+      for k, v in pairs(type(spec.sandbox) == "table" and spec.sandbox or {}) do sb[k] = v end
+      for k, v in pairs(require("jail").narrow(spec.sandbox, floor)) do sb[k] = v end
+      spec.sandbox = sb
+    end
     local names, err = bog.mcphost.add(spec)
     if not names then return M.err(M.ERR.runtime, tostring(err)) end
     return string.format("connected '%s' with %d tool(s): %s", a.name, #names, table.concat(names, ", "))

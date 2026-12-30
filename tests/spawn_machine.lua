@@ -7,6 +7,8 @@
 --     under the child's name, and nothing is written before the yes; the work
 --     comes back as a branch here and the thread there is gone
 --   * a refusal here is a refusal there; no branch is made for no change
+--   * its commands run there in a sandbox at least as strict as the parent's,
+--     and a serve that does not say which one it would use gets no child
 --   * "always" is kept on the child's thread there and nowhere here
 --   * stopping the parent stops the child, and what it had done comes back
 --   * a task of a goal can name the machine: its branch is reviewed and merged
@@ -43,6 +45,10 @@ F.start_model({ routes = {
   { match = "C-OK", replies = { write_call("toolu_c1", "made.txt", "made there\n"), { text = "child wrote it" } } },
   parent("P-NO", "C-NO make a file", "no"),
   { match = "C-NO", replies = { write_call("toolu_c2", "refused.txt", "x\n"), { text = "child was refused" } } },
+  parent("P-HELD", "C-HELD run it", "held"),
+  { match = "C-HELD", replies = { { tool_use = { id = "toolu_ch", name = "bash", input = { command = "echo x > held.txt" } } },
+    { text = "child was held" } } },
+  parent("P-OLD", "C-OLD never runs", "old"),
   parent("P-ALWAYS", "C-ALWAYS make two", "always"),
   { match = "C-ALWAYS", replies = { write_call("toolu_c3", "one.txt", "1\n"), write_call("toolu_c4", "two.txt", "2\n"),
     { text = "child wrote both" } } },
@@ -82,8 +88,8 @@ local function attic_threads() local r = attic("GET", "/threads?view=all"); retu
 
 local function thread(id) local s, b = F.http("GET", "/threads/" .. id); return s == 200 and b.thread or {} end
 local function asks(id) local s, b = F.http("GET", "/threads/" .. id .. "/approvals"); return s == 200 and b.approvals or {} end
-local function begin(text)
-  local s, b = F.http("POST", "/threads", { repo = F.repo, title = text, mode = "smart" })
+local function begin(text, sandbox)
+  local s, b = F.http("POST", "/threads", { repo = F.repo, title = text, mode = "smart", sandbox = sandbox })
   eq(s, 201, text .. ": thread opened [" .. F.oneline(json.encode(b)) .. "]")
   local id = b.thread.id
   s, b = F.http("POST", "/threads/" .. id .. "/prompt", { text = text })
@@ -130,6 +136,10 @@ local function body()
   local there = attic_threads()
   eq(#there, 1, "one thread on attic")
   eq(there[1] and there[1].effective_mode, "smart", "in the parent's mode")
+  local boxed = require("jail").backend() ~= nil
+  if boxed then
+    eq(type(there[1] and there[1].sandbox) == "table" and there[1].sandbox.mode, "workspace-write", "held to the sandbox this serve runs in")
+  end
   ck(there[1] and sys.stat(there[1].cwd .. "/c.txt") == "file", "started from the commit never pushed")
   ck(there[1] and sys.stat(there[1].cwd .. "/made.txt") ~= "file", "nothing is written before the answer")
   local s = answer(id, ask, "allow")
@@ -156,6 +166,23 @@ local function body()
   ck(said:find("child was refused", 1, true) and said:find("1 of its calls were refused here", 1, true) and said:find("changed no files", 1, true),
     "a refusal reaches the child: " .. F.oneline(said))
   eq(child_of(id).branch, nil, "no branch for no change")
+
+  -- a parent in a stricter sandbox of its own
+  if boxed then
+    id = begin("P-HELD", "read-only")
+    ask = first_ask(id)
+    if ck(ask, "the held child asks [" .. F.oneline(told("toolu_held")) .. "]") then
+      there = attic_threads()[1] or {}
+      eq(type(there.effective_sandbox) == "table" and there.effective_sandbox.mode, "read-only", "its thread there is read-only")
+      answer(id, ask, "allow")
+    end
+    ended(id)
+    said = told("toolu_ch")
+    if not said:find("could not be applied", 1, true) then
+      ck(said:find("sandbox (read-only", 1, true), "and its command wrote nothing: " .. F.oneline(said))
+      eq(child_of(id).branch, nil, "so nothing came back")
+    end
+  end
 
   -- "always" stays with the child's thread there
   id = begin("P-ALWAYS")
@@ -253,6 +280,20 @@ local function body()
   ck(branch and at(branch, "found.txt") == "found", "its work is a branch here")
   ck(connect("machines recover"):find("nothing to recover", 1, true), "and nothing is left to recover")
   eq(#attic_threads(), 0, "nor on attic")
+  -- a serve there from before a thread had a sandbox does not say what it would use
+  if boxed then
+    os.execute("kill -TERM " .. apid .. " 2>/dev/null")
+    F.wait_for(function() return not os.execute("kill -0 " .. apid .. " 2>/dev/null") end)
+    sys.mkdir_p(A .. "/bh/lua")
+    local src, n = F.read(F.cwd .. "/lua/threadmode.lua"):gsub("\nreturn M%s*$", "\nfunction M.effective_sandbox() end\nreturn M\n")
+    eq(n, 1, "an older serve is made up")
+    F.write(A .. "/bh/lua/threadmode.lua", src)
+    if not (start_attic() and F.start_serve()) then return end
+    id = begin("P-OLD")
+    ended(id)
+    ck(told("toolu_wold"):find("does not say which sandbox", 1, true), "which gets no child: " .. F.oneline(told("toolu_wold")))
+    ck(F.wait_for(function() return #attic_threads() == 0 end), "nor keeps the thread")
+  end
   local h = connect("attic health")
   ck(h:find("%S") and not h:find("boggart connect:", 1, true), "a machine's name works as a connect target: " .. F.oneline(h))
 end

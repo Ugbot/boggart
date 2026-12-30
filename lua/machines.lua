@@ -27,8 +27,10 @@
 --      (threadmove.take_branch) and only then removes the thread there.
 --
 -- Limits. The child runs at most at the parent's permission mode, under the
--- other machine's own rules. A parent held to more than a mode (a tool or path
--- rule that denies, an allow list, a sandbox, a budget) cannot place a child:
+-- other machine's own rules, and its commands in a sandbox at least as strict as
+-- the parent's: that is the child's thread's own there (lua/threadmode.lua), and
+-- it is not prompted until that serve says so. A parent held to anything else (a
+-- tool or path rule that denies, an allow list, a budget) cannot place a child:
 -- another process would not enforce it (invoke.elsewhere).
 --
 -- Lifetime. The child lives inside its parent's work, like a local one. When
@@ -252,7 +254,7 @@ local function open_there(job)
   local have
   while true do
     local pack, code, why = TM().pack({ cwd = job.repo, head = job.head, branch = job.branch, title = job.title,
-      model = job.model, mode = job.mode, have = have })
+      model = job.model, mode = job.mode, sandbox = job.sandbox, have = have })
     if not pack then return nil, tostring(why or code) end
     local ok, swhy = send_bundle(job, pack)
     TM().drop_bundle(pack)
@@ -275,6 +277,16 @@ local function open_there(job)
       local got = rank[th.effective_mode or ""]
       if not got or got > rank[job.mode] then
         return nil, job.machine .. " would run the child in mode " .. line(th.effective_mode, 40) .. ", above " .. job.mode
+      end
+      -- nor in a looser sandbox; a boggart from before this one does not say
+      local jail, sb = require("jail"), th.effective_sandbox
+      if job.sandbox and not jail.at_least(sb, job.sandbox) then
+        return nil, job.machine .. (type(sb) == "table" and (" would run the child's commands in the sandbox "
+          .. line(jail.text(sb), 80)) or " does not say which sandbox the child's commands would run in (update boggart there)")
+          .. "; yours is " .. jail.text(job.sandbox)
+      end
+      if job.sandbox and sb.refused then
+        return nil, job.machine .. " cannot run the child's commands in a sandbox: " .. line(sb.refused, 200)
       end
       return true
     end
@@ -662,7 +674,8 @@ end
 
 -- ---- the placer ---------------------------------------------------------------------------------
 
-local TAKES = { task = true, name = true, model = true, deadline_s = true, timeout_s = true, worktree = true }
+local TAKES = { task = true, name = true, model = true, deadline_s = true, timeout_s = true, worktree = true,
+  sandbox = true }
 
 -- The repository of the checkout at dir -> main checkout, origin url | nil
 local function repo_of(dir)
@@ -699,7 +712,6 @@ function M.spawn(ctx)
   local lim = invoke.elsewhere(context)
   local live = bog.thread and bog.thread.live_recs and bog.thread.live_recs[ctx.parent_id]
   local session = live and live.session or (bog.active_session and bog.active_session()) or nil
-  if not lim.held and live and live.sandbox then lim.held = "a sandbox (" .. tostring(live.sandbox) .. ")" end
   -- a dollar budget set on this agent or on one above it
   local node = session and session.spend or nil
   if session and session.budget_usd then lim.held = lim.held or "a budget" end
@@ -710,6 +722,14 @@ function M.spawn(ctx)
   if lim.held then
     return nil, "you are held to " .. lim.held .. ", which another machine would not enforce; run the child here"
   end
+  -- the sandbox this work runs in, the serve's own included, goes with the child
+  local jail = require("jail")
+  if ctx.args.sandbox ~= nil and not jail.MODES[ctx.args.sandbox] then
+    return nil, "unknown sandbox " .. line(ctx.args.sandbox, 40) .. " (off, workspace-write or read-only)"
+  end
+  local sb, sbwhy = jail.settings()
+  if not sb then return nil, sbwhy end
+  sb = jail.held(sb, ctx.args.sandbox, "agent")
   local busy = 0
   for _, j in pairs(M.jobs) do if j.machine == m.name then busy = busy + 1 end end
   if busy >= m.max then
@@ -731,7 +751,8 @@ function M.spawn(ctx)
   local job = { id = ctx.id, machine = m.name, conn = conn, there = there, repo = repo, head = head,
     name = type(ctx.args.name) == "string" and line(ctx.args.name, 60) or m.name, title = title, task = ctx.task,
     branch = string.format("boggart/%s-%s-%04x", slug(title), ctx.id, math.random(0, 0xffff)),
-    model = ctx.args.model or m.model, mode = lim.mode, approver = invoke.approver(context), report = ctx.report,
+    model = ctx.args.model or m.model, mode = lim.mode,
+    sandbox = sb.mode ~= "off" and { mode = sb.mode, network = sb.network } or nil, approver = invoke.approver(context), report = ctx.report,
     parent_session = session, asks = {}, started = os.time() }
   local limits = require("limits")
   local at = limits.deadline_for(ctx.args.deadline_s or ctx.args.timeout_s, session)
@@ -740,7 +761,8 @@ function M.spawn(ctx)
     job.deadline = now() + job.deadline_s
   end
   local kids = require("threadkids")
-  job.kid = kids.prepare({ parent_id = ctx.parent_id, parent_thread = ctx.parent_thread, name = ctx.args.name or m.name, task = ctx.task, model = job.model })
+  job.kid = kids.prepare({ parent_id = ctx.parent_id, parent_thread = ctx.parent_thread, name = ctx.args.name or m.name, task = ctx.task, model = job.model,
+    sandbox = ctx.args.sandbox })
   if job.kid then kids.started(job.kid, { id = ctx.id }) end
   note_kid(job)
   M.jobs[job.id] = job
@@ -754,6 +776,7 @@ function M.spawn(ctx)
   end))
   local dirty = git1(dir, { "status", "--porcelain", "--untracked-files=normal" })
   return { machine = m.name, thread = job.kid and job.kid.thread_id or nil, branch = job.branch, starts_from = head:sub(1, 12),
+    sandbox = job.sandbox and job.sandbox.mode or nil,
     note = dirty ~= nil and dirty ~= "" and "it starts from your last commit; your uncommitted changes are not sent" or nil }
 end
 

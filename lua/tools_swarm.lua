@@ -385,7 +385,11 @@ defs.spawn = {
       local okm, mode = pcall(function()
         return require("invoke").owned_mode() or require("perm").state().mode
       end)
-      local pol, why = FA.policy(okm and mode or "smart", M.edit_capable(a))
+      -- its CLI's own read-only is what holds a foreign agent to a read-only
+      -- sandbox, asked for here or this turn's
+      local sb = require("jail").settings()
+      local read_only = not sb or sb.mode == "read-only" or a.sandbox == "read-only"
+      local pol, why = FA.policy(okm and mode or "smart", not read_only and M.edit_capable(a))
       if not pol then return "Tool error: [validation_error] " .. why end
       if a.backend == "codex" and a.budget_usd ~= nil then
         -- codex exec reports tokens, not dollars, and takes no USD cap: a

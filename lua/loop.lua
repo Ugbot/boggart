@@ -193,7 +193,9 @@ local function map_par(spec, ctx, slots)
   for _ = 1, math.max(1, slots) do
     alive = alive + 1
     worker_seq = worker_seq + 1
-    bog.sched.add(-770000 - worker_seq, coroutine.create(worker))
+    local co = coroutine.create(worker)
+    require("invoke").inherit(co)   -- under the turn's limits, as the items are without parallel
+    bog.sched.add(-770000 - worker_seq, co)
   end
   -- Park until the pool drains (the scheduler drives the workers meanwhile).
   while alive > 0 do coroutine.yield("block", latch) end
