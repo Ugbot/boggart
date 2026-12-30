@@ -46,9 +46,13 @@ curl -H "Authorization: Bearer $(cat "$BOGGART_HOME/serve/$PORT.token")" \
 | `POST /prompt` | queue a turn in the serve's own session |
 | `POST /cancel` | stop it |
 | `GET /events` | everything that happens (server-sent events) |
-| `GET /sessions` | stored conversations |
+| `GET /sessions`, `GET /sessions/search` | stored conversations, or the ones with the words in `?q=` |
+| `GET /sessions/:id` | one's messages; `?since=` and `?max_bytes=` page |
+| `POST /sessions/:id/resume` | make it the serve's own session; 409 while a turn runs |
+| `POST /sessions/:id/model` | the model of that session only |
 | `GET /model` | the model in use |
 | `POST /model` | switch it |
+| `POST /models/default` | what new sessions and threads start on; the one in use stays |
 | `GET /threads` | the threads; [threads.md](threads.md) has the rest |
 | `POST /threads` | open one |
 | `POST /threads/:id/prompt` | run a turn in one |

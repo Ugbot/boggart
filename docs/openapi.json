@@ -846,7 +846,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "liveness, version, current model, fleet size and integration status",
+        "summary": "liveness, version, the active session and its model, fleet size and integration status",
         "tags": [
           "health"
         ]
@@ -1787,6 +1787,30 @@
         ]
       }
     },
+    "/models/default": {
+      "post": {
+        "operationId": "post_models_default",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "set the default model for new sessions, agents and threads: {model}; the active session keeps its own",
+        "tags": [
+          "models"
+        ]
+      }
+    },
     "/models/refresh": {
       "post": {
         "operationId": "post_models_refresh",
@@ -2377,6 +2401,132 @@
           }
         },
         "summary": "recent sessions, and the caller's open handoffs",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/sessions/search": {
+      "get": {
+        "operationId": "get_sessions_search",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "sessions whose title or transcript matches, best first: ?q=&limit=",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/sessions/{session_id}": {
+      "get": {
+        "operationId": "get_sessions_session_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "a session's messages, oldest first: ?since=<messages you have>&max_bytes=; pass `next` as since while `more`",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/sessions/{session_id}/model": {
+      "post": {
+        "operationId": "post_sessions_session_id_model",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "set one session's model: {model}; the serve's default and other sessions keep theirs",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/sessions/{session_id}/resume": {
+      "post": {
+        "operationId": "post_sessions_session_id_resume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "make a stored session the active one; 409 while a turn runs",
         "tags": [
           "sessions"
         ]

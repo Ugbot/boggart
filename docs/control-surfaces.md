@@ -180,7 +180,11 @@ Plus the two rules that must not be Lua:
 | `GET /integrations` | MCP servers (name, source, state, tools), station link, tracker backend, and the one-line summary the cTUI status row shows; never an env, header, token, command or URL value |
 | `GET /routes` | describes itself — a control plane you must read the source of is not one |
 | `GET /tools` | the live registry |
-| `GET /sessions` | recent sessions |
+| `GET /sessions`, `GET /sessions/search?q=&limit=` | recent sessions; the ones whose title or transcript matches |
+| `GET /sessions/:id` | its messages, oldest first: `?since=` (how many you have) and `?max_bytes=` (1 MB, at most 8), with `next` and `more`; a message over the cap is named with its size, not sent |
+| `POST /sessions/:id/resume` | make it the active session, in its thread's worktree when it has one; 409 while a turn runs or another process has it |
+| `POST /sessions/:id/model` | `{model}` for that session only; a model that is in neither the catalog nor the presets is a 400 |
+| `POST /models/default` | `{model}` for new sessions, agents and threads; the active session keeps its own (`POST /model` changes both) |
 | `GET,POST /permissions` | read or set the mode **and the rule table**, over the wire |
 | `GET,POST,PUT /permissions/tools` | read, set one entry of, or replace the persisted per-tool Allow/Ask/Block table |
 | `GET /agents`, `POST /cancel` | the live fleet; stop it |

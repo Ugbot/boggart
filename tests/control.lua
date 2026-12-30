@@ -111,6 +111,124 @@ bog.store.sess_list = real_sess_list
 ok(session_error.error and session_error.error:find("simulated session store failure", 1, true),
    "/sessions exposes store failures instead of returning zero rows")
 
+-- ---- a session's transcript, search, resume and model (BMUX-178) -----------
+do
+  local function post(path, body)
+    local out = POST(path, body and json.encode(body), default_auth .. " -w '\\n%{http_code}'")
+    local text, code = out:match("^(.*)\n(%d+)$")
+    return tonumber(code), json.decode(text or "{}") or {}
+  end
+  local function get(path)
+    local out = GET(path, default_auth .. " -w '\\n%{http_code}'")
+    local text, code = out:match("^(.*)\n(%d+)$")
+    return tonumber(code), json.decode(text or "{}") or {}
+  end
+  local TO, catalog = require("threadops"), require("catalog")
+  local known = {}
+  for _, m in ipairs(catalog.models{}) do known[#known + 1] = m.id end
+  ok(#known >= 2, "the catalog has models to choose from")
+  local S0 = bog.active_session()
+  local was = { id = S0.id, title = S0.title, model = S0.model, messages = S0.messages }
+  local auth_was = auth.model()
+  local msgs = {}
+  for i = 1, 6 do
+    msgs[i] = { role = i % 2 == 1 and "user" or "assistant",
+      content = { { type = "text", text = "turn " .. i .. (i == 3 and " quokkasearchword" or "") } } }
+  end
+  local a = bog.store.sess_create("first saved", known[1])
+  bog.store.sess_save(a, "first saved", known[1], msgs)
+  local b = bog.store.sess_create("second saved", known[1])
+  bog.store.sess_save(b, "second saved", known[1], { msgs[1], msgs[2] })
+
+  local code, r = get("/sessions/" .. a)
+  eq(code, 200, "GET /sessions/<id> answers")
+  eq(#(r.messages or {}), 6, "with every message")
+  eq(r.total, 6, "and how many there are"); eq(r.more, false, "and that this is all"); eq(r.model, known[1], "and its model")
+  eq((get("/sessions/999999")), 404, "an unknown session is a 404")
+  code, r = get("/sessions/" .. a .. "?since=4")
+  eq(#(r.messages or {}), 2, "since=4 is the two after the fourth")
+  eq(r.messages and r.messages[1] and r.messages[1].content[1].text, "turn 5", "starting at the fifth")
+  ok(GET("/sessions/" .. a .. "?since=6"):find('"messages":[]', 1, true), "nothing new is an empty array")
+  eq((get("/sessions/" .. a .. "?since=-1")), 400, "a negative since is refused")
+  eq((get("/sessions/" .. a .. "?since=x")), 400, "so is one that is no number")
+  -- pages by size, and always moves on
+  local big = {}
+  for i = 1, 5 do big[i] = { role = "user", content = "p" .. i .. string.rep("x", i == 3 and 5000 or 600) } end
+  bog.store.sess_save(b, "second saved", known[1], big)
+  local seen, since, pages = {}, 0, 0
+  repeat
+    code, r = get("/sessions/" .. b .. "?max_bytes=1024&since=" .. since)
+    for _, m in ipairs(r.messages or {}) do seen[#seen + 1] = m end
+    since, pages = r.next, pages + 1
+  until not r.more or pages > 10
+  eq(#seen, 5, "max_bytes pages through every message"); ok(pages > 1 and pages <= 5, "in several pages: " .. pages)
+  ok(seen[3] and seen[3].omitted and seen[3].bytes > 5000 and not seen[3].content, "one over the cap is named, not sent")
+
+  code, r = get("/sessions/search?q=quokkasearchword")
+  eq(#(r.sessions or {}), 1, "search finds the one with the word"); eq(r.sessions and r.sessions[1] and r.sessions[1].id, a, "by its id")
+  ok(GET("/sessions/search?q=nosuchwordanywhere"):find('"sessions":[]', 1, true), "no match is an empty array")
+  eq((get("/sessions/search?q=")), 400, "a search needs words")
+
+  -- resume
+  code, r = post("/sessions/" .. a .. "/resume")
+  eq(code, 200, "resume answers"); eq(r.messages, 6, "with the messages it holds")
+  code, r = get("/health")
+  eq(r.session, a, "/health reports the resumed session"); eq(r.model, known[1], "and its model")
+  eq((post("/sessions/999999/resume")), 404, "resuming an unknown session is a 404")
+  S.running_job = "job"
+  eq((post("/sessions/" .. b .. "/resume")), 409, "no resume while a turn runs")
+  eq((post("/sessions/" .. a .. "/model", { model = known[2] })), 409, "nor a model change of the session it runs in")
+  S.running_job = nil
+  eq(bog.active_session().id, a, "the refused resume changed nothing")
+
+  -- the session's model
+  code, r = post("/sessions/" .. a .. "/model", { model = known[2] })
+  eq(code, 200, "a session's model is set: " .. tostring(r.error)); eq(r.was, known[1], "naming the one before")
+  eq(bog.active_session().model, known[2], "the active session runs on it")
+  eq(select(2, get("/health")).model, known[2], "/health reports it")
+  eq(bog.store.sess_load(a).model, known[2], "it is stored with the session")
+  eq(#bog.store.sess_load(a).messages, 6, "whose messages stay")
+  eq(auth.model(), auth_was, "the stored default is unchanged")
+  eq(bog.store.sess_load(b).model, known[1], "another session keeps its model")
+  eq((post("/sessions/" .. b .. "/model", { model = known[2] })), 200, "a session that is not active takes one too")
+  eq(bog.store.sess_load(b).model, known[2], "and keeps it")
+  eq((post("/sessions/" .. a .. "/model", { model = "no-such-model-xyz" })), 400, "an unknown model is a 400")
+  eq((post("/sessions/" .. a .. "/model", {})), 400, "so is none")
+  eq((post("/sessions/999999/model", { model = known[1] })), 404, "an unknown session is a 404")
+  code, r = post("/prompt", { text = "in a new one", sid = "new" })
+  ok(bog.store.sess_load(r.session_id).model ~= known[2], "a new session does not take the active one's own model")
+  bog.store.sess_delete(r.session_id)
+
+  -- a thread's session has the thread's model
+  local dir = (os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "")
+  local row = require("threadstore").create({ title = "t", cwd = dir, managed = false, state = "idle", session_id = b })
+  eq((post("/sessions/" .. b .. "/model", { model = known[1] })), 409, "a thread's session is changed through its thread")
+  local cwd = sys.cwd()
+  code, r = post("/sessions/" .. b .. "/resume")
+  eq(code, 200, "a thread's session resumes: " .. tostring(r.error)); eq(r.thread, row and row.id, "as its thread")
+  TO.set_home(cwd); TO.unbind(); TO.set_home(nil)
+  require("threadstore").set(row.id, { state = "removed" })
+
+  -- the default, on purpose
+  code, r = post("/models/default", { model = known[2] })
+  eq(code, 200, "POST /models/default answers"); eq(auth.model(), known[2], "and is the stored default")
+  eq(require("threadmodel").process_model(), known[2], "which threads without a model follow")
+  eq(bog.active_session().model, known[2], "the active session keeps its own")
+  eq((post("/models/default", { model = "no-such-model-xyz" })), 400, "an unknown default is a 400")
+
+  local listed = {}
+  for _, x in ipairs(json.decode(GET("/routes")).routes) do listed[x.method .. " " .. x.path] = x.desc end
+  for _, k in ipairs({ "GET /sessions/(%d+)", "GET /sessions/search", "POST /sessions/(%d+)/resume",
+      "POST /sessions/(%d+)/model", "POST /models/default" }) do
+    ok(type(listed[k]) == "string" and #listed[k] > 10, "/routes lists " .. k .. " with what it does")
+  end
+
+  if auth_was then auth.set("model", auth_was) end
+  require("threadmodel").set_process_model(was.model)
+  for k in pairs({ id = 1, title = 1, model = 1, messages = 1 }) do S0[k] = was[k] end
+  bog.store.sess_delete(a); bog.store.sess_delete(b)
+end
+
 local perms = json.decode(GET("/permissions"))
 ok(perms.mode ~= nil, "/permissions reports the mode")
 ok(type(perms.modes) == "table", "/permissions offers the mode list")

@@ -382,18 +382,19 @@ end
 -- ---- introspection --------------------------------------------------------
 
 M.route("GET", "/health", function()
+  local S = bog.active_session()
   return ok({
     ok = true,
     version = boggart.version,
     build = boggart.build,
     mode = bog.mode,
-    model = bog.cfg and bog.cfg.model,
-    session = bog.session and bog.session.id,
+    model = S and S.model or bog.cfg and bog.cfg.model,
+    session = S and S.id,
     agents = bog.sched and bog.sched.actors and #(bog.sched.actors or {}) or 0,
     clients = M.server and M.server:clients() or 0,
     integrations = require("integrations").status(),
   })
-end, "liveness, version, current model, fleet size and integration status")
+end, "liveness, version, the active session and its model, fleet size and integration status")
 
 -- The same integration status on its own, with the one-line summary the cTUI
 -- shows. No env, header, token, command or URL values (lua/integrations.lua).
@@ -444,6 +445,117 @@ M.route("GET", "/sessions", function(req)
   return ok({ sessions = #list == 0 and json.array or list,
               handoffs = (okh and #inbox > 0) and inbox or json.array })
 end, "recent sessions, and the caller's open handoffs")
+
+M.route("GET", "/sessions/search", function(req)
+  local q = parse_query(req.query)
+  if type(q.q) ~= "string" or not q.q:find("%S") then return err(400, "a search needs `q`") end
+  local limit = math.max(1, math.min(math.tointeger(tonumber(q.limit)) or 20, 200))
+  local list = bog.store.sess_search(q.q, limit)
+  return ok({ sessions = #list == 0 and json.array or list })
+end, "sessions whose title or transcript matches, best first: ?q=&limit=")
+
+M.SESSION_BYTES, M.SESSION_BYTES_MAX = 1024 * 1024, 8 * 1024 * 1024
+
+-- Pages forward: `since` is how many messages the caller has, `next` what to
+-- pass for the rest. One message over max_bytes is answered by a stand-in that
+-- says its size, so a page is bounded and paging always moves on.
+M.route("GET", "/sessions/(%d+)", function(req, raw)
+  local id = math.tointeger(tonumber(raw))
+  local s = id and bog.store.sess_load(id)
+  if not s then return err(404, "no session " .. raw) end
+  local q = parse_query(req.query)
+  local since = q.since == nil and 0 or math.tointeger(tonumber(q.since))
+  if not since or since < 0 then return err(400, "`since` is a count of messages") end
+  local cap = q.max_bytes == nil and M.SESSION_BYTES or math.tointeger(tonumber(q.max_bytes))
+  if not cap or cap < 1 then return err(400, "`max_bytes` is a count of bytes") end
+  cap = math.max(1024, math.min(cap, M.SESSION_BYTES_MAX))
+  local S = bog.active_session()
+  -- the live copy is newer than the last save
+  local live = S and S.id == id and S or s
+  local all = live.messages or {}
+  local out, used, last = {}, 0, math.min(since, #all)
+  for i = last + 1, #all do
+    local m, n = all[i], #json.encode(all[i])
+    if n > cap then
+      m = { role = m.role, omitted = true, bytes = n }
+      n = #json.encode(m)
+    end
+    if used + n > cap then break end
+    out[#out + 1], used, last = m, used + n, i
+  end
+  return ok({ id = id, title = live.title, model = live.model, project = s.project,
+    messages = #out == 0 and json.array or out, total = #all, next = last, more = last < #all })
+end, "a session's messages, oldest first: ?since=<messages you have>&max_bytes=; pass `next` as since while `more`")
+
+-- Is a turn running that this session's change would land in?
+local function turn_running()
+  return M.running_job ~= nil or require("threadops").busy()
+end
+
+M.route("POST", "/sessions/(%d+)/resume", function(_, raw)
+  local id = math.tointeger(tonumber(raw))
+  if not id or not bog.store.sess_exists(id) then return err(404, "no session " .. raw) end
+  if turn_running() then return err(409, "a turn is running") end
+  local held = bog.store.session_owner(id)
+  if held then return err(409, held.why) end
+  -- the same door a queued turn takes: a thread's session brings its worktree
+  local bound, code, why = require("threadops").bind_session(id)
+  if bound == nil then return err(code == "not_found" and 404 or code == "internal" and 500 or 409, tostring(why)) end
+  local S = bog.active_session()
+  return ok({ session = S.id, title = S.title, model = S.model, messages = #(S.messages or {}),
+    thread = bound and bound.id or nil })
+end, "make a stored session the active one; 409 while a turn runs")
+
+-- A model someone here has named: in the catalog, a preset, one of a known
+-- provider's, or what the serve already runs on.
+local function known_model(m)
+  local TM = require("threadmodel")
+  if require("catalog").model(m) or m == TM.process_model() then return true end
+  local okp, presets = pcall(function() return require("presets").load() end)
+  if okp and type(presets) == "table" and presets[m] then return true end
+  local provider = m:match("^([^/]+)/.")
+  return provider ~= nil and TM.known_provider(provider)
+end
+
+local function named_model(req)
+  local m = body_table(req).model
+  if type(m) ~= "string" or m == "" or #m > 200 or m:find("[%c%s]") then
+    return nil, "a model needs a `model` field (an id, no spaces)"
+  end
+  if not known_model(m) then return nil, "unknown model " .. m .. " (GET /models lists them)" end
+  return m
+end
+
+-- This session's model and no other's: the serve's default, new sessions and
+-- threads keep theirs (POST /models/default and POST /model change those).
+M.route("POST", "/sessions/(%d+)/model", function(req, raw)
+  local id = math.tointeger(tonumber(raw))
+  local s = id and bog.store.sess_load(id)
+  if not s then return err(404, "no session " .. raw) end
+  local m, why = named_model(req)
+  if not m then return err(400, why) end
+  local row = require("threadstore").by_session(id)
+  if row then return err(409, "session " .. id .. " is thread " .. row.id .. "'s: POST /threads/" .. row.id .. "/model") end
+  local held = bog.store.session_owner(id)
+  if held then return err(409, held.why) end
+  local S = bog.active_session()
+  local active = S and S.id == id
+  if active and turn_running() then return err(409, "a turn is running") end
+  local was = active and S.model or s.model
+  if active then
+    s = S
+    if bog.session and bog.session.id == id then bog.session.model = m end
+  end
+  s.model = m
+  -- the old model's reasoning does not validate under another (bog.set_model)
+  if was ~= m then
+    s.messages = require("transcript").reload(s.messages or {})
+    if active and bog.session and bog.session.id == id then bog.session.messages = s.messages end
+  end
+  bog.store.sess_save(id, s.title, m, s.messages)
+  if bog.sessionlog then pcall(bog.sessionlog.sync, id, id, s.messages) end
+  return ok({ session = id, model = m, was = was })
+end, "set one session's model: {model}; the serve's default and other sessions keep theirs")
 
 -- ---- permissions: read and set the policy over the wire -------------------
 
@@ -545,6 +657,17 @@ M.route("POST", "/model", function(req)
   bog.set_model(m)
   return ok({ model = bog.active_session().model })
 end, "set the model for this serve's turns: {model}; a thread with its own model keeps it")
+
+-- The default alone: what new sessions, agents and threads without a model of
+-- their own start on, here and after a restart. The active session keeps its
+-- model, which POST /model would change too.
+M.route("POST", "/models/default", function(req)
+  local m, why = named_model(req)
+  if not m then return err(400, why) end
+  auth.set("model", m)
+  require("threadmodel").set_process_model(m)
+  return ok({ default = m })
+end, "set the default model for new sessions, agents and threads: {model}; the active session keeps its own")
 
 M.route("POST", "/models/refresh", function(req)
   local body = body_table(req)
@@ -722,7 +845,9 @@ M.route("POST", "/prompt", function(req)
     -- its row is made now, so the reply can name it; titled as its first turn
     -- would title it, which also keeps a start's empty-session prune off it
     local S = { title = "" }
-    local okn, id = pcall(bog.store.sess_create, bog.title_session(S, text), bog.active_session().model)
+    local okn, id = pcall(bog.store.sess_create, bog.title_session(S, text),
+      -- the serve's, not one the active session was given for itself
+      require("threadmodel").process_model())
     if not okn or not id then return err(500, "could not create a session: " .. tostring(id)) end
     bog.events.emit("session:created", { id = id })
     return ok({ accepted = true, id = M.enqueue_prompt(text, "http", { sid = id }), session_id = id })

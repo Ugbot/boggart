@@ -50,6 +50,12 @@ function M.install()
   end
 end
 
+-- The serve's default without the active session (POST /models/default).
+function M.set_process_model(m)
+  M.install()
+  process_model = m
+end
+
 -- The model a thread without one runs on.
 function M.process_model()
   if not installed then M.install() end
