@@ -293,6 +293,22 @@ do
   eq(here and #here.conflicts, 1, "with the same conflict")
 end
 
+-- a version changed on the hub's disk is refused, and a script can tell
+if moot.can_sign() then
+  local util = require("util")
+  local _, path = assert(moot.write({ kind = "note", id = "tampered", scope = "eng", body = { text = "as signed" } }))
+  require("teamhub").index()   -- the hub has seen it
+  local raw = util.read_file(path)
+  assert(util.write_file(path, (raw:gsub("as signed", "as edited"))))
+  out, code = member("bo", "human:bo", "sync --json")
+  r = select(2, pcall(json.decode, out))
+  ck(type(r) == "table" and r.refused and #r.refused == 1, "the refused version is in the JSON: " .. out)
+  eq(code, 1, "and sync --json exits 1 for it, as sync does")
+  assert(util.write_file(path, raw))
+  out, code = member("bo", "human:bo", "sync --json")
+  eq(code, 0, "and 0 once the file is put right: " .. out)
+end
+
 -- ---- 5. revocation -----------------------------------------------------------------------------
 assert(T.rm(bost.token_id))
 out, code = member("bo", "human:bo", "sync")

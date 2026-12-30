@@ -1370,7 +1370,7 @@ function M.cli(verb, rest, flags)
     if not res then return "team sync: " .. tostring(why), 1 end
     if flags.json then
       res.rejected, res.refused = arr(res.rejected), arr(res.refused)
-      return json.encode(res), 0
+      return json.encode(res), #res.rejected + #res.refused > 0 and 1 or 0
     end
     local lines = { string.format("pushed %d (%d already there), pulled %d; watermark %d",
       res.pushed, res.have, res.pulled, res.watermark or 0) }

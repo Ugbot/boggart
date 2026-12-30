@@ -173,6 +173,24 @@ local function kv(k)
   return ok and v or nil
 end
 
+-- A scan reads every version in the folder and a hub scans on each pull, so a
+-- signature that was good is remembered: by the hash of the key, the signature
+-- and the text it covers, which is all that verify() is given. Whose key it is
+-- is asked every time.
+local good_sigs, n_good = {}, 0
+M.MAX_GOOD_SIGS = 20000
+local function verified(au, key, message, sig)
+  local okh, h = pcall(require, "hash_c")
+  local id = okh and type(h) == "table" and h.sha256 and h.sha256(key .. ":" .. sig .. "\n" .. message) or nil
+  if id and good_sigs[id] then return true end
+  if not au.verify(key, message, sig) then return false end
+  if id then
+    if n_good >= M.MAX_GOOD_SIGS then good_sigs, n_good = {}, 0 end
+    good_sigs[id], n_good = true, n_good + 1
+  end
+  return true
+end
+
 -- check_sig(a) -> status | nil, why. status: "unsigned", "signed" (a good
 -- signature by a key nobody recorded for the author) or "trusted" (by the
 -- key recorded for the author, lua/skillpack.lua's signing_key:<principal>).
@@ -191,8 +209,7 @@ function M.check_sig(a)
   -- A build without ECDSA cannot tell a good signature from a forged one;
   -- it reads the version as unsigned rather than vouching for it.
   if not (au and au.verify) then return "unsigned" end
-  local good = au.verify(key, M.sig_message(a), sig)
-  if not good then return nil, "the signature does not verify" end
+  if not verified(au, key, M.sig_message(a), sig) then return nil, "the signature does not verify" end
   if known and known ~= key then return nil, "signed as " .. a.from .. " with a key that is not theirs" end
   return known and "trusted" or "signed"
 end

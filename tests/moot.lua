@@ -349,6 +349,22 @@ if M.can_sign() then
   local sm = M.get("note", "plan", so)
   eq(sm and sm.signed, "trusted", "and reads as signed by the key recorded for ana")
 
+  -- a good signature is worked out once, however often the folder is read
+  local real, asked = auth.verify, 0
+  auth.verify = function(...) asked = asked + 1; return real(...) end
+  local _, again = M.write({ kind = "note", id = "again", body = { text = "x" }, scope = "eng" }, so)
+  for _ = 1, 3 do M.invalidate(); M.all({ root = sroot }) end
+  ck(asked <= 1, "three scans verify a new version once (got " .. asked .. ")")
+  asked = 0
+  local araw = util.read_file(again)
+  assert(util.write_file(again, (araw:gsub('"x"', '"y"'))))
+  M.invalidate()
+  local _, aerrs = M.all({ root = sroot })
+  ck(asked == 1 and #aerrs == 1, "and a changed one is asked about again")
+  auth.verify = real
+  assert(util.write_file(again, araw))
+  M.invalidate()
+
   -- the body changed after signing
   local raw = util.read_file(spath)
   assert(util.write_file(spath, (raw:gsub("ship friday", "ship never"))))
