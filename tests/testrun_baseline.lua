@@ -17,6 +17,7 @@ end
 
 local proc, testrun, json, uv = require("proc"), require("testrun"), require("json"), require("uv")
 local BASE_DIR = os.getenv("TRB_BASE")
+uv.os_unsetenv("BOGGART_RUN_MARKER")          -- set by `boggart test`: an agent under it is not gated
 
 -- The runner that is killed: this file again, told what to run.
 if os.getenv("TRB_ROOT") then
