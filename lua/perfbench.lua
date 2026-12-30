@@ -15,15 +15,13 @@ M.TIMEOUT = 900   -- seconds one build or benchmark run may take
 local function shq(s) return "'" .. tostring(s):gsub("'", "'\\''") .. "'" end
 M.shq = shq
 
-local function now_ms() return require("uv").hrtime() / 1e6 end
-
--- sh(dir, cmd) -> ok, output-without-header. The command runs in `dir`.
+-- sh(dir, cmd) -> ok, output-without-header, output, ms the command took. It runs in `dir`.
 function M.sh(dir, cmd, timeout)
   local full = (dir and dir ~= "") and ("cd " .. shq(dir) .. " && " .. cmd) or cmd
-  local okr, out = vcmd.run(full, timeout or M.TIMEOUT)
+  local okr, out, info = vcmd.run(full, timeout or M.TIMEOUT)
   out = tostring(out or "")
   local body = out:gsub("^%[exit=[^%]]*%][^\n]*\n?", "", 1)
-  return okr, body, out
+  return okr, body, out, info and info.ms or 0
 end
 
 -- git(dir, args) -> ok, trimmed output
@@ -36,9 +34,7 @@ end
 -- the output (a benchmark that prints its own figure); without, the run's wall
 -- time in ms. -> value | nil, why
 local function one(dir, cmd, metric, timeout)
-  local t0 = now_ms()
-  local okr, out, raw = M.sh(dir, cmd, timeout)
-  local ms = now_ms() - t0
+  local okr, out, raw, ms = M.sh(dir, cmd, timeout)
   if not okr then return nil, "`" .. cmd .. "` failed: " .. raw:sub(1, 400) end
   if metric then
     local v = tonumber(out:match(metric))

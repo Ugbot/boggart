@@ -264,6 +264,8 @@ function M.summary(v, paths, max_lines)
     head[#head + 1] = line_of(string.format("not touched by the %d files changed since %s: %s", a.changed, a.base:sub(1, 12), table.concat(a.left_out, ", ")))
   end
   if a and #list(a.unclaimed) > 0 then head[#head + 1] = line_of("changed, and no suite's input: " .. table.concat(a.unclaimed, ", ")) end
+  -- whole: its end says who can allow more
+  if v.sandbox_said then tailv[1] = (v.sandbox_said:gsub("%c+", " ")) end
   if paths and paths.verdict then tailv[#tailv + 1] = path_line("verdict: ", paths.verdict) end
 
   for _, r in ipairs(list(v.reasons)) do body[#body + 1] = { kind = "reason", text = "- " .. r } end

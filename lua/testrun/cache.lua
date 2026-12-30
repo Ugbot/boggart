@@ -86,8 +86,9 @@ local function keys(plan, opts, cell)
   for _, s in ipairs(plan.suites) do any = any or s.inputs ~= nil end
   if not any then return out, why end
   local overlaid = #require("testrun.golden").overlay() > 0
-  local sb = require("testrun.confine").ready(plan)
-  local x = { cell = cell, sandbox = sb and sb.name, env = {}, path = (opts.parent_env or {}).PATH or os.getenv("PATH") or "" }
+  local sb = require("testrun.confine").ready(plan, opts.workspace)
+  local held = sb and sb.held and "/" .. sb.held.mode .. "/" .. sb.held.network or ""
+  local x = { cell = cell, sandbox = sb and sb.name and sb.name .. held, env = {}, path = (opts.parent_env or {}).PATH or os.getenv("PATH") or "" }
   for _, st in ipairs(require("testrun.sched").explain_env(plan, opts).steps) do x.env[st.kind .. " " .. st.name] = st.digest end
   for _, s in ipairs(plan.suites) do
     if s.inputs and overlaid then why[s.name] = "Lua files in the data directory change this Boggart"

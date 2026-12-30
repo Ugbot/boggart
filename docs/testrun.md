@@ -8,7 +8,7 @@ Built so far:
 
 - the spawn primitive's table form (`proc.start{argv, cwd, env, timeout_s, grace_s, out_path, out_cap}`);
 - the child environment (`lua/testrun/env.lua`) and the shared secret-name patterns (`lua/secretish.lua`);
-- `verify_cmd.run` running with that environment.
+- `verify_cmd`: a skill's completion gate and every verify command as a run of this runner;
 - registration, labels and the skip code for Boggart's own Lua suites (`cmake/TestRegistration.cmake`);
 - the manifest, `boggart.tests.lua`: loading it as data and planning it (`lua/testrun/{init,load,dsl,plan}.lua`);
 - running a plan hermetically (`lua/testrun/sched.lua`): per-step run dirs, the test environment, size-class
@@ -128,22 +128,43 @@ behind: Go makes its module cache under `$HOME/go/pkg/mod` read-only, and a test
 When the plain removal fails, `rmrun` gives every directory in the tree owner `rwx` and tries again. It uses
 `lstat` and never follows a symlink, so nothing outside the run dir is changed.
 
-## `verify_cmd.run`
+## `verify_cmd`
 
-`verify_cmd.run(cmd, timeout_sec)` is the check behind `verify_cmd.green` and the skills that gate completion on
-the project's tests. It:
+### `green`
+
+`verify_cmd.green(nil, { dir = })` is the check behind the skills that gate completion on the project's tests. It runs
+them here, in loop mode with nothing reused from an earlier run, and returns `true` only when the verdict is `pass`:
+
+- the manifest's `quick` profile, or its default selection when it declares no `quick`. A manifest that does not load is
+  a failure; the guess never stands in for it;
+- without a manifest, the [inferred one](#inferred-manifests), and after that `make test` for a Makefile that names no
+  test target;
+- with none of these, `{ unverified = true, reason = "no test command detected" }`, or `true` with `allow_unverified`.
+
+Otherwise it returns a string. `verification failed (...)` carries the summary and the end of what each step that did
+not pass printed. `verification inconclusive (...): <reason>` says why nothing was proven either way: no test ran, every
+one was skipped, a program is missing, a sandbox could not be applied. `timeout` is the most any step may take.
+
+`green(cmd)` judges by one command instead, with the same three answers.
+
+### `run`
+
+`verify_cmd.run(cmd, timeout_sec)` runs one command line as a run with a single suite. It:
 
 1. admits the command exactly as a `bash` tool call (permission rules, headless policy, approvals, evidence), so a
-   run the bash tool would refuse is refused here too and nothing executes;
-2. creates a run dir, builds the environment above, and runs `cmd` under the shell where the agent's `bash` starts
-   (its worktree, else the project root), in the [sandbox](sandbox.md#verify-commands) that `bash` runs in. The run
-   dir stays writable;
+   run the bash tool would refuse is refused here too and nothing executes. A project's plan is one such call, `cd <dir>
+   && <build> && <suite>`, and one more for each step that is a shell command, with its text as it is written: on one line
+   with the others, a quote or a comment in it could hide them from the rules. All are admitted before anything starts;
+2. runs `cmd` under the shell where the agent's `bash` starts (its worktree, else the project root), with the
+   environment above and in the [sandbox](sandbox.md#verify-commands) that `bash` runs in. What it leaves running is
+   stopped;
 3. removes the run dir with `rmrun`, whatever the outcome. If the dir still cannot be removed, `info.cleanup_error`
    holds the reason and the output ends with a `[testrun] run dir not removed: <dir>: <reason>` line. The
    verdict is unchanged;
-4. returns `ok, output, info`. `output` starts with the bash tool's `[exit=N]` header, and `info` holds `run_dir`,
-   `dropped`, `code`, `timed_out` and, when removal failed, `cleanup_error`. `sandbox_denied` says what the sandbox
-   refused a command that failed, `sandbox_refused` why none could be applied: then nothing ran and `code` is 126.
+4. returns `ok, output, info`. `ok` is true for a verdict of `pass`. `output` starts with the bash tool's `[exit=N]`
+   header, and `info` holds `run_dir`, `dropped`, `code`, `ms`, `timed_out`, the runner's `verdict` and `reasons` and,
+   when removal failed, `cleanup_error`. `sandbox_denied` says what the sandbox refused a command that failed,
+   `sandbox_refused` why none could be applied: then nothing ran and `code` is 126.
 
 The timeout defaults to 900 seconds.
 
@@ -261,7 +282,7 @@ local m, err, kind = testrun.infer("/path/to/project")   -- kind "none": nothing
 local path, err = testrun.init("/path/to/project")       -- writes boggart.tests.lua; never overwrites one
 ```
 
-The first match wins, in the order `verify_cmd.detect_test` uses:
+The first match wins. `verify_cmd.detect_test` returns the same guess as one shell command:
 
 | At the root | Inferred |
 |---|---|
@@ -273,7 +294,7 @@ The first match wins, in the order `verify_cmd.detect_test` uses:
 | `Makefile` with a `test:` target | suite `make` (`make test`) on the `exit` adapter |
 | `tests/` | suite `pytest` (a guess) |
 
-Unlike `verify_cmd`, a Makefile without a `test` target infers nothing: `make test` there can only fail.
+A Makefile without a `test` target infers nothing, since `make test` there can only fail; `verify_cmd` still tries it.
 
 An inferred manifest is a guess, so it proves less than a declared one:
 
@@ -929,7 +950,7 @@ The table between the markers is read by `tests/testrun_verdict.lua`, which chec
 | `harness_digest` | `string\|null` | sha256 of Boggart's version and every module baked into it (see "Golden mode") |
 | `harness` | `object` | `name`, `version` (Boggart's), `lua`, `golden` (a gate run with no overlay), `state` (`golden`, `overlaid` or `loop`) |
 | `sandbox` | `string` | the confinement every step that ran had: `seatbelt`, `landlock:vN` (N is the kernel's ABI), or `none` when one had none |
-| `network_enforced` | `boolean` | every suite that ran was held to the `none` or `localhost` it declares |
+| `network_enforced` | `boolean` | every suite that ran was held to the `none` or `localhost` it declares, or to that much by the caller's own sandbox |
 | `unenforced` | `array` | `{ decl, name, field, value, reason }` for each declared manifest field the run did not apply (see "What the runner applies"); `value` is null for a list |
 | `env_digest` | `string` | sha256 over the steps' `env_digest`s, in order |
 | `env_dropped` | `array` | `{ name, reason }` for every parent variable kept from a step, once per name and reason; names only |
@@ -962,7 +983,7 @@ A step entry (`builds[]`, `suites[]`) has `name`, `kind` (`suite` or `build`), `
 `ms`, `counts`, `expect`, `min_tests`, `dir`, `log`, `out_truncated`, `group_killed`, `stray_killed` (the stray
 sweep's `{ pid, name, via, in_group }`), `env_digest`, `sandbox` and `network_enforced` (this step's own), `cached` and `cached_from` (the
 run whose result this is; null for a step that ran), `attempts`
-(how many times it ran, 1 without a retry), `flaky`, `flaky_level` and `reruns` when it has them, and, when it did not pass, `tail`. A test entry has `suite`, `id`, `status` (`pass`, `fail`, `skip`, `error`, `flaky`), `ms` and `message`.
+(how many times it ran, 1 without a retry), `flaky`, `flaky_level` and `reruns` when it has them, and, when it did not pass, `tail` and `sandbox_said`. A test entry has `suite`, `id`, `status` (`pass`, `fail`, `skip`, `error`, `flaky`), `ms` and `message`.
 
 `env_digest` per step is the sha256 of the child's environment as sorted `NAME=value` lines, with the step's
 own dir written as `<step>` and `TEST_RANDOM_SEED` and `BOGGART_RUN_MARKER` left out: the same step in the same
@@ -1055,8 +1076,8 @@ auto mode still allows, as for every tool. `bash` keeps its own policy: a test c
 before, and its result carries no verdict.
 
 What a committed manifest declares still runs the project's own code: a suite's test files and scripts are as the
-agent left them. The class keeps the argv to the declared set; it does not sandbox what those commands execute (see
-"Limits").
+agent left them. The class keeps the argv to the declared set; what those commands may do is the sandbox's to say (see
+"The caller's own sandbox").
 
 ### In the exit contract
 
@@ -1134,6 +1155,28 @@ reason:
   own folders ([sandbox.md](sandbox.md#unix-sockets));
 - on macOS a program with the setuid bit (`ps`, `sudo`) does not start in a sandbox;
 - Windows has none.
+
+#### The caller's own sandbox
+
+A test is as the agent left it, so a suite must not reach further than the agent's own commands can. Whatever the manifest
+says, every step is held to what a `bash` call of the caller would get ([sandbox.md](sandbox.md)): the process's sandbox,
+narrowed by the thread's and the agent's. That covers the `test_run` tool, the exit contract, `verify_cmd`, `boggart test`
+and `tracker prove`.
+
+- A step the manifest does not confine writes where the caller's `bash` may, and in its run dir, also when nothing else is
+  writable (`read-only`). The workspace is the caller's: a `root` elsewhere does not move it.
+- One the manifest confines gets the stricter of the two, part by part: an output or a cache outside what the caller may
+  write is left out, and `localhost` is no network where the caller has none. A person opens a folder with
+  `BOGGART_SANDBOX_WRITE`.
+- The two are one policy, applied once.
+- When a sandbox is asked for and cannot be applied the run is `infra` and nothing starts. When the thread's becomes
+  stricter during a run, the steps that have not started are errors.
+- A failure the sandbox may have caused ends the summary with the line `bash` would give (`sandbox_said` in the verdict),
+  which says whose limit it was and who can change it.
+
+An agent that runs `boggart test` through its own `bash` is inside its sandbox already, and so is everything the run
+starts. macOS adds no second one: the verdict says `none`, since the runner applied none. The command needs a data directory
+it can write to; the usual one is outside the workspace, so there the agent has to use `test_run`.
 
 ### Reusing a result
 
@@ -1392,7 +1435,6 @@ The controls are what the runner must not be fooled by, an entry each (`tests/te
 A step that is not confined (see "Confinement") can read any file the user can, write to it and reach the network. Any
 step can start processes that leave its process group (`setsid`, a double fork); `testrun.run` kills what is left in
 the group and the stray sweep (above) finds most that left it. A daemon that clears its environment, leaves the run dir
-and drops its fds is found only where the step has a cgroup, and Windows has no sweep. A child started in the background (`cmd &`) keeps running after `verify_cmd.run` returns
-and its run dir is removed. The environment keeps credentials held in environment variables out of the child, and
+and drops its fds is found only where the step has a cgroup, and Windows has no sweep. The environment keeps credentials held in environment variables out of the child, and
 the private HOME keeps the child's dotfiles away from the user's own. Files on disk that hold credentials are kept from
 a step only by macOS confinement.

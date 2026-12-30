@@ -324,6 +324,7 @@ local function step_entry(kind, spec, step, j, lits, redact)
     attempts = step.attempt or #(step.attempts or {}) + 1, flaky = step.flaky == true,
   }
   if step.flaky_level then e.flaky_level = step.flaky_level end
+  if step.sandbox_said and j.verdict ~= "pass" then e.sandbox_said = step.sandbox_said end
   if step.reruns then
     e.reruns = {}
     for i, r in ipairs(step.reruns) do
@@ -524,6 +525,9 @@ function M.make(plan, res, opts)
   end
   v.builds, v.suites, v.tests, v.quarantined = arr(builds), arr(suites), arr(tests), arr(v.quarantined)
   v.counts = { suites = sc, tests = tc }
+  -- why a step may have failed, where the caller's own sandbox had a say: the first
+  for _, e in ipairs(builds) do v.sandbox_said = v.sandbox_said or e.sandbox_said end
+  for _, e in ipairs(suites) do v.sandbox_said = v.sandbox_said or e.sandbox_said end
   table.sort(dropped, function(a, b)
     if a.name ~= b.name then return tostring(a.name) < tostring(b.name) end
     return tostring(a.reason) < tostring(b.reason)

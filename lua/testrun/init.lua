@@ -41,6 +41,15 @@ function M.load_source(src, opts) return load.source(src, opts) end
 -- nothing to infer from).
 function M.infer(root, opts) return infer.load(root, opts) end
 
+-- open(root) -> the manifest declared at <root>, else the one inferred there | nil,
+-- err, kind. lstat too: a dangling manifest link is a broken declaration, not an
+-- absent one, and the loader says so.
+function M.open(root)
+  local path = root .. "/" .. load.MANIFEST
+  if sys.stat(path) or require("uv").fs_lstat(path) then return load.file(root) end
+  return infer.load(root)
+end
+
 -- Write the inferred manifest to <root>/boggart.tests.lua as a draft to
 -- review. Never overwrites one. Returns the path, spec or nil, err.
 function M.init(root, opts) return infer.init(root, opts) end
@@ -50,6 +59,16 @@ M.cells = plan.cells
 
 -- Resolve a loaded manifest for a host, cell and profile.
 function M.plan(m, opts) return plan.make(m, opts) end
+
+-- plan_for(m, kind) -> plan, profile | nil, err. gate and quick are the conventional
+-- names: a manifest that does not declare one gets its default selection for it. Any
+-- other name is a profile the caller expects to exist.
+function M.plan_for(m, kind)
+  local p, err = plan.make(m, { profile = kind })
+  if p then return p, kind end
+  if (kind == "gate" or kind == "quick") and tostring(err):find("no profile", 1, true) then return plan.make(m, {}) end
+  return nil, err
+end
 
 -- Run a plan: builds, then suites, each in its own run dir with an environment
 -- built from scratch, a size-class timeout and spooled output (testrun.sched).

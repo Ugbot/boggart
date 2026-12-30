@@ -107,16 +107,8 @@ local function run(w, opts, agent)
   local m, lerr, lkind = testrun.load(w.root)
   if not m then return nil, string.format("manifest (%s): %s", tostring(lkind), tostring(lerr)) end
   local mode = (w.kind == "gate") and "gate" or "loop"
-  -- gate and quick are the conventional names: a manifest that does not
-  -- declare one gets its default selection under that mode. Any other name
-  -- is a profile the caller expects to exist.
-  local profile = w.kind
-  local p, perr = testrun.plan(m, { profile = profile })
-  if not p and (w.kind == "gate" or w.kind == "quick") and tostring(perr):find("no profile", 1, true) then
-    profile = nil
-    p, perr = testrun.plan(m, {})
-  end
-  if not p then return nil, tostring(perr) end
+  local p, profile = testrun.plan_for(m, w.kind)
+  if not p then return nil, tostring(profile) end
   local ro = { mode = mode, agent = agent, cache = false }
   -- Closing a task: its criteria's tests must have failed where the work began
   -- (testrun.baseline), and a judge, not the child, looks at a weakened test.
@@ -158,7 +150,9 @@ function M.check(rec, w)
   local failing = (v.status == "pass") and {} or failing_of(v)
   local r = { ok = v.status == "pass", status = v.status, kind = w.kind, profile = profile, mode = mode,
               run_id = v.run_id, digest = require("testrun").digest(v, info), failing = failing }
-  if not r.ok then r.reason = reason_of(w.kind, v.status, failing, v.reasons) end
+  if not r.ok then
+    r.reason = reason_of(w.kind, v.status, failing, v.reasons) .. (v.sandbox_said and "; " .. v.sandbox_said or "")
+  end
   return r
 end
 

@@ -140,6 +140,7 @@ function M.find_root(dir)
   return nil
 end
 
+-- argv_text(argv) -> the command as a shell would be given it
 local function argv_text(argv)
   if type(argv) ~= "table" then return tostring(argv) end
   local parts = {}
@@ -149,6 +150,8 @@ local function argv_text(argv)
   end
   return table.concat(parts, " ")
 end
+
+M.argv_text = argv_text
 
 -- until_fail(m, { id, n }, opts) -> testrun.until_fail's result, planned from a
 -- loaded manifest
@@ -260,17 +263,10 @@ function M.main(args, ctx)
   -- No manifest anywhere: guess one at the root asked for, or the current
   -- directory. Loop mode runs it at trust inferred; gate mode refuses it in
   -- the verdict (inconclusive), so a guess never passes a gate.
-  local m, lerr, kind
-  -- lstat too: a dangling manifest symlink is a broken declaration, not an
-  -- absent one, and the loader says so.
-  if root and (sys.stat(root .. "/" .. MANIFEST) or require("uv").fs_lstat(root .. "/" .. MANIFEST)) then
-    m, lerr, kind = testrun.load(root)
-  else
-    root = root or cwd
-    m, lerr, kind = testrun.infer(root)
-    if not m and kind == "none" then
-      return "boggart test: no " .. MANIFEST .. " here or in any parent of " .. cwd .. ", and " .. tostring(lerr), 2
-    end
+  root = root or cwd
+  local m, lerr, kind = testrun.open(root)
+  if not m and kind == "none" then
+    return "boggart test: no " .. MANIFEST .. " here or in any parent of " .. cwd .. ", and " .. tostring(lerr), 2
   end
   if not m then return string.format("boggart test: manifest (%s): %s", tostring(kind), tostring(lerr)), 2 end
   if o.quarantine or o.quarantine_approve or o.quarantine_end or o.quarantine_list then return quarantine(m, o) end

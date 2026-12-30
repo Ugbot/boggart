@@ -347,18 +347,15 @@ local function start_step(ctx, kind, step, parent)
     return nil
   end
   if not argv then return unstarted("error", aerr) end
-  local box, bwhy = { wrap = function(a) return a end }, nil
-  if confine.wants(ctx.plan, step) then
-    box, bwhy = confine.box(ctx, step, run, vars)
-    if not box then return unstarted("error", "sandbox: " .. bwhy) end
-  end
+  local box, bwhy = confine.box(ctx, step, run, vars)
+  if not box then return unstarted("error", "sandbox: " .. bwhy) end
   if ad then
     local okp, why = probe(ctx, ad, argv, env, box)
     if not okp then return unstarted("infra", ad.name .. ": " .. tostring(why)) end
   end
   r.started = now_ms()
   r.status = "running"
-  r.sandbox, r.network_enforced, r.unheld = box.name, box.network, box.why
+  r.sandbox, r.network_enforced, r.unheld, r.jailed = box.name, box.network, box.why, box.info
   -- pids is the cgroup's to hold, the rest proc.start's
   local limits, pids = nil, step.rlimits and step.rlimits.pids
   for k, v in pairs(step.rlimits or {}) do
@@ -382,6 +379,7 @@ local function start_step(ctx, kind, step, parent)
     h.spawn_error = string.format("%s: %s: %s", step.adapter or step.name, tostring(argv[1]), h.spawn_error)
   end
   r.pgid = h.pid
+  if ctx.on_start then pcall(ctx.on_start, h) end
   return h
 end
 
@@ -442,8 +440,8 @@ local function finish_step(ctx, kind, step, h)
   end
   h:_cleanup()
   local res = h:result()
-  r.ms = math.floor(now_ms() - r.started + 0.5)
-  r.started = nil
+  r.took = now_ms() - r.started
+  r.ms, r.started = math.floor(r.took + 0.5), nil
   r.code, r.timed_out = res.code, res.timed_out
   r.out_bytes, r.out_truncated = res.out_bytes, res.truncated
   if h.spawn_error then
@@ -463,6 +461,10 @@ local function finish_step(ctx, kind, step, h)
   else
     r.status = "fail"
   end
+  if r.jailed and res.code ~= 0 then
+    r.sandbox_said, r.sandbox_denied = require("jail").denial(r.jailed, { code = res.code, out = slurp(r.log, ctx.out_cap + 4096) })
+  end
+  r.jailed = nil
   r.premature_exit = sys.stat(r.run.report .. "/premature_exit") ~= nil
   if kind == "suite" then M.read_results(r, step, res) end
   -- A suite that leaves processes behind has not finished, whatever it
@@ -810,14 +812,19 @@ end
 --   opts.uncached    suite -> why its result could not be reused
 --   opts.on_event    function(what, data) told as the run goes (docs/testrun.md,
 --                    "Following a run"): plan, suite_start, test_end, suite_end
+--   opts.on_start    function(handle) told of each step's process
+--   opts.workspace   where the caller's own sandbox lets it write (default: where
+--                    its bash starts), and opts.own, one more folder, made for the run
 -- result = { schema, run_id, dir, cell, mode, jobs, seed, disk_floor, status
---            ("ok" | "infra"), reason, builds = {...}, suites = {...}, ms }
+--            ("ok" | "infra"), reason, builds = {...}, suites = {...}, ms },
+--            refused: the reason when a sandbox could not be applied
 -- Each step: name, kind, status, reason, dir, log, argv, trust, timeout_s, code,
 -- tests, counts, parse (suites whose adapter read a result), trust_reasons
 -- (why the adapter lowered the suite's trust: an argument or variable it
 -- cannot vouch for),
 -- timed_out, pgid, group_killed, stray_killed, ms, out_bytes, out_truncated,
--- env_dropped, premature_exit, marker, cleanup_error; after a retry, `attempt` (this one's
+-- env_dropped, premature_exit, marker, cleanup_error, sandbox_said (what the
+-- caller's own sandbox may have refused it) and sandbox_denied; after a retry, `attempt` (this one's
 -- number), `attempts` (the earlier ones: status, reason, code, ms, dir, log,
 -- counts, failed) and `flaky`, with flaky_level "suite" (rerun whole) or "test"
 -- (each failed test rerun alone; `reruns` says what each did: test, attempt,
@@ -842,7 +849,7 @@ function M.run(plan, opts)
     mult = multiplier(plan, opts),
     out_cap = opts.out_cap or M.OUT_CAP,
     source_date_epoch = opts.source_date_epoch or M.SOURCE_DATE_EPOCH,
-    keep_dirs = opts.keep_dirs, parent_env = opts.parent_env, on_event = opts.on_event,
+    keep_dirs = opts.keep_dirs, parent_env = opts.parent_env, on_event = opts.on_event, on_start = opts.on_start, own = opts.own,
     results = { build = {}, suite = {} }, live = {}, probes = {},
   }
   local res = {
@@ -895,8 +902,11 @@ function M.run(plan, opts)
       free, where, res.disk_floor))
   end
 
-  ctx.sandbox = confine.ready(plan)
-  if ctx.sandbox and ctx.sandbox.infra then return infra(ctx.sandbox.infra) end
+  ctx.sandbox = confine.ready(plan, opts.workspace)
+  if ctx.sandbox and ctx.sandbox.infra then
+    res.refused = ctx.sandbox.infra
+    return infra(res.refused)
+  end
 
   local cell_dir = res.dir .. "/" .. ctx.cell
   local okd, derr = sys.mkdir_p(cell_dir .. "/+build")

@@ -17,16 +17,19 @@ what the policy says, in the kernel, whatever the text said.
   parent's, and Fleet agents launched with a `sandbox` (below)
 - verify commands: a skill's check, a goal's, a job's (`lua/runjob.lua`,
   `boggart build`) and the perf skills' builds and benchmarks (below)
+- every build and suite of a [test run](testrun.md#the-callers-own-sandbox):
+  the `test_run` tool, an agent's exit contract and `boggart test`
 
 `proc.run` and the global `sys.exec` are also how trusted internals start
-programs (git probes, the test runner), and those keep the agent's reach. The
-wrap is applied by the runners above, never inside `lua/proc.lua`.
+programs (git probes), and those keep the process's reach. The wrap is applied
+by the runners above, never inside `lua/proc.lua`.
 
 ### Verify commands
 
 A verify command runs the tests and makefiles the agent has just edited, so it
-runs in the same jail, at the same mode and network, as that agent's `bash`
-(`lua/verify_cmd.lua` `M.exec`, the one place). It may write:
+runs in the same jail, at the same mode and network, as that agent's `bash`. It
+is a run of the test runner, which applies it (`lua/testrun/confine.lua`, the one
+place). It may write:
 
 - the folder it runs in: a job's worktree, the tree a goal was merged in, else
   the agent's own workspace. A `cd` in the command, or a skill's `dir`, does not
@@ -50,7 +53,10 @@ For a project that needs more, the person running it says so:
 | a local service, on Linux | `--sandbox-network loopback` with `BOGGART_SANDBOX_PORTS=5432` |
 | none of this | `--sandbox off` |
 
-They hold for everything the run starts, not for the verify command alone.
+They hold for everything the run starts, not for the verify command alone. The
+declared suites of a test run need the same: in a serve's default sandbox they
+write to the workspace and the temp dirs and reach this machine only, and a
+suite that starts a sandbox of its own cannot do that on macOS.
 `git worktree add` in a linked worktree writes to the main repository's
 `.git/worktrees`, so `perf_bisect` and `worktree_bench` run in a sandboxed
 thread need that folder in `BOGGART_SANDBOX_WRITE`.

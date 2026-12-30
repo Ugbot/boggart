@@ -9,6 +9,7 @@ local M = { name = "exit", trust = "exit_only", needs_cmd = true, env_allow = {}
 
 function M.argv(suite, ctx)
   if not suite.argv then return nil, "exit: the suite has no cmd" end
+  if suite.verbatim then return suite.argv end      -- verify_cmd's: a command line, not a manifest's words
   local vars = ctx and ctx.vars or {}
   local argv = common.expand_all(suite.argv, vars)
   for _, a in ipairs(common.expand_all(suite.args, vars)) do argv[#argv + 1] = a end

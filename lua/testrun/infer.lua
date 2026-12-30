@@ -5,12 +5,11 @@
 --   local m, err, kind = infer.load("/repo")       -- loaded, source_kind = "inferred"
 --   local path, err = infer.init("/repo")          -- writes /repo/boggart.tests.lua
 --
--- The guess is made from the files at the root, in the order verify_cmd.detect_test
--- uses, so `boggart test` and a skill's completion gate pick the same tool for
--- the same checkout. It differs in one place: verify_cmd falls back to `make
--- test` for any Makefile, which fails on every Makefile without that target;
--- a manifest is a draft someone reviews, so only a Makefile that names its own
--- test target is used.
+-- The guess is made from the files at the root, and is the only one there is:
+-- verify_cmd.detect_test gives it as a line for a shell (spec.line). It adds one
+-- case of its own, `make test` for any Makefile, which fails on every Makefile
+-- without that target; a manifest is a draft someone reviews, so only a Makefile
+-- that names its own test target is used here.
 --
 -- The guess is rendered as manifest text and loaded through the normal loader,
 -- so an inferred run and a run of the file `init` writes go through the same
@@ -61,8 +60,17 @@ local function js_runner(dir)
   return nil
 end
 
+-- ctest exits 0 when it finds no tests at all; --no-tests=error makes an empty
+-- suite a failure, so a configured tree with zero add_test cannot pass.
+local CTEST = "ctest --test-dir build --output-on-failure --no-tests=error"
+local NPM = "npm test --silent"
+
 -- detect(root) -> spec | nil, reason
--- spec = { kind, because, builds = { {name, cmd, size} }, suites = { {name, adapter, cmd, needs, size} } }
+-- spec = { kind, because, line, builds = { {name, cmd, size} }, suites = { {name, adapter, cmd, needs, size} } }
+-- line: the same check as one shell command, for whoever runs it without the runner.
+-- CMake comes before the generic tests/ rule, so a CMake project with tests/ and no
+-- build/ yet is not taken for pytest; a Makefile's own test target does too, since a
+-- bare tests/ is only a guess.
 function M.detect(root)
   if sys.stat(root) ~= "dir" then return nil, root .. " is not a directory" end
   if has(root, "CMakeLists.txt") then
@@ -77,49 +85,50 @@ function M.detect(root)
     end
     builds[#builds + 1] = { name = "build", cmd = { "cmake", "--build", "build" }, size = "large" }
     needs[#needs + 1] = "build"
-    return { kind = "cmake", because = because, builds = builds, suites = {
+    local line = #builds == 1 and CTEST or "cmake -S . -B build && cmake --build build && " .. CTEST
+    return { kind = "cmake", because = because, line = line, builds = builds, suites = {
       { name = "ctest", adapter = "ctest", cmd = { "ctest", "--test-dir", "build" }, needs = needs, size = "large" },
     } }
   end
   if has(root, "Cargo.toml") then
-    return { kind = "cargo", because = "Cargo.toml", builds = {}, suites = {
+    return { kind = "cargo", because = "Cargo.toml", line = "cargo test", builds = {}, suites = {
       { name = "cargo", adapter = "cargo", cmd = { "cargo", "test" }, size = "large" },
     } }
   end
   if has(root, "go.mod") then
-    return { kind = "go", because = "go.mod", builds = {}, suites = {
+    return { kind = "go", because = "go.mod", line = "go test ./...", builds = {}, suites = {
       { name = "go", adapter = "go", cmd = { "go", "test" }, size = "large" },
     } }
   end
   if has(root, "package.json") then
     local runner = js_runner(root)
     if runner == "vitest" then
-      return { kind = "vitest", because = "package.json depends on vitest", builds = {}, suites = {
+      return { kind = "vitest", because = "package.json depends on vitest", line = NPM, builds = {}, suites = {
         { name = "vitest", adapter = "vitest", cmd = { "npx", "vitest", "run" }, size = "large" },
       } }
     elseif runner == "jest" then
-      return { kind = "jest", because = "package.json depends on jest and jest-junit", builds = {}, suites = {
+      return { kind = "jest", because = "package.json depends on jest and jest-junit", line = NPM, builds = {}, suites = {
         { name = "jest", adapter = "jest", cmd = { "npx", "jest" }, size = "large" },
       } }
     end
-    return { kind = "npm", because = "package.json", builds = {}, suites = {
+    return { kind = "npm", because = "package.json", line = NPM, builds = {}, suites = {
       { name = "npm", adapter = "exit", cmd = { "npm", "test", "--silent" }, size = "large" },
     } }
   end
   for _, f in ipairs({ "pyproject.toml", "setup.py", "pytest.ini" }) do
     if has(root, f) then
-      return { kind = "pytest", because = f, builds = {}, suites = {
+      return { kind = "pytest", because = f, line = "pytest -q", builds = {}, suites = {
         { name = "pytest", adapter = "pytest", cmd = { "python3", "-m", "pytest" }, size = "large" },
       } }
     end
   end
   if has(root, "Makefile") and make_has_test(root) then
-    return { kind = "make", because = "Makefile with a test target", builds = {}, suites = {
+    return { kind = "make", because = "Makefile with a test target", line = "make test", builds = {}, suites = {
       { name = "make", adapter = "exit", cmd = { "make", "test" }, size = "large" },
     } }
   end
   if sys.stat(join(root, "tests")) == "dir" then
-    return { kind = "pytest", because = "tests/ (a guess at pytest)", builds = {}, suites = {
+    return { kind = "pytest", because = "tests/ (a guess at pytest)", line = "pytest -q", builds = {}, suites = {
       { name = "pytest", adapter = "pytest", cmd = { "python3", "-m", "pytest" }, size = "large" },
     } }
   end

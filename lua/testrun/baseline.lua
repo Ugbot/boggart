@@ -193,7 +193,7 @@ function M.get(plan, res, opts)
     if sys.stat(at) ~= "dir" then out.error = "the project is not in " .. sha:sub(1, 12) return end
     local ro = {}
     for k, v in pairs(opts) do ro[k] = v end
-    ro.base, ro.run_id, ro.seed, ro.cell = res.dir, "baseline", res.seed, res.cell
+    ro.base, ro.run_id, ro.seed, ro.cell, ro.own = res.dir, "baseline", res.seed, res.cell, dir
     local r = require("testrun.sched").run(p, ro)
     if r.status ~= "ok" then out.error = tostring(r.reason) return end
     for _, b in ipairs(r.builds) do

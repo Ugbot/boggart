@@ -2198,7 +2198,7 @@ list(APPEND BOGGART_LUA_SUITES ghostty_page_growth)
 # BMUX-54: a Ghostty config read into terminal font, colors and keybinds
 list(APPEND BOGGART_LUA_SUITES ghostty_config_import)
 list(APPEND BOGGART_LUA_SUITES ghostty_bitmap)
-list(APPEND BOGGART_LUA_SUITES verify_cmd)
+list(APPEND BOGGART_LUA_SUITES verify_cmd verify_runner)
 # BCALL-5: the perf skills, run as units on a scratch repository
 list(APPEND BOGGART_LUA_SUITES perf_skills)
 list(APPEND BOGGART_LUA_SUITES perm_base)
@@ -2261,7 +2261,7 @@ list(APPEND BOGGART_LUA_SUITES testrun_tamper)
 list(APPEND BOGGART_LUA_SUITES testrun_quarantine)
 list(APPEND BOGGART_LUA_SUITES testrun_limits)
 list(APPEND BOGGART_LUA_SUITES testrun_events)
-list(APPEND BOGGART_LUA_SUITES testrun_confine)
+list(APPEND BOGGART_LUA_SUITES testrun_confine testrun_floor)
 list(APPEND BOGGART_LUA_SUITES testrun_cgroup)
 list(APPEND BOGGART_LUA_SUITES testrun_cache testrun_matrix testkit)
 list(APPEND BOGGART_LUA_SUITES testrun_cli)
@@ -2680,6 +2680,13 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/serve_sandbox_owner.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(serve_sandbox_owner PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  # serve_testrun_sandbox: and what test_run starts in the serve's process for its turn
+  add_test(NAME serve_testrun_sandbox
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/serve_testrun_sandbox.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(serve_testrun_sandbox PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240)
   # goal_sandbox: the same for a goal run as tasks, its agents and its verify command
   add_test(NAME goal_sandbox
     COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1

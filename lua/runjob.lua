@@ -655,10 +655,12 @@ function M.verify(cwd, v, opts)
   if code == nil then code = tonumber(tostring(out):match("^%[exit=(%-?%d+)")) end
   local body = tostring(out or ""):gsub("^%[exit=[^%]]*%]%s*\n?", "")
   local tail = #body > M.TAIL and body:sub(-M.TAIL) or body
+  -- an exit code of 0 the runner did not take for a pass (testrun.verdict)
+  local held = code == 0 and not require("verify_cmd").passed(info)
   return {
-    reason = info and (info.sandbox_refused or info.sandbox_denied) or nil,
+    reason = info and (info.sandbox_refused or info.sandbox_denied or held and tostring((info.reasons or {})[1] or info.verdict)) or nil,
     not_run = info and info.sandbox_refused and true or nil,
-    verdict = (code == 0 and not (info and info.timed_out)) and "PASS" or "FAIL",
+    verdict = (code == 0 and not held and not (info and info.timed_out)) and "PASS" or "FAIL",
     cmd = cmd, exit = code or -1, timed_out = (info and info.timed_out) or false, tail = tail,
   }
 end
