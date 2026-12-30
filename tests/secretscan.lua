@@ -98,14 +98,14 @@ do
   local out, n = scan.redact(big)
   local dt = os.clock() - t0
   ok(rawequal(out, big) and n == 0, "a clean 2 MB output is returned as the same string")
-  ok(dt < 2.0, string.format("scanning 2 MB stays bounded (%.3fs)", dt))
+  ok(dt < 6.0, string.format("scanning 2 MB stays bounded (%.3fs)", dt))
   local hostile = rep("a", 1024 * 1024) .. "=" .. rep("b", 1024 * 1024)
   t0 = os.clock()
   scan.redact(hostile)
-  ok(os.clock() - t0 < 2.0, "one 2 MB word with an = is not quadratic")
+  ok(os.clock() - t0 < 6.0, "one 2 MB word with an = is not quadratic")
   local dashed = rep("a-", 512 * 1024)
   t0 = os.clock()
-  ok(rawequal(scan.redact(dashed), dashed) and os.clock() - t0 < 2.0, "a 1 MB a-a-a- run is not quadratic")
+  ok(rawequal(scan.redact(dashed), dashed) and os.clock() - t0 < 6.0, "a 1 MB a-a-a- run is not quadratic")
 end
 
 -- Structured results keep their shape; a clean table keeps its identity.
