@@ -18,9 +18,12 @@ always-controllable, and unable to hang the whole process.
 
 ## The problem, named
 
-boggart today is **one `lua_State` on one uv loop**, fully cooperative. Every
-turn, sub-agent, loop iteration, parallel worker, and approval shares that loop.
-Its own worker code already states the failure precisely:
+This section describes boggart as it was in August 2026, before the phases
+below. Agent turns now run on worker threads.
+
+boggart was **one `lua_State` on one uv loop**, fully cooperative. Every
+turn, sub-agent, loop iteration, parallel worker, and approval shared that loop.
+Its own worker code stated the failure precisely:
 
 > `src/lworker.c`: *"pure Lua compute that never calls recv()/stopped() cannot be
 > preempted."*

@@ -35,7 +35,7 @@ Principles, in priority order:
 3. **One loop.** The socket rides the interpreter's uv loop via `ZMQ_FD` +
    `uv_poll` (the lhttp.c pattern). No second reactor, no dedicated receive
    thread in the default design.
-4. **Boundary, not fabric.** docs/actors-and-bus.md:65 rejects ZeroMQ *as
+4. **Boundary, not fabric.** docs/actors-and-bus.md rejects ZeroMQ *as
    boggart's own messaging fabric*; that decision stands. Here ZMQ is a peer's
    native wire protocol spoken at the process boundary — the same sense in
    which lhttp.c "adopts" HTTP. actors-and-bus.md gets one clarifying sentence
@@ -120,7 +120,7 @@ workspace's command port.
 
 Liveness: the daemon's port bind is the real mutex; PID files are advisory.
 boggart only ever *connects* — it never binds, so the historic studio
-bind-race (studio/data/core/studio.lua:76) cannot recur from this client.
+bind-race cannot recur from this client.
 Attach-don't-spawn is the default; autostart stays where it already lives
 (`lua/llmstation.lua`) and stays single-start.
 
@@ -180,7 +180,7 @@ local h  = st:cmd("tool_exec", {…})     -- ack now, result later via h / bus
 st:subscribe("chat.*")                  -- events -> bus "station.chat.*"
 ```
 
-Selection policy lives in `lua/station.lua` and is binary: ZMQ built + daemon
+Selection policy lives in `lua/stationlink.lua` and is binary: ZMQ built + daemon
 reachable → all station traffic is ZMQ and the MCP mount is not connected;
 otherwise no station (native tiers). The explicit force-MCP switch exists only
 to test the MCP path. Doctor surfaces the state next to the existing
@@ -332,7 +332,7 @@ under BSTUD, not here.
   discovery, uv_poll integration, handles, shutdown hook.
 - **P2 Station upgrades** — query-channel completions, buffer overlay,
   format=json, base_url. (Parallel with P1; different repo.)
-- **P3 Lua policy** — station.lua selection policy, fallback-chain tier,
+- **P3 Lua policy** — stationlink.lua selection policy, fallback-chain tier,
   doctor, subscribe→bus.
 - **P4 Studio as-you-type** — autocomplete provider, composer ghost text,
   menu entry.
