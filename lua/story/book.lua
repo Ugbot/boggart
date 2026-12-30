@@ -104,6 +104,28 @@ function M.name_for(root)
   return root:match("([^/]+)$") or root
 end
 
+-- Where a call that names no book looks for one, in order: the current
+-- project's roots, then the cwd.
+local function default_roots()
+  local out = {}
+  local okp, proj = pcall(require, "project")
+  if okp and proj.current and proj.get then
+    local p = proj.get(proj.current())
+    for _, r in ipairs(p and p.roots or {}) do out[#out + 1] = { root = r, name = p.name } end
+  end
+  out[#out + 1] = { root = sys.cwd() }
+  return out
+end
+
+-- Whether such a call has a manifest to open. Looks, and loads nothing: the
+-- tool offer asks before every request.
+function M.here()
+  for _, r in ipairs(default_roots()) do
+    if r.root and sys.stat(r.root .. "/" .. M.MANIFEST) == "file" then return true end
+  end
+  return false
+end
+
 -- Which book does a call mean? `spec` is a path, a book/project name, or nil:
 -- nil means the current project's root if it has a manifest, else the cwd.
 function M.resolve(spec)
@@ -132,17 +154,10 @@ function M.resolve(spec)
     end
     return nil, "no book called '" .. spec .. "'"
   end
-  if okp and proj.current and proj.get then
-    local p = proj.get(proj.current())
-    if p then
-      for _, r in ipairs(p.roots or {}) do
-        local b = try_root(r, p.name)
-        if b then return b end
-      end
-    end
+  for _, r in ipairs(default_roots()) do
+    local b = try_root(r.root, r.name)
+    if b then return b end
   end
-  local b = try_root(sys.cwd())
-  if b then return b end
   return nil, "no book here: open a book's project, pass book=<name or path>, or run story book init"
 end
 

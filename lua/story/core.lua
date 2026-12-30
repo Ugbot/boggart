@@ -559,6 +559,10 @@ function M.call(a)
 end
 
 M.tool = {
+  -- Offered in a book, whatever is asked there; anywhere else only through
+  -- tool_search. Its schema is as large as the rest of a fresh offer, and its
+  -- description shares words ("review", "check", "line") with coding requests.
+  defer = function() return not require("story.book").here() end,
   description = "The book you are writing: manuscript chapters, character sheets, canon docs, payoffs and the "
     .. "book's own prose style rules, for any book with a .boggart/story.json (book= a project name or path; "
     .. "default the current project). One tool: pick a `noun` and an `action`. "

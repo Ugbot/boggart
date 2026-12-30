@@ -179,6 +179,31 @@ do
   ts.mode = saved
 end
 
+-- ---- the story tool belongs to a book (BBENCH-42) ------------------------------
+-- Its description shares words with coding requests, so the prompt's words
+-- offered 20 KB of it to turns about C files.
+do
+  local saved, cwd = ts.mode, sys.cwd
+  ts.mode = function() return "select" end
+  require("story").register()
+  local list = bog.tools.schemas()
+  local function offered(text)
+    return names(ts.offer(list, { messages = { { role = "user", content = text } } })).story ~= nil
+  end
+  for _, text in ipairs({ "review the code", "fix the failing test in src/main.c", "check the style of this line",
+                          "write the user story for the login scene" }) do
+    ok(not offered(text), "outside a book story is not offered for: " .. text)
+  end
+  local home = cwd()
+  sys.cwd = function() return home .. "/tests/fixtures/story/structured" end
+  for _, text in ipairs({ "make chapter 3 longer", "rewrite the opening", "carry on" }) do
+    ok(offered(text), "inside a book story is offered for: " .. text)
+  end
+  sys.cwd = cwd
+  ok(not offered("rewrite the opening"), "and no longer once the book is left")
+  ts.mode = saved
+end
+
 -- ---- a deferred tool still dispatches ------------------------------------
 local r = bog.tools.run("tool_search", { query = "select:kv" })
 ok(type(r) == "string" and r:find("\"kv\""), "tool_search runs through the registry")

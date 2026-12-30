@@ -285,6 +285,22 @@ function M.rank(list, text)
   return out
 end
 
+-- What a tool says of its own deferral, `defer` or what that function answers
+-- now. false: never deferred (web_search under the anthropic provider is a
+-- server tool: a few bytes, and callable only when declared, so it is always
+-- offered). true: only ever loaded through tool_search, whatever the words of
+-- the prompt (story outside a book). nil: no say.
+local function deferral(name)
+  local def = bog.tools and bog.tools.registry[name]
+  if not def then return nil end
+  if type(def.defer) == "function" then
+    local ok, v = pcall(def.defer)
+    if ok then return v end
+    return nil
+  end
+  return def.defer
+end
+
 -- The tools selection has chosen for this session so far (grow-only), updated
 -- once per user turn.
 function M.selected(list, sess)
@@ -297,7 +313,8 @@ function M.selected(list, sess)
     st.turn = turn
     local cands = {}
     for _, t in ipairs(list) do
-      if t.name ~= M.NAME and not M.CORE[t.name] and not st.names[t.name] then cands[#cands + 1] = t end
+      if t.name ~= M.NAME and not M.CORE[t.name] and not st.names[t.name]
+        and deferral(t.name) ~= true then cands[#cands + 1] = t end
     end
     local ranked = M.rank(cands, text)
     -- Optional Jev selector (/ladder on tool.select, lua/toolroute.lua): Jev
@@ -406,17 +423,6 @@ local function stub_schema(deferred)
   }
 end
 
--- A tool that asks never to be deferred: `defer = false`, or a function that
--- answers false now (web_search under the anthropic provider is a server tool:
--- a few bytes, and callable only when declared, so it is always offered).
-local function never_deferred(def)
-  if not def then return false end
-  if type(def.defer) == "function" then
-    local ok, v = pcall(def.defer)
-    return ok and v == false
-  end
-  return def.defer == false
-end
 
 -- The per-request tool offer: `list` (the schemas this agent may use) narrowed
 -- to the core, whatever the transcript has loaded, and a tool_search carrying
@@ -431,8 +437,7 @@ function M.offer(list, sess)
     local keep, deferred = {}, {}
     for _, t in ipairs(list) do
       if t.name ~= M.NAME then
-        local def = bog.tools and bog.tools.registry[t.name]
-        if M.CORE[t.name] or loaded[t.name] or chosen[t.name] or never_deferred(def) then
+        if M.CORE[t.name] or loaded[t.name] or chosen[t.name] or deferral(t.name) == false then
           keep[#keep + 1] = t
         else
           deferred[#deferred + 1] = t
@@ -449,8 +454,7 @@ function M.offer(list, sess)
     if t.name ~= M.NAME and not defer then
       keep[#keep + 1] = t
     elseif t.name ~= M.NAME then
-      local def = bog.tools and bog.tools.registry[t.name]
-      local pinned = M.CORE[t.name] or loaded[t.name] or never_deferred(def)
+      local pinned = M.CORE[t.name] or loaded[t.name] or deferral(t.name) == false
         or (mode == "mcp" and t.name:sub(1, 5) ~= "mcp__")
       if pinned then keep[#keep + 1] = t else deferred[#deferred + 1] = t end
     end
