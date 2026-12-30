@@ -101,7 +101,7 @@ The environment is built from scratch:
 | `TMPDIR`, `TEST_TMPDIR` | `<run>/tmp` |
 | `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` | `<run>/xdg/{config,cache,data,state}` |
 | `TZ` | `UTC` |
-| `LANG` | `C.UTF-8` |
+| `LANG` | `C.UTF-8`; `en_US.UTF-8` on a macOS that has no `C.UTF-8` |
 | `GIT_CONFIG_NOSYSTEM` | `1` |
 | names in `set` | as given, unless refused |
 

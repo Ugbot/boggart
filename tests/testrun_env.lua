@@ -105,7 +105,11 @@ ok(env.HOME == run.home, "HOME is the run's private home")
 ok(env.TMPDIR == run.tmp and env.TEST_TMPDIR == run.tmp, "TMPDIR and TEST_TMPDIR are private")
 ok(env.XDG_CONFIG_HOME and env.XDG_CONFIG_HOME:sub(1, #run.dir) == run.dir, "XDG_CONFIG_HOME is private")
 ok(env.XDG_CACHE_HOME and env.XDG_CACHE_HOME:sub(1, #run.dir) == run.dir, "XDG_CACHE_HOME is private")
-ok(env.TZ == "UTC" and env.LANG == "C.UTF-8", "TZ and LANG are pinned")
+ok(env.TZ == "UTC" and env.LANG == tenv.lang(sys.caps()), "TZ and LANG are pinned")
+if sys.caps().shell_kind ~= "cmd" and os.execute("command -v locale >/dev/null 2>&1") then
+  local r = require("proc").run{ argv = { "locale", "charmap" }, env = env, timeout_s = 30 }
+  ok(r.out:find("UTF-8", 1, true) ~= nil, "to a locale this system has: " .. env.LANG .. " is " .. r.out)
+end
 ok(env.GIT_CONFIG_NOSYSTEM == "1", "system git config is ignored")
 ok(env.BTEST_PLAIN == "plain-value", "an allow-listed plain name passes")
 ok(env.MY_SUITE_FLAG == "1", "an explicit set value passes")

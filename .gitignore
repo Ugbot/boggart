@@ -35,6 +35,7 @@ src/vendor/sqlite/sqlite3.o
 *.log
 
 # stray run artifacts
+__pycache__/
 error.txt
 # llm-station MCP runtime stores (tracker / skills-live), written under the repo
 .llm-station/

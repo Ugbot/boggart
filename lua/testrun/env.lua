@@ -136,6 +136,13 @@ end
 -- parent() -> the parent's environment (testrun.redact reads secret values from it).
 M.parent = parent_env
 
+-- One UTF-8 locale for every run. An older macOS has no C.UTF-8, and naming a
+-- locale that is not there gives a program US-ASCII.
+function M.lang(caps)
+  if caps.name == "macos" and sys.stat("/usr/share/locale/C.UTF-8") == nil then return "en_US.UTF-8" end
+  return "C.UTF-8"
+end
+
 -- build(opts) -> env (name -> value), report
 --   opts.run        paths from mkrun (required)
 --   opts.allow      extra names to pass through from the parent
@@ -202,7 +209,7 @@ function M.build(opts)
   env.TMPDIR, env.TEST_TMPDIR = run.tmp, run.tmp
   env.XDG_CONFIG_HOME, env.XDG_CACHE_HOME = run.xdg.config, run.xdg.cache
   env.XDG_DATA_HOME, env.XDG_STATE_HOME = run.xdg.data, run.xdg.state
-  env.TZ, env.LANG = "UTC", "C.UTF-8"
+  env.TZ, env.LANG = "UTC", M.lang(caps)
   env.GIT_CONFIG_NOSYSTEM = "1"
   if caps.shell_kind == "cmd" then
     env.USERPROFILE, env.TMP, env.TEMP = run.home, run.tmp, run.tmp
