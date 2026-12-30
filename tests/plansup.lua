@@ -123,26 +123,32 @@ for _, p in ipairs(list) do
 end
 
 -- ---- fleet: fake sub-agent appears; stuck detection -------------------------
+-- Ids of this run's own: that of a deleted session is never given out again, so a
+-- fixed one made every run after the first in a build tree fail. High: fleet
+-- lists the latest hundred.
+local root_id = 900000 + math.random(1, 1 << 40) * 2
+local kid_id = root_id + 1
 db:run("INSERT INTO sessions(id,title,model,parent_id,status,created,updated,spec) "
   .. "VALUES(?,?,?,?,?,?,?,?)",
-  { 900000, "coordinator", "agent", nil, "running", os.time() - 3600, os.time() - 60,
+  { root_id, "coordinator", "agent", nil, "running", os.time() - 3600, os.time() - 60,
     '{"agent":"coordinator","skills":["orchestrate"]}' })
 db:run("INSERT INTO sessions(id,title,model,parent_id,status,created,updated,spec) "
   .. "VALUES(?,?,?,?,?,?,?,?)",
-  { 900001, "stuck worker", "agent", 900000, "running", os.time() - 2000, os.time() - 2000,
+  { kid_id, "stuck worker", "agent", root_id, "running", os.time() - 2000, os.time() - 2000,
     '{"agent":"agent","skills":["core"]}' })
 local fleet = plansup.fleet(db)
 local found, root = nil, nil
 for _, a in ipairs(fleet) do
-  if a.id == 900001 then found = a end
-  if a.id == 900000 then root = a end
+  if a.id == kid_id then found = a end
+  if a.id == root_id then root = a end
 end
 ok(found ~= nil, "fleet lists a sub-agent")
 ok(found.stuck, "long-silent running agent flagged stuck")
-ok(found.parent_id == 900000, "sub-agent records its parent")
+ok(found.parent_id == root_id, "sub-agent records its parent")
 ok(root ~= nil, "fleet includes the parent root session")
 ok(root.is_root, "fleet marks the root session as root")
-db:run("DELETE FROM sessions WHERE id IN (900001, 900000)")
+ok(db:run("DELETE FROM sessions WHERE id IN (?,?)", { kid_id, root_id }) and #db:query("SELECT 1 FROM sessions WHERE id=?", { root_id }) == 0,
+  "and they are gone again")
 
 -- ---- supervise: sees a failed step and a stalled plan ------------------------
 local sup = plansup.supervise(db, tag)
