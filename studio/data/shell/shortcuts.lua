@@ -143,12 +143,12 @@ function shortcuts.install()
   end
 
   local okey = keymap.on_key_pressed
-  keymap.on_key_pressed = function(k)
+  keymap.on_key_pressed = function(k, ...)
     if shortcuts.open then
       if not keymap.is_modkey(k) then shortcuts.open = false; core.redraw = true end
       return true  -- swallow while open, so a stray stroke only dismisses
     end
-    return okey(k)
+    return okey(k, ...)
   end
 end
 

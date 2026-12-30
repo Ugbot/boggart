@@ -4,9 +4,9 @@
 -- accepts and every permission mode there is: the lists it is checked against
 -- are the program's own.
 --
--- Most run with BOGGART_HOME pointing at a directory that does not exist: help
--- is read when an install is broken, so it must not need the data dir. A
--- command that answers --help itself (thread_verb in src/boggart.c) has one.
+-- They run with BOGGART_HOME pointing at a directory that does not exist and
+-- cannot be made: help is read when an install is broken, so it must not need
+-- the data dir.
 -- Needs BOGGART_TEST_BIN (set by CMake), and says so when it skips.
 -- Run: BOGGART_TEST_BIN=$PWD/boggart boggart --eval tests/cli_help.lua
 local fails = 0
@@ -57,13 +57,11 @@ local function named(text, w)
   return text:find("%f[%w%-]" .. w:gsub("%-", "%%-") .. "%f[^%w%-]") ~= nil
 end
 ck(#boggart.builtin_subcommands > 30, "the program's list of commands was read")
-local own = {} -- the commands that answer it themselves
-for w in ("mcp connect service thread threads acp ctl review build keys update uninstall ssh store"):gmatch("%S+") do own[w] = true end
 for _, cmd in ipairs(boggart.builtin_subcommands) do
   ck(named(top, "boggart " .. cmd), "--help names boggart " .. cmd)
   local usage = "usage: boggart " .. (cmd == "threads" and "thread" or cmd)
   for _, flag in ipairs{ "--help", "-h" } do
-    local text, code = run(cmd .. " " .. flag .. " </dev/null", own[cmd] and os.getenv("BOGGART_HOME"))
+    local text, code = run(cmd .. " " .. flag .. " </dev/null")
     ck(code == 0, cmd .. " " .. flag .. " exits 0 (got " .. tostring(code) .. ")")
     ck(text:sub(1, #usage) == usage, cmd .. " " .. flag .. " prints its own usage first: " .. text:sub(1, 160))
     ck(not text:find("\nenvironment:\n where requests go", 1, true), cmd .. " " .. flag .. " is not the general help")
@@ -81,7 +79,8 @@ ck(run("nosuchcommand --help"):find("\nenvironment:", 1, true) ~= nil, "a word t
 
 -- `serve pair` is a command of its own; --help after it is not serve's help.
 local pair = run("serve pair --help")
-ck(pair:sub(1, #"usage: boggart serve") ~= "usage: boggart serve", "serve pair --help is not the listener's help")
+ck(pair:sub(1, #"usage: boggart serve pair") == "usage: boggart serve pair",
+  "serve pair --help is its own, not the listener's: " .. pair:sub(1, 160))
 
 if fails == 0 then
   io.write("ok  cli_help: every command is in the general help and has its own\n")

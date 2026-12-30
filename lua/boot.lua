@@ -2146,6 +2146,14 @@ end
 -- store is moved aside and recreated here, loudly; anything
 -- unfixable arrives as a diagnosed error carrying its own explanation.
 local sok, serr = bog.try(bog.store.open)
+if not sok and boggart.args then
+  -- help is read when an install is broken: a command that prints its own does
+  -- it with a store of its own when the data directory cannot be used
+  for _, a in ipairs(boggart.args) do
+    if a == "--" then break end
+    if a == "--help" or a == "-h" then sok, serr = bog.try(bog.store.open, ":memory:"); break end
+  end
+end
 if not sok then
   if type(serr) == "table" and serr.boggart_error then
     io.stderr:write("boggart: ", tostring(serr), "\n",

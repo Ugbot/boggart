@@ -519,8 +519,10 @@ function M.open(path_override)
   if not bog.db then
     local path = M.path(path_override)
     local dir = path:match("^(.*)[/\\][^/\\]+$")
-    lifecycle.ensure_dir((dir and dir ~= "") and dir or bog.userdir)
-    local state = { path = path, first_run = sys.stat(path) ~= "file" }
+    -- ":memory:" is a store for this process alone and needs no directory
+    local memory = path == ":memory:"
+    if not memory then lifecycle.ensure_dir((dir and dir ~= "") and dir or bog.userdir) end
+    local state = { path = path, first_run = not memory and sys.stat(path) ~= "file" }
     local c, err = db.open(path)
     if not c then
       lifecycle.fail("cannot open the local store at " .. path .. ": " .. tostring(err) .. ".",

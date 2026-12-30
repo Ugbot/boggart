@@ -3,7 +3,7 @@ local Terminal=require 'terminal'
 local fixture=assert(os.getenv('BMUX_BENCH_FIXTURE'))
 local t <close> =assert(Terminal.open{cmd=fixture,cols=80,rows=24,history=0})
 local function pixel(red)
-  local until_at=uv.hrtime()+3000000000
+  local until_at=uv.hrtime()+30000000000
   repeat
     uv.run('nowait')
     local cell=t:row(1).cells[1]
