@@ -3,7 +3,7 @@
 return {
   format = 1,
   id = "codemode",
-  version = "0.1.2",
+  version = "0.1.3",
   host = "^1.0",
   -- `boggart mcp --code-mode` (exec, wait, cancel, end_task, show_required_actions) is what this
   -- pack registers clients against; an older core has no such server.
