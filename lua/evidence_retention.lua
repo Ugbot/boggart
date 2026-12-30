@@ -228,6 +228,7 @@ end
 -- row's time in seconds: forget_orphans goes by them. A row found through
 -- another one comes before it. tests/session_delete.lua reads every CREATE TABLE
 -- of the source and fails for one that is neither here nor known to hold no id.
+-- An extension adds its own with M.session_table.
 local THREADS='SELECT id FROM threads WHERE session_id IN (@int)'
 M.SESSION_TABLES={
   {'sessions_fts',where='rowid IN (@int)'},
@@ -276,6 +277,28 @@ M.SESSION_TABLES={
   {'retention_runs',keep='run ids and their scope'},
   {'retention_artifacts',keep='artifact ids and their run'},
 }
+-- session_table{ name, where= | set= | keep=, ... }: an extension's table, in the
+-- form of the entries above. `before(db, int, text)` is called first, inside the
+-- transaction, with the ids as @int and @text have them: for what has to be
+-- noted while the rows are there, such as a copy held elsewhere that is to go
+-- too. An error from it stops the deletion. Declaring a name again replaces it.
+function M.session_table(t)
+  assert(type(t)=='table' and type(t[1])=='string' and t[1]:match('^[%a_][%w_]*$'),'session_table: a table name')
+  assert((t.where or t.set or t.keep) and not (t.set and not t.where),'session_table: where, set with where, or keep')
+  assert(t.before==nil or type(t.before)=='function','session_table: before is a function')
+  t.extension=true
+  for i,e in ipairs(M.SESSION_TABLES) do
+    if e[1]==t[1] then
+      assert(e.extension,'session_table: '..t[1]..' is the core\'s')
+      M.SESSION_TABLES[i]=t
+      return
+    end
+  end
+  -- before `sessions`, which a rule may read
+  for i,e in ipairs(M.SESSION_TABLES) do
+    if e[1]=='sessions' then table.insert(M.SESSION_TABLES,i,t);return end
+  end
+end
 local special={}
 -- Payloads too large for their event: those the runs own, then those from
 -- before owners were written down, unless another run's event names them too.
@@ -305,7 +328,9 @@ local function usable(db,t) return exists(db,t[1]) and (not t.needs or columns(d
 -- One entry of the list. int, text: what @int and @text stand for. Inside the
 -- caller's transaction.
 local function remove_from(db,t,int,text,remove)
-  if t.keep or not usable(db,t) then return end
+  if not usable(db,t) then return end
+  if t.before then t.before(db,int,text) end
+  if t.keep then return end
   if t.run then return special[t.run](db,int,text,remove) end
   local where=t.where:gsub('@int',function() return int end):gsub('@text',function() return text end)
   if t.set then checked(db:run('UPDATE '..t[1]..' SET '..t.set..' WHERE '..where))

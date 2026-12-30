@@ -90,7 +90,10 @@ conversation. A storage error throws and changes nothing.
 
 `SESSION_TABLES` in `lua/evidence_retention.lua` lists every table that holds the
 id of a conversation or of an agent, with what becomes of its rows. Deleting a
-scope goes by the same list. In short:
+scope goes by the same list. An extension adds its own table with
+`session_table{ 'name', where = "session IN (@text)" }`; with `before` it is
+called first, in the same transaction, so that it can queue the deletion of a copy
+it keeps somewhere else. In short:
 
 - Removed: the transcript and its search text, graph memory, the transcript log
   with telemetry and permission decisions, mail to and from it, recorded calls and

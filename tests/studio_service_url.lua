@@ -20,6 +20,8 @@ local ok,err=xpcall(function()
   local tok=control.client_token()
   assert(tok and #tok>=16,'a TCP listener gets a generated token')
 
+  -- a build with a page of its own has it mounted by now
+  for i=#control.mounts,1,-1 do control.unstatic(control.mounts[i].prefix) end
   command.perform('service:copy-url')
   assert(clip[#clip]==control.url(),'with no page mounted copy-url copies the address: '..tostring(clip[#clip]))
   assert(last_log():find('service:copy-token',1,true),'and says where the token is: '..last_log())

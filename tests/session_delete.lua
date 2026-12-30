@@ -219,6 +219,30 @@ assert(bog.db:exec("CREATE TRIGGER retention_records_INSERT BEFORE INSERT ON rec
 reopen()
 ck(q("SELECT sql FROM sqlite_master WHERE name='retention_records_INSERT'")[1].sql:find("EXISTS", 1, true), "an old fence is made again")
 
+-- ---- an extension's own table ---------------------------------------------------
+do
+  assert(bog.db:exec("CREATE TABLE IF NOT EXISTS ext_notes (scope TEXT, body TEXT)"))
+  local told = {}
+  R.session_table({ "ext_notes", where = "substr(scope,1,instr(scope,'@')-1) IN (@text)",
+    before = function(db, int, text)
+      told[#told + 1] = { int, text, #db:query("SELECT 1 FROM ext_notes WHERE substr(scope,1,instr(scope,'@')-1) IN (" .. text .. ")") }
+    end })
+  local x, y = store.sess_create("ext one", "m"), store.sess_create("ext two", "m")
+  for _, sid in ipairs({ x, x, y }) do assert(bog.db:run("INSERT INTO ext_notes VALUES(?,?)", { sid .. "@1", "b" })) end
+  local gone = assert(store.sess_delete(x))
+  eq(gone.counts.ext_notes, 2, "an extension's rows go with the conversation")
+  eq(n("ext_notes"), 1, "and only that conversation's")
+  ck(told[1] and told[1][1] == tostring(x) and told[1][2] == "'" .. x .. "'" and told[1][3] == 2,
+    "it is told first, while the rows are there")
+  R.session_table({ "ext_notes", where = "0", before = function() error("not now") end })
+  local okd = pcall(store.sess_delete, y)
+  ck(not okd and store.sess_exists(y) and n("ext_notes") == 1, "what it refuses is not half deleted")
+  ck(not pcall(R.session_table, { "sessions", where = "1" }), "a core table's rule is not an extension's to change")
+  ck(not pcall(R.session_table, { "x; DROP", where = "1" }) and not pcall(R.session_table, { "ext_other" }), "a rule names a table and what happens to it")
+  assert(bog.db:exec("DROP TABLE ext_notes"))
+  for i, e in ipairs(R.SESSION_TABLES) do if e[1] == "ext_notes" then table.remove(R.SESSION_TABLES, i) break end end
+end
+
 -- ---- every table is decided on --------------------------------------------------
 -- Tables with no conversation id in them (nor in a story's: st_*, sty_*). A new table belongs here, or in
 -- SESSION_TABLES (lua/evidence_retention.lua) with what becomes of its rows.
@@ -239,6 +263,8 @@ for name in ([[
 ]]):gmatch("%S+") do NONE[name] = true end
 local decided = {}
 for _, t in ipairs(R.SESSION_TABLES or {}) do decided[t[1]] = true end
+-- an extension says it of its own tables, where its source makes them
+local declared = {}
 local files = {}
 local function walk(dir)
   for _, e in ipairs(sys.listdir(dir) or {}) do
@@ -255,15 +281,20 @@ ck(#files > 100, "the source is there to read (" .. #files .. " files)")
 local seen, undecided = {}, {}
 for _, path in ipairs(files) do
   local f = assert(io.open(path, "rb")); local s = f:read("a"); f:close()
+  for name in s:gmatch("session_table%s*%(?%s*{%s*['\"]([%a_][%w_]*)['\"]") do declared[name] = true end
+end
+for _, path in ipairs(files) do
+  local f = assert(io.open(path, "rb")); local s = f:read("a"); f:close()
   for name in s:gsub("IF NOT EXISTS ", ""):gmatch("CREATE%s+[VIRTUAL ]*TABLE%s+([%a_][%w_]*)%s*[%(U\"]") do
     if not seen[name] then
       seen[name] = true
-      if not (decided[name] or NONE[name] or name:match("^st_") or name:match("^sty_")) then undecided[#undecided + 1] = name .. " (" .. path .. ")" end
+      if not (decided[name] or declared[name] or NONE[name] or name:match("^st_") or name:match("^sty_")) then undecided[#undecided + 1] = name .. " (" .. path .. ")" end
     end
   end
 end
 eq(table.concat(undecided, ", "), "", "every table holds no conversation id or has a rule for it")
 for name in pairs(decided) do ck(seen[name], "the source still makes " .. name) end
+for name in pairs(declared) do ck(seen[name] or name:match("^ext_"), "the source still makes " .. name) end
 for name in pairs(decided) do ck(not NONE[name], name .. " is in one list only") end
 
 sys.rmtree(root)
