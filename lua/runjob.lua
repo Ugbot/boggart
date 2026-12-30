@@ -323,6 +323,9 @@ end
 --   o.agent     { model, skills, effort, budget, agent, perms, perm_base }, or
 --               fn(thread_row) -> that table | nil, why
 --   o.setup     { module = name, ... } run in the child (see the header)
+--   o.sandbox   the thread's own sandbox, { mode, network? } (lua/threadmode.lua):
+--               its agent and its verify command run in the stricter of this and
+--               the process's. One the thread has already is only narrowed.
 --   o.profile   a name for the agent settings, for the idempotency check when
 --               o.agent is a function (run only)
 --   o.task_id   recorded on the thread and in the commit trailer
@@ -376,8 +379,18 @@ function M.start(o)
     src = a
   end
   local meta = row.meta or {}
+  if o.sandbox ~= nil then
+    local TM = require("threadmode")
+    local limit, lwhy = TM.valid_sandbox(o.sandbox)
+    if not limit then
+      if made then pcall(ts.discard, row.id) end
+      return nil, "runjob: " .. tostring(lwhy)
+    end
+    meta.sandbox = require("jail").narrow(TM.sandbox(row), limit)
+  end
   meta.runjob = { task_id = o.task_id, started = os.time() }
-  ts.set(row.id, { state = "running", meta = meta })
+  row.meta = meta
+  ts.set(row.id, { state = "running", meta = meta }, { sandbox = o.sandbox ~= nil })
   -- This process drives the thread until finish: hold its lease, so another
   -- process (a serve, a bmux, the CLI) neither binds it nor reverts its
   -- worktree under the child, and a serve start does not mistake the running
@@ -780,8 +793,10 @@ function M.finish(job, o)
     res.verify = { verdict = "FAIL", reason = "aborted before verify: " .. tostring(job.aborted) }
   elseif agent_ok then
     local max_s = left_s()
-    res.verify = M.verify(row.cwd, o.verify, { max_s = max_s,
-      on_start = function(h) job.verify_proc = h end })
+    -- in the thread's sandbox, as its agent was
+    res.verify = require("threadmode").hold({ thread_id = row.id }, function()
+      return M.verify(row.cwd, o.verify, { max_s = max_s, on_start = function(h) job.verify_proc = h end })
+    end)
     job.verify_proc = nil
     stop_now()
     if job.aborted and res.verify.verdict == "PASS" then res.verify.verdict = "FAIL" end
@@ -872,7 +887,7 @@ local function fingerprint(o)
   if type(verify) == "string" then verify = { cmd = verify } end
   local s = canonical({ repo = tostring(o.repo or ""), base = tostring(o.base or "HEAD"),
     prompt = tostring(o.prompt or ""), thread_id = o.thread_id, verify = verify, commit = o.commit or "pass",
-    agent = o.agent, profile = o.profile })
+    agent = o.agent, profile = o.profile, sandbox = o.sandbox })
   return "2:" .. (sha256(s) or s), sha256(old) or old
 end
 

@@ -505,6 +505,19 @@ if require("jail").backend() then
     eq(got and got:match("%a+"), want[2], "under " .. want[1] .. "/deny the job's bash connects: "
       .. want[2] .. " (" .. tostring(err or res and res.why) .. ")")
   end
+  -- given one of its own in a process that has none: its agent and its check have it
+  local function reach(name) return try .. " && echo yes > " .. name .. " || echo no > " .. name end
+  local model = server({ { tool_use = { id = "s1", name = "bash", input = { command = reach("reached") } } }, { text = "done" } })
+  require("jail").set({ mode = "off" })
+  local res, err = runjob.run(job_opts(model, { verify = reach("checked"), sandbox = { mode = "workspace-write", network = "deny" } }))
+  model.stop()
+  for _, f in ipairs({ "reached", "checked" }) do
+    local got = res and read_file(tostring(res.worktree) .. "/" .. f) or nil
+    eq(got and got:match("%a+"), "no", "a job with its own sandbox is held to it: " .. f .. " (" .. tostring(err or res and res.why) .. ")")
+  end
+  local none, nwhy = runjob.start(job_opts(model, { sandbox = { mode = "off" } }))
+  ok(none == nil and tostring(nwhy):find("only narrows", 1, true), "a sandbox that would widen it is refused: " .. tostring(nwhy))
+  require("jail").set(nil)
   srv.stop()
 end
 
