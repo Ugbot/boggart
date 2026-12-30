@@ -478,7 +478,10 @@ static int wl_post(lua_State *L) {
  * No timeout means block: stop() is guaranteed to wake a blocked recv (empty
  * ring => the stop sentinel fit; full ring => recv was never blocked). The
  * timed variant polls at 1ms -- crude, but bounded and honest; uv semaphores
- * have no timed wait. */
+ * have no timed wait. Its timeout is a safepoint: a turn waiting for the main
+ * thread's answer asks again every 50 ms, too few instructions for the count
+ * hook to come round, and could not be paused there. */
+static void wk_safepoint(lua_State *L, worker *h);
 static int wl_recv(lua_State *L) {
   worker *h = wk_self(L);
   int has_timeout = !lua_isnoneornil(L, 1);
@@ -500,7 +503,11 @@ static int wl_recv(lua_State *L) {
       free(s.str);
       return 1;
     }
-    if (uv_hrtime() >= deadline) { lua_pushnil(L); lua_pushliteral(L, "timeout"); return 2; }
+    if (uv_hrtime() >= deadline) {
+      if (h->armed) wk_safepoint(L, h);
+      lua_pushnil(L); lua_pushliteral(L, "timeout");
+      return 2;
+    }
     uv_sleep(1);
   }
 }

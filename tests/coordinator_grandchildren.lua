@@ -148,6 +148,25 @@ ok((slow.answer_text or ""):find("leaf on-actor", 1, true),
   "after resume the child's turn finished (" .. tostring(slow.answer_text) .. ")")
 ok(bog.thread.actor_turns[slow.id] == nil, "the child's actor handle was let go")
 
+-- ---- and one that waits for the main thread --------------------------------------
+-- A turn asks the main thread for its tool list before each request, and for
+-- each tool that runs there. A pause that lands in such a wait has to hold too.
+local workers, served = require("workers"), 0
+local c = workers.coordinator("leaf", { inline = true, setup = MODEL, thread_row = false,
+  offer_fn = function() served = served + 1; return nil end })
+local function until_(cond)
+  local t0 = uv.hrtime()
+  while not cond() and uv.hrtime() - t0 < 30e9 do uv.run("nowait"); uv.sleep(5) end
+  return cond()
+end
+ok(until_(function() return c.calls[1] ~= nil end), "the turn asked the main thread and waits")
+c:pause()
+ok(until_(function() return c:status() == "paused" end), "a pause holds it there (status " .. tostring(c:status()) .. ")")
+c:resume()
+ok(until_(function() c:serve_pending(); return c.finished end), "resumed and answered, the turn goes on")
+ok(served > 0 and (c.text or ""):find("leaf on-actor", 1, true), "to its end (" .. tostring(c.text) .. ")")
+c:close()
+
 bog.thread.child_actors = false
 bog.thread.child_actor_setup = nil
 bog.api.agent_free_main = false
