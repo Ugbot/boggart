@@ -28,8 +28,14 @@ local ok,err=xpcall(function()
   frame()
   assert(#view.files==2 and view.total_hunks==4,'two files, four hunks: '..view.total_hunks)
 
-  local function typed(s) for c in s:gmatch('.') do core.active_view:on_text_input(c) end end
-  local function key(k) return core.active_view:on_key_pressed(k) end
+  -- a key as the window system sends it, with its text when it has some
+  local function key(name,text)
+    system._test_event{type='keypressed',key=name}
+    if text then system._test_event{type='textinput',text=text} end
+    system._test_event{type='keyreleased',key=name}
+    frame()
+  end
+  local function typed(s) for c in s:gmatch('.') do key(c==' ' and 'Space' or c:upper(),c) end end
   local function sel_path() return view.selected and view.selected:match('(/.*)$') end
 
   -- text: the needle only lives in beta.txt (one now, one replaced)
@@ -38,7 +44,7 @@ local ok,err=xpcall(function()
   local ms=view:find_matches()
   assert(#ms==2,'two hunks match, got '..#ms)
   assert(ms[1].path==beta and ms[2].path==beta,'both in the later file')
-  assert(key('return')); frame()
+  key('Return'); frame()
   assert(not view.find.editing and view.find.i==1,'enter takes the query, first match selected')
   assert(view.selected==ms[1].group..beta,'selected the hunk in beta.txt')
   typed('n'); frame()
@@ -49,24 +55,30 @@ local ok,err=xpcall(function()
   assert(view.find.i==2,'N: previous, wrapping back')
 
   -- a file name: every hunk in that file, across the list
-  assert(key('escape')); assert(view.find==nil,'escape drops the search')
-  typed('/alpha.txt'); assert(key('return')); frame()
+  key('Escape'); assert(view.find==nil,'escape drops the search')
+  typed('/alpha.txt'); key('Return'); frame()
   ms=view:find_matches()
   assert(#ms==2 and ms[1].path==alpha and ms[2].path==alpha,'the file name matches its two hunks')
   assert(sel_path()==alpha,'first alpha hunk selected')
-  typed('/'); typed('changed again'); assert(key('return')); frame()
+  typed('/'); typed('changed again'); key('Return'); frame()
   ms=view:find_matches()
   assert(#ms==1 and ms[1].line==30,'text in the second alpha hunk')
   -- backspace edits; no match selects nothing
   typed('/zzz'); frame()
   assert(#view:find_matches()==0 and view.selected==nil,'no matches')
-  assert(key('backspace')); assert(view.find.query=='zz','backspace')
-  assert(key('escape'))
+  key('Backspace'); assert(view.find.query=='zz','backspace')
+  key('Escape')
+
+  -- g, j, k and space are text in the field, though they are keys of the shell
+  -- outside one
+  typed('/a jgk b'); assert(view.find and view.find.query=='a jgk b','every letter is text')
+  key('Up'); key('Left'); assert(view.find.query=='a jgk b' and view.find.editing,'an arrow is not')
+  key('Escape'); assert(view.find==nil)
 
   -- Enter on a selected hunk opens it in its buffer at the hunk's line
-  typed('/platypus'); assert(key('return')); typed('n'); frame()
+  typed('/platypus'); key('Return'); typed('n'); frame()
   local line=view:find_matches()[2].line
-  assert(key('return'),'enter opens the selected hunk')
+  key('Return')
   local dv=core.active_view
   assert(dv.doc and system.absolute_path(dv.doc.filename)==beta,'beta.txt is open')
   assert(dv.doc:get_selection()==line,'caret on the hunk: '..tostring(dv.doc:get_selection())..' vs '..line)

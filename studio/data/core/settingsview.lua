@@ -239,6 +239,9 @@ function SettingsView:edit(i)
   core.redraw = true
 end
 
+-- For shell/modal.lua, which otherwise takes g, j, k and space as its own keys.
+function SettingsView:is_text_input() return self.field ~= nil end
+
 function SettingsView:on_text_input(text)
   if self.field then self.field:input(text); core.redraw = true end
 end

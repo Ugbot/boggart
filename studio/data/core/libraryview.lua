@@ -455,6 +455,10 @@ end
 -- Search box
 -- ---------------------------------------------------------------------------
 
+-- For shell/modal.lua, which otherwise takes g, j, k and space as its own keys.
+-- Until a search has started they still scroll the list.
+function LibraryView:is_text_input() return self.searching == true end
+
 function LibraryView:on_text_input(text)
   self.searching = true
   self.query = self.query .. text

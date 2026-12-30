@@ -273,6 +273,10 @@ function PickerView:edit_filter(fn)
   core.redraw = true
 end
 
+-- For shell/modal.lua, which otherwise takes g, j, k and space as its own keys:
+-- the filter is always taking text here.
+function PickerView:is_text_input() return true end
+
 function PickerView:on_text_input(text)
   self:edit_filter(function(f) f:input(text) end)
 end

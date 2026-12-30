@@ -760,6 +760,9 @@ end
 -- Input
 -- ---------------------------------------------------------------------------
 
+-- For shell/modal.lua, which otherwise takes g, j, k and space as its own keys.
+function WelcomeView:is_text_input() return self.field ~= nil end
+
 function WelcomeView:on_text_input(text)
   if self.field then self.field:input(text); core.redraw = true end
 end

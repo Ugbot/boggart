@@ -1938,9 +1938,10 @@ end
 -- text input right now. Only insert mode is a text field that owns every
 -- key; normal, visual and vline are all a viewport/grammar the spine's own
 -- j/k/gg/G can drive, same as DocView's is_text_input (studio/data/core/
--- vim.lua) already treats visual mode.
+-- vim.lua) already treats visual mode. The find field is a text field in every
+-- mode.
 function AgentView:is_text_input()
-  return self.edit_mode == "insert"
+  return self.edit_mode == "insert" or self:finding()
 end
 
 function AgentView:set_edit_mode(m)
@@ -1970,7 +1971,7 @@ end
 
 function AgentView:on_text_input(text)
   if serverasks.on_text(self, text) then return end
-  if self.find and self.find.open and self.find.editing then
+  if self:finding() then
     self:find_set_query(self.find.query .. text)
     return
   end
@@ -2102,9 +2103,7 @@ function AgentView:on_key_pressed(key)
 
   -- The transcript's find field, while it has focus, takes the keyboard the
   -- way the composer otherwise would (BSTUD-91).
-  if self.find and self.find.open and self.find.editing and self:find_key(key) then
-    return true
-  end
+  if self:finding() then return self:find_key(key) end
 
   -- Push-to-talk owns space. Claiming the stroke also stops the keypress's
   -- text event, so the space is not typed into the composer.
@@ -3453,6 +3452,11 @@ function AgentView:find_open()
   core.redraw = true
 end
 
+-- The find field has the keyboard.
+function AgentView:finding()
+  return self.find ~= nil and self.find.open and self.find.editing or false
+end
+
 function AgentView:find_close()
   if self.find then self.find.open = false; self.find.editing = false end
   core.redraw = true
@@ -3512,20 +3516,20 @@ function AgentView:find_set_query(q)
   core.redraw = true
 end
 
--- Keys while the find field has focus. Returns true when claimed.
+-- Keys while the find field has focus. true: claimed. false: the key may be
+-- text, which arrives through on_text_input; claiming it would stop that.
 function AgentView:find_key(key)
   local f = self.find
   if key == "escape" then self:find_close(); return true end
-  if key == "return" or key == "keypad enter" or key == "f3" then self:find_step(1); return true end
-  if key == "shift+return" or key == "shift+keypad enter" or key == "shift+f3" then self:find_step(-1); return true end
+  if key == "return" or key == "keypad enter" or key == "f3" or key == "down" then self:find_step(1); return true end
+  if key == "shift+return" or key == "shift+keypad enter" or key == "shift+f3" or key == "up" then self:find_step(-1); return true end
   if key == "backspace" then
     -- drop one whole UTF-8 character, not a byte
     self:find_set_query((f.query:gsub("[\0-\x7F\xC2-\xFD][\x80-\xBF]*$", "")))
     return true
   end
-  -- Every other key belongs to the field while it has focus: arrows or a
-  -- stray chord must not edit the composer draft underneath it.
-  return true
+  -- Nothing else reaches the composer draft underneath, whichever answer.
+  return key:match("^ctrl%+") ~= nil or key:match("^cmd%+") ~= nil
 end
 
 -- The find bar: a band under the toolbar with the field, the count and the

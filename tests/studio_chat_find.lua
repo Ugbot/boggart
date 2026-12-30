@@ -15,7 +15,16 @@ local ok,err=xpcall(function()
     for _,m in ipairs(mods) do keymap.modkeys[m]=nil end
     return claimed
   end
-  local function typed(s) for c in s:gmatch('.') do core.active_view:on_text_input(c) end end
+  -- a key as the window system sends it, with its text when it has some
+  local function key(name,text,shift)
+    if shift then system._test_event{type='keypressed',key='Left Shift'} end
+    system._test_event{type='keypressed',key=name}
+    if text then system._test_event{type='textinput',text=text} end
+    system._test_event{type='keyreleased',key=name}
+    if shift then system._test_event{type='keyreleased',key='Left Shift'} end
+    frame()
+  end
+  local function typed(s) for c in s:gmatch('.') do key(c==' ' and 'Space' or c:upper(),c) end end
 
   view.entries={}
   -- thirty turns; "Zebra" is in turn 3's answer and in the newest answer
@@ -36,7 +45,7 @@ local ok,err=xpcall(function()
   assert(chord({'ctrl'},'f'),'ctrl+f is claimed on the agent panel')
   assert(view.find and view.find.open and view.find.editing,'the find bar is open and focused')
   local draft=view:input_text()
-  typed('zebra'); frame()
+  typed('zebra')
   assert(view:input_text()==draft,'typing went to the find field, not the composer')
   local ms=view:find_matches()
   assert(#ms==2,'two case-insensitive matches, got '..#ms)
@@ -50,7 +59,7 @@ local ok,err=xpcall(function()
     return y>=view.scroll.to.y and y+view.find_lh<=view.scroll.to.y+view.find_band
   end
   -- Shift-Enter: back to the match in the old turn, scrolled into view
-  assert(view:on_key_pressed('shift+return'))
+  key('Return',nil,true)
   settle()
   assert(view.find.i==1,'previous match')
   assert(view.scroll.to.y<bottom/2,'scrolled up to the old turn: '..view.scroll.to.y..' of '..bottom)
@@ -62,19 +71,34 @@ local ok,err=xpcall(function()
   end
   assert(seen,'the matching row is drawn')
   -- Enter wraps forward through the end and around
-  assert(view:on_key_pressed('return')); settle()
+  key('Return'); settle()
   assert(view.find.i==2 and on_screen(ms[2]),'next match, at the end')
-  assert(view:on_key_pressed('return')); settle()
+  key('Return'); settle()
   assert(view.find.i==1,'wraps to the first match')
+  -- the arrows step as the bar's own buttons do; the other two do nothing, and
+  -- none of them is typed or reaches the draft
+  key('Up'); settle(); assert(view.find.i==2,'up: the match before, wrapping')
+  key('Down'); settle(); assert(view.find.i==1,'down: the match after')
+  key('Left'); key('Right'); key('Tab')
+  assert(view.find.query=='zebra' and view.find.i==1 and view.find.editing,'left, right and tab leave the search alone')
+  assert(view:input_text()==draft,'and the draft')
   -- Backspace edits the query; no matches says so and moves nothing
-  assert(view:on_key_pressed('backspace')); frame()
+  key('Backspace')
   assert(view.find.query=='zebr','backspace drops a character')
-  typed('q'); frame()
+  typed('q')
   assert(#view:find_matches()==0,'no matches')
   -- Escape closes the bar; typing goes to the composer again
-  assert(view:on_key_pressed('escape'))
+  key('Escape')
   assert(not view.find.open,'escape closes the bar')
-  frame()
+  typed('hi'); assert(view:input_text()==draft..'hi','typing goes to the composer again: '..view:input_text())
+
+  -- g, j, k and space are text in the field, though they are keys of the shell
+  -- outside one, and in vim normal mode too
+  assert(chord({'ctrl'},'f')); view:find_set_query('')
+  typed('a jgk b'); assert(view.find.query=='a jgk b','every letter is text: '..view.find.query)
+  view.edit_mode='normal'; typed('jg k')
+  assert(view.find.query=='a jgk bjg k','in vim normal mode as well: '..view.find.query)
+  view.edit_mode='insert'; key('Escape')
 
   -- turn navigation: Alt-Up from the end lands on the newest prompt above
   -- the top of the view, then the one before; Alt-Down comes back. (The

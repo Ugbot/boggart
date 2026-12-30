@@ -158,6 +158,9 @@ function SidebarView:edit_search(fn)
   self:set_search(f.text)
 end
 
+-- For shell/modal.lua, which otherwise takes g, j, k and space as its own keys.
+function SidebarView:is_text_input() return self.searching end
+
 function SidebarView:on_text_input(text)
   if not self.searching then return end
   self:edit_search(function(f) f:input(text) end)

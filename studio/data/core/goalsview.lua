@@ -74,6 +74,9 @@ function GoalsView:key(name)
   return self.pane:key(name)
 end
 
+-- j and k reach a view that is not a text field through shell/modal.lua, as this.
+function GoalsView:on_spine_scroll(lines) self:key(lines > 0 and "j" or "k") end
+
 function GoalsView:on_text_input(text)
   if self:key(text) then core.redraw = true end
 end

@@ -215,6 +215,9 @@ function StoryView:scroll_lines(n)
   core.redraw = true
 end
 
+-- j and k reach a view that is not a text field through shell/modal.lua, as this.
+function StoryView:on_spine_scroll(lines) self:scroll_lines(lines) end
+
 function StoryView:on_mouse_wheel(y) self:scroll_lines(-y * 3) end
 
 function StoryView:on_mouse_pressed(button, x, y, clicks)

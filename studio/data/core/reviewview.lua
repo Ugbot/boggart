@@ -138,6 +138,11 @@ function ReviewView:open_selected()
   return false
 end
 
+-- For shell/modal.lua, which otherwise takes g, j, k and space as its own keys.
+function ReviewView:is_text_input()
+  return self.find ~= nil and self.find.editing == true
+end
+
 function ReviewView:on_text_input(text)
   local fd = self.find
   if fd and fd.editing then
@@ -172,7 +177,8 @@ function ReviewView:on_key_pressed(key)
       core.redraw = true
       return true
     end
-    return true
+    -- any other key may be text, which claiming it here would stop
+    return key:match("^ctrl%+") ~= nil or key:match("^cmd%+") ~= nil
   end
   if key == "escape" and fd then self.find = nil; core.redraw = true; return true end
   if (key == "return" or key == "keypad enter") and self.selected then
