@@ -98,8 +98,7 @@ ck(code ~= 0, "a read_deny path cannot be written either")
 local server = uv.new_tcp()
 assert(uv.tcp_bind(server, "127.0.0.1", 0))
 local port = uv.tcp_getsockname(server).port
-uv.listen(server, 16, function()
-  local c = uv.new_tcp()
+local function answer(server, c)
   uv.accept(server, c)
   uv.read_start(c, function(err, chunk)
     if chunk then
@@ -107,7 +106,8 @@ uv.listen(server, 16, function()
       uv.read_stop(c)
     elseif not uv.is_closing(c) then uv.close(c) end
   end)
-end)
+end
+uv.listen(server, 16, function() answer(server, uv.new_tcp()) end)
 local url = "http://127.0.0.1:" .. tostring(port) .. "/"
 out, code = jail({ network = "deny" }, { "/usr/bin/curl", "-sS", "-m", "5", url })
 ck(code ~= 0 and not out:find("hello", 1, true), "network deny: a local listener is unreachable [" .. oneline(out) .. "]")
@@ -125,8 +125,9 @@ ck(pr.code == 0 and pr.out:find("(deny network-outbound (remote ip))", 1, true)
 
 -- ports narrow loopback to localhost:<port>, for each of the three rules
 pr = require("proc").run({ argv = { bin, "jail", "--profile", '{"network":"loopback","ports":[8080,5432]}', "--print" } })
-ck(pr.code == 0 and pr.out:find('(allow network-outbound (remote ip "localhost:8080") (remote ip "localhost:5432"))', 1, true)
-   and pr.out:find('(allow network-bind (local ip "localhost:8080")', 1, true)
+ck(pr.code == 0 and pr.out:find('(allow network-outbound (remote unix-socket) (remote ip "localhost:8080") (remote ip "localhost:5432"))', 1, true)
+   and pr.out:find('(allow network-bind (local unix-socket) (local ip "localhost:8080")', 1, true)
+   and pr.out:find("(deny network-outbound)\n", 1, true)
    and not pr.out:find("localhost:*", 1, true),
    "loopback + ports: only those ports on localhost [" .. oneline(pr.out) .. "]")
 local listener2 = uv.new_tcp()
@@ -137,6 +138,31 @@ out, code = jail({ network = "loopback", ports = { other + 1 == 65536 and 1 or o
   { "/usr/bin/curl", "-sS", "-m", "5", "http://127.0.0.1:" .. tostring(other) .. "/" })
 ck(code ~= 0, "loopback + ports: a localhost port not listed is refused [" .. oneline(out) .. "]")
 uv.close(listener2)
+-- a listed port is allowed whatever its number: the first form of these rules
+-- refused about one in five, the same ones each time
+do
+  local refused, tried = {}, 0
+  for p = 8003, 8042 do
+    local l = uv.new_tcp()
+    if uv.tcp_bind(l, "127.0.0.1", p) and uv.listen(l, 4, function() end) then
+      tried = tried + 1
+      local _, c = jail({ network = "loopback", ports = { p } }, { "/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/" .. p })
+      if c ~= 0 then refused[#refused + 1] = p end
+    end
+    uv.close(l)
+  end
+  ck(tried > 0 and #refused == 0, "loopback + ports: each listed port answers (" .. tried .. " tried, refused "
+    .. table.concat(refused, " ") .. ")")
+  -- and what is a file, not a port, is as reachable as before
+  local sock = work .. "/s"
+  local u = uv.new_pipe(false)
+  if #sock < 100 and uv.pipe_bind(u, sock) then
+    uv.listen(u, 4, function() answer(u, uv.new_pipe(false)) end)
+    out, code = jail({ network = "loopback", ports = { 8080 } }, { "/usr/bin/curl", "-sS", "-m", "5", "--unix-socket", sock, "http://x/" })
+    ck(code == 0 and out:find("hello", 1, true), "loopback + ports: a unix socket still connects [" .. oneline(out) .. "]")
+  end
+  uv.close(u)
+end
 out, code = jail('{"network":"loopback","ports":[0]}', { "/usr/bin/true" })
 ck(code == 2, "a port outside 1..65535 is exit 2")
 -- read_roots is Landlock's field: Seatbelt says so rather than ignore it

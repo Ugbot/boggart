@@ -371,22 +371,27 @@ static char *build_sbpl(const profile *p) {
   /* IP only: unix sockets (an ssh agent, a local daemon) are files, and the
    * write rules above already decide which of those can be created. */
   if (strcmp(p->network, "allow") != 0) {
-    sb_puts(&b, "(deny network-outbound (remote ip))\n(deny network-inbound (local ip))\n(deny network-bind (local ip))\n");
-    if (!strcmp(p->network, "loopback")) {
+    int loopback = !strcmp(p->network, "loopback");
+    if (!loopback || p->n_ports == 0)
+      sb_puts(&b, "(deny network-outbound (remote ip))\n(deny network-inbound (local ip))\n(deny network-bind (local ip))\n");
+    if (loopback) {
       if (p->n_ports == 0) {
         sb_puts(&b, "(allow network-outbound (remote ip \"localhost:*\"))\n"
                     "(allow network-inbound (local ip \"localhost:*\"))\n"
                     "(allow network-bind (local ip \"localhost:*\"))\n");
       } else {
-        /* the same three rules, narrowed to the listed ports */
+        /* the same three rules, narrowed to the listed ports. An allow of one
+         * port after a deny of (remote ip) does not hold for about one port in
+         * five: 5434 and 8003 stay refused, always. After a deny of the whole
+         * operation it holds for every port, so unix sockets are let back in. */
         static const char *const OP[] = { "network-outbound", "network-inbound", "network-bind" };
-        static const char *const ADDR[] = { "remote ip", "local ip", "local ip" };
+        static const char *const ADDR[] = { "remote", "local", "local" };
         for (int r = 0; r < 3; r++) {
-          sb_puts(&b, "(allow ");
-          sb_puts(&b, OP[r]);
+          char one[96];
+          snprintf(one, sizeof one, "(deny %s)\n(allow %s (%s unix-socket)", OP[r], OP[r], ADDR[r]);
+          sb_puts(&b, one);
           for (int i = 0; i < p->n_ports; i++) {
-            char one[64];
-            snprintf(one, sizeof one, " (%s \"localhost:%d\")", ADDR[r], p->ports[i]);
+            snprintf(one, sizeof one, " (%s ip \"localhost:%d\")", ADDR[r], p->ports[i]);
             sb_puts(&b, one);
           }
           sb_puts(&b, ")\n");
