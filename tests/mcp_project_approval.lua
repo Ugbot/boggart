@@ -158,6 +158,17 @@ do
   fell, nested = calls(ELSE)
   eq(fell, "echo: hi", "elsewhere the chain prefers the server")
   eq(nested, "echo: hi", "and the nested call goes through")
+  -- tool_search does not list what the project switched off, by name or words
+  local function search(workdir, query)
+    rec.workdir = workdir
+    return tostring(T.agent_opts(rec).run_tool("tool_search", { query = query, max_results = 50 }))
+  end
+  for _, query in ipairs({ "select:mcp__mock__echo", "+mcp__mock", "echo the given text" }) do
+    local out = search(ROOT, query)
+    ck(not out:find('"mcp__mock__', 1, true), "tool_search leaves the hidden server out of " .. query .. ": " .. out:sub(1, 200))
+    out = search(ELSE, query)
+    ck(out:find('"mcp__mock__echo"', 1, true), "and lists it elsewhere: " .. out:sub(1, 200))
+  end
   -- the run_turn fallback: a turn with no agent options, in the project's
   -- directory. What the model is offered, and a call it makes anyway.
   do

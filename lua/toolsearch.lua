@@ -136,7 +136,10 @@ local function resolve(query, cands, max)
 end
 M.resolve = resolve
 
-local function registry_cands()
+-- Every tool there is to load for a turn working in `workdir` (nil: the
+-- process's directory). An MCP server its project switches off is left out,
+-- as it is of the offer (thread.without_hidden_mcp).
+local function registry_cands(workdir)
   local tools = bog.tools
   local out = {}
   for _, name in ipairs(tools.names()) do
@@ -145,7 +148,7 @@ local function registry_cands()
       out[#out + 1] = { name = name, description = d.description, input_schema = d.input_schema }
     end
   end
-  return out
+  return require("thread").without_hidden_mcp(out, workdir)
 end
 
 -- Names the transcript has loaded. Cached on the session by how far it has
@@ -163,7 +166,7 @@ function M.loaded(sess)
         if type(b) == "table" and b.type == "tool_use" and type(b.name) == "string" then
           local input = type(b.input) == "table" and b.input or {}
           if b.name == M.NAME then
-            cands = cands or registry_cands()
+            cands = cands or registry_cands(sess.agent and sess.agent.workdir)
             for _, name in ipairs((resolve(input.query, cands, input.max_results))) do
               c.names[name] = true
             end
@@ -467,7 +470,8 @@ function M.run(a)
   -- with an allow set, or a tool policy deny, sees no schema for it.
   local cands = {}
   local permits = require("invoke").permits
-  for _, c in ipairs(registry_cands()) do
+  local turn = require("invoke").turn()
+  for _, c in ipairs(registry_cands(turn and turn.workdir)) do
     if permits(c.name) then cands[#cands + 1] = c end
   end
   local names, missing = resolve(a.query, cands, a.max_results)
