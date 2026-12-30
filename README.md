@@ -43,7 +43,7 @@ permission mode decides whether to ask you:
 |---|---|
 | `auto` | nearly everything; it still asks before touching files outside the workspace |
 | `edits` | reading, and edits inside the workspace |
-| `smart` (default) | reading; it asks before writes, edits and commands |
+| `smart` (default) | reading, web pages, plans, memory and sub-agents; it asks before writes, edits and commands |
 | `manual` | nothing |
 | `chat` | no tools at all |
 
@@ -63,9 +63,11 @@ default for unattended runs and off for interactive ones
   exists on the next turn, for this session, this project or everywhere.
 - **Skills.** A skill is instructions plus the tools they need, and can carry
   code that prepares the work and checks the result ([skills](docs/skills.md)).
-- **The harness.** Every built-in Lua module can be overridden by a file of the
-  same name in the data directory. A syntax error keeps the old code running.
-  `boggart --safe` starts without any overrides, and `--reset` removes them.
+- **The harness.** A built-in Lua module can be overridden by a file of the same
+  name in the data directory, except the four that run before that directory is
+  read: `boot`, `strict`, `ext` and `work`. If a reload meets a syntax error, the
+  old code keeps running; at start-up the error stops Boggart. `boggart --safe`
+  starts without any overrides, and `--reset` removes them.
 - **Panels.** In Studio the agent can draw its own tab with a Lua `draw(ctx)`
   function. It runs in a restricted environment with no files, network or
   credentials.
@@ -199,9 +201,9 @@ Shift-Tab changes the permission mode. `/until <check> :: <task>` keeps working
 until a shell command succeeds. In a terminal, while agents run, Ctrl-C cancels,
 `p` pauses and `k` stops the newest.
 
-`boggart --help` lists every command, flag and environment variable.
-[Run settings](docs/run-settings.md) covers effort, context window, memory tier,
-tool lists and timeouts.
+`boggart --help` lists the commands, the flags and the main environment
+variables. [Run settings](docs/run-settings.md) covers effort, context window,
+memory tier, tool lists and timeouts.
 
 ### Studio
 
