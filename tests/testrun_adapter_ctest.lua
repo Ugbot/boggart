@@ -124,6 +124,31 @@ ok(S.flaky_cmd.code == nil and sys.stat(b_flaky_cmd .. "/flaky.seen") == nil,
   "flaky with --repeat in cmd: ctest never started")
 
 -- ---- the command line belongs to testrun at trust=parsed -----------------------
+-- With retries the runner reruns the failed test alone, never the suite.
+do
+  local b = configure_as("ctest_flaky", "flaky_rerun")
+  local f = assert(io.open(b .. "/CTestTestfile.cmake", "ab"))
+  f:write('add_test(steady "true")\nadd_test(flaky_not "true")\n')
+  f:close()
+  local text = string.format('suite "f" { adapter = "ctest", cmd = { %q }, args = { "--test-dir", %q }, retries = 2 }',
+    CTEST, b)
+  local plan = assert(testrun.plan(assert(testrun.load_source(text, { root = base .. "/proj" }))))
+  local v, info = testrun.test(plan, { base = base .. "/runs", disk_floor = 0, mode = "gate", evidence = false,
+                                       history = false })
+  ok(v.status == "inconclusive" and v.exit_code == 2 and v.suites[1].rule == "flaky",
+    "rerun: a flake makes the gate inconclusive, got " .. tostring(v.status) .. " " .. tostring(v.reasons[1]))
+  ok(v.counts.tests.pass == 2 and v.counts.tests.flaky == 1, "rerun: the flaky test is not counted as a pass")
+  local reruns = {}
+  local lf = assert(io.open(info.paths.jsonl, "rb"))
+  for l in lf:lines() do
+    local e = require("json").decode(l)
+    if e.event == "rerun" then reruns[#reruns + 1] = e end
+  end
+  lf:close()
+  ok(#reruns == 1 and reruns[1].test == "flaky" and #reruns[1].ran == 1 and reruns[1].ran[1] == "flaky"
+    and reruns[1].status == "pass", "rerun: testlog.jsonl shows only the failed test ran again")
+end
+
 -- Every way the reviewers found to let a flake pass at trust=parsed, plus test
 -- presets. Each suite runs on its own fresh build of the flaky project, so a
 -- hidden rerun would turn the first-run failure into a pass.

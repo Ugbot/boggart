@@ -69,7 +69,7 @@ M.RULES = {
   { id = "ratchet", status = nil, verdict = "inconclusive",
     text = "fewer tests than the last green run of the same suite" },
   { id = "flaky", status = nil, verdict = "flaky",
-    text = "failed, then passed on a retry: by the profile's flaky (default inconclusive)" },
+    text = "failed, then passed on a retry: by the profile's flaky, else inconclusive (reported only, in loop mode)" },
 }
 
 local RULE = {}
@@ -83,13 +83,14 @@ end
 
 local function counts_of(step)
   local c = step.counts or {}
-  return { pass = c.pass or 0, fail = c.fail or 0, skip = c.skip or 0, error = c.error or 0 }
+  return { pass = c.pass or 0, fail = c.fail or 0, skip = c.skip or 0, error = c.error or 0,
+           flaky = c.flaky or 0 }
 end
 
 -- Tests that ran: everything but skips.
 function M.collected(step)
   local c = counts_of(step)
-  return c.pass + c.fail + c.error
+  return c.pass + c.fail + c.error + c.flaky
 end
 
 local function apply(out, id, reason)
@@ -107,12 +108,14 @@ end
 --   spec    the plan's suite (expect, min_tests, adapter)
 --   step    the scheduler's result for it
 --   policy  { no_tests = "fail"|"inconclusive", require_trust = level,
---             flaky = "fail"|"inconclusive",
+--             flaky = "fail"|"inconclusive"|"report" (a flake is named but
+--                     does not hold the suite back),
 --             last_green = number|nil (tests in the last green run) }
 function M.judge(spec, step, policy)
   spec, step, policy = spec or {}, step or {}, policy or {}
   local out = { status = step.status, reasons = {}, no_tests_verdict = no_tests_verdict(policy),
-                flaky_verdict = policy.flaky == "fail" and "fail" or "inconclusive" }
+                flaky_verdict = policy.flaky == "fail" and "fail" or policy.flaky == "report" and "pass"
+                  or "inconclusive" }
   local raw = step.status
   local ad = adapters.get(spec.adapter or step.adapter)
   local why = step.reason
@@ -145,7 +148,9 @@ function M.judge(spec, step, policy)
       return apply(out, "exit0_failed", string.format("exit 0 but %d failed and %d errored tests in the report",
         c.fail, c.error))
     end
-    if step.code ~= 0 and c.fail + c.error == 0 then
+    -- (Tests rerun alone leave the first run's exit code beside a report
+    -- whose failures have all turned out flaky.)
+    if step.code ~= 0 and c.fail + c.error == 0 and not step.flaky then
       return apply(out, "exit_nonzero_passed", string.format("exit %s but no failed test in the report",
         tostring(step.code)))
     end
@@ -166,13 +171,25 @@ function M.judge(spec, step, policy)
     if step.flaky then
       -- First, so flaky = "fail" is a fail even when a weaker rule would
       -- also have held the pass back.
-      local tries = #(step.attempts or {}) + 1
-      apply(out, "flaky", string.format("passed on attempt %d after failing: flaky (profile flaky = %s)",
-        tries, policy.flaky or "inconclusive"))
-    elseif floor and step.trust and adapters.TRUST[floor] and adapters.TRUST[step.trust] < adapters.TRUST[floor] then
+      local tries = step.attempt or #(step.attempts or {}) + 1
+      local names = {}
+      for _, t in ipairs(step.tests or {}) do
+        if t.status == "flaky" and #names < 5 then names[#names + 1] = tostring(t.id) end
+      end
+      if c.flaky > #names and #names > 0 then names[#names + 1] = string.format("%d more", c.flaky - #names) end
+      local before = tonumber(policy.flaked) or 0
+      apply(out, "flaky", string.format("passed on attempt %d after failing: flaky (%s)%s%s", tries,
+        policy.flaky == "report" and "reported only in loop mode"
+          or "profile flaky = " .. (policy.flaky or "inconclusive"),
+        #names > 0 and ": " .. table.concat(names, ", ") or "",
+        before > 0 and string.format("; flaky in %d earlier runs", before) or ""))
+    end
+    if out.verdict ~= "pass" then return out end
+    if floor and step.trust and adapters.TRUST[floor] and adapters.TRUST[step.trust] < adapters.TRUST[floor] then
       apply(out, "trust_floor", string.format("trust %s is below the profile's require_trust %s", step.trust, floor))
     elseif tonumber(policy.last_green) and n < tonumber(policy.last_green) then
-      apply(out, "ratchet", string.format("%d tests ran; the last green run had %d", n, tonumber(policy.last_green)))
+      apply(out, "ratchet", string.format("collected count dropped: %d tests ran; the last green run had %d", n,
+        tonumber(policy.last_green)))
     end
   end
   return out
@@ -237,6 +254,8 @@ local function git(root, args)
   return r.out or ""
 end
 
+M.git = git
+
 -- sha and dirty of the project root, or nil when it is not a git work tree.
 function M.git_state(root)
   local head = git(root, { "rev-parse", "--verify", "-q", "HEAD" })
@@ -270,8 +289,17 @@ local function step_entry(kind, spec, step, j, lits, redact)
     out_truncated = step.out_truncated == true, group_killed = step.group_killed == true,
     stray_killed = arr(step.stray_killed),
     env_digest = step.env_digest or json.null,
-    attempts = #(step.attempts or {}) + 1, flaky = step.flaky == true,
+    attempts = step.attempt or #(step.attempts or {}) + 1, flaky = step.flaky == true,
   }
+  if step.flaky_level then e.flaky_level = step.flaky_level end
+  if step.reruns then
+    e.reruns = {}
+    for i, r in ipairs(step.reruns) do
+      e.reruns[i] = { test = r.test, attempt = r.attempt, status = r.status, code = r.code or json.null, ms = r.ms or 0,
+                      dir = r.dir or json.null, log = r.log or json.null, ran = arr(r.ran),
+                      reason = r.reason and redact.text(clip(tostring(r.reason), M.MESSAGE_BYTES), lits) or json.null }
+    end
+  end
   if j.verdict ~= "pass" and step.log then
     e.tail = redact.text(M.tail(step.log), lits)
   end
@@ -319,6 +347,7 @@ end
 -- make(plan, res, opts) -> verdict record (schema 1)
 --   opts.literals     secret values to scrub (default: from the parent env)
 --   opts.last_green   suite name -> tests in its last green run (ratchet)
+--   opts.flaked       suite name -> recorded runs in which it was flaky
 --   opts.sha, opts.dirty, opts.base_sha   override what git reports
 --   opts.started      wall seconds the run started (default res.started)
 function M.make(plan, res, opts)
@@ -326,7 +355,10 @@ function M.make(plan, res, opts)
   local redact = require("testrun.redact")
   local lits = opts.literals or redact.literals(require("testrun.env").parent())
   local profile = plan.profile or {}
-  local policy = { no_tests = profile.no_tests, require_trust = profile.require_trust, flaky = profile.flaky }
+  -- A gate counts no flake; a loop run only says it saw one, unless the
+  -- profile decides.
+  local policy = { no_tests = profile.no_tests, require_trust = profile.require_trust,
+                   flaky = profile.flaky or (res.mode ~= "gate" and "report" or nil) }
 
   local golden = require("testrun.golden")
   local overlay = golden.overlay()
@@ -374,8 +406,8 @@ function M.make(plan, res, opts)
   for _, b in ipairs(plan.builds or {}) do specs.build[b.name] = b end
   local builds, suites, tests = {}, {}, {}
   local dropped, seen_drop, secret_ok, env_digests = {}, {}, {}, {}
-  local tc = { pass = 0, fail = 0, skip = 0, error = 0 }
-  local sc = { pass = 0, fail = 0, inconclusive = 0, infra = 0 }
+  local tc = { pass = 0, fail = 0, skip = 0, error = 0, flaky = 0 }
+  local sc = { pass = 0, fail = 0, inconclusive = 0, infra = 0, flaky = 0 }
   local function collect_env(step)
     -- Names only, once per (name, reason) across the run.
     for _, d in ipairs(step.env_dropped or {}) do
@@ -396,10 +428,13 @@ function M.make(plan, res, opts)
   for _, s in ipairs(res.suites or {}) do
     local spec = specs.suite[s.name] or {}
     local p = { no_tests = policy.no_tests, require_trust = policy.require_trust, flaky = policy.flaky,
-                last_green = opts.last_green and opts.last_green[s.name] }
+                last_green = opts.last_green and opts.last_green[s.name],
+                flaked = opts.flaked and opts.flaked[s.name] }
     local j = M.judge(spec, s, p)
     suites[#suites + 1] = step_entry("suite", spec, s, j, lits, redact)
-    sc[j.verdict] = (sc[j.verdict] or 0) + 1
+    -- A flake a loop run lets by is still not a pass to count.
+    local as = (s.flaky and j.verdict == "pass") and "flaky" or j.verdict
+    sc[as] = (sc[as] or 0) + 1
     collect_env(s)
     for _, t in ipairs(s.tests or {}) do
       tc[t.status] = (tc[t.status] or 0) + 1
@@ -452,6 +487,8 @@ function M.make(plan, res, opts)
       if e.verdict ~= "pass" then
         any[e.verdict] = true
         reason(string.format("suite '%s': %s: %s", e.name, e.status, tostring(e.reasons[#e.reasons] or e.rule)))
+      elseif e.rule == "flaky" then
+        reason(string.format("suite '%s': flaky: %s", e.name, tostring(e.reasons[#e.reasons])))
       end
     end
     status = any.fail and "fail" or any.infra and "infra" or any.inconclusive and "inconclusive" or "pass"
@@ -533,7 +570,7 @@ M.STEP_FIELDS = {
 M.TEST_FIELDS = {
   { "suite", "string" },
   { "id", "string" },
-  { "status", "enum:pass,fail,skip,error" },
+  { "status", "enum:pass,fail,skip,error,flaky" },
 }
 
 local function is_null(x) return x == nil or x == json.null end

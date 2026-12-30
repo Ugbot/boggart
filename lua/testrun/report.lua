@@ -59,7 +59,9 @@ function M.junit(v)
         lines[#lines + 1] = head .. '>'
         lines[#lines + 1] = string.format('      <failure message="%s"/>', xml(msg))
         lines[#lines + 1] = '    </testcase>'
-      elseif t.status == "error" then
+      elseif t.status == "error" or t.status == "flaky" then
+        -- A flake as an error: this file is never greener than the verdict.
+        if t.status == "flaky" then msg = "flaky: failed, then passed when run again" .. (msg ~= "" and ": " .. msg or "") end
         c.errors = c.errors + 1
         lines[#lines + 1] = head .. '>'
         lines[#lines + 1] = string.format('      <error message="%s"/>', xml(msg))
@@ -107,7 +109,8 @@ end
 -- ---- JSONL ------------------------------------------------------------------------
 
 -- jsonl(v) -> text of testlog.jsonl: a "run" line, a "step" line per build and
--- suite, a "test" line per test, and a closing "verdict" line.
+-- suite (then a "rerun" line per failed test run again alone, with the tests
+-- that process really ran), a "test" line per test, and a closing "verdict" line.
 function M.jsonl(v)
   local lines = {}
   local function emit(t) lines[#lines + 1] = json.encode(t) end
@@ -116,7 +119,12 @@ function M.jsonl(v)
   for _, kind in ipairs({ "builds", "suites" }) do
     for _, s in ipairs(list(v[kind])) do
       emit({ event = "step", kind = s.kind, name = s.name, status = s.status, verdict = s.verdict, rule = s.rule,
-             trust = s.trust, code = s.code, ms = s.ms, counts = s.counts })
+             trust = s.trust, code = s.code, ms = s.ms, counts = s.counts, attempts = s.attempts, flaky = s.flaky,
+             flaky_level = s.flaky_level })
+      for _, r in ipairs(list(s.reruns)) do
+        emit({ event = "rerun", suite = s.name, test = r.test, attempt = r.attempt, status = r.status, code = r.code,
+               ms = r.ms, ran = r.ran })
+      end
     end
   end
   for _, t in ipairs(list(v.tests)) do
@@ -220,9 +228,10 @@ function M.summary(v, paths, max_lines)
   local sc, tc = c.suites or {}, c.tests or {}
   head[#head + 1] = line_of(string.format("testrun %s (exit %d) run %s profile %s mode %s",
     string.upper(v.status), v.exit_code, tostring(v.run_id), null(v.profile) and "-" or v.profile, v.mode))
-  head[#head + 1] = line_of(string.format("suites: %d pass, %d fail, %d inconclusive, %d infra; tests: %d pass, %d fail, %d error, %d skip; sandbox %s",
-    sc.pass or 0, sc.fail or 0, sc.inconclusive or 0, sc.infra or 0, tc.pass or 0, tc.fail or 0, tc.error or 0,
-    tc.skip or 0, v.sandbox))
+  local function flaky(n) return (n or 0) > 0 and string.format(", %d flaky", n) or "" end
+  head[#head + 1] = line_of(string.format("suites: %d pass, %d fail, %d inconclusive, %d infra%s; tests: %d pass, %d fail, %d error, %d skip%s; sandbox %s",
+    sc.pass or 0, sc.fail or 0, sc.inconclusive or 0, sc.infra or 0, flaky(sc.flaky), tc.pass or 0, tc.fail or 0,
+    tc.error or 0, tc.skip or 0, flaky(tc.flaky), v.sandbox))
   if paths and paths.verdict then tailv[#tailv + 1] = path_line("verdict: ", paths.verdict) end
 
   for _, r in ipairs(list(v.reasons)) do body[#body + 1] = { kind = "reason", text = "- " .. r } end

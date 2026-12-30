@@ -326,6 +326,51 @@ local function cache_key(descriptor,args,dependencies,freshness)
   local _,body=M.snapshot({descriptor=M.identity(d),args=args,dependencies=dependencies,freshness=freshness})
   return require('workflow').hash(body),d
 end
+-- What the test runner remembers between runs (testrun.history decides what it
+-- means): each suite's green runs with the number of tests collected, for the
+-- ratchet, and its flakes. Bounded per suite and in all, oldest dropped.
+M.tests={GREEN_KEEP=50,FLAKE_KEEP=200,ROWS_KEEP=20000}
+local tests_ready=setmetatable({},{__mode='k'})
+local function tests_db()
+  local db=connection()
+  if not tests_ready[db] then
+    checked(db:exec([[
+CREATE TABLE IF NOT EXISTS testrun_green (id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, selector TEXT NOT NULL, root TEXT NOT NULL, sha TEXT, dirty INTEGER NOT NULL, collected INTEGER NOT NULL, run_id TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS testrun_green_by ON testrun_green(project,selector,id);
+CREATE TABLE IF NOT EXISTS testrun_flakes (id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, selector TEXT NOT NULL, test TEXT NOT NULL, level TEXT NOT NULL, mode TEXT NOT NULL, seed INTEGER NOT NULL, run_id TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS testrun_flakes_by ON testrun_flakes(project,selector,id);
+]]))
+    tests_ready[db]=true
+  end
+  return db
+end
+local function trim_tests(db,name,project,selector,keep)
+  checked(db:run('DELETE FROM '..name..' WHERE project=? AND selector=? AND id<=(SELECT id FROM '..name..
+    ' WHERE project=? AND selector=? ORDER BY id DESC LIMIT 1 OFFSET ?)',{project,selector,project,selector,keep}))
+  checked(db:run('DELETE FROM '..name..' WHERE id<=(SELECT max(id) FROM '..name..')-?',{M.tests.ROWS_KEEP}))
+end
+-- Newest first.
+function M.tests.greens(project,selector)
+  return checked(tests_db():query('SELECT root,sha,dirty,collected,run_id,at FROM testrun_green WHERE project=? AND selector=? ORDER BY id DESC',{project,selector}))
+end
+function M.tests.add_green(project,selector,g)
+  local db=tests_db()
+  checked(db:run('INSERT INTO testrun_green(project,selector,root,sha,dirty,collected,run_id,at) VALUES(?,?,?,?,?,?,?,?)',
+    {project,selector,g.root,g.sha or '',g.dirty and 1 or 0,g.collected,g.run_id,os.time()}))
+  trim_tests(db,'testrun_green',project,selector,M.tests.GREEN_KEEP)
+  return true
+end
+function M.tests.add_flake(project,selector,f)
+  local db=tests_db()
+  checked(db:run('INSERT INTO testrun_flakes(project,selector,test,level,mode,seed,run_id,at) VALUES(?,?,?,?,?,?,?,?)',
+    {project,selector,f.test,f.level,f.mode,f.seed,f.run_id,os.time()}))
+  trim_tests(db,'testrun_flakes',project,selector,M.tests.FLAKE_KEEP)
+  return true
+end
+-- Newest first: { test, level, mode, seed, run_id, at }.
+function M.tests.flakes(project,selector)
+  return checked(tests_db():query('SELECT test,level,mode,seed,run_id,at FROM testrun_flakes WHERE project=? AND selector=? ORDER BY id DESC',{project,selector}))
+end
 M.cache={}
 local function owned_cache(key,options)
   local current=require('invoke').correlation()

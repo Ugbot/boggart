@@ -109,6 +109,40 @@ ok(n.test_one == 1 and n.test_two == 1, "exactly one attempt per test (got " .. 
   .. tostring(n.test_two) .. ")")
 ok(sys.stat(proj .. "/.pytest_cache") == nil, "no .pytest_cache written into the project")
 
+-- With retries only the failed test runs again, in a process of its own. The
+-- names are chosen to be picked by -k "test_flip" as well: one holds it, and
+-- the module's name does, which every test in the file answers to.
+do
+  local rp = base .. "/rerun"
+  assert(sys.mkdir_p(rp))
+  write(rp .. "/test_flip.py", [[
+import os
+def test_flip():
+    seen = os.path.join(os.path.dirname(__file__), "seen")
+    first = not os.path.exists(seen)
+    open(seen, "w").close()
+    assert not first
+def test_flip_other(): pass
+def test_steady(): pass
+]])
+  local text = string.format('suite "r" { adapter = "pytest", cmd = { %q, "-m", "pytest" }, args = { "-q" }, retries = 2, '
+    .. 'env = { PYTHONPATH = %q } }', PY, site)
+  local plan = assert(testrun.plan(assert(testrun.load_source(text, { root = rp }))))
+  local v, info = testrun.test(plan, { base = base .. "/runs", disk_floor = 0, mode = "gate", evidence = false,
+                                       history = false, seed = 11 })
+  ok(v.status == "inconclusive" and v.suites[1].rule == "flaky" and v.suites[1].flaky_level == "test",
+    "rerun: flaky at test level, got " .. tostring(v.status) .. " " .. tostring(v.reasons[1]))
+  ok(v.counts.tests.pass == 2 and v.counts.tests.flaky == 1, "rerun: the flaky test is not counted as a pass")
+  local reruns = {}
+  for l in (read(info.paths.jsonl) or ""):gmatch("[^\n]+") do
+    local e = require("json").decode(l)
+    if e.event == "rerun" then reruns[#reruns + 1] = e end
+  end
+  ok(#reruns == 1 and #reruns[1].ran == 1 and reruns[1].ran[1] == "test_flip::test_flip",
+    "rerun: testlog.jsonl shows only the failed test ran again: "
+    .. table.concat(reruns[1] and reruns[1].ran or {}, ","))
+end
+
 sys.rmtree(base)
 io.write(string.format("testrun_adapter_pytest: %d passed, %d failed\n", passed, failed))
 os.exit(failed == 0 and 0 or 1)

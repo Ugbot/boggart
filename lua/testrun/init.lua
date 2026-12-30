@@ -66,9 +66,14 @@ M.EXIT = verdict.EXIT
 -- one evidence row and builds the bounded summary.
 --   opts.evidence   false: no evidence row; true: always try; default: try
 --                   when a store is open (bog.db)
---   opts.last_green, opts.sha, opts.dirty, opts.literals: see testrun.verdict
+--   opts.last_green, opts.sha, opts.dirty, opts.literals: see testrun.verdict.
+--                   Without last_green, the run store's history says what each
+--                   suite last collected when green (testrun.history)
+--   opts.history    false: neither read nor add to that history
+--   opts.accept_drop  true: fewer tests than the last green run is intended;
+--                   what this run collects becomes the new mark
 -- info = { res, paths = {verdict, junit, jsonl} | nil, write_error, summary,
---          evidence_id, evidence_error }
+--          evidence_id, evidence_error, history_error }
 -- A gate run is golden (testrun.golden): self-modifying tools are refused
 -- until its verdict is made, and an overlay makes a pass inconclusive.
 local test
@@ -91,8 +96,25 @@ function test(p, opts)
     return v, { res = nil, summary = report.summary(v, nil) }
   end
   local res = sched.run(p, opts)
-  local v = verdict.make(p, res, opts)
-  local info = { res = res }
+  local vopts, past = {}, nil
+  for k, x in pairs(opts) do vopts[k] = x end
+  if opts.history ~= false and res.status == "ok" then
+    -- A store that cannot be read must not lose the run; it is reported.
+    local okh, herr = pcall(function()
+      past = require("testrun.history").open(p, res.cell, opts.sha)
+      if not past then return end
+      local green, flaked = past:lookup()
+      if not opts.accept_drop then vopts.last_green = opts.last_green or green end
+      vopts.flaked = opts.flaked or flaked
+    end)
+    if not okh then past = nil; vopts.history_error = type(herr) == "table" and herr.code or tostring(herr) end
+  end
+  local v = verdict.make(p, res, vopts)
+  local info = { res = res, history_error = vopts.history_error }
+  if past then
+    local okr, rerr = pcall(past.record, past, v)
+    if not okr then info.history_error = type(rerr) == "table" and rerr.code or tostring(rerr) end
+  end
   info.paths, info.write_error = report.write(v, res.dir)
   local want = opts.evidence
   if want == nil then want = (bog and bog.db) ~= nil end

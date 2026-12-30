@@ -31,6 +31,14 @@ do
   ok(cli.parse({ "--mode", "fast" }) == nil, "parse: a bad --mode is refused")
   ok(cli.parse({ "--bogus" }) == nil, "parse: an unknown flag is refused")
   ok(cli.parse({ "--profile" }) == nil, "parse: a flag missing its value is refused")
+  local was = { BOGGART_AGENT_SHELL = os.getenv("BOGGART_AGENT_SHELL"), BOGGART_AGENT_ID = os.getenv("BOGGART_AGENT_ID") }
+  for name in pairs(was) do uv.os_unsetenv(name) end
+  ok((cli.parse({ "--accept-drop" }) or {}).accept_drop == true, "parse: a person may accept a drop")
+  uv.os_setenv("BOGGART_AGENT_SHELL", "1")
+  local none, err = cli.parse({ "--accept-drop" })
+  ok(none == nil and tostring(err):find("a person's to give", 1, true), "parse: a shell an agent drives may not")
+  uv.os_unsetenv("BOGGART_AGENT_SHELL")
+  for name, v in pairs(was) do uv.os_setenv(name, v) end
 end
 
 if caps.os == "windows" then

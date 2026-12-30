@@ -7,8 +7,9 @@
 --   * testrun.dsl.ENFORCEMENT has an entry for every field in dsl.FIELDS, and
 --     the verb table in docs/testrun.md lists exactly those fields;
 --   * retries: a suite that fails and then passes is run again in a dir of its
---     own, marked flaky, and judged by the profile's `flaky` (inconclusive by
---     default, fail when it says so); retries run out is a fail; the profile's
+--     own, marked flaky, and judged by the profile's `flaky` (by default
+--     inconclusive in gate mode and only reported in loop mode, fail when it
+--     says so), never counted as a pass; retries run out is a fail; the profile's
 --     retries win over the suite's; expect = "fail" is never retried;
 --   * shuffle: a seeded permutation, the same for the same seed, recorded in
 --     the verdict's selection.order;
@@ -112,9 +113,9 @@ end
 
 -- ---- 2. retries and flaky --------------------------------------------------------------
 
-do -- fails once, passes on the retry: flaky, inconclusive by default
+do -- fails once, passes on the retry: flaky, inconclusive by default in a gate
   local p = plan_of('suite "f" { adapter = "exit", cmd = ' .. flaky_cmd(2) .. ', retries = 2 }')
-  local res, v = run(p, "flaky-default")
+  local res, v = run(p, "flaky-default", { mode = "gate" })
   local r = suite_of(res, "f")
   ok(r.status == "pass" and r.flaky == true, "flaky: the retry passed and the step is marked flaky")
   ok(#(r.attempts or {}) == 1 and r.attempts[1].status == "fail", "flaky: the failed attempt is kept")
@@ -123,8 +124,101 @@ do -- fails once, passes on the retry: flaky, inconclusive by default
   local e = suite_of(v, "f")
   ok(e.rule == "flaky" and e.verdict == "inconclusive", "flaky: inconclusive by default, got " .. tostring(e.verdict))
   ok(e.attempts == 2 and e.flaky == true, "flaky: the verdict records two attempts")
-  ok(v.status == "inconclusive", "flaky: the run is inconclusive, never a pass")
+  ok(v.status == "inconclusive" and v.exit_code == 2, "flaky: the gate run is inconclusive, exit 2, never a pass")
   ok(testrun.validate(v), "flaky verdict validates")
+  ok(v.counts.suites.pass == 0 and v.counts.tests.pass == 0 and v.counts.tests.flaky == 1,
+    "flaky: not counted in counts.pass (suites or tests)")
+  ok(e.flaky_level == "suite", "flaky: an adapter that cannot select one test stamps suite-level")
+end
+
+do -- the same flake in loop mode is reported and lets the run by
+  local p = plan_of('suite "f" { adapter = "exit", cmd = ' .. flaky_cmd(2) .. ', retries = 2 }')
+  local _, v = run(p, "flaky-loop")
+  ok(v.status == "pass" and v.exit_code == 0, "loop: a flake exits 0, got " .. tostring(v.exit_code))
+  ok(tostring(v.reasons[1]):find("flaky", 1, true) ~= nil, "loop: the flake is named: " .. tostring(v.reasons[1]))
+  ok(v.counts.suites.pass == 0 and v.counts.suites.flaky == 1 and v.counts.tests.pass == 0 and v.counts.tests.flaky == 1,
+    "loop: a flake is not counted in counts.pass")
+  ok(testrun.validate(v), "loop flaky verdict validates")
+  local x = require("testrun.report").junit(v)
+  ok(x:find("<error message=\"flaky", 1, true) ~= nil, "merged.junit.xml does not show the flake green")
+  local pr = require("tracker_prove").judge("f::f", v)
+  ok(pr == "inconclusive", "a criterion is not proven by a flaky test, got " .. tostring(pr))
+
+  local p2 = plan_of('suite "f" { adapter = "exit", cmd = ' .. flaky_cmd(2) .. ', retries = 1 }\n'
+    .. 'profile "strict" { flaky = "inconclusive" }', { profile = "strict" })
+  local _, v2 = run(p2, "flaky-loop-strict")
+  ok(v2.status == "inconclusive", "loop: a profile that names flaky decides")
+end
+
+-- ---- 2b. the ratchet and the flake history, from the run store ---------------------------
+
+if bog and bog.db then
+  local tap = 'suite "t" { adapter = "tap", cmd = { "sh", "-c", "cat ${root}/out.tap" } }'
+  local p, proj = plan_of(tap)
+  local function put(n)
+    local f = assert(io.open(proj .. "/out.tap", "w"))
+    f:write("1..", n, "\n")
+    for i = 1, n do f:write("ok ", i, " case_", i, "\n") end
+    f:close()
+  end
+  local n = 0
+  local function go(extra)
+    n = n + 1
+    local o = { base = runs, run_id = "ratchet-" .. n, evidence = false, literals = {} }
+    for k, v in pairs(extra or {}) do o[k] = v end
+    return testrun.test(p, o)
+  end
+  put(3)
+  local v, info = go()
+  ok(v.status == "pass" and info.history_error == nil, "ratchet: first run green: " .. tostring(info.history_error))
+  put(2)
+  v = go()
+  ok(v.status == "inconclusive" and v.exit_code == 2 and v.suites[1].rule == "ratchet",
+    "ratchet: a test deleted after a green run is inconclusive, got " .. tostring(v.status))
+  ok(tostring(v.reasons[1]):find("collected count dropped", 1, true) ~= nil,
+    "ratchet: the reason says the collected count dropped: " .. tostring(v.reasons[1]))
+  v = go()
+  ok(v.status == "inconclusive", "ratchet: running again does not lower the mark")
+  v = go({ accept_drop = true })
+  ok(v.status == "pass", "accept_drop: the drop is intended")
+  v = go()
+  ok(v.status == "pass", "accept_drop: the new count is the mark")
+  put(4)
+  ok(go().status == "pass", "ratchet: more tests are fine")
+  put(3)
+  ok(go().status == "inconclusive", "ratchet: and raise the mark")
+
+  -- a branch from before the tests were added is not blamed for lacking them
+  local proc = require("proc")
+  local repo = base .. "/repo"
+  local function sh(cmd)
+    local r = proc.run{ argv = { "sh", "-c", cmd }, cwd = base, timeout_s = 60 }
+    assert(r.code == 0, cmd .. ": " .. tostring(r.out))
+  end
+  local cfg = "-c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false"
+  sh("git init -q repo && cd repo && printf '1..1\nok 1 a\n' > out.tap && git add . && git " .. cfg .. " commit -qm one"
+    .. " && git worktree add -q ../old HEAD && printf '1..2\nok 1 a\nok 2 b\n' > out.tap && git " .. cfg .. " commit -qam two"
+    .. " && git worktree add -q ../new HEAD")
+  local function at(root)
+    n = n + 1
+    local m = assert(testrun.load_source(tap, { root = root }))
+    return testrun.test(assert(testrun.plan(m)), { base = runs, run_id = "ratchet-" .. n, evidence = false, literals = {} })
+  end
+  ok(at(repo).status == "pass", "ratchet: green at the newer commit")
+  ok(at(base .. "/old").status == "pass", "ratchet: a checkout without that commit is not held to it")
+  sh("printf '1..1\nok 1 a\n' > new/out.tap")
+  ok(at(base .. "/new").status == "inconclusive", "ratchet: another worktree that contains it is")
+
+  -- flakes are remembered
+  local fp = plan_of('suite "f" { adapter = "exit", cmd = ' .. flaky_cmd(2) .. ', retries = 1 }')
+  local fv = testrun.test(fp, { base = runs, run_id = "flake-1", evidence = false, literals = {} })
+  ok(fv.suites[1].rule == "flaky", "flake history: the first flake")
+  sh("printf 0 > '" .. fp.root .. "/count'")
+  fv = testrun.test(fp, { base = runs, run_id = "flake-2", evidence = false, literals = {} })
+  ok(tostring(fv.reasons[1]):find("flaky in 1 earlier run", 1, true) ~= nil,
+    "flake history: the next run says it flaked before: " .. tostring(fv.reasons[1]))
+else
+  ok(false, "no store open: the ratchet cases did not run")
 end
 
 do -- the profile says a flake is a fail

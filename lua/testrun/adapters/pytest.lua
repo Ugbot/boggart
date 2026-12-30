@@ -128,14 +128,32 @@ end
 -- function (ids are file::[Class::]test). -k matches by substring, so it can
 -- run a few more tests than named, never fewer; the judge reads the ones the
 -- ref names. nil when the suite has its own -k or a name is not an identifier.
-function M.select(ids, argv)
+-- known (optional) lists every id of the suite: those the one name in `ids`
+-- would also pick, by their own name or their module's, are named out, so a
+-- failed test is rerun alone.
+M.MAX_EXCLUDED = 50
+function M.select(ids, argv, known)
   if #ids == 0 or common.selects(argv, { "-k" }) then return nil end
   local names = {}
   for i, id in ipairs(ids) do
     names[i] = common.leaf(id)
     if not names[i]:match("^[%a_][%w_]*$") then return nil end
   end
-  return { "-k", table.concat(names, " or ") }
+  local expr = table.concat(names, " or ")
+  if #names == 1 then
+    local name, out, seen = names[1], {}, {}
+    for _, id in ipairs(known or {}) do
+      local other = common.leaf(id)
+      -- An exclusion that is part of this test's own id would drop it too.
+      if id ~= ids[1] and not seen[other] and other:match("^[%a_][%w_]*$") and id:lower():find(name:lower(), 1, true)
+          and not ids[1]:lower():find(other:lower(), 1, true) and #out < M.MAX_EXCLUDED then
+        seen[other] = true
+        out[#out + 1] = " and not " .. other
+      end
+    end
+    expr = expr .. table.concat(out)
+  end
+  return { "-k", expr }
 end
 
 return M

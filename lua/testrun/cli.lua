@@ -22,6 +22,7 @@ M.USAGE = [[usage: boggart test [options]
   --list            print the plan and run nothing
   --init            write boggart.tests.lua at the root from what is there; run nothing
   --json            print verdict.json (with --list: the plan) instead of the summary
+  --accept-drop     fewer tests than the last green run is intended: count this run
   --explain-env     print each step's environment names and what was dropped; run nothing
 exit: 0 pass, 1 fail, 2 inconclusive (or a usage or manifest error), 3 infra]]
 
@@ -53,6 +54,7 @@ function M.parse(args)
     elseif a == "--list" then o.list = true
     elseif a == "--init" then o.init = true
     elseif a == "--json" then o.json = true
+    elseif a == "--accept-drop" then o.accept_drop = true
     elseif a == "--explain-env" then o.explain_env = true
     elseif a == "--profile" then v, err = value(a); o.profile = v
     elseif a == "--suite" then
@@ -76,6 +78,10 @@ function M.parse(args)
     end
     if err then return nil, err end
     i = i + 1
+  end
+  -- What overrules the runner is a person's to say, not the worker's.
+  if o.accept_drop and require("story.view").agent_invoked() then
+    return nil, "--accept-drop is a person's to give, and this shell is an agent's"
   end
   return o
 end
@@ -201,7 +207,7 @@ function M.main(args, ctx)
     return list_text(p), 0
   end
 
-  local ropts = { mode = o.mode, jobs = o.jobs }
+  local ropts = { mode = o.mode, jobs = o.jobs, accept_drop = o.accept_drop }
   for k, v in pairs(ctx.run_opts or {}) do ropts[k] = v end
   local v, info = testrun.test(p, ropts)
   local code = EXIT[v.status] or 2
@@ -212,6 +218,7 @@ function M.main(args, ctx)
       or ": ran an inferred manifest") .. " (boggart test --init writes it for review)\n" .. text
   end
   if info.write_error then text = text .. "\nverdict files not written: " .. tostring(info.write_error) end
+  if info.history_error then text = text .. "\ntest history not used: " .. tostring(info.history_error) end
   return text, code
 end
 

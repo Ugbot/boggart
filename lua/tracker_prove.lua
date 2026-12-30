@@ -102,6 +102,8 @@ function M.judge(ref, v)
       end
       if believed[t.suite] ~= true then
         why = string.format("suite '%s' was %s", t.suite, tostring(believed[t.suite] or "not in the verdict"))
+      elseif t.status == "flaky" then
+        why = string.format("%s::%s is flaky: it failed, then passed when run again", t.suite, t.id)
       elseif t.status == "pass" then
         passes = passes + 1
       end

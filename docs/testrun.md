@@ -389,13 +389,19 @@ local res = testrun.run(p, {
    suite whose `needs` names a build that did not pass is `not_run`, and its reason names the build. When the
    profile sets `shuffle = true`, suites start in a permutation of declaration order drawn from the run's seed
    (the same seed gives the same order, so `--seed` replays it), recorded in `res.order`.
-4. **Retries.** A suite that ends `fail` or `timeout` runs again, up to its retries: the profile's `retries` when
-   it sets one, else the suite's, else 0. A suite with `expect = "fail"` is not retried, nor is an `error`,
+4. **Retries.** Retries are the profile's `retries` when it sets one, else the suite's, else 0. When the adapter can
+   select single tests (`select`: ctest, pytest, go, nextest) and at most 20 (`sched.RERUN_TESTS`) failed, only the
+   failed tests run again: after every suite has ended, each in a process of its own (`<suite>+2.1`, ...), one at a
+   time, with the run's seed, until it passes or the retries run out. The step's `reruns` lists them (`test`,
+   `attempt`, `status`, `dir`, `log`, `ran`: the tests that process really ran). Otherwise (another adapter, a
+   timeout, a suite whose own args filter) the whole suite runs again. A suite with `expect = "fail"` is not retried, nor is an `error`,
    `skip` or `no_tests` (running the same thing again does not cure them). Each attempt gets its own dir,
    `<suite>+2`, `<suite>+3`, ..., so the failed attempts' logs and reports stay. The step keeps the last
    attempt's result, the earlier ones in `attempts` (`attempt`, `status`, `reason`, `code`, `ms`, `dir`, `log`,
-   `counts`), and `flaky = true` when it passed after failing; the verdict judges a flake by the profile's
-   `flaky` and never as a plain pass.
+   `counts`), and `flaky = true` when it passed after failing, with `flaky_level` `test` (each failed test passed
+   when rerun alone) or `suite` (rerun whole). A test that failed and then passed has the status `flaky` and is
+   counted there, not under `pass`; when a suite rerun whole cannot say which of its tests failed (a timeout), all
+   of them are. See "Flakes and the ratchet".
 
 Each step runs in its own directory, `<base>/<run_id>/<cell>/<suite>` (builds: `<cell>/+build/<name>`), with the
 cell `os` or `os-tier` and `:` in a name written as `~`:
@@ -674,12 +680,31 @@ Then, on a suite that reached `pass` or `fail`:
 |---|---|---|
 | `expect_fail_passed` | `expect = "fail"` and the suite passed | `fail`, fail |
 | `expect_fail_failed` | `expect = "fail"` and the suite failed | `pass`, pass |
-| `flaky` | a pass that came on a retry after a failed attempt (checked first) | verdict by the profile's `flaky`: inconclusive (the default) or fail |
+| `flaky` | a pass that came on a retry after a failed attempt (checked first) | verdict by the profile's `flaky`, inconclusive or fail; without one, inconclusive in gate mode and pass in loop mode, with the flake named in `reasons` |
 | `trust_floor` | a pass whose trust is weaker than the profile's `require_trust` | verdict inconclusive |
-| `ratchet` | a pass with fewer tests than `opts.last_green[suite]` | verdict inconclusive |
+| `ratchet` | a pass with fewer tests than the suite's last green run (`opts.last_green[suite]`, else the history) | verdict inconclusive, "collected count dropped" |
 
 A build passes, or fails when it exits non-zero or times out (the code does not build); a build that could not
 start is inconclusive.
+
+### Flakes and the ratchet
+
+`testrun.test` keeps two things in the run store (`runstore.tests`, `lua/testrun/history.lua`) when one is open and
+`opts.history` is not `false`:
+
+- **green runs**: for each suite that passed outright, how many tests it collected. A later run of the same selector
+  (suite name, cell and the tests a caller narrowed it to) that passes with fewer is inconclusive: "collected count
+  dropped". Changing the suite's `args` does not change the selector. The checkouts of one repository share these
+  rows, but a green run binds only a checkout whose `HEAD` contains its commit, and a green run of an uncommitted
+  tree binds only its own checkout. A run held back sets no new mark, so running again does not help. When the tests
+  were meant to go, a person says so once with `boggart test --accept-drop` (`opts.accept_drop`); the `test_run`
+  tool does not offer it, and the command refuses it in a shell an agent drives (`BOGGART_AGENT_SHELL`). The last 50
+  per selector are kept.
+- **flakes**: suite, test, level, mode, seed and run id. A suite that flakes again says in how many earlier runs it
+  did. The last 200 per selector are kept.
+
+A store that cannot be read or written does not lose the run: `info.history_error` says why, and `boggart test`
+prints it.
 
 ### The run
 
@@ -724,8 +749,7 @@ A gate verdict has to come from Boggart's own code. Every `--mode gate` run is g
 `harness_digest` is the sha256 of the version and every baked-in module, in both modes: two runs of one build agree,
 and a build with any other Lua does not.
 
-Not applied yet: test-level flakes (one failed test that passes when rerun alone; retries rerun the whole suite)
-and the ratchet's history come with the flake work, F2P/P2P with the baseline proof, the tamper guard later; until then `f2p`, `p2p` and `tamper` are `null` and
+Not applied yet: F2P/P2P come with the baseline proof, the tamper guard later; until then `f2p`, `p2p` and `tamper` are `null` and
 `review` is `false`. There are no shards yet, so no merge check.
 
 ### Files
@@ -736,7 +760,7 @@ and the ratchet's history come with the flake work, F2P/P2P with the baseline pr
 |---|---|
 | `verdict.json` | the record below, one JSON object |
 | `merged.junit.xml` | one `<testsuite>` per suite, one `<testcase classname="<suite>" name="<test id>">` per parsed test; a build or suite that did not pass and has no records of its own (timed out, not run, an unbelievable report) is one testcase `build:<name>` or `suite:<name>` under classname `testrun`, with an `<error>` or `<failure>`, so the file is never greener than the verdict. It reads back with `testrun.junit` and `tracker_file.parse_junit` |
-| `testlog.jsonl` | a `run` line, a `step` line per build and suite, a `test` line per test and a closing `verdict` line. Written when the run ends |
+| `testlog.jsonl` | a `run` line, a `step` line per build and suite (each followed by a `rerun` line per failed test run again alone, `ran` naming the tests that process ran), a `test` line per test and a closing `verdict` line. Written when the run ends |
 
 A run stopped by the disk floor creates no run dir, and its verdict writes no files.
 
@@ -801,7 +825,7 @@ The table between the markers is read by `tests/testrun_verdict.lua`, which chec
 | `status` | `enum:pass,fail,inconclusive,infra` | the overall status |
 | `exit_code` | `integer` | 0, 1, 2 or 3, from `status` |
 | `reasons` | `array` | strings: why the run did not pass |
-| `counts` | `object` | `suites` (`pass`, `fail`, `inconclusive`, `infra`, by verdict) and `tests` (`pass`, `fail`, `skip`, `error`) |
+| `counts` | `object` | `suites` (`pass`, `fail`, `inconclusive`, `infra`, by verdict; `flaky`: let by in loop mode, not in `pass`) and `tests` (`pass`, `fail`, `skip`, `error`, `flaky`) |
 | `builds` | `array` | one step entry per build |
 | `suites` | `array` | one step entry per suite |
 | `tests` | `array` | one entry per parsed test |
@@ -818,7 +842,7 @@ A step entry (`builds[]`, `suites[]`) has `name`, `kind` (`suite` or `build`), `
 `reasons`, `raw_status` (the scheduler's), `trust`, `trust_reasons`, `code` (null when it did not exit), `timed_out`,
 `ms`, `counts`, `expect`, `min_tests`, `dir`, `log`, `out_truncated`, `group_killed`, `stray_killed` (the stray
 sweep's `{ pid, name, via, in_group }`), `env_digest`, `attempts`
-(how many times it ran, 1 without a retry), `flaky` and, when it did not pass, `tail`. A test entry has `suite`, `id`, `status` (`pass`, `fail`, `skip`, `error`), `ms` and `message`.
+(how many times it ran, 1 without a retry), `flaky`, `flaky_level` and `reruns` when it has them, and, when it did not pass, `tail`. A test entry has `suite`, `id`, `status` (`pass`, `fail`, `skip`, `error`, `flaky`), `ms` and `message`.
 
 `env_digest` per step is the sha256 of the child's environment as sorted `NAME=value` lines, with the step's
 own dir written as `<step>` and `TEST_RANDOM_SEED` and `BOGGART_RUN_MARKER` left out: the same step in the same
@@ -853,6 +877,7 @@ this command: `boggart "test the parser"` is still a prompt. No agent session, M
 | `--list` | print the plan, run nothing; with `--json`, `testrun.encode(plan)` |
 | `--init` | write `boggart.tests.lua` at `--root DIR` or the current directory from the inference; run nothing. Exit 2 when one exists or nothing can be inferred |
 | `--json` | print the verdict record instead of the summary |
+| `--accept-drop` | fewer tests than the last green run is intended: do not hold the run for it, and take its count as the new mark |
 | `--explain-env` | print, per step, the names the child would get and every dropped name with its reason; values are never printed. Built by the code the scheduler uses, with run dirs shown as `<run>/...`; nothing is created or started |
 
 Without `--json` the output is the bounded summary. The exit code is the overall status: 0 pass, 1 fail,

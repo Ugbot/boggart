@@ -12,6 +12,9 @@
 --    "not_run". A suite that fails or times out is run again, up to its
 --    retries (the profile's `retries` over the suite's), each attempt in its
 --    own dir; one that passes after failing is marked `flaky`.
+-- 4. When the suite's adapter can select single tests, a plain fail is not
+--    rerun whole: once every suite has ended, each failed test is run again
+--    alone, one process at a time, with the same seed.
 -- Each step gets <base>/<run_id>/<cell>/<suite> (builds: <cell>/+build/<name>)
 -- holding home, tmp, xdg/*, out and report, an environment built from scratch
 -- (testrun.env plus the test variables below), stdin /dev/null, its own process
@@ -198,7 +201,7 @@ local function argv_for(kind, step, vars, report, env)
       -- the test binary. An adapter that cannot filter runs the suite whole;
       -- the judge reads only the named tests either way.
       local only = argv and step.select_tests
-      local extra = only and #only > 0 and ad.select and ad.select(only, argv)
+      local extra = only and #only > 0 and ad.select and ad.select(only, argv, step.known_tests)
       if extra then
         local at = #argv + 1
         for i, a in ipairs(argv) do if a == "--" then at = i; break end end
@@ -307,7 +310,7 @@ local function start_step(ctx, kind, step, parent)
   -- A retry gets a dir of its own (<suite>+2, ...): the failed attempt's log
   -- and report are the evidence that the suite is flaky, so they stay. '+'
   -- cannot appear in a step name, so the dir cannot be another step's.
-  local dname = (r.attempt or 1) > 1 and (step.name .. "+" .. r.attempt) or step.name
+  local dname = r.dname or ((r.attempt or 1) > 1 and (step.name .. "+" .. r.attempt) or step.name)
   local run, derr = make_dirs(parent, dname)
   if not run then
     r.status, r.reason = "error", "run dir: " .. tostring(derr)
@@ -504,13 +507,67 @@ local function retryable(r, step)
   return r.status == "fail" or r.status == "timeout"
 end
 
+-- More failed tests than this in one suite is a break, not a flake, and a
+-- process each would take long: such a suite is rerun whole.
+M.RERUN_TESTS = 20
+
+-- The ids of a step's failed and errored tests, in order.
+function M.failed_ids(r)
+  local ids = {}
+  for _, t in ipairs(r.tests or {}) do
+    if t.status == "fail" or t.status == "error" then ids[#ids + 1] = t.id end
+  end
+  return ids
+end
+
+-- Can each failed test of this result be run again alone? Asked of the
+-- adapter per test, against the suite's own words: one that filters for itself
+-- (ctest -R) gives nil, and so does an id the filter cannot name.
+local function rerun_ids(r, step)
+  local ad = M.adapters[step.adapter]
+  if r.status ~= "fail" or not (ad and ad.select) then return nil end
+  local ids = M.failed_ids(r)
+  if #ids == 0 or #ids > M.RERUN_TESTS then return nil end
+  local own = {}
+  for _, l in ipairs({ step.argv or {}, step.args or {} }) do
+    for _, a in ipairs(l) do own[#own + 1] = a end
+  end
+  for _, id in ipairs(ids) do
+    if not ad.select({ id }, own) then return nil end
+  end
+  return ids
+end
+
+-- Give `t` the status flaky: it failed and then passed with nothing changed,
+-- so it is not counted with the passes (nor, any more, with the failures).
+local function mark_flaky(r, t)
+  r.counts[t.status] = (r.counts[t.status] or 1) - 1
+  r.counts.flaky = (r.counts.flaky or 0) + 1
+  t.status, t.not_run = "flaky", nil
+end
+
+-- A suite rerun whole passed: the tests its earlier attempts saw fail are the
+-- flaky ones. When no attempt could name one (a timeout, no report), every
+-- test is: which of them failed is not known.
+local function mark_suite_flaky(r)
+  r.flaky, r.flaky_level = true, "suite"
+  local bad = {}
+  for _, a in ipairs(r.attempts or {}) do
+    if #(a.failed or {}) == 0 then bad = nil break end
+    for _, id in ipairs(a.failed) do bad[id] = true end
+  end
+  for _, t in ipairs(r.tests or {}) do
+    if t.status == "pass" and (not bad or bad[t.id]) then mark_flaky(r, t) end
+  end
+end
+
 -- Keep what an attempt showed in r.attempts and clear r for the next one.
 local KEEP = { name = true, kind = true, size = true, adapter = true, attempts = true, attempt = true }
 local function archive_attempt(r)
   r.attempts = r.attempts or {}
   r.attempts[#r.attempts + 1] = {
     attempt = r.attempt or 1, status = r.status, reason = r.reason, code = r.code, timed_out = r.timed_out,
-    ms = r.ms, dir = r.dir, log = r.log, counts = r.counts,
+    ms = r.ms, dir = r.dir, log = r.log, counts = r.counts, failed = M.failed_ids(r),
   }
   for k in pairs(r) do if not KEEP[k] then r[k] = nil end end
   r.status = "not_run"
@@ -579,14 +636,23 @@ local function run_steps(ctx, kind, steps, parent, jobs, can_start)
           table.remove(running, j)
           local r = ctx.results[kind][e.step.name]
           if kind == "suite" then
-            if retryable(r, e.step) and (r.attempt or 1) <= M.retries_for(ctx.plan, e.step) then
-              archive_attempt(r)
-              -- Next in line, so a retry runs while its failure is fresh.
-              table.insert(pending, 1, e.step)
+            if ctx.rerun then
+              -- one test of a failed suite, run alone: rerun_tests counts
+            elseif retryable(r, e.step) and (r.attempt or 1) <= M.retries_for(ctx.plan, e.step) then
+              -- Only the failed tests, once everything else has ended; or,
+              -- when the adapter cannot select them, the suite again.
+              local ids = not r.attempts and rerun_ids(r, e.step)
+              if ids then
+                r.rerun = ids
+              else
+                archive_attempt(r)
+                -- Next in line, so a retry runs while its failure is fresh.
+                table.insert(pending, 1, e.step)
+              end
             elseif r.attempts and r.status == "pass" then
               -- Failed, then passed with nothing changed: a flake, which the
               -- verdict judges by the profile's `flaky`, never a plain pass.
-              r.flaky = true
+              mark_suite_flaky(r)
             end
           end
         else
@@ -594,6 +660,51 @@ local function run_steps(ctx, kind, steps, parent, jobs, can_start)
         end
       end
     end
+  end
+end
+
+-- Run each test in r.rerun again, alone and one at a time, up to the suite's
+-- retries, stopping at the first pass. The seed, the environment and the
+-- command are the suite's; only the adapter's filter is added. A rerun counts
+-- as a pass only when its process exited 0 and its report has this test
+-- passing. r.reruns keeps what each one did.
+local function rerun_tests(ctx, step, parent)
+  local r = ctx.results.suite[step.name]
+  local ids = r.rerun
+  r.rerun, r.reruns = nil, {}
+  local by_id, left, n = {}, #ids, 0
+  local known = {}
+  for i, t in ipairs(r.tests) do by_id[t.id] = t; known[i] = t.id end
+  for try = 2, M.retries_for(ctx.plan, step) + 1 do
+    if left == 0 then break end
+    r.attempt = try
+    for i, id in ipairs(ids) do
+      if by_id[id].status ~= "flaky" then
+        n = n + 1
+        local one = {}
+        for k, v in pairs(step) do one[k] = v end
+        one.select_tests, one.known_tests = { id }, known
+        local rr = blank_result("suite", one)
+        rr.dname = string.format("%s+%d.%d", step.name, try, i)
+        local sub = setmetatable({ rerun = true, results = { suite = { [step.name] = rr } } }, { __index = ctx })
+        run_steps(sub, "suite", { one }, parent, 1, function() return true end)
+        local ran, passed = {}, false
+        for _, t in ipairs(rr.tests or {}) do
+          if t.status ~= "skip" then ran[#ran + 1] = t.id end
+          if t.id == id and t.status == "pass" and rr.status == "pass" then passed = true end
+        end
+        r.reruns[n] = { test = id, attempt = try, status = passed and "pass" or rr.status == "pass" and "error" or rr.status,
+                        reason = rr.reason, code = rr.code, ms = rr.ms, dir = rr.dir, log = rr.log, ran = ran }
+        if passed then
+          mark_flaky(r, by_id[id])
+          left = left - 1
+        end
+      end
+    end
+  end
+  if left == 0 and (r.counts.fail or 0) + (r.counts.error or 0) == 0 then
+    -- Every failure passed when run alone: a flake, judged like one.
+    r.status, r.reason, r.flaky, r.flaky_level = "pass", nil, true, "test"
   end
 end
 
@@ -620,7 +731,9 @@ end
 -- timed_out, pgid, group_killed, stray_killed, ms, out_bytes, out_truncated,
 -- env_dropped, premature_exit, marker, cleanup_error; after a retry, `attempt` (this one's
 -- number), `attempts` (the earlier ones: status, reason, code, ms, dir, log,
--- counts) and `flaky`. res.order lists the suites in the order they started
+-- counts, failed) and `flaky`, with flaky_level "suite" (rerun whole) or "test"
+-- (each failed test rerun alone; `reruns` says what each did: test, attempt,
+-- status, reason, code, ms, dir, log, ran). res.order lists the suites in the order they started
 -- when the profile shuffled them.
 function M.run(plan, opts)
   opts = opts or {}
@@ -704,6 +817,10 @@ function M.run(plan, opts)
       end
       return true
     end)
+    -- 4. failed tests again, alone
+    for _, s in ipairs(order) do
+      if ctx.results.suite[s.name].rerun then rerun_tests(ctx, s, cell_dir) end
+    end
   end)
   -- A runner error leaves no child behind.
   for h in pairs(ctx.live) do
