@@ -5,8 +5,9 @@
 -- `--print-only` prints them):
 --
 --   1. ensure  ssh HOST /bin/sh -c '<script>' boggart-ssh NAME [BIN]
---              finds the remote binary (BIN, PATH, then the install layout
---              ~/.local/opt/boggart/current/bin), asks `ctl health` on
+--              finds the remote binary (BIN, PATH, the install layout
+--              ~/.local/opt/boggart/current/bin, then ~/.local/bin, which a
+--              command run over ssh often lacks), asks `ctl health` on
 --              ~/boggart-run/NAME.sock and starts a detached
 --              `serve --socket ... --bmux-session NAME` only when nothing
 --              answers. It prints `socket=<absolute path>` for step 2.
@@ -29,7 +30,7 @@ local M = {}
 
 M.DEFAULT_SESSION = "main"
 M.REMOTE_DIR = "boggart-run"
-M.INSTALL_BIN = ".local/opt/boggart/current/bin/boggart"
+M.HOME_BINS = { ".local/opt/boggart/current/bin/boggart", ".local/bin/boggart" }
 M.FORWARD_WAIT_S = 20
 
 M.USAGE = [[
@@ -47,7 +48,8 @@ forward when the attach exits.
   --check            instead of attaching, ask `ctl health` through the
                      forward and exit with its status
   --remote-bin PATH  the boggart binary on HOST (default: PATH, then
-                     ~/.local/opt/boggart/current/bin/boggart)
+                     ~/.local/opt/boggart/current/bin/boggart, then
+                     ~/.local/bin/boggart)
   --ssh PROGRAM      the ssh client to run (default: $BOGGART_SSH, else ssh)
 ]]
 
@@ -65,9 +67,10 @@ end
 M.ENSURE = table.concat({
   'name="$1"; bin="$2"',
   'if [ -z "$bin" ]; then bin=$(command -v boggart 2>/dev/null || true); fi',
-  'if [ -z "$bin" ] && [ -x "$HOME/' .. M.INSTALL_BIN .. '" ]; then bin="$HOME/' .. M.INSTALL_BIN .. '"; fi',
-  'if [ -z "$bin" ]; then echo "boggart ssh: no boggart on the remote PATH or in ~/'
-    .. M.INSTALL_BIN .. '; pass --remote-bin" >&2; exit 127; fi',
+  'for b in ' .. table.concat(M.HOME_BINS, " ")
+    .. '; do if [ -z "$bin" ] && [ -x "$HOME/$b" ]; then bin="$HOME/$b"; fi; done',
+  'if [ -z "$bin" ]; then echo "boggart ssh: no boggart on the remote PATH, nor ~/'
+    .. table.concat(M.HOME_BINS, " or ~/") .. '; pass --remote-bin" >&2; exit 127; fi',
   'if [ ! -x "$bin" ]; then echo "boggart ssh: $bin is not an executable on this host" >&2; exit 127; fi',
   'run="$HOME/' .. M.REMOTE_DIR .. '"; mkdir -p "$run" && chmod 700 "$run" || exit 1',
   'sock="$run/$name.sock"',

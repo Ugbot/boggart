@@ -16,8 +16,8 @@ boggart ssh HOST [--session NAME] [--print-only] [--check]
 
 1. **Ensure.** `ssh HOST /bin/sh -c '<script>' boggart-ssh NAME [BIN]`. The
    script finds the remote binary (`--remote-bin`, then `PATH`, then
-   `~/.local/opt/boggart/current/bin/boggart`; a non-interactive ssh shell
-   often has a short `PATH`), makes `~/boggart-run` (0700) and asks
+   `~/.local/opt/boggart/current/bin/boggart`, then `~/.local/bin/boggart`; a
+   non-interactive ssh shell often has a short `PATH`), makes `~/boggart-run` (0700) and asks
    `boggart ctl --socket ~/boggart-run/NAME.sock health`. Only when nothing
    answers does it start
    `nohup boggart serve --socket ~/boggart-run/NAME.sock --bmux-session NAME`
@@ -53,6 +53,11 @@ When the attach exits, the forward is stopped and LOCAL is removed.
 `BOGGART_SSH` (or `--ssh`) names another ssh client. The test suite uses it to
 run the whole route against `tests/fixtures/fake_ssh.py`, which treats this
 machine with another `HOME` as the host (`ctest -R ssh_route`).
+
+By hand, on 2026-12-30, from one Mac to another over real ssh: with boggart in
+`~/.local/bin` there and no `--remote-bin`, the serve was started, the client
+attached, Fleet listed the two agents running on the host, and after a detach
+the serve and its agents were still there for the second attach.
 
 ## Not done yet
 

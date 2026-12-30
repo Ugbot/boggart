@@ -19,8 +19,8 @@ local lhome, rhome = dir .. "/l", dir .. "/r"
 assert(uv.fs_mkdir(lhome, 448)); assert(uv.fs_mkdir(rhome, 448))
 local log = dir .. "/ssh.log"
 
-local function run(args)
-  local cmd = "exec env BOGGART_HOME=" .. q(lhome) .. " BOGGART_SSH=" .. q(fake)
+local function run(args, with)
+  local cmd = "exec " .. (with or "") .. "env BOGGART_HOME=" .. q(lhome) .. " BOGGART_SSH=" .. q(fake)
     .. " FAKE_SSH_HOME=" .. q(rhome) .. " FAKE_SSH_LOG=" .. q(log)
     .. " " .. q(exe) .. " ssh " .. args .. " 2>&1"
   return proc.run(cmd, 90)
@@ -78,6 +78,26 @@ local ok, failure = xpcall(function()
   local ps = proc.run("ps -ax -o command", 10).out
   assert(count(ps, "serve %-%-socket " .. remote_sock:gsub("%p", "%%%0")) == 1, ps)
   assert(not uv.fs_stat(local_sock), "local socket removed after the second exit")
+
+  -- with no --remote-bin and a PATH that lacks it, as a command run over ssh
+  -- has: ~/.local/bin is looked in, after the install layout
+  local plain = "env PATH=/usr/bin:/bin:/usr/sbin:/sbin "
+  local python = proc.run("command -v python3", 10).out:match("(/%S+)/python3")
+  if python then plain = "env PATH=/usr/bin:/bin:/usr/sbin:/sbin:" .. q(python) .. " " end
+  r = run("fakehost --session t --check", plain)
+  assert(r.code == 127 and r.out:find("~/.local/bin/boggart", 1, true), "no boggart anywhere is an error that says where it looked: " .. r.out)
+  local function put(rel, body)
+    assert(sys.mkdir_p(rhome .. "/" .. rel:match("^(.*)/")))
+    local f = assert(io.open(rhome .. "/" .. rel, "w")); f:write(body); f:close()
+    assert(uv.fs_chmod(rhome .. "/" .. rel, 448))
+  end
+  put(".local/bin/boggart", "#!/bin/sh\necho local >>\"$HOME/used\"\nexec " .. q(exe) .. " \"$@\"\n")
+  r = run("fakehost --session t --check", plain)
+  assert(r.code == 0 and r.out:find("already running at " .. remote_sock, 1, true), r.out)
+  assert(read(rhome .. "/used") == "local\n", "~/.local/bin/boggart was used: " .. read(rhome .. "/used"))
+  put(".local/opt/boggart/current/bin/boggart", "#!/bin/sh\necho installed >>\"$HOME/used\"\nexec " .. q(exe) .. " \"$@\"\n")
+  r = run("fakehost --session t --check", plain)
+  assert(r.code == 0 and read(rhome .. "/used") == "local\ninstalled\n", "the install layout comes first: " .. r.out)
 
   -- a host without the binary is an error, not a hang, and leaves no socket
   r = run("fakehost --session nope --check --remote-bin /nonexistent/boggart")
