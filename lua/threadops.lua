@@ -221,7 +221,7 @@ function M.open(o)
   if o.repos ~= nil and (o.pr ~= nil or o.issue ~= nil) then
     return nil, "bad_request", "a thread from a pull request or an issue works in one repository; drop repos"
   end
-  local meta, after = {}, nil
+  local meta, after = { principal = o.principal }, nil
   -- one prompt fanned out over several models (BMUX-207): the siblings share
   -- this id, so GET /threads?fanout= lists them together for comparison
   if type(o.fanout) == "string" and o.fanout ~= "" then meta.fanout = o.fanout end
@@ -397,7 +397,7 @@ function M.open_in(o)
     or ((src.title or "thread") .. " (2)"):sub(1, 200)
   local row, cwhy = ts().create({ title = title, repo = src.repo, cwd = src.cwd, branch = src.branch,
     base = src.base, base_sha = src.base_sha, managed = false, state = "idle", model = model,
-    provider = provider, meta = { worktree_of = src.id } })
+    provider = provider, meta = { worktree_of = src.id, principal = o.principal } })
   if not row then return nil, "internal", tostring(cwhy) end
   -- the mode: the client's, else the source thread's own (the same checkout
   -- keeps the same rules), capped at the process mode as any stored mode is
@@ -539,7 +539,7 @@ function M.bind(id, opts)
     local okm, eff = pcall(function() return require("threadmodel").effective(row) end)
     if okm and eff then S.model = eff end
     S.title = row.title
-    sid = bog.ensure_session(S)
+    sid = require("principals").with(type(row.meta) == "table" and row.meta.principal or nil, bog.ensure_session, S)
     if not sid then
       pcall(ts().release, id, pid())
       return nil, "internal", "the thread's session could not be created"

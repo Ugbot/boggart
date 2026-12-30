@@ -93,11 +93,14 @@ function M.request(spec)
   if not (http and http.begin) then return nil, "http unavailable" end
   local headers = { "accept: " .. (spec.accept or "application/json") }
   if spec.body then headers[#headers + 1] = "content-type: application/json" end
-  local ok, req = pcall(http.begin, {
+  local r = {
     url = spec.url, method = spec.method or "GET", headers = headers, body = spec.body,
     auth = spec.auth or nil, key_slot = spec.key_slot, auth_style = spec.auth_style,
     timeout = spec.timeout or M.TIMEOUT,
-  })
+  }
+  local oka, awhy = require("provideraccounts").attach(r)
+  if not oka then return nil, awhy end
+  local ok, req = pcall(http.begin, r)
   if not ok then return nil, tostring(req) end
   local status, raw = wait(req)
   pcall(function() req:close() end)

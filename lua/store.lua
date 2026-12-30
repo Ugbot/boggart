@@ -670,6 +670,10 @@ function M.open(path_override)
   -- journal reads join sessions.principal instead.
   ensure_column(bog.db, "sessions", "principal", "TEXT")
   ensure_column(bog.db, "records", "principal", "TEXT")
+  -- Whether a principal may act (principals.refused). NULL on both, as on
+  -- every older row: it may.
+  ensure_column(bog.db, "principals", "suspended_at", "INTEGER")
+  ensure_column(bog.db, "principals", "expires_at", "INTEGER")
   -- Drop the old column-level UNIQUE(title) on stores that predate projects.
   -- SQLite cannot alter a constraint away, so the table is rebuilt once --
   -- guarded by a meta flag, and by keeping every row and id so the FTS content
@@ -1700,6 +1704,10 @@ function M.thread_create(opts)
   end
   local status = opts.status or "running"
   local pid, host, started = owner_of(status)
+  -- an agent that may not act is not started
+  local principal = M.agent_principal(opts)
+  local refused = principal ~= "" and require("principals").refused(principal)
+  if refused then error(refused, 0) end
   local r = assert(bog.db:run(
     "INSERT INTO sessions(id,title,model,created,updated,messages,parent_id,status,subscriptions,spec,project,"
     .. "owner_pid,owner_host,owner_started) "
@@ -1707,7 +1715,7 @@ function M.thread_create(opts)
     { opts.title or '', opts.model or '', now(), now(), opts.parent_id or 0,
       status, opts.spec and json.encode(opts.spec) or '',scope or 'global', pid or -1, host or '', started or '' }))
   bog.db:run("UPDATE sessions SET principal=NULLIF(?,'') WHERE id=?",
-    { M.agent_principal(opts), r.rowid })
+    { principal, r.rowid })
   fts_index_session(r.rowid, { title = opts.title or "", messages = {} })
   return r.rowid
 end

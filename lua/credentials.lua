@@ -17,12 +17,17 @@
 --   { env = "VAR" }      the environment variable VAR
 --   { command = "..." }  the trimmed stdout of a command (a password manager,
 --                        a vault CLI); exit status non-zero is a refusal
+--   { none = true }      send no key, though there may be one
 --   nil, "reason"        refuse: the request fails with `reason`, unsent
 -- An error raised by a provider refuses the same way, with its message.
 --
 -- auth.exclusive = true means the providers are the ONLY source: with no
 -- answer, the request fails instead of falling back to *_API_KEY or the store.
 -- That is the switch for a broker that must see every credential use.
+--
+-- After the registered providers come the accounts: whose key a provider's
+-- requests use, by principal (lua/provideraccounts.lua). A principal that is
+-- suspended or expired is refused there, whoever would have answered.
 --
 -- Providers hang off the C `auth` table rather than this module, so a harness
 -- reload (which re-requires every Lua module) does not drop them.
@@ -61,7 +66,7 @@ function M.exclusive() return rawget(auth, "exclusive") == true end
 
 -- Is there anything for resolve() to do? Lets the request path skip building
 -- `req` entirely in the common no-provider case.
-function M.active() return #list() > 0 or M.exclusive() end
+function M.active() return #list() > 0 or M.exclusive() or require("provideraccounts").active() end
 
 -- error("denied") from a provider arrives as "file.lua:12: denied"; the
 -- position is noise to whoever reads the turn's error.
@@ -104,7 +109,9 @@ function M.forget() command_cache = {} end
 local function settle(a)
   if type(a) == "string" then a = { key = a } end
   if type(a) ~= "table" then return nil, "credential provider returned " .. type(a) end
+  if a.none == true then return { none = true } end
   if type(a.key) == "string" and a.key ~= "" then return { key = a.key } end
+  if type(a.account) == "string" then return { secret = a.secret, account = a.account, slot = a.slot } end
   if type(a.secret) == "string" and a.secret ~= "" then
     if not (auth.has_secret and auth.has_secret(a.secret)) then
       return nil, "credential secret '" .. a.secret .. "' is not in the store"
@@ -125,10 +132,14 @@ local function settle(a)
 end
 
 -- resolve(req) -> cred | nil, err
---   cred = { key = } or { secret = }, with .by = the provider's name
+--   cred = { key = }, { secret = } or { none = true }, with .by = the provider's
+--   name; a secret that is an account's has .account and .slot, which go with it
 --   nil, nil  no provider answered and the default lookup may proceed
 --   nil, err  the request must fail with err
 function M.resolve(req)
+  local P = require("principals")
+  local barred = P.refused(req and req.principal or P.acting())
+  if barred then return nil, barred end
   for _, h in ipairs(list()) do
     local ok, a, why = pcall(h.fn, req)
     if not ok then return nil, clean(a) end
@@ -140,6 +151,9 @@ function M.resolve(req)
       return cred
     end
   end
+  local acct, why = require("provideraccounts").choose(req or {})
+  if why then return nil, why end
+  if acct then acct.by = "account"; return acct end
   if M.exclusive() then
     return nil, "no credential provider supplied a credential for "
       .. tostring(req and req.provider or "this request") .. " (auth.exclusive is set)"

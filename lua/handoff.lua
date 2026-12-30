@@ -151,6 +151,8 @@ function M.create(o)
   if o.to ~= nil and o.to ~= "" then
     to = P().normalize(o.to)
     if not to then return nil, "unknown principal: " .. tostring(o.to) end
+    local barred = P().refused(to)
+    if barred then return nil, barred .. ": it cannot take a handoff" end
   end
   local ttl = o.ttl_s == nil and M.DEFAULT_TTL_S or tonumber(o.ttl_s)
   if not ttl or ttl ~= ttl or ttl <= 0 or ttl > M.MAX_TTL_S then
@@ -158,6 +160,7 @@ function M.create(o)
   end
   local from = who(o.from)
   if not from then return nil, "no principal to hand off from" end
+  if P().refused(from) then return nil, P().refused(from) end
   if to and to == from then return nil, "a handoff to yourself is a note, not a handoff" end
   local team
   if o.team ~= nil and o.team ~= "" then
@@ -198,6 +201,7 @@ local function decide(id, state, actor, reason)
   local raw = get_raw(c, tostring(id or ""))
   if not raw then return nil, "no such handoff: " .. tostring(id), "not_found" end
   local by = who(actor)
+  if P().refused(by) then return nil, P().refused(by), "forbidden" end
   if raw.state ~= "open" then return nil, "handoff " .. raw.id .. " is " .. raw.state, "stale" end
   if state == "accepted" and raw.from_principal == by then
     return nil, "handoff " .. raw.id .. " is your own: it waits for someone else to take it", "forbidden"

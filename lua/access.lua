@@ -169,6 +169,9 @@ end
 function M.teams(principal)
   local P = require("principals")
   local pid = norm(principal) or P.acting()
+  -- one that may not act is in no team, so no secret, server, role or artifact
+  -- a team shares reaches it; it is a member again when it is resumed
+  if P.refused(pid) then return {} end
   local set = {}
   local c = db()
   if c and pid then
@@ -218,6 +221,8 @@ function M.visible(principal, artifact)
   if not M.governed(artifact) then return true end
   local a = access_of(artifact)
   local pid = norm(principal) or require("principals").acting()
+  local barred = require("principals").refused(pid)
+  if barred then return false, barred end
   local owner = a.owner and norm(a.owner)
   if owner and owner == pid then return true end
   local teams = M.team_list(a.teams)
@@ -253,6 +258,7 @@ usage: boggart team list [--json]
        boggart team join TEAM [PRINCIPAL] | URL#join=CODE
        boggart team leave TEAM [PRINCIPAL]
        boggart team mine [PRINCIPAL] [--json]
+       boggart team principal [list | add | suspend | resume | expire | key] ...
        boggart team artifacts [--json] [--principal P]
        boggart team share KIND ID [--team TEAM] [--file PATH] [--project P]
        boggart team move KIND ID --team TEAM | --private
@@ -265,6 +271,7 @@ usage: boggart team list [--json]
 
 function M.main(args)
   args = args or {}
+  if args[1] == "principal" then return require("principalcli").main({ table.unpack(args, 2) }) end
   local flags, rest = {}, {}
   local i = 1
   while i <= #args do

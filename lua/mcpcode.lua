@@ -307,7 +307,7 @@ function M.tick(st) reap(st) end
 -- agent, BOGGART_PRINCIPAL) this process runs for.
 local function caller_of(ctx)
   local by = ctx.caller or { principal = require("principals").local_id() }
-  return { id = by.principal or ("token:" .. tostring(by.token)), token = by.token }
+  return { id = by.principal or ("token:" .. tostring(by.token)), token = by.token, principal = by.principal }
 end
 
 -- JSON-RPC ids are numbers or strings; 5 and "5" are different requests, and
@@ -552,6 +552,8 @@ local function start(ctx, st, a)
   -- the headless rules are asked.
   local hooks = parks(ctx) and park_hooks(run, a.program) or {}
   hooks.context = require("invoke").code_mode_context()
+  -- a token that is a principal's: the run is that one's, not the serve's
+  hooks.principal = run.caller.token and run.caller.principal or nil
   local gate = ctx.workspace and elsewhere(ctx.workspace, hooks) or perm.state()
   local runner = perm.wrap_run(bog.tools.run, gate, hooks)
   local co = coroutine.create(function()

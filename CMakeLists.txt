@@ -1847,6 +1847,10 @@ list(APPEND BOGGART_LUA_SUITES bb)
 # BTEST-36: bb.lua again under a clock that ticks a second per read (a loaded run)
 list(APPEND BOGGART_LUA_SUITES bb_slow_clock)
 list(APPEND BOGGART_LUA_SUITES principals)
+# principal_standing: suspend, expiry and agent keys, at every place that checks a
+# principal; provider_accounts: whose key a model request is made with (BBONE-150)
+list(APPEND BOGGART_LUA_SUITES principal_standing)
+list(APPEND BOGGART_LUA_SUITES provider_accounts)
 # ci_home: the shipped CI workflow (examples/ci/boggart.yml) runs commands and
 # options this binary has, and carries its state in artifacts (BTEAM-15)
 list(APPEND BOGGART_LUA_SUITES ci_home)

@@ -513,11 +513,12 @@ Generic places an extension can attach without patching core files:
   `<PROVIDER>_API_KEY` and the stored key. A provider answers nil (no opinion),
   a key string, `{key=}`, `{secret = "NAME"}` (a sealed secret from
   `auth.set_secret`, read in C so its value never enters Lua), `{env = "VAR"}`,
-  or `{command = "...", ttl = s}` (the last line of a command's output, cached
-  for `ttl` seconds, default 300). `nil, "reason"` or an error refuses: the
+  `{command = "...", ttl = s}` (the last line of a command's output, cached
+  for `ttl` seconds, default 300), or `{none = true}` (send no key). `nil, "reason"` or an error refuses: the
   request fails with that reason, unsent. With `auth.exclusive = true` the
   providers are the only source: no answer is a refusal, and neither the
-  environment nor the store is read. `require("credentials")` has
+  environment nor the store is read. When no provider answers, a [provider
+  account](team.md#provider-accounts) may. `require("credentials")` has
   ready-made backends, each taking one value or a table keyed by provider
   name: `credentials.env(...)`, `credentials.store(...)`,
   `credentials.command(cmd, ttl)`. A key with a CR or LF in it is never sent.

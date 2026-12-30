@@ -1595,6 +1595,11 @@ local function routes(C)
   end, "attach a thread to a directory: {cwd, title?, model?, source?} -> 201 {thread}; unmanaged "
     .. "(no worktree or branch of its own), its turns' workspace is cwd")
 
+  -- the principal a token is bound to: a thread opened with it is that one's,
+  -- not the serve's own person's
+  local function opener(req)
+    return req.token_id and require("principals").resolve("token", req.token_id) or nil
+  end
   R("POST", "/threads", function(req)
     local b = body_table(req)
     if not b then return err(400, "bad_request", "body must be a JSON object") end
@@ -1624,9 +1629,10 @@ local function routes(C)
         return err(409, "turn_active", "a turn is " .. tostring(active[src.id].state)
           .. " in thread " .. src.id .. "; its worktree is in use")
       end
+      local by = opener(req)
       return offloop(req, "open", function()
         local row, code, why = T().open({ reuse_worktree_of = src.id, title = b.title or (b.task and b.task:sub(1, 80)),
-          model = b.model, provider = b.provider, perm_mode = b.mode })
+          model = b.model, provider = b.provider, perm_mode = b.mode, principal = by })
         if not row then return op_err(code, why) end
         return ok(opened(row, nil, b), 201)
       end)
@@ -1678,7 +1684,7 @@ local function routes(C)
       if #repos == 0 then repos = nil end
     end
     local spec = { repo = repo, title = title, base = b.base, branch = b.branch, model = b.model, provider = b.provider,
-      repos = repos, project = b.project,
+      repos = repos, project = b.project, principal = opener(req),
       perm_mode = b.mode, pr = b.pr and math.tointeger(b.pr), issue = b.issue and math.tointeger(b.issue),
       task_key = b.task_key, remote = b.remote, cow = b.cow, sparse = b.sparse, submodules = b.submodules }
     local okm, mwhy = require("ship").check_worktree_modes(spec)
@@ -2870,7 +2876,7 @@ local function routes(C)
     local A = require("approvals")
     local res, code, why = A.decide(rid, decision, A.decider(req), b.scope)
     if not res then
-      return err(code == "stale_request" and 409 or code == "unsupported" and 501 or 400,
+      return err(code == "stale_request" and 409 or code == "unsupported" and 501 or code == "forbidden" and 403 or 400,
         code == "stale_request" and "conflict" or code, tostring(why))
     end
     return ok({ api = M.API, request_id = rid, decision = decision, outcome = res.outcome, job = res.job,

@@ -714,6 +714,7 @@ local json = require("json")
 local cfg = json.decode(worker.arg)
 -- one store connection per thread: the main state's bog.db cannot cross
 if bog.store and bog.store.open and not bog.db then pcall(bog.store.open) end
+require("principals").act_as(cfg.principal)
 local sess = { messages = cfg.messages or {}, inbox = cfg.inbox or {} }
 -- a spawned child's session limits (token_budget, deadline_at, effort, ...):
 -- run_on enforces them off the session, so they ride along as plain data
@@ -876,7 +877,9 @@ if cfg.model_gate then
     if type(r) ~= "table" then return nil, "no answer from the main thread's credential providers" end
     if r.err then return nil, r.err end
     if type(r.key) == "string" then return { key = r.key } end
+    if type(r.account) == "string" then return { secret = r.secret, account = r.account, slot = r.slot } end
     if type(r.secret) == "string" then return { secret = r.secret } end
+    if r.none == true then return { none = true } end
     return nil
   end, "main thread")
 end
@@ -1134,6 +1137,9 @@ function M.coordinator(prompt, opts)
   self.inline, self.main_run, self.approve = opts.inline == true, opts.main_run, opts.approve
   self.image_sess = opts.image_session
   self.gate_session = opts.gate_session
+  -- whose turn this is: its requests are judged, and its rows signed, as theirs
+  local P = require("principals")
+  self.principal = opts.gate_session ~= nil and P.of_session(opts.gate_session) or P.acting()
   -- offer: fn(what) -> the system prompt ("system") or tool list ("tools")
   -- for the next request, built here (live_offer). main_any: with main_gate,
   -- main_run admits every name, so one loaded mid-turn comes back here too.
@@ -1151,7 +1157,7 @@ function M.coordinator(prompt, opts)
     inbox = opts.inbox, workdir = opts.workdir, main_gate = opts.main_gate == true or nil,
     floor = perm_floor(), user_rules = plain_copy(require("perm").rules, 0), sandbox = require("jail").carry(),
     child_roots = opts.workdir and package.loaded.perm and package.loaded.perm.child_roots or nil,
-    session = opts.session, run_id = opts.run_id, parent_id = opts.parent_id,
+    session = opts.session, run_id = opts.run_id, parent_id = opts.parent_id, principal = self.principal,
     otlp = require("otlp").carry(),
     images = opts.images, handoff = opts.handoff, model_gate = opts.model_gate ~= false or nil })
   self.h = raw.spawn(COORD_SRC, {
@@ -1263,10 +1269,14 @@ local function serve_gate(self, ev)
     if not C.active() then return reply(self, ev.cid, {}) end
     local req = ev.cred
     if self.gate_session ~= nil then req.session = self.gate_session end
+    req.principal = self.principal
     local okr, cred, err = pcall(C.resolve, req)
     if not okr then return reply(self, ev.cid, { err = tostring(cred) }) end
     if err then return reply(self, ev.cid, { err = tostring(err) }) end
-    if cred then return reply(self, ev.cid, { key = cred.key, secret = cred.secret }) end
+    if cred then
+      return reply(self, ev.cid, { key = cred.key, secret = cred.secret, account = cred.account, slot = cred.slot,
+        none = cred.none })
+    end
     return reply(self, ev.cid, {})
   end
   -- a tool call the actor admits is asked as invoke.call asks it here (a
@@ -1323,6 +1333,9 @@ local function run_call(self, ev)
     return reply(self, ev.cid, { approved = v == true, reason = type(why) == "string" and why or nil,
       by = type(by) == "table" and by or nil })
   end
+  -- whoever this thread has acting now, the call is the turn's
+  local barred = require("principals").refused(self.principal)
+  if barred then return reply(self, ev.cid, "Tool error: " .. barred) end
   local otlp = require("otlp")
   local prev = otlp.push(otlp.parse_traceparent(ev.trace) or otlp.current())
   local ok, res = pcall(self.main_run or bog.tools.run, ev.name, input)

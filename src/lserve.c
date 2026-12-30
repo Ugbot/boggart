@@ -54,7 +54,9 @@
  *   srv:clients()               how many streams are attached
  *   srv:ws_send(id, data[, binary])  one WebSocket message -> true | false
  *   srv:ws_close(id[, code, reason]) start the closing handshake -> true | false
- *   srv:ws_revoke(token_id)     close (1008) every socket a scoped token opened
+ *   srv:ws_revoke(token_id)     close every socket (1008) and stream a scoped
+ *                               token opened
+ *   srv:open_tokens()           the ids of the scoped tokens that have one open
  *   srv:ws_clients()            how many WebSockets are open
  *   srv:stop()                  open WebSockets are sent a 1001 close first
  *   srv:set_public{prefix,...}  GET/HEAD at or under these paths reach the
@@ -150,7 +152,7 @@ struct Conn {
    * queued, 2 close frame queued and the write side shut down. */
   int        is_ws, ws_ref, ws_close_sent, ws_close_code;
   uint64_t   ws_id;
-  char       ws_token_id[65]; /* the scoped token that opened it, for ws_revoke */
+  char       ws_token_id[65]; /* the scoped token that opened it, a stream too, for ws_revoke */
   char      *msg;             /* a fragmented message being reassembled */
   size_t     msg_len, msg_cap;
   int        msg_opcode;      /* 0 none in progress, 1 text, 2 binary */
@@ -1125,6 +1127,7 @@ static void handle_request(Conn *c, Req *r) {
       lua_settop(L,top);respond(c,500,"text/plain; charset=utf-8","invalid stream\n",15,NULL);return;
     }
     memcpy(c->channel,channel,channel_length);c->channel[channel_length]=0;
+    snprintf(c->ws_token_id,sizeof c->ws_token_id,"%s",scoped_id);
     respond_stream(c,initial,initial_length);
     lua_settop(L, top);
     return;
@@ -1681,7 +1684,8 @@ static int l_ws_close(lua_State *L) {
   return 1;
 }
 /* srv:ws_revoke(token_id) -> count. A revoked scoped token must stop working
- * on sockets it already opened, not only on the next request: 1008 (policy). */
+ * on what it already opened, not only on the next request: 1008 (policy) on a
+ * socket, and an event stream just ends. */
 static int l_ws_revoke(lua_State *L) {
   Server *s = check_server(L, 1);
   size_t n = 0; const char *id = luaL_checklstring(L, 2, &n);
@@ -1690,8 +1694,28 @@ static int l_ws_revoke(lua_State *L) {
   for (Conn *c = s->conns; c; c = c->next)
     if (c->is_ws && !c->closing && !c->ws_close_sent && strcmp(c->ws_token_id, id) == 0) {
       ws_close_with(c, 1008, "token revoked"); count++;
+    } else if (c->is_stream && !c->closing && strcmp(c->ws_token_id, id) == 0) {
+      conn_close(c); count++;
     }
   lua_pushinteger(L, count);
+  return 1;
+}
+/* srv:open_tokens() -> { id, ... }, each once */
+static int l_open_tokens(lua_State *L) {
+  Server *s = check_server(L, 1);
+  lua_newtable(L);
+  lua_newtable(L);
+  for (Conn *c = s->conns; c; c = c->next) {
+    if (c->closing || !c->ws_token_id[0] || !(c->is_stream || (c->is_ws && !c->ws_close_sent))) continue;
+    if (lua_getfield(L, -1, c->ws_token_id) == LUA_TNIL) {
+      lua_pushstring(L, c->ws_token_id);
+      lua_rawseti(L, -4, (lua_Integer)lua_rawlen(L, -4) + 1);
+      lua_pushboolean(L, 1);
+      lua_setfield(L, -3, c->ws_token_id);
+    }
+    lua_pop(L, 1);
+  }
+  lua_pop(L, 1);
   return 1;
 }
 /* srv:set_public{ "/prefix", ... } replaces the public static prefixes. Each
@@ -1729,6 +1753,7 @@ static const luaL_Reg server_methods[] = {
   { "ws_send",   l_ws_send },
   { "ws_close",  l_ws_close },
   { "ws_revoke", l_ws_revoke },
+  { "open_tokens", l_open_tokens },
   { "ws_clients", l_ws_clients },
   { "socket",    l_socket },
   { "broadcast", l_broadcast },

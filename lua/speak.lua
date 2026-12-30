@@ -309,12 +309,15 @@ end
 local function eleven_request(method, path, body, accept)
   if not (http and http.begin) then return nil, "http unavailable" end
   M.ensure_provider()
-  local ok, req = pcall(http.begin, {
+  local r = {
     url = M.PROVIDER.url .. path, method = method,
     headers = { "content-type: application/json", "accept: " .. (accept or "application/json") },
     auth = true, key_slot = M.PROVIDER.key_slot, auth_style = M.PROVIDER.auth,
     body = body, timeout = M.TIMEOUT,
-  })
+  }
+  local oka, awhy = require("provideraccounts").attach(r)
+  if not oka then return nil, awhy end
+  local ok, req = pcall(http.begin, r)
   if not ok then return nil, tostring(req) end
   local status, raw = wait(req)
   pcall(function() req:close() end)

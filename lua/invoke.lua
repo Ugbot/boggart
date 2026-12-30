@@ -620,6 +620,14 @@ function M.call(context, name, args, options)
     states = chain(joined)
     local turn=type(name)=="string" and name:sub(1,5)=="mcp__" and M.turn(joined)
     local off=turn and require("thread").hidden_mcp_server(name,turn.workdir)
+    -- One that is suspended, or whose time is up, does nothing more. A
+    -- control route is not asked here: its caller was, with its token.
+    if not (type(name)=="string" and name:sub(1,8)=="control:") then
+      local P=require("principals")
+      local asked=M.turn(joined);asked=asked and asked.principal
+      local barred=P.barred() or (asked and P.refused(asked))
+      if barred then return nil,failure("permission_error",barred) end
+    end
     if off then return nil,failure("capability_error","MCP server '"..off
       .."' is switched off for this project (.boggart/project.json mcp.servers)") end
     -- A following context (see M.context) is rebased on the live state before

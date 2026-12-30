@@ -203,6 +203,7 @@ function M.since(pid, since, limit, root)
   root = root or moot.root()
   M.index(root)
   since = math.max(0, math.tointeger(tonumber(since) or 0) or 0)
+  if P.refused(pid) then return { versions = {}, watermark = since, more = false } end
   limit = math.min(math.max(1, math.tointeger(tonumber(limit) or M.PULL_LIMIT) or M.PULL_LIMIT), M.PULL_LIMIT_MAX)
   local rows = db():query("SELECT seq,scope,kind,id,ref,from_principal FROM team_log WHERE root=? AND seq>? "
     .. "ORDER BY seq LIMIT ?", { root, since, limit })
@@ -222,6 +223,7 @@ end
 -- writes only as itself, and only into its own teams or its own _private.
 function M.accept(pid, list, root)
   root = root or moot.root()
+  if P.refused(pid) then return nil, P.refused(pid) end
   local res = { accepted = 0, have = 0, rejected = {} }
   if type(list) ~= "table" then return nil, "versions is a list" end
   if #list > M.PUSH_MAX then return nil, "at most " .. M.PUSH_MAX .. " versions per push" end
@@ -252,7 +254,8 @@ end
 function M.registry()
   local out = {}
   for _, p in ipairs(P.list()) do
-    out[#out + 1] = { id = p.id, kind = p.kind, name = p.name, teams = arr(A.teams(p.id)) }
+    out[#out + 1] = { id = p.id, kind = p.kind, name = p.name, teams = arr(A.teams(p.id)),
+                      expires_at = p.expires_at, refused = P.refused(p.id) }
   end
   return out
 end
@@ -270,8 +273,9 @@ local function team_names(t)
   return out
 end
 
--- register{id, name?, email?, teams?} -> row: the owner records a principal
--- and its memberships directly.
+-- register{id, name?, email?, teams?, suspended?, expires_at?} -> row: the owner
+-- records a principal and its memberships directly, and says whether it may act:
+-- suspended is true or false, expires_at epoch seconds or null for no end.
 function M.register(p)
   local pid = P.normalize(p.id)
   if not pid then return nil, "a principal needs an id" end
@@ -282,7 +286,17 @@ function M.register(p)
     local okj, jerr = A.join(pid, t)
     if not okj then return nil, jerr end
   end
-  return { id = row.id, kind = row.kind, name = row.name, teams = arr(A.teams(pid)) }
+  if type(p.suspended) == "boolean" then
+    row, why = (p.suspended and P.suspend or P.resume)(pid)
+    if not row then return nil, why end
+  end
+  if p.expires_at ~= nil then
+    if p.expires_at ~= json.null and not math.tointeger(p.expires_at) then return nil, "expires_at is epoch seconds or null" end
+    row, why = P.expire(pid, p.expires_at ~= json.null and p.expires_at or nil)
+    if not row then return nil, why end
+  end
+  return { id = row.id, kind = row.kind, name = row.name, teams = arr(A.teams(pid)),
+           expires_at = row.expires_at, refused = P.refused(pid) }
 end
 
 -- invite{principal, teams?, ttl_s?, label?, url?} -> { code, id, url, ... }.
@@ -290,6 +304,7 @@ end
 function M.invite(o)
   local pid = P.normalize(o.principal)
   if not pid then return nil, "an invitation names the principal it is for" end
+  if P.refused(pid) then return nil, P.refused(pid) end
   local teams, why = team_names(o.teams)
   if not teams then return nil, why end
   local code, rec = require("servetokens").invite({ principal = pid, teams = teams }, o.ttl_s,
@@ -309,6 +324,7 @@ function M.join(invite_id, label)
   local inv = rec.invite or {}
   if not inv.principal then return nil, "this invitation is not one to join a team", 400 end
   local pid = P.normalize(inv.principal)
+  if P.refused(pid) then return nil, P.refused(pid), 403 end
   P.put({ id = pid })
   for _, t in ipairs(inv.teams or {}) do A.join(pid, t) end
   local tok, trec = T.mint("team", label or ("key for " .. pid), { principal = pid, invited_by = rec.id })
@@ -328,6 +344,8 @@ local function share_live(row)
   if not row then return nil, "no such share", 404 end
   if row.revoked_at then return nil, "the share was revoked", 410 end
   if row.expires_at <= os.time() then return nil, "the share has expired", 410 end
+  local barred = P.refused(row.created_by)
+  if barred then return nil, "the share is " .. row.created_by .. "'s: " .. barred, 410 end
   return row
 end
 
@@ -536,7 +554,7 @@ local function ended(s, now)
   if not row then return why end
   if s.token_id and now - (s.checked or 0) >= M.TOKEN_CHECK_MS then
     s.checked = now
-    if not require("servetokens").get(s.token_id) then return "this follower's token was revoked" end
+    if not require("servetokens").live(s.token_id) then return "this follower's token was revoked" end
   end
 end
 
@@ -650,6 +668,11 @@ function M.stream(C, share_id, cursor, token_id)
   return channel
 end
 
+-- a share's stream is told why it ends, here, before it is closed (ended)
+function M.streams_to(token_id)
+  for _, s in pairs(streams) do if s.token_id == token_id then return true end end
+  return false
+end
 function M.stream_count() local n = 0; for _ in pairs(streams) do n = n + 1 end; return n end
 
 -- ---- serve wiring ------------------------------------------------------------------
@@ -663,7 +686,7 @@ end
 local function caller(req)
   if req.scope == nil then return P.local_id(), true end
   local pid = req.token_id and P.resolve("token", req.token_id)
-  if pid then return pid, false end
+  if pid then return not P.refused(pid) and pid or nil, false end
   if req.scope == "read" or req.scope == "write" then return P.local_id(), false end
   return nil, false
 end
@@ -702,7 +725,7 @@ function M.install(C)
     local row, why = M.register(b)
     if not row then return respond(400, { error = why, code = "bad_request" }) end
     return respond(201, row)
-  end, "owner: record a principal and its teams: {id, name?, email?, teams?}")
+  end, "owner: record a principal, its teams and whether it may act: {id, name?, email?, teams?, suspended?, expires_at?}")
 
   C.route("POST", "/team/invites", function(req)
     local no = owner_only(req); if no then return no end

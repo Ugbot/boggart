@@ -179,10 +179,12 @@ local function suite(target, label)
       for _, e in ipairs(events) do if e.kind == 'open' and e.token_id == 'tok1' then return true end end
     end, 'scoped open carries req.token_id')
     local other = client(target, '/ws', auth .. UPGRADE)
+    assert(table.concat(server:open_tokens(), ' ') == 'tok1', label .. ': the token with a socket open is named, once')
     revoked.tok1 = true
     assert(server:ws_revoke('tok1') == 1, label .. ': revoke closes exactly the scoped socket')
     assert(scoped.close_code('revoke') == 1008, label .. ': revoked token is 1008')
     await(function() return scoped.closed end, 'revoked socket closed')
+    assert(#server:open_tokens() == 0, label .. ': and then no longer')
     assert(server:ws_clients() == 1, label .. ': the listener-token socket survives')
     other.send(frame(8, string.pack('>I2', 1000))); other.close_code('other close')
     local again = client(target, '/ws?token=scoped-secret', UPGRADE)

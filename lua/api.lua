@@ -1615,12 +1615,13 @@ local function stream_async_once(body, on_text, w, on_think, rt, model, want_log
     -- its value is read in C and never enters this state.
     auth_key = cred and cred.key or nil,
     auth_secret = cred and cred.secret or nil,
+    auth_account = cred and cred.account or nil,
     -- These three tell C which credential to use and how to shape it. The key
     -- itself never comes back here: `key_slot` names a slot, and C refuses the
     -- pair unless the providers table registers that slot for this host. See
     -- boggart_auth_header_for in src/lauth.c.
     wire = rt and rt.wire or nil,
-    key_slot = rt and rt.key_slot or nil,
+    key_slot = cred and cred.slot or rt and rt.key_slot or nil,
     auth_style = rt and rt.auth or nil,
     body = body, timeout = tmo.total, idle_timeout = tmo.idle,
     connect_timeout = tmo.connect,

@@ -110,6 +110,8 @@ function M.tier(s)
   if okl and me == sig.principal and me:match("^human:") and own_key(me, sig.key) then
     return "own", "signed by you"
   end
+  local okr, barred = pcall(function() return require("principals").refused(sig.principal) end)
+  if not okr or barred then return "registry", "signed by " .. sig.principal .. ", who may not vouch for it: " .. tostring(barred) end
   return "crew", "signed by " .. sig.principal
 end
 
@@ -279,6 +281,8 @@ function M.person()
     return E("person_required", "an agent or a tool call cannot do this; a person does")
   end
   local who = require("principals").acting()
+  local barred = require("principals").refused(who)
+  if barred then return E("person_required", barred) end
   if type(who) ~= "string" or not who:match("^human:") then
     return E("person_required", tostring(who) .. " is not a person")
   end

@@ -83,6 +83,8 @@ function M.box_key(principal)
   if not M.can_travel() then return nil, "this build cannot carry team secrets" end
   local id = require("principals").normalize(principal)
   if not id then return nil, "not a principal id" end
+  local barred = require("principals").refused(id)
+  if barred then return nil, barred end
   return auth_c().box_key(id)
 end
 
@@ -107,6 +109,8 @@ function M.open(principal, it)
   if not M.can_travel() then return nil, "this build cannot carry team secrets" end
   local id = require("principals").normalize(principal)
   if not id then return nil, "not a principal id" end
+  local barred = require("principals").refused(id)
+  if barred then return nil, barred end
   if type(it) ~= "table" or type(it.name) ~= "string" or type(it.blob) ~= "string" then
     return nil, "a delivered secret is {name, teams, blob}"
   end

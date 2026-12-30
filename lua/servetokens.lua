@@ -285,9 +285,26 @@ local function load_cached()
   return list
 end
 
+-- Whose a token or an invitation is may not act any more (principals.refused).
+local function refused(r)
+  local P = require("principals")
+  local who = r.principal or type(r.invite) == "table" and r.invite.principal or P.resolve("token", r.id)
+  return who and P.refused(who) or nil
+end
+
+-- live(id) -> bool: is this token still good? For a connection that was opened
+-- with it and is still open.
+function M.live(id)
+  for _, r in ipairs(load_cached()) do
+    if r.id == id then return not (r.expires_at and r.expires_at <= os.time() or refused(r)) end
+  end
+  return false
+end
+
 -- verify(bearer) -> id, scope | nil. Called by the C listener for any bearer
 -- that is not the listener's own token. Every record is compared (no early
--- exit on a match), and an expired pairing code is not accepted.
+-- exit on a match). One past its expiry is not accepted, nor one that belongs
+-- to a principal who is suspended or expired.
 function M.verify(bearer)
   if type(bearer) ~= "string" or bearer == "" then return nil end
   local h = sha256(bearer)
@@ -297,8 +314,9 @@ function M.verify(bearer)
     if ct_equal(r.hash, h) and not hit then hit = r end
   end
   if not hit then return nil end
+  if hit.expires_at and hit.expires_at <= now or refused(hit) then return nil end
   if hit.kind == "pair" or hit.kind == "invite" then
-    if (hit.expires_at or 0) <= now then return nil end
+    if not hit.expires_at then return nil end
     return hit.id, hit.kind
   end
   if not M.TOKEN_SCOPES[hit.scope] then return nil end
@@ -437,7 +455,9 @@ function M.cli(args)
       local out = {}
       for _, r in ipairs(list) do
         out[#out + 1] = string.format("%-14s %-6s %-5s %s%s", r.id, r.kind, r.kind == "pair" and r.grants or r.scope,
-          os.date("!%Y-%m-%dT%H:%M:%SZ", r.created_at or 0), r.label and ("  " .. r.label) or "")
+          os.date("!%Y-%m-%dT%H:%M:%SZ", r.created_at or 0), (r.label and ("  " .. r.label) or "")
+            .. (r.principal and "  " .. r.principal or "")
+            .. (r.kind == "token" and r.expires_at and os.date("!  until %Y-%m-%dT%H:%M:%SZ", r.expires_at) or ""))
       end
       return table.concat(out, "\n"), 0
     elseif sub == "rm" or sub == "revoke" then

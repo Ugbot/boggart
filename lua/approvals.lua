@@ -629,6 +629,14 @@ function M.decide(id, decision, by, scope)
     return nil, "bad_request", "`scope` goes with always or block"
   end
   by = by or M.decider()
+  -- An answer lets an agent's call through, so it is a person's to give: not
+  -- one from an agent's own key, or from anyone who may not act.
+  local who = require("principals")
+  if who.kind_of(by.principal) == "agent" and by.token then
+    return nil, "forbidden", "an agent's key cannot answer an approval; a person does"
+  end
+  local barred = who.refused(by.principal)
+  if barred then return nil, "forbidden", barred end
   local P = perm()
   local rec = P.pending[id]
   if rec then
@@ -890,7 +898,7 @@ end
 local function respond(status, body)
   return status, json.encode(body), { content_type = "application/json" }
 end
-local STATUS = { bad_request = 400, unsupported_decision = 400, stale_request = 409, unsupported = 501 }
+local STATUS = { bad_request = 400, forbidden = 403, unsupported_decision = 400, stale_request = 409, unsupported = 501 }
 
 function M.install(C)
   enqueue_replay = function(row) return C.enqueue_replay(row) end

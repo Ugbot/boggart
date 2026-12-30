@@ -2930,7 +2930,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "owner: record a principal and its teams: {id, name?, email?, teams?}",
+        "summary": "owner: record a principal, its teams and whether it may act: {id, name?, email?, teams?, suspended?, expires_at?}",
         "tags": [
           "team"
         ]

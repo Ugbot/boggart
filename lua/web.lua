@@ -316,6 +316,8 @@ end
 -- One request, no redirects followed. -> status, body, info | nil, err
 function M.request(spec)
   if not (http and http.begin) then return nil, "http unavailable" end
+  local oka, awhy = require("provideraccounts").attach(spec)
+  if not oka then return nil, awhy end
   local ok, req = pcall(http.begin, spec)
   if not ok then return nil, tostring(req) end
   local status, body = wait(req)

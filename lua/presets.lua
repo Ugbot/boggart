@@ -159,9 +159,11 @@ function M.check(p)
   local base = url:gsub("/+$", ""):gsub("/chat/completions$", ""):gsub("/responses$", "")
     :gsub("/messages$", ""):gsub("/v1$", "")
   local wire = p.wire or "anthropic"
-  local ok, status, body = pcall(http.request, { url = base .. "/v1/models", method = "GET",
-    timeout = M.PROBE_S, auth = true, wire = wire,
-    headers = wire == "anthropic" and { "anthropic-version: 2023-06-01" } or nil })
+  local req = { url = base .. "/v1/models", method = "GET", timeout = M.PROBE_S, auth = true, wire = wire,
+    headers = wire == "anthropic" and { "anthropic-version: 2023-06-01" } or nil }
+  local oka, awhy = require("provideraccounts").attach(req)
+  if not oka then return nil, awhy end
+  local ok, status, body = pcall(http.request, req)
   if not ok or not status then return nil, "no answer from " .. url end
   local is_local = require("toolsearch").is_local(url)
   if status ~= 200 and not is_local then return true end

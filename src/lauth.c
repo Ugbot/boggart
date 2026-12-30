@@ -41,6 +41,7 @@
  * write is allowed that would replace the sealed values with a file the old
  * key can no longer recover. See "the sealed store" below.
  */
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -192,6 +193,14 @@ static int secret_name_ok(const char *n) {
       return 0;
   }
   return 1;
+}
+
+/* The key of a provider account (lua/provideraccounts.lua) is kept as a named
+ * or team secret under this prefix. It goes to a model request made for that
+ * account and nowhere else: not to a server's env, a header line or an API
+ * tool that spells its name. */
+static int account_name(const char *n) {
+  return n && strncmp(n, "PROVIDER_ACCOUNT_", 17) == 0;
 }
 
 static char *secret_slot(const char *name, int create) {
@@ -1282,15 +1291,37 @@ static const char *header_for_locked(const char *url, const char *wire,
  * here so its value still never enters Lua. Neither the slot registry nor
  * <PROVIDER>_API_KEY nor the stored key is consulted: the provider has already
  * decided, and an exclusive provider must not be second-guessed by the
- * environment. NULL when the secret does not exist or the key is unusable. */
-const char *boggart_auth_header_with(const char *key, const char *secret,
+ * environment. NULL when the secret does not exist or the key is unusable.
+ *
+ * `account` is not NULL for a provider account's key: "" for a principal's own,
+ * else the teams of the principal asking, which must meet the shared key's.
+ * `slot` is then the provider, and as with a stored key its hosts are the
+ * registry's: a route somebody wrote does not take the key anywhere else. */
+static int account_goes_to(const char *secret, const char *slot, const char *url) {
+  if (!slot || !*slot || !url || !*url) return 0;
+  const char *p = secret + 17;
+  for (const char *s = slot; *s; s++, p++) {
+    int c = (unsigned char)*s;
+    if (*p != (isalnum(c) ? toupper(c) : '_')) return 0;
+  }
+  char host[256];
+  host_of(url, host, sizeof(host));
+  return *p == '_' && slot_registered_for_host(slot, host);
+}
+const char *boggart_auth_header_with(const char *key, const char *secret, const char *account,
+                                     const char *url, const char *slot,
                                      const char *wire, const char *style) {
   AUTH_LOCK();
   const char *h = NULL;
   if (secret && *secret) {
-    if (secret_name_ok(secret)) {
+    if (secret_name_ok(secret) && account_name(secret) == (account != NULL)
+        && (!account || account_goes_to(secret, slot, url))) {
       auth_load();
-      const char *v = secret_slot(secret, 0);
+      const char *v = NULL;
+      if (account && *account) {
+        int i = tsecret_index(secret, 0);
+        if (i >= 0 && teams_meet(g_tsecrets[i].teams, account)) v = g_tsecrets[i].value;
+      } else v = secret_slot(secret, 0);
       if (v && v[0]) h = format_header(v, wire, style);
     }
   } else {
@@ -1313,7 +1344,7 @@ int boggart_auth_value(const char *key, const char *secret, const char *url,
   const char *v = NULL;
   AUTH_LOCK();
   if (secret && *secret) {
-    if (secret_name_ok(secret)) { auth_load(); v = secret_slot(secret, 0); }
+    if (secret_name_ok(secret) && !account_name(secret)) { auth_load(); v = secret_slot(secret, 0); }
   } else if (key && *key) {
     v = key;
   } else if (slot && *slot) {
@@ -1485,7 +1516,6 @@ static int l_masked(lua_State *L) {
   return 3;
 }
 
-/* auth.provider() -> the provider name the current endpoint resolves to. */
 /* auth.provider([url]) -> the provider that url belongs to; without one, the
  * configured endpoint's. */
 static int l_provider(lua_State *L) {
@@ -1543,7 +1573,7 @@ static int l_path(lua_State *L) {
  * fits, else 0 (out is then ""). */
 int boggart_auth_secret(const char *name, char *out, size_t n) {
   if (n) out[0] = '\0';
-  if (!secret_name_ok(name) || n == 0) return 0;
+  if (!secret_name_ok(name) || account_name(name) || n == 0) return 0;
   int found = 0;
   AUTH_LOCK();
   auth_load();
@@ -1642,7 +1672,7 @@ static int l_secret_names(lua_State *L) {
  * error that says what it missed); -1 when there is no such team secret. */
 int boggart_auth_team_secret(const char *name, const char *member_teams, char *out, size_t n) {
   if (n) out[0] = '\0';
-  if (!secret_name_ok(name) || n == 0) return -1;
+  if (!secret_name_ok(name) || account_name(name) || n == 0) return -1;
   int rc = -1;
   AUTH_LOCK();
   auth_load();

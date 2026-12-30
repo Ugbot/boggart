@@ -60,7 +60,9 @@ breaking change gets a new version string, documented here.
   (`403`, like any scoped client); a pairing code opens nothing but
   `POST /pair`. `boggart serve tokens [list] [--json]` lists ids and scopes,
   never a secret, and `boggart serve tokens rm <id>` revokes one: its next
-  request is `401`, other tokens keep working. Tokens are kept in
+  request is `401`, a socket or event stream it has open is closed within two
+  seconds, and other tokens keep working. An agent can have [a token of its
+  own](team.md#an-agents-key). Tokens are kept in
   `$BOGGART_HOME/serve/tokens.json` (0600) as SHA-256 hashes, compared in
   constant time, re-read whenever the file changes, changed by one process at a
   time (`tokens.lock` beside it), and never logged or

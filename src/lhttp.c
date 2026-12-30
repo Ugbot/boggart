@@ -53,8 +53,10 @@ const char *boggart_auth_header(void);
 const char *boggart_auth_header_for(const char *url, const char *wire,
                                     const char *slot, const char *style);
 /* A credential chosen for this one request by a credential provider: the key
- * itself (auth_key) or the name of a sealed secret (auth_secret). */
-const char *boggart_auth_header_with(const char *key, const char *secret,
+ * itself (auth_key) or the name of a sealed secret (auth_secret), which with
+ * auth_account is that of key_slot's account (lua/provideraccounts.lua). */
+const char *boggart_auth_header_with(const char *key, const char *secret, const char *account,
+                                     const char *url, const char *slot,
                                      const char *wire, const char *style);
 
 #include "lua.h"
@@ -231,7 +233,12 @@ static const char *request_auth_header(lua_State *L) {
   lua_getfield(L, 1, "auth_style");
   const char *astyle = lua_tostring(L, -1);
   if (akey || asecret) {
-    ah = boggart_auth_header_with(akey, asecret, awire, astyle);
+    lua_getfield(L, 1, "auth_account");
+    const char *account = lua_tostring(L, -1);
+    lua_getfield(L, 1, "url");
+    const char *aurl = lua_tostring(L, -1);
+    lua_getfield(L, 1, "key_slot");
+    ah = boggart_auth_header_with(akey, asecret, account, aurl, lua_tostring(L, -1), awire, astyle);
   } else {
     lua_getfield(L, 1, "auth");
     if (lua_toboolean(L, -1)) {

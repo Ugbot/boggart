@@ -336,6 +336,8 @@ function M.on_event(team, ev, bot_user)
       .. "principals.bind(\"slack\", \"" .. team .. ":" .. user .. "\", \"human:<you>\")")
     return "refused: unbound user"
   end
+  local barred = P().refused(who)
+  if barred then M.post(channel, root, "cannot: " .. barred); return "refused: " .. barred end
   local text = strip_mentions(ev.text)
   local acmd = approval_command(text)
   if acmd then
@@ -349,6 +351,8 @@ function M.on_event(team, ev, bot_user)
   end
   if text == "" then return "ignored" end
   local bot = M.bot_principal(team, bot_user)
+  barred = P().refused(bot)
+  if barred then M.post(channel, root, "cannot start: " .. barred); return "refused: " .. barred end
   local nsid, why = open_session(team, channel, root, bot)
   if not nsid then
     M.post(channel, root, "cannot start: " .. tostring(why))
@@ -401,6 +405,8 @@ function M.on_action(p)
       .. "principals.bind(\"slack\", \"" .. team .. ":" .. user .. "\", \"human:<you>\")")
     return "refused: unbound user"
   end
+  local barred = P().refused(who)
+  if barred then M.post(channel, root, "cannot: " .. barred); return "refused: " .. barred end
   if verb == "accept" then
     local said = answer_handoff({ verb = "accept", id = act.value, text = "" }, who, M.session_of(team, channel, root))
     M.post(channel, root, said)

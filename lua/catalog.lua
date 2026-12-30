@@ -306,13 +306,16 @@ function M.refresh(name)
   -- The Messages API's own catalog wants its version header like every other
   -- call on that wire (src/lauth.c adds the key, not this).
   local headers = (p.wire == "anthropic") and { "anthropic-version: 2023-06-01" } or nil
-  local okr, status, body = pcall(http.request, {
+  local req = {
     url = p.catalog_url, method = "GET", timeout = 30, headers = headers,
     -- Some catalogs are public; sending the key when we have one is harmless
     -- and required by the ones that are not. C decides whether a key exists
     -- and whether it may go to this host.
     auth = true, key_slot = p.key_slot or p.name, auth_style = p.auth,
-  })
+  }
+  local oka, awhy = require("provideraccounts").attach(req)
+  if not oka then return nil, awhy end
+  local okr, status, body = pcall(http.request, req)
   if not okr then return nil, "request failed: " .. tostring(status) end
   if status ~= 200 then return nil, string.format("%s answered %s", name, tostring(status)) end
   -- OpenRouter's ids are already "vendor/model"; prefix them with the provider

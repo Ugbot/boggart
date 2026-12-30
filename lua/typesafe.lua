@@ -139,12 +139,15 @@ end
 
 local function request(method, url, body, timeout)
   if not (http and http.begin) then return nil, err("transport", "http unavailable") end
-  local okb, req = pcall(http.begin, {
+  local r = {
     url = url, method = method,
     headers = { "content-type: application/json", "accept: application/json" },
     auth = true, key_slot = "typesafe", auth_style = "bearer",
     body = body, timeout = timeout or M.TIMEOUT,
-  })
+  }
+  local oka, awhy = require("provideraccounts").attach(r)
+  if not oka then return nil, err("auth", awhy) end
+  local okb, req = pcall(http.begin, r)
   if not okb then return nil, err("transport", tostring(req)) end
   local status, raw = wait(req)
   local info = req.info and req:info() or nil

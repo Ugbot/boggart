@@ -9,8 +9,10 @@
 -- Resolution of "who is acting now", most specific first:
 --   1. the swarm actor running this turn (bog.current_agent, a session id):
 --      that session's principal;
---   2. the active session's principal;
---   3. the local principal: BOGGART_PRINCIPAL, else the setting
+--   2. the one a request or a code-mode run came from: the principal bound to
+--      the token it was made with (principals.with, invoke.turn);
+--   3. the active session's principal;
+--   4. the local principal: BOGGART_PRINCIPAL, else the setting
 --      config.principal, else the OS user (bound on the `local` surface).
 -- Without an open store the id is still answered, just not recorded.
 local M = {}
@@ -65,16 +67,78 @@ function M.get(id)
   local c = db()
   id = M.normalize(id)
   if not (c and id) then return nil end
-  return c:query("SELECT id,kind,name,email,created,updated FROM principals WHERE id=?", { id })[1]
+  return c:query("SELECT id,kind,name,email,created,updated,suspended_at,expires_at FROM principals WHERE id=?", { id })[1]
 end
 
 function M.list(kind)
   local c = db()
   if not c then return {} end
   if kind then
-    return c:query("SELECT id,kind,name,email,created,updated FROM principals WHERE kind=? ORDER BY id", { kind })
+    return c:query("SELECT id,kind,name,email,created,updated,suspended_at,expires_at FROM principals WHERE kind=? ORDER BY id", { kind })
   end
-  return c:query("SELECT id,kind,name,email,created,updated FROM principals ORDER BY id")
+  return c:query("SELECT id,kind,name,email,created,updated,suspended_at,expires_at FROM principals ORDER BY id")
+end
+
+-- ---- standing (BBONE-150) --------------------------------------------------------
+-- A principal may act until it is suspended or its time is up. refused() is
+-- the one question; docs/team.md#suspend-and-expiry lists who asks it.
+
+-- refused(id) -> nil | why. A principal nobody recorded is not refused; one
+-- whose row cannot be read is.
+function M.refused(id)
+  local c = db()
+  id = M.normalize(id)
+  if not (c and id) then return nil end
+  local ok, row = pcall(function()
+    return c:query("SELECT suspended_at,expires_at FROM principals WHERE id=?", { id })[1] or false
+  end)
+  if not ok then return id .. " cannot be checked: the store did not answer" end
+  if not row then return nil end
+  if row.suspended_at then return id .. " is suspended" end
+  if row.expires_at and row.expires_at <= now() then
+    return id .. " expired at " .. os.date("!%Y-%m-%dT%H:%M:%SZ", row.expires_at)
+  end
+  return nil
+end
+
+-- Is there anyone refused() could refuse, now or later?
+function M.any_refusable()
+  local c = db()
+  if not c then return false end
+  local ok, any = pcall(function()
+    return c:query("SELECT 1 AS n FROM principals WHERE suspended_at IS NOT NULL OR expires_at IS NOT NULL LIMIT 1")[1] or false
+  end)
+  return not ok or any ~= false
+end
+
+-- barred() -> nil | why the one acting now is refused. Asked at every call, so
+-- a store where nobody is suspended or expires answers with one small query.
+function M.barred()
+  if not M.any_refusable() then return nil end
+  return M.refused(M.acting())
+end
+
+-- This machine's person cannot be shut out of it here: whoever could undo that
+-- would be the one shut out.
+local function standing(id, set, value)
+  local c = db()
+  local pid = M.normalize(id)
+  if not c then return nil, "store not open" end
+  if not pid then return nil, "not a principal id" end
+  if not M.get(pid) then return nil, "no principal " .. pid end
+  if value and pid == M.local_id() then return nil, pid .. " is this machine's own principal" end
+  c:run("UPDATE principals SET " .. set .. "=NULLIF(?,0), updated=? WHERE id=?", { value or 0, now(), pid })
+  return M.get(pid)
+end
+
+-- suspend(id) / resume(id) -> row | nil, why. At once, everywhere, until resumed.
+function M.suspend(id) return standing(id, "suspended_at", now()) end
+function M.resume(id) return standing(id, "suspended_at", nil) end
+-- expire(id, at) -> row | nil, why. `at` in epoch seconds; nil: no end.
+function M.expire(id, at)
+  at = at and math.tointeger(tonumber(at))
+  if at and at < 1 then return nil, "not a time" end
+  return standing(id, "expires_at", at)
 end
 
 -- ---- surface bindings ----------------------------------------------------------
@@ -162,6 +226,30 @@ function M.agent(name, sponsor)
   return id
 end
 
+-- ---- keys (BBONE-150) ------------------------------------------------------------
+-- key(agent, {scope?, ttl_s?, label?}) -> secret, record | nil, why. A key of
+-- `boggart serve` that is this agent's: a token of the serve's store
+-- (lua/servetokens.lua) bound to it, so what is done with the key is done as the
+-- agent, and stops with it. The secret is in this one answer and nowhere else.
+M.KEY_SCOPES = { read = true, write = true, team = true }
+M.KEY_TTL_MAX = 366 * 24 * 3600
+function M.key(agent_id, o)
+  o = o or {}
+  local id = M.normalize(agent_id, "agent")
+  if M.kind_of(id) ~= "agent" then return nil, "a key is an agent's; a person pairs (boggart serve pair) or joins a hub" end
+  if not M.get(id) then return nil, "no principal " .. id end
+  if M.refused(id) then return nil, M.refused(id) end
+  local scope = o.scope or "read"
+  if not M.KEY_SCOPES[scope] then return nil, "a key's scope is read, write or team" end
+  local ttl = o.ttl_s and math.tointeger(tonumber(o.ttl_s))
+  if o.ttl_s and not (ttl and ttl >= 1 and ttl <= M.KEY_TTL_MAX) then return nil, "a key lasts from a second to a year" end
+  local secret, rec = require("servetokens").mint(scope, o.label or ("key of " .. id),
+    { principal = id, expires_at = ttl and now() + ttl or nil })
+  if not secret then return nil, rec end
+  M.bind("token", rec.id, id)
+  return secret, rec
+end
+
 -- ---- who is acting -----------------------------------------------------------------
 local function os_user()
   return os.getenv("USER") or os.getenv("USERNAME") or os.getenv("LOGNAME") or "local"
@@ -200,8 +288,26 @@ function M.of_session(sid)
   return row and row.principal or nil
 end
 
+-- with(id, fn, ...) -> fn's results: `id` acts while fn runs, which does not
+-- yield. nil id: just fn.
+local standin
+function M.with(id, fn, ...)
+  if not id then return fn(...) end
+  local was = standin
+  standin = id
+  local res = table.pack(pcall(fn, ...))
+  standin = was
+  if not res[1] then error(res[2], 0) end
+  return table.unpack(res, 2, res.n)
+end
+-- act_as(id): in a state that works for one agent's turn (lua/workers.lua)
+function M.act_as(id) standin = id end
+
 function M.acting()
   local p = bog and bog.current_agent and M.of_session(bog.current_agent)
+  if p then return p end
+  local turn = require("invoke").turn()
+  p = turn and turn.principal or standin
   if p then return p end
   local s = bog and bog.active_session and bog.active_session()
   p = s and s.id and M.of_session(s.id)

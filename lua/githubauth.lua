@@ -31,7 +31,8 @@ M.TIMEOUT = 15
 
 local USAGE = [[usage: boggart auth github [--host HOST]   read a token from stdin, check it, store it
        boggart auth github --status        the stored login, or the gh fallback
-       boggart auth github --logout        forget the stored token]]
+       boggart auth github --logout        forget the stored token
+       boggart auth account ...            whose key a model provider is used with]]
 
 -- The API base for a host: github.com is api.github.com, an Enterprise host
 -- serves the API under /api/v3.
@@ -119,10 +120,10 @@ function M.status()
   return "none"
 end
 
-local function read_token()
+local function read_token(what)
   local tty = term and term.istty and term.istty()
   if tty then
-    io.stderr:write("GitHub token (input hidden): "); io.stderr:flush()
+    io.stderr:write(what or "GitHub token", " (input hidden): "); io.stderr:flush()
     os.execute("stty -echo 2>/dev/null")
   end
   local line = io.stdin:read("l")
@@ -136,6 +137,7 @@ function M.cli(args)
   for _, a in ipairs(args) do
     if a == "-h" or a == "--help" then return USAGE, 0 end
   end
+  if args[1] == "account" then return require("provideraccounts").cli({ table.unpack(args, 2) }, read_token) end
   if args[1] ~= "github" then return USAGE, 2 end
   local host, mode = nil, "login"
   local i = 2

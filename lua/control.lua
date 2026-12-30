@@ -358,7 +358,10 @@ local function dispatch(req)
         end
         local route_was = M.in_route
         M.in_route = r.method .. " " .. r.pattern:sub(2, -2)
-        local okc,result,why=pcall(invocation.call,client_context,id,{req=req,captures=caps,slot=slot_id},{registry=route_registry,
+        -- a token bound to a principal acts as it, not as the serve's person
+        local P=require("principals")
+        local okc,result,why=pcall(P.with,req.token_id and P.resolve("token",req.token_id),
+          invocation.call,client_context,id,{req=req,captures=caps,slot=slot_id},{registry=route_registry,
           observed_input={method=req.method,path=req.path,bytes=req.body and #req.body or 0}})
         M.in_route = route_was
         if slot_id then withheld[slot_id] = nil end
@@ -1560,6 +1563,8 @@ require('terminal.routes').install(M)
 require('bmux.server').install(M)
 require('bmux.agentserver').install(M)
 
+M.TOKEN_LOOK_MS = 2000       -- how often an open connection's token is looked at again
+
 function M.start(opts)
   opts = opts or {}
   if M.server then return M.server end
@@ -1655,6 +1660,19 @@ function M.start(opts)
   require("threadapi").start({ auto_cleanup = opts.auto_cleanup })
   install_bridge()
   require("approvals").start()
+  -- A socket or an event stream outlives the request that was checked. When its
+  -- token is revoked, or is a principal's that may no longer act, it ends too.
+  local looks = require("uv").new_timer()
+  looks:unref()
+  looks:start(M.TOKEN_LOOK_MS, M.TOKEN_LOOK_MS, function()
+    pcall(function()
+      for _, id in ipairs(srv:open_tokens()) do
+        local okl, live = pcall(require("servetokens").live, id)
+        if not (okl and live) and not require("teamhub").streams_to(id) then srv:ws_revoke(id) end
+      end
+    end)
+  end)
+  M.token_looks = looks
   -- A generated TCP token is the only key to this listener: write it where a
   -- local client can read it (0600 in a 0700 directory) and remove it on stop.
   -- A token the caller supplied is theirs to keep, and a unix socket needs none.
@@ -1744,6 +1762,7 @@ function M.stop()
   if M.terminals then M.terminals:shutdown();M.terminals=nil end
   M.layout=nil
   if M.presets_watch then M.presets_watch:close(); M.presets_watch = nil end
+  if M.token_looks then M.token_looks:close(); M.token_looks = nil end
   M.server:stop()
   M.server, client_token, client_context = nil, nil, nil
   M.stopping, M.served_url = false, nil

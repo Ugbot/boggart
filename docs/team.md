@@ -19,6 +19,8 @@ carries all of it between machines over HTTP. Team artifacts and the
 |---|---|---|---|
 | principals, surface bindings, sponsorship | `lua/principals.lua` | `tests/principals.lua` | BTEAM-7 done |
 | attribution columns, agent commit authorship | `lua/principals.lua`, `lua/ship.lua`, `lua/trailers.lua` | `tests/principals.lua` | BTEAM-8 built, BTEAM-10 done (see [attribution](#attribution)) |
+| suspend, expiry, an agent's keys | `lua/principals.lua`, `lua/principalcli.lua` | `tests/principal_standing.lua` | BBONE-150 (see [suspend and expiry](#suspend-and-expiry)) |
+| provider accounts | `lua/provideraccounts.lua`, `src/lauth.c` | `tests/provider_accounts.lua` | BBONE-150 (see [provider accounts](#provider-accounts)) |
 | the moot artifact and its file/git binding | `lua/moot.lua`, [moot.md](moot.md) | `tests/moot.lua` | BTEAM-9, BTEAM-17 done |
 | signed moot versions, checked at read and on push | `lua/moot.lua`, [moot.md](moot.md#signatures) | `tests/moot.lua` | BTEAM-78 |
 | teams and the access rule | `lua/access.lua` | `tests/access.lua`, `tests/mcp_teams.lua` | BTEAM-70 done, BTEAM-72 done |
@@ -112,6 +114,91 @@ uses the repository's `user.email`.
 The other ways an agent's work is committed follow the same rule: a coding
 job (`runjob`, the job's session), a worktree child (its own session) and a
 thread's `commit` verb (the thread's session).
+
+### Suspend and expiry
+
+A principal may act until it is suspended or its time is up:
+
+```sh
+boggart team principal                       # who is here, and who may act
+boggart team principal suspend agent:ci      # at once, until it is resumed
+boggart team principal resume agent:ci
+boggart team principal expire agent:ci 30d   # or a date, or never
+```
+
+On a hub the owner can do the same with `POST /team/principals`. Only a
+person can: an agent's tool call or shell is refused. The principal of the
+machine itself cannot be suspended there, since nobody would be left to
+resume it.
+
+One that is suspended or expired is refused wherever a principal is checked.
+Each of these asks `principals.refused(id)`:
+
+| where | what happens |
+|---|---|
+| a serve token, a pairing or an invitation bound to it | 401, as for a token that was removed |
+| a socket or an event stream its token opened | closed within two seconds |
+| a tool call, on any thread, and each call of a code-mode program | refused, with the reason |
+| a model request, and any other made with a provider's key (an image, a search) | refused before it is sent |
+| starting an agent as it | refused |
+| [the access rule](#teams), so skills, tools, MCP servers and team artifacts | it is in no team, and sees nothing that has an owner |
+| [team secrets](#team-secrets) | none reach it, on this machine or by sync |
+| [handoffs](#handoffs) | it can neither hand off, nor be handed to, nor answer |
+| [the hub](#the-hub): sync, invitations, sessions it shared | nothing in, nothing out; its shares end |
+| an approval | it cannot answer one |
+| Slack | its messages and buttons are refused, and so is a bot that is it |
+| [trust in a signer](extensions.md#trust-what-a-pack-may-do) | a pack it signed counts as one from a stranger |
+
+What it does not do: a member keeps the copies already on its own machine;
+work it did keeps its name; and suspending a person leaves the agents that
+person answers for as they are.
+
+### An agent's key
+
+An agent that reaches `boggart serve` from outside, a CI job or a script, can
+have a key of its own:
+
+```sh
+boggart team principal add agent:ci
+boggart team principal key agent:ci --out ci.key --scope write --ttl 30d
+```
+
+The key goes to a new file only you can read, and is not shown. It is a
+[serve token](control-surfaces.md) bound to the agent: a session it starts is
+the agent's, the access rule and the provider account are the agent's, and it
+stops when the agent is suspended or expires. It answers no approvals,
+whatever its scope: a person does. `boggart serve tokens` lists keys and
+`boggart serve tokens rm ID` ends one.
+
+### Provider accounts
+
+A model provider has one key for the machine, and every session uses it. An
+account changes whose key a request is made with:
+
+```sh
+boggart auth account set anthropic individual
+boggart auth account key anthropic --for agent:ci < ci-anthropic.key
+boggart auth account set openai shared --teams eng
+boggart auth account key openai < eng-openai.key
+boggart auth account set deepseek none
+boggart auth account                          # who has a key, never the key
+```
+
+| account | the key |
+|---|---|
+| `none` | none is sent, though there may be one |
+| `individual` | the principal's own; one that has none is refused, and does not fall back to the machine's |
+| `shared --teams a,b` | the teams' key, for a principal in one of them; anyone else is refused |
+| `shared` | the machine's, as without an account |
+
+The principal is the one whose session it is, so a named agent uses its own
+key and not that of the person who started it. A [credential
+provider](extending.md) that an extension registered decides before the
+accounts do. Keys are sealed in the credential store and read there in C as
+the request is made: an MCP server or an API tool that names one gets
+nothing. A key shared by teams is a [team secret](#team-secrets), so it
+reaches members' machines on sync; the setting does not, and each machine
+sets its own.
 
 ## Teams
 
@@ -340,8 +427,8 @@ show`; the skill does not load, and the role is narrower there by what it gave.
 | route | who | |
 |---|---|---|
 | `GET /team/whoami` | any key | `{principal, owner, teams}` |
-| `GET /team/principals` | any key | the registry: `{id, kind, name, teams}` |
-| `POST /team/principals` | owner | `{id, name?, email?, teams?}` |
+| `GET /team/principals` | any key | the registry: `{id, kind, name, teams, expires_at?, refused?}` |
+| `POST /team/principals` | owner | `{id, name?, email?, teams?, suspended?, expires_at?}` |
 | `POST /team/invites` | owner | `{principal, teams?, ttl_s?, url?}` -> `{code, url, expires_at}` |
 | `POST /team/join` | an invitation | -> `{token, id, principal, teams}`, once |
 | `GET /team/artifacts` | any key | `?since= ?limit=` -> `{versions:[{seq, scope, art}], watermark, more}` |
