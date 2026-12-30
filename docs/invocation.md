@@ -88,7 +88,15 @@ Observation arguments are copies. After a yielding approval, live policy and
 resource identities are rechecked immediately before reservation/dispatch. A
 changed registry entry/runner is refused with `capability_changed`. Authorization uses the distinct
 `tool:authorize` query: any veto denies, and throwing or over-budget authorizers
-fail closed. **Migration:** veto handlers formerly registered on `tool:before`
+fail closed. A turn on a worker thread (`workers.coordinator`: a serve turn, a
+spawned child) asks the main thread's handlers too, once per call and under the
+owning session's id, so a policy registered there holds for it; a handler
+loaded from `lua/events/` is also loaded, and asked, on the worker. The pools
+(`workers.agents`, `workers.map`, `workers.jobs`) ask them the same way, under
+the id of the session that started the batch. Bare workers (`worker.spawn`,
+`workers.actor`) do not: the main thread may be blocked in their `join`, so
+code run there sees only handlers loaded from files. An authorizer that keeps
+failing stays registered and keeps refusing. **Migration:** veto handlers formerly registered on `tool:before`
 must move to `tool:authorize`; `tool:before` is now observation only. Ordinary
 observers need no changes. Terminal observers retain the invocation's authority;
 a failed invocation cannot start new effects from terminal callbacks.

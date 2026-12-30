@@ -199,6 +199,91 @@ bog.tools.registry["mcp__fixture__drop_reviewer"] = nil
 perm.state().tool_policy = {}
 perm.state().headless = nil
 
+-- ---- main's tool:authorize handlers bind a call on an actor ------------------
+-- A policy an extension registers here sees each call an actor makes, once,
+-- under the child's session, and its no (or its failure) refuses the call.
+local asked = {}
+local function policy(_, ev)
+  local tag = ev.input and ev.input.tag
+  asked[#asked + 1] = { name = ev.name, tag = tag, session = ev.session, on_main = bog.api.on_main_thread() }
+  if tag == "veto" then return { deny = true, reason = "house rule 7" } end
+  if tag == "raise" then error("broken policy") end
+end
+local authz = bog.events.on("tool:authorize", policy)
+local arec, zout = run_child({ task = 'call:probe:{"tag":"fine"} call:probe:{"tag":"veto"} call:probe:{"tag":"raise"}' })
+ok(zout:find("[PROBE-RAN fine actor]", 1, true), "a call the handler lets through runs on the actor (" .. zout .. ")")
+ok(not zout:find("PROBE-RAN veto", 1, true), "a call the handler denies does not run")
+ok(zout:find("house rule 7", 1, true), "and the child is told why")
+ok(not zout:find("PROBE-RAN raise", 1, true), "a handler that fails refuses the call")
+ok(#asked == 3 and asked[1].name == "probe" and asked[1].on_main,
+  "the handler was asked once per call, on main (" .. #asked .. ")")
+ok(asked[1] and tostring(asked[1].session) == tostring(arec.id),
+  "under the child's session (" .. tostring(asked[1] and asked[1].session) .. ")")
+-- a tool that runs on main is admitted there, and is still asked about once
+asked = {}
+bog.tools.register("mcp__fixture__there", { description = "fixture", effect = "read",
+  input_schema = { type = "object", properties = {} }, run = function() return "ran there" end })
+local _, tout = run_child({ task = 'call:mcp__fixture__there:{}' })
+ok(tout:find("[ran there]", 1, true) and #asked == 1, "a main-thread tool is asked about once ("
+  .. #asked .. ", " .. tout .. ")")
+bog.tools.registry["mcp__fixture__there"] = nil
+bog.events.off(authz)
+local _, uout = run_child({ task = 'call:probe:{"tag":"veto"}' })
+ok(uout:find("[PROBE-RAN veto actor]", 1, true), "once the handler is removed the call runs (" .. uout .. ")")
+
+-- ---- and a call on a pool worker (workers.map, workers.agents, workers.jobs) --
+do
+  local W = require("workers")
+  local POOLED = [[
+    if not bog.db then bog.store.open() end   -- as workers.agents does: a call's evidence goes there
+    bog.tools.register("pooled", { description = "fixture", effect = "read",
+      input_schema = { type = "object", properties = {} },
+      run = function(i) return "POOL-RAN " .. tostring(i.tag) end })
+    return function(tag) return bog.tools.run("pooled", { tag = tag }) end
+  ]]
+  asked = {}
+  authz = bog.events.on("tool:authorize", policy)
+  local function judged(how, got)
+    ok(got[1] == "POOL-RAN fine", how .. ": a call the handler lets through runs (" .. tostring(got[1]) .. ")")
+    ok(tostring(got[2]):find("house rule 7", 1, true), how .. ": one it denies does not (" .. tostring(got[2]) .. ")")
+    ok(tostring(got[3]):find("permission_error", 1, true), how .. ": nor one it fails on (" .. tostring(got[3]) .. ")")
+    ok(#asked == 3 and asked[1].on_main and asked[1].name == "pooled", how .. ": asked once per call, on main (" .. #asked .. ")")
+    asked = {}
+  end
+  local tags = { "fine", "veto", "raise" }
+  local owner = bog.session
+  bog.session = { id = 7171, messages = {} }
+  judged("map", (W.map(POOLED, tags, { slots = 2 })))
+  W.map(POOLED, { "fine" })
+  ok(asked[1] and asked[1].session == 7171, "under the id of the session that started the batch")
+  bog.session, asked = owner, {}
+  local on_sched
+  bog.sched.add(-7171, coroutine.create(function() on_sched = W.map(POOLED, tags, { slots = 3 }) end))
+  bog.sched.run()
+  judged("map on the scheduler", on_sched or {})
+
+  local pool = W.jobs({ slots = 2 })
+  local js = {}
+  for i, tag in ipairs(tags) do js[i] = pool:submit(POOLED, tag) end
+  ok(pool:wait_all(60), "the jobs finished")
+  local got = {}
+  for i, j in ipairs(js) do local _, v = j:result(); got[i] = v end
+  judged("jobs", got)
+  pool:close()
+  -- one worker, and more wake-ups than its ring holds while it waits for main
+  pool = W.jobs({ slots = 1 })
+  for _ = 1, 1500 do pool:submit(POOLED, "fine") end
+  ok(pool:wait_all(120), "answers reach a worker whose ring is full (" .. pool:stats().completed .. " of 1500)")
+  -- a stop while main has not answered refuses the call and joins
+  pool:submit(POOLED, "fine")
+  require("uv").sleep(50)
+  pool:close()
+  ok(pool:stats().slots == 1, "closing a pool with a question out does not hang")
+
+  bog.events.off(authz)
+  ok((W.map(POOLED, { "veto" }))[1] == "POOL-RAN veto", "with no handler the pool's calls run")
+end
+
 -- ---- swarm mode's coordinator turn on an actor -------------------------------
 local swarmmode = require("swarmmode")
 bog.thread.max_agents = 4

@@ -493,7 +493,8 @@ These are load-bearing; the pool must respect them:
      and a spawned child with a real model goes on an actor without
      `BOGGART_CHILD_ACTORS`. Every actor coordinator now asks main for what
      only main holds: its `model:request` hooks (a budget cap, a policy;
-     fail-closed) and its credential providers (`auth.add_credential_provider`,
+     fail-closed), its `tool:authorize` handlers (asked for each call the
+     actor admits, fail-closed) and its credential providers (`auth.add_credential_provider`,
      `auth.exclusive`) decide each request the actor makes; a profile's
      `base` link and a thread turn's `owns_mode` link cross with the chain
      (`invoke.portable`), so the process floor binds on the actor as it does

@@ -239,14 +239,16 @@ end
 -- A count hook also bounds a handler that loops without yielding. It composes
 -- with an existing tool/workflow hook and restores that enclosing hook on exit,
 -- so callback isolation cannot remove the caller's execution budget.
-local function report(h, err, co)
+-- keep: a gate's handler (fail_closed) is never dropped for failing: each
+-- failure refuses its call, and without the handler the calls would go through.
+local function report(h, err, co, keep)
   local msg = tostring(err)
   if not (type(err) == "table" and err.boggart_error) then
     msg = msg .. "\n" .. debug.traceback(co, nil, 1)
   end
   h.errors = h.errors + 1
   local why = string.format("event handler #%d (%s) failed: %s", h.id, h.pattern, msg)
-  if h.errors >= MAX_ERRORS then
+  if h.errors >= MAX_ERRORS and not keep then
     M.off(h)
     why = why .. string.format("\n(unsubscribed after %d failures)", h.errors)
   end
@@ -405,7 +407,12 @@ function M.ask(name, data, opts)
   local hs = state.count > 0 and (cache[name] or resolve(name)) or nil
   local n = hs and #hs or 0
   if n == 0 then return nil end
-  if state.depth >= MAX_DEPTH then return nil end
+  if state.depth >= MAX_DEPTH then
+    if opts and opts.fail_closed then
+      return { deny = true, reason = "authorization handlers nested too deep" }
+    end
+    return nil
+  end
   state.depth = state.depth + 1
   local answer = nil
   for i = 1, n do
@@ -428,7 +435,7 @@ function M.ask(name, data, opts)
         error(hook_control.outer_failure, 0)
       end
       if hook_control.handler_failure ~= nil then
-        report(h, hook_control.handler_failure)
+        report(h, hook_control.handler_failure, nil, opts and opts.fail_closed)
         ok, res = true, nil
         if opts and opts.fail_closed then
           state.depth=state.depth-1
@@ -440,7 +447,7 @@ function M.ask(name, data, opts)
           state.depth = state.depth - 1
           error(res.error, 0)
         end
-        report(h, res)
+        report(h, res, nil, opts and opts.fail_closed)
         if opts and opts.fail_closed then
           state.depth=state.depth-1
           return {deny=true,reason="authorization handler failed"}

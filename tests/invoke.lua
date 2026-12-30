@@ -109,7 +109,18 @@ events.off(terminal_handler)
 local broken=events.on('tool:authorize',function() error('broken authorizer') end)
 prior=count
 check(denied(tools.run('_effect',{})) and count==prior,'throwing authorization fails closed')
+for _=1,8 do tools.run('_effect',{}) end
+check(denied(tools.run('_effect',{})) and count==prior,'and keeps refusing however often it throws')
 events.off(broken)
+-- a call made too deep inside event handlers to ask is refused, not let through
+local veto=events.on('tool:authorize',function() return {deny=true,reason='no'} end)
+local deep
+local dive=events.on('test:dive',function(_,d)
+  if d.n<8 then events.emit('test:dive',{n=d.n+1}) else deep=tools.run('_effect',{}) end
+end)
+events.emit('test:dive',{n=1})
+check(denied(deep) and count==prior,'an authorization that cannot be asked refuses')
+events.off(dive); events.off(veto)
 compiled=assert(policy.compile{{id='registry',revision=1,capabilities={allow={'lua'},deny={'registry.names'}}}})
 pc=invoke.context({state={mode='auto',guards=false},policy=compiled})
 check(denied(invoke.string(pc,'lua',{code='return tools.names()'})),'registry enumeration is mediated')

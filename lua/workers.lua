@@ -73,6 +73,59 @@ function M.default_slots()
   return 4
 end
 
+-- ask_here(name, data, session, false_denies) -> { deny =, reason = }
+-- A worker thread's gate question (tool:authorize, model:request) put to this
+-- thread's handlers, fail-closed, under the id of the session that owns the
+-- worker, so a per-session rule counts the work it belongs to.
+local function ask_here(name, data, session, false_denies)
+  local events = require("events")
+  if not events.any(name) then return {} end
+  if session ~= nil then data.session = session end
+  local ok, veto = pcall(events.ask, name, data, { fail_closed = true, false_denies = false_denies })
+  if not ok then return { deny = true, reason = "a " .. name .. " hook failed: " .. tostring(veto) } end
+  if veto == "deny" or (type(veto) == "table" and veto.deny) then
+    local why = type(veto) == "table" and veto.reason or nil
+    return { deny = true, reason = why ~= nil and tostring(why) or nil }
+  end
+  return {}
+end
+
+-- pool_gate(send, base, slot) -> Lua source, on one line, that puts each tool
+-- call made on a pool's worker to this thread's tool:authorize handlers. `send`
+-- is source of the worker's way back (a function of one string), base the
+-- pool's queue prefix, slot the worker's place in the pool. answer_gate
+-- replies to one question. A stop, or a question that cannot be sent, refuses.
+local POOL_GATE = ([=[
+require("events").on("tool:authorize", (function()
+  local json, send, back, n = require("json"), %s, %q, 0
+  return function(_, data)
+    n = n + 1
+    send(json.encode({ gate = n, slot = %d, back = back, data = data }))
+    while true do
+      local m, why = worker.recv(50)
+      if why == "stop" then return { deny = true, reason = "stopped before the main thread answered" } end
+      for _, a in ipairs({ type(m) == "string" and m or "null", bus.pull(back) or "null" }) do
+        local ok, r = pcall(json.decode, a)
+        if ok and type(r) == "table" and r.gate == n then
+          return r.deny and { deny = true, reason = r.reason } or nil
+        end
+      end
+    end
+  end
+end)(), { desc = "pool: tool:authorize decided on the main thread" })
+]=]):gsub("\n%s*", " ")
+local function pool_gate(send, base, slot)
+  return POOL_GATE:format(send, base .. ".ans." .. slot, slot)
+end
+local function answer_gate(pool, q, session)
+  local r = ask_here("tool:authorize", type(q.data) == "table" and q.data or {}, session)
+  r.gate = q.gate
+  local a = require("json").encode(r)
+  -- a jobs worker's own ring can be full of wake-ups: the answer goes round it
+  local _, why = raw.post(pool[q.slot], a)
+  if why == "full" then bus.push(q.back, a) end
+end
+
 -- map(fn_source, items[, opts]) -> results, errors, done
 --
 -- A real parallel-for over the OS-thread pool: `fn_source` is a Lua source
@@ -88,7 +141,9 @@ end
 -- threads and this side just collects.
 --
 -- Items and results cross the thread boundary as JSON, so both must be
--- serializable (strings/numbers/plain tables; no functions or userdata).
+-- serializable (strings/numbers/plain tables; no functions or userdata). A tool
+-- an item calls is put to this thread's tool:authorize handlers on the way
+-- (pool_gate), over the same kind of queue.
 --
 -- Driven from inside a turn (a scheduler coroutine) it PARKS on a latch and lets
 -- a uv timer collect the results, so it never stalls the scheduler. Called off
@@ -106,7 +161,8 @@ function M.map(fn_source, items, opts)
   local slots = math.max(1, math.min(opts.slots or M.default_slots(), n))
   M._seq = (M._seq or 0) + 1
   local base = "workers.map." .. M._seq
-  local inq, outq = base .. ".in", base .. ".out"
+  local inq, outq, askq = base .. ".in", base .. ".out", base .. ".ask"
+  local session = require("events").session_id()
 
   for i, v in ipairs(items) do bus.push(inq, json.encode({ i = i, v = v })) end
 
@@ -126,12 +182,19 @@ end
 ]=]):format(fn_source, inq, outq)
 
   local pool = {}
-  wsrc = M.with_handover(wsrc, opts.pin)
-  for _ = 1, slots do pool[#pool + 1] = raw.spawn(wsrc, { kind = "map", label = "map worker" }) end
+  local send = string.format("function(m) bus.push(%q, m) end", askq)
+  for i = 1, slots do
+    pool[i] = raw.spawn(M.with_handover(pool_gate(send, base, i) .. wsrc, opts.pin), { kind = "map", label = "map worker" })
+  end
 
   local results, errors, got = {}, {}, 0
   local deadline = os.time() + (opts.timeout or 30)
   local function collect_one()
+    for _ = 1, slots do   -- a worker has at most one question out
+      local q = bus.pull(askq)
+      if not q then break end
+      answer_gate(pool, json.decode(q), session)
+    end
     local m = bus.pull(outq)
     if not m then return false end
     local r = json.decode(m)
@@ -175,6 +238,7 @@ end
   -- ignores it.
   if got < n then for _, h in ipairs(pool) do raw.kill(h) end end
   for _, h in ipairs(pool) do raw.join(h) end
+  while bus.pull(askq) do end -- a question from a worker killed while it waited
   return results, errors, got
 end
 
@@ -319,7 +383,8 @@ function M.jobs(opts)
   local json = require("json")
   local slots = math.max(1, math.floor(tonumber(opts.slots) or M.default_slots()))
   M._seq = (M._seq or 0) + 1
-  local inq = "workers.jobs." .. M._seq .. ".in"
+  local seq = M._seq
+  local inq = "workers.jobs." .. seq .. ".in"
   local pool = setmetatable({ inq = inq, slots = slots, workers = {}, results = {},
                               next_id = 0, submitted = 0, completed = 0, rr = 0 }, Pool)
   local wsrc = ([=[
@@ -347,16 +412,19 @@ while true do
   end
 end
 ]=]):format(inq)
+  local session = require("events").session_id()
   local function on_message(m)
     local ok, r = pcall(json.decode, m)
-    if ok and type(r) == "table" and r.id and pool.results[r.id] == nil then
+    if ok and type(r) == "table" and r.gate then
+      if not pool.closed then answer_gate(pool.workers, r, session) end
+    elseif ok and type(r) == "table" and r.id and pool.results[r.id] == nil then
       pool.results[r.id] = { ok = r.ok, r = r.r }
       pool.completed = pool.completed + 1
     end
   end
   for i = 1, slots do
-    pool.workers[i] = raw.spawn(wsrc, { on_message = on_message, kind = "jobs",
-                                        label = (opts.label or "jobs") .. " " .. i })
+    pool.workers[i] = raw.spawn(pool_gate("worker.post", "workers.jobs." .. seq, i) .. wsrc,
+      { on_message = on_message, kind = "jobs", label = (opts.label or "jobs") .. " " .. i })
   end
   return pool
 end
@@ -807,6 +875,18 @@ if cfg.model_gate then
     return nil
   end, "main thread")
 end
+-- The owner's tool:authorize handlers (an extension's policy) decide each call
+-- this state admits, as they would on main (BSWARM-109). One that fails there,
+-- or a call that cannot be sent, refuses. A main tool's stub is not asked
+-- about here: main admits the call it runs, and asks its handlers then.
+require("events").on("tool:authorize", function(_, data)
+  local d = bog.tools.registry[data.name]
+  if d and d.on_main then return nil end
+  local r = ask_main("gate", { authorize = data })
+  if type(r) ~= "table" then return { deny = true, reason = "no answer from the main thread's authorization handlers" } end
+  if r.deny then return { deny = true, reason = r.reason } end
+  return nil
+end, { desc = "coordinator: tool:authorize decided on the main thread" })
 -- Events the main thread's listeners need from this turn (turn:start/end,
 -- model:usage, ...): posted back to be emitted there under the main session.
 for _, name in ipairs(type(cfg.relay) == "table" and cfg.relay or {}) do
@@ -1164,8 +1244,8 @@ local function reply(self, cid, res, imgs)
   end
 end
 
--- model:request from the actor's turn: decided by this thread's hooks (a
--- budget, a policy), fail-closed as on main, under the owner's session id so
+-- model:request and tool:authorize from the actor's turn: decided by this
+-- thread's hooks (a budget, a policy), fail-closed as on main, under the owner's session id so
 -- a per-session cap counts the turn it belongs to. Handlers may not yield,
 -- so it is answered at once, from the delivery itself.
 local function serve_gate(self, ev)
@@ -1182,19 +1262,13 @@ local function serve_gate(self, ev)
     if cred then return reply(self, ev.cid, { key = cred.key, secret = cred.secret }) end
     return reply(self, ev.cid, {})
   end
-  local events = require("events")
-  if not events.any("model:request") then return reply(self, ev.cid, {}) end
-  local data = type(ev.data) == "table" and ev.data or {}
-  if self.gate_session ~= nil then data.session = self.gate_session end
-  local okv, veto = pcall(events.ask, "model:request", data, { fail_closed = true, false_denies = true })
-  if not okv then
-    return reply(self, ev.cid, { deny = true, reason = "a model:request hook failed: " .. tostring(veto) })
+  -- a tool call the actor admits is asked as invoke.call asks it here (a
+  -- handler's `false` is no opinion)
+  if type(ev.authorize) == "table" then
+    return reply(self, ev.cid, ask_here("tool:authorize", ev.authorize, self.gate_session))
   end
-  if veto == "deny" or (type(veto) == "table" and veto.deny) then
-    local why = type(veto) == "table" and veto.reason or nil
-    return reply(self, ev.cid, { deny = true, reason = why ~= nil and tostring(why) or nil })
-  end
-  return reply(self, ev.cid, {})
+  return reply(self, ev.cid, ask_here("model:request",
+    type(ev.data) == "table" and ev.data or {}, self.gate_session, true))
 end
 
 -- Run one call to completion in the CURRENT coroutine and post its result.
