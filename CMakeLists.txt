@@ -2653,6 +2653,13 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/serve_thread_sandbox.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(serve_thread_sandbox PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240)
+  # goal_sandbox: the same for a goal run as tasks, its agents and its verify command
+  add_test(NAME goal_sandbox
+    COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
+      BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
+      $<TARGET_FILE:boggart> --eval tests/goal_sandbox.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(goal_sandbox PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 240)
   # BMUX-194 #6212: a repository's project.json perm_mode is capped at the
   # serve's mode and never owns a turn's mode (it narrows, never widens)
   add_test(NAME serve_thread_project_mode
