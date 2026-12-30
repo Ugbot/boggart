@@ -4741,7 +4741,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "the worktree (untracked included) against the thread's base, or ?mode=uncommitted against HEAD: ?mode=branch|uncommitted&format=stat|patch&max_bytes=",
+        "summary": "the worktree (untracked included) against the thread's base, or ?mode=uncommitted against HEAD, or ?to=turn:N against the end of turn N (what a reject to it counts hunks in): ?mode=branch|uncommitted&to=base|turn:N&format=stat|patch&max_bytes=",
         "tags": [
           "threads"
         ]
@@ -4884,7 +4884,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "one file's patch against the thread's base",
+        "summary": "one file's patch against the thread's base, or ?to=turn:N against the end of turn N",
         "tags": [
           "threads"
         ]

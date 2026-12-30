@@ -2348,12 +2348,15 @@ local function routes(C)
       if o.mode ~= nil and o.mode ~= "branch" and o.mode ~= "uncommitted" then
         return err(400, "bad_request", "mode must be branch or uncommitted")
       end
+      o.to = query(req).to
+      if o.to ~= nil and o.mode == "uncommitted" then return err(400, "bad_request", "`to` is for the branch diff") end
       local res, code, why = T().diff(row.id, o)
       if not res then return op_err(code, why) end
       res.files, res.api = arr(res.files), M.API
       return ok(res)
     end)
-  end, "the worktree (untracked included) against the thread's base, or ?mode=uncommitted against HEAD: ?mode=branch|uncommitted&format=stat|patch&max_bytes=")
+  end, "the worktree (untracked included) against the thread's base, or ?mode=uncommitted against HEAD, or ?to=turn:N against the end of turn N (what a reject to it counts hunks in): "
+    .. "?mode=branch|uncommitted&to=base|turn:N&format=stat|patch&max_bytes=")
 
   -- The same diff without holding the loop: git runs as proc children on a
   -- background actor (lua/gitdiff.lua), and the answer is the op's result.
@@ -2686,12 +2689,12 @@ local function routes(C)
         if seg == ".." then return err(400, "bad_request", "path may not contain a '..' segment") end
       end
       local o = diff_opts(req)
-      local res, code, why = T().diff(row.id, { path = path, max_bytes = o.max_bytes, repo = o.repo })
+      local res, code, why = T().diff(row.id, { path = path, max_bytes = o.max_bytes, repo = o.repo, to = query(req).to })
       if not res then return op_err(code, why) end
       res.api = M.API
       return ok(res)
     end)
-  end, "one file's patch against the thread's base")
+  end, "one file's patch against the thread's base, or ?to=turn:N against the end of turn N")
 
   R("GET", "/threads/([^/]+)/approvals", function(req, raw)
     local row, e1, e2, e3 = load(raw)

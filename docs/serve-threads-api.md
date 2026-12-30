@@ -265,7 +265,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads/events` | `?since=<seq>` | SSE stream, every thread |
 | GET | `/threads/events/log` | `?since=<seq>` | 200 `{api, epoch, last_seq, gap, events}` |
 | GET | `/threads/:id/history` | `?before=<index>&limit=` | 200 `{api, thread_id, sid, items, first, last, total, more, title, seq, epoch}`; `seq` is the event seq the history is as of, so a client drops from it a turn whose `thread:turn_start` it already holds with `seq <= seq` (BMUX-238) |
-| GET | `/threads/:id/diff` | `?mode=branch\|uncommitted&format=stat\|patch&max_bytes=` | 200 review result |
+| GET | `/threads/:id/diff` | `?mode=branch\|uncommitted&to=base\|turn:N&format=stat\|patch&max_bytes=` | 200 review result; `to=turn:N` is the worktree against the end of turn N, where a reject to it counts its hunks |
 | GET | `/threads/:id/commits` | `?limit=` | 200 `{api, thread_id, merge_base, head_sha, commits:[{sha, subject, author, at}], more}` |
 | GET | `/threads/:id/commits/:sha/diff` | `?format=stat&max_bytes=` | 200 review commit result |
 | GET | `/threads/:id/turns` | | 200 `{api, thread_id, turns:[{n, sha, ref, head, messages, created}]}` |
@@ -280,7 +280,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | POST | `/threads/:id/resume` | `{continue?}` | 200 `{api, thread, sid, turns, turn, continued, waiting?}` |
 | GET | `/threads/interrupted` | | 200 `{api, threads}`: threads a shutdown or crash cut off, newest first |
 | POST | `/pair` | `{label?}` (bearer: a pairing code) | 201 `{token, id, scope}` |
-| GET | `/threads/:id/files/<path>` | `?max_bytes=` | 200 `{api, path, patch, truncated, thread_id}` |
+| GET | `/threads/:id/files/<path>` | `?to=base\|turn:N&max_bytes=` | 200 `{api, path, patch, truncated, thread_id}` |
 | GET | `/threads/:id/approvals` | | 200 `{api, thread_id, approvals:[ask]}` |
 | POST | `/threads/:id/approvals/:request_id` | `{decision: "approve"\|"deny"\|"always"\|"block", scope?}` | 200 `{api, request_id, decision, outcome, scope?, rule_error?, decided_by}`; `always` and `block` keep a rule for the tool in `scope` (one of the ask's `scopes`, default the thread) and are 403 for a scoped token, as on `POST /approvals/:id` |
 | POST | `/threads/:id/commit` | `{message?, confirm?}` | 202 `{accepted, op}` |
@@ -1298,7 +1298,10 @@ either way. A hunk that does not exist, or a binary file's hunk, fails the op
 and puts the touched files back from the safety checkpoint; one that cannot be
 put back is named in the error (`not put back: ...`). The CLI's
 `boggart thread discard <id> PATH... [--hunk PATH:N] [--to turn:N]` and bmux's
-`D` in the diff panel use it.
+`D` in the diff panel use it, both with `expect` for a hunk: the CLI reads the
+hunk, shows it with its question, and an edit made meanwhile is refused
+(`hunk_changed`, exit 5). Without a yes it prints `PATH:N@HASH`; a later
+`--yes --hunk PATH:N@HASH` discards that hunk or nothing.
 
 ### Review comments (BMUX-211)
 

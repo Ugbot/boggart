@@ -70,6 +70,11 @@ sh("git init -q --bare -b main " .. q(origin))
 sh("git init -q -b main " .. q(repo))
 local G = "git -C " .. q(repo) .. " -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "
 write_file(repo .. "/a.txt", "one\n")
+do   -- a file long enough to have several hunks
+  local l = {}
+  for i = 1, 40 do l[i] = "l" .. i end
+  write_file(repo .. "/big.txt", table.concat(l, "\n") .. "\n")
+end
 sh(G .. "add -A"); sh(G .. "commit -q -m init")
 sh(G .. "remote add origin " .. q(origin)); sh(G .. "push -q -u origin main"); sh(G .. "remote set-head origin main")
 
@@ -367,6 +372,71 @@ sys.stdout.write(buf.decode("utf-8", "replace") + "\n::%d\n" % rc)
     root .. "/at_tty.py", root .. "/asked3", bin, tostring(Pt.id)), "r")
   out = dtty:read("a"); dtty:close()
   ck(out:find("+red", 1, true) and not out:find("\27", 1, true), "on a terminal it has no escapes [" .. string.format("%q", out) .. "]")
+  -- discard --hunk names a hunk by number: an edit made after the person read
+  -- the diff must not put another hunk in its place (BMUX-348)
+  rc, j = cli_json("new --title hunks", S)
+  local Hk = j and j.thread or {}
+  local function edit(edits)
+    local t = {}
+    for i = 1, 40 do t[i] = edits[i] or ("l" .. i) end
+    write_file(tostring(Hk.cwd) .. "/big.txt", table.concat(t, "\n") .. "\n")
+    return table.concat(t, "\n") .. "\n"
+  end
+  local function discard(args) return cli("discard " .. tostring(Hk.id) .. " " .. args, S) end
+  edit({ [30] = "THIRTY" })
+  rc, out, e = discard("--hunk big.txt:1")
+  eq(rc, 4, "a hunk without a yes is refused [" .. oneline(e) .. "]")
+  ck(e:find("+THIRTY", 1, true), "... showing the hunk [" .. oneline(e) .. "]")
+  local pin = e:match("%-%-hunk '?(big%.txt:1@%x+)")
+  ck(pin ~= nil, "... and the spec that names just that hunk [" .. oneline(e) .. "]")
+  local kept = edit({ [3] = "THREE", [30] = "THIRTY" })
+  rc, out, e = discard("--yes --hunk " .. tostring(pin))
+  eq(rc, 5, "the hunk edited since is not discarded -> 5 [" .. oneline(out .. e) .. "]")
+  ck(e:find("hunk_changed", 1, true), "... hunk_changed [" .. oneline(e) .. "]")
+  eq(read_file(tostring(Hk.cwd) .. "/big.txt"), kept, "... and nothing moved")
+  rc, out, e = discard("--yes --hunk big.txt:7")
+  ck(rc ~= 0 and e:find("no hunk 7", 1, true), "a hunk that is not there [" .. oneline(e) .. "]")
+  -- on a terminal: the edit lands while the question is open
+  write_file(root .. "/at_confirm.py", [[
+import os, pty, select, signal, subprocess, sys, time
+mark, argv = sys.argv[1], sys.argv[2:]
+master, slave = pty.openpty()
+p = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+os.close(slave)
+buf, asked, said, end = b"", False, False, time.time() + 150
+while time.time() < end:
+    if select.select([master], [], [], 0.2)[0]:
+        try:
+            chunk = os.read(master, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+    elif p.poll() is not None:
+        break
+    if not asked and b"confirm? [y/N]" in buf:
+        asked = True
+        open(mark, "w").write("asked")
+    if asked and not said and os.path.exists(mark + ".go"):
+        said = True
+        os.write(master, b"y\n")
+if p.poll() is None and time.time() >= end:
+    os.killpg(p.pid, signal.SIGKILL)
+sys.stdout.write(buf.decode("utf-8", "replace") + "\n::%d\n" % p.wait())
+]])
+  local dt = io.popen(string.format("cd %q && %s %s python3 %q %q %q thread discard %s --hunk big.txt:1 2>&1 </dev/null", repo, env,
+    S, root .. "/at_confirm.py", root .. "/asked4", bin, tostring(Hk.id)), "r")
+  ck(wait_for(function() return read_file(root .. "/asked4") end), "the discard asks on a terminal")
+  kept = edit({ [1] = "ONE", [15] = "FIFTEEN", [30] = "THIRTY" })
+  write_file(root .. "/asked4.go", "y")
+  out = dt:read("a"); dt:close()
+  ck(out:find("+THREE", 1, true) and out:find("hunk_changed", 1, true), "it showed one hunk and refuses another [" .. oneline(out) .. "]")
+  eq(read_file(tostring(Hk.cwd) .. "/big.txt"), kept, "... and nothing moved")
+  -- turn N's own numbering, and a plain number with nothing edited meanwhile
+  rc, out, e = discard("--yes --to turn:0 --hunk big.txt:1")
+  eq(rc, 0, "--to turn:0 --hunk discards the hunk it read [" .. oneline(out .. e) .. "]")
+
   -- the cleaner: whatever the cut, the pieces read as the whole does
   local src = require("threadsource")
   local evil = "a\27[31mb\27]8;;http://x\27\\c\27]0;t\7d\xC2\x9Be\xE2\x80\xAEf\27Pq\27\\g\xC3\xA9\r\nh"

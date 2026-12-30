@@ -129,7 +129,9 @@ commands:
                             content (hunks then count in the diff against
                             turn N); worktree only, a pre-reject ref keeps the
                             state before; --yes off a terminal, --force while
-                            a turn runs
+                            a turn runs. A hunk is shown before the question;
+                            without --yes off a terminal the refusal prints
+                            PATH:N@HASH, which names that hunk alone
   revert <id> --turn N      files and conversation back to the end of turn N
                             (--force drops unpushed commits; --discard-foreign
                             drops edits no turn made, each its own yes;
@@ -1936,29 +1938,85 @@ end
 -- discard <id> PATH... [--hunk PATH:N[,PATH:N...]] [--to base|turn:N] [--force]
 -- POST /threads/:id/reject: the files (or single hunks of them) back to the
 -- thread's base or to the end of turn N; worktree only (BMUX-160).
+--
+-- A hunk is a number in a diff that an edit renumbers, so the one there now is
+-- read first, shown with the question, and sent as `expect`: the serve refuses
+-- when another has its number by then (BMUX-348). PATH:N@HASH, which the
+-- refusal without a yes prints, holds a later --yes to the hunk shown there.
+local HASH_LEN = 12
+
+-- shown_hunks(ctx, id, hunks) -> the hunks' text, each hunk given its expect |
+-- nil, exit code
+local function shown_hunks(ctx, id, hunks)
+  local body, code = api(ctx, "GET", "/threads/" .. esc(id) .. "/diff"
+    .. qs({ "to", "max_bytes", to = ctx.o.to, max_bytes = 1 << 30 }), nil, 200)
+  if not body then return nil, code end
+  local parse = require("bmux.threadview").parse_patch
+  local files, renamed, text = {}, {}, {}
+  for _, f in ipairs(parse(body.patch)) do files[f.path] = f end
+  for _, f in ipairs(body.files or {}) do renamed[f.path] = not isnull(f.old_path) end
+  for _, h in ipairs(hunks) do
+    local path = h.path:gsub("^%./", "")
+    -- a diff cut at the serve's limit may end inside the hunk: ask for the file
+    if body.truncated == true and not renamed[path] then
+      local one, c2 = api(ctx, "GET", "/threads/" .. esc(id) .. "/files/" .. path:gsub("[^/]+", esc)
+        .. qs({ "to", "max_bytes", to = ctx.o.to, max_bytes = 1 << 30 }), nil, 200)
+      if not one then return nil, c2 end
+      files[path] = parse(one.patch)[1]
+    end
+    local f = files[path]
+    local hk = f and f.hunks[h.hunk]
+    if not hk then
+      return nil, refusal(ctx, 404, { code = "not_found", error = string.format("no hunk %d of %s in the diff%s; nothing was discarded",
+        h.hunk, h.path, body.truncated == true and " (it is too large to read whole)" or "") })
+    end
+    local s = hk.header .. "\n" .. table.concat(hk.lines, "\n")
+    local digest = require("review").hunk_digest(s)
+    if h.pin and digest:sub(1, #h.pin) ~= h.pin then
+      return nil, refusal(ctx, 409, { code = "hunk_changed", error = string.format("hunk %d of %s is not the one %s names any more "
+        .. "(the file was edited since); nothing was discarded, read the diff again", h.hunk, h.path, h.pin) })
+    end
+    h.expect = digest
+    text[#text + 1] = "== " .. h.path .. " hunk " .. h.hunk .. "\n" .. s .. "\n"
+  end
+  return table.concat(text)
+end
+
 function C.discard(ctx, pos)
   local o = ctx.o
   local id = need_id(ctx, pos); if not id then return M.EXIT.usage end
   local paths, hunks = {}, {}
   for i = 2, #pos do paths[#paths + 1] = pos[i] end
   for spec in tostring(o.hunk or ""):gmatch("[^,]+") do
-    local p, k = spec:match("^(.+):(%d+)$")
-    if not p then errw("boggart thread discard: --hunk takes PATH:N (N from 1)\n"); return M.EXIT.usage end
-    hunks[#hunks + 1] = { path = p, hunk = math.tointeger(tonumber(k)) }
+    local p, k, pin = spec:match("^(.+):(%d+)$")
+    if not p then p, k, pin = spec:match("^(.+):(%d+)@(%x+)$") end
+    if not p or (pin and (#pin < HASH_LEN or #pin > 64)) then
+      errw("boggart thread discard: --hunk takes PATH:N (N from 1), or the PATH:N@HASH a refusal printed\n")
+      return M.EXIT.usage
+    end
+    hunks[#hunks + 1] = { path = p, hunk = math.tointeger(tonumber(k)), pin = pin and pin:lower() }
   end
   if #paths + #hunks == 0 then
     errw("boggart thread discard: name a PATH or --hunk PATH:N\n"); return M.EXIT.usage
   end
+  if #hunks > 0 then
+    local text, code = shown_hunks(ctx, id, hunks)
+    if not text then return code end
+    if not o.yes and not o.json then errw(text) end
+  end
   if not o.yes then
     if o.json or not interactive() then
-      return refusal(ctx, 428, { error = "discard throws away the named changes: run again with --yes",
-        code = "confirm_required" })
+      local again = {}
+      for i, h in ipairs(hunks) do again[i] = h.path .. ":" .. h.hunk .. "@" .. h.expect:sub(1, HASH_LEN) end
+      return refusal(ctx, 428, { error = "discard throws away the named changes: run again with --yes"
+        .. (#again > 0 and " --hunk '" .. table.concat(again, ",") .. "'" or ""), code = "confirm_required" })
     end
     if not confirm_prompt(string.format("discard in %s: back to %s (a pre-reject ref keeps the current state)",
       id, tostring(o.to or "base"))) then
       errw("nothing discarded\n"); return M.EXIT.refused
     end
   end
+  for _, h in ipairs(hunks) do h.pin = nil end
   return run_op(ctx, id, "reject", { paths = #paths > 0 and paths or nil, hunks = #hunks > 0 and hunks or nil,
     to = o.to, force = o.force and true or nil, confirm = true })
 end

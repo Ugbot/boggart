@@ -1969,6 +1969,16 @@ function M.diff(id, opts)
   if not entry then return nil, "not_found", "thread " .. row.id .. " has no repository " .. tostring(opts.repo) end
   if not entry.cwd or sys.stat(entry.cwd) ~= "dir" then return nil, "conflict", "no worktree for " .. entry.name end
   local t = { cwd = entry.cwd, base = entry.base_sha or entry.base or "HEAD", id = row.id }
+  -- to = "turn:N": against the end of turn N, the diff a reject to it counts
+  -- its hunks in (BMUX-348); the first repository's, as reject is
+  if opts.to ~= nil and opts.to ~= "base" then
+    local n = math.tointeger(tonumber(tostring(opts.to):match("^turn:(%d+)$")))
+    if not n then return nil, "bad_request", "to must be base or turn:N" end
+    if entry.cwd ~= row.cwd then return nil, "bad_request", "to is for the thread's first repository" end
+    local turn = ts().turn(row.id, n)
+    if not turn then return nil, "not_found", "thread " .. row.id .. " has no recorded turn " .. n end
+    t.from = turn.sha
+  end
   local res, err, code2
   local o = { max_bytes = opts.max_bytes, stat_only = opts.stat_only }
   if opts.path then

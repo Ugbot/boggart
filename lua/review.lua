@@ -189,14 +189,17 @@ local function check_thread(t)
   return t.cwd or "."
 end
 
--- the two sides of a thread review: merge-base and a working-tree snapshot
+-- the two sides of a thread review: merge-base (or t.from, a turn's checkpoint)
+-- and a working-tree snapshot
 local function sides(t)
   local cwd, err = check_thread(t)
   if not cwd then return nil, err end
   local base, eb = resolve_rev(cwd, t.base, "base")
   if not base then return nil, "review: " .. eb end
-  local mb, e1 = run(cwd, { "merge-base", base, "HEAD" })
-  if not mb then return nil, "review: no merge-base of " .. t.base .. " and HEAD: " .. tostring(e1) end
+  local mb, e1
+  if t.from then mb, e1 = resolve_rev(cwd, t.from, "turn") else mb, e1 = run(cwd, { "merge-base", base, "HEAD" }) end
+  if not mb then return nil, t.from and "review: " .. e1
+    or "review: no merge-base of " .. t.base .. " and HEAD: " .. tostring(e1) end
   local tree, e2 = require("ship").snapshot_any(cwd)
   if not tree then return nil, "review: " .. tostring(e2) end
   return cwd, mb, tree
@@ -214,7 +217,7 @@ function M.thread(t, opts)
   local files, added, removed = stat_between(cwd, mb, tree)
   if not files then return nil, "review: " .. tostring(added) end
   local res = {
-    thread_id = t.id, cwd = cwd, base = t.base, merge_base = mb, head_sha = head,
+    thread_id = t.id, cwd = cwd, base = t.base, merge_base = not t.from and mb or nil, from = t.from, head_sha = head,
     branch = require("ship").current_branch_any(cwd), files = files, added = added, removed = removed,
   }
   local r, err = with_patch(res, cwd, mb, tree, opts)
