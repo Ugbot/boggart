@@ -160,6 +160,47 @@ do
   ok(not refused(out), "a tool that calls only shared tools publishes: " .. out)
 end
 
+-- A case may compute up to its deadline: it does so in a pool worker, so the
+-- loop goes on for every other agent, and what the loop let in meanwhile is seen.
+do
+  local uv, pool = require("uv"), require("execpool")
+  local C, ASK, EDIT = nm("computes"), nm("ask"), nm("edits")
+  local turned, busy = false, 0
+  tools.register(ASK, { description = "has the loop turned", effect = "pure",
+    input_schema = { type = "object", properties = {} }, run = function()
+      for _, w in ipairs(pool.pids()) do if w.state == "busy" then busy = busy + 1 end end
+      return turned and "turned" or "no"
+    end })
+  local rev = define(C, ([[for _ = 1, 100 do
+    if tools.call(%q, {}) == "turned" then return "turned" end
+    local t0 = os.clock() while os.clock() - t0 < 0.01 do end
+  end return "stood still"]]):format(ASK))
+  local timer = uv.new_timer()
+  timer:start(1, 0, function() turned = true end)
+  local out = publish({ name = C, expected_revision = rev, cases = { { args = {}, expect = "turned" } } })
+  timer:stop(); timer:close()
+  ok(not refused(out), "the loop turns while a case computes: " .. out)
+  ok(busy > 0, "the case ran in a pool worker")
+
+  local path = global_dir .. "/" .. C .. ".lua"
+  local function edited(what)
+    tools.register(EDIT, { description = "an edit by someone else", effect = "pure",
+      input_schema = { type = "object", properties = {} }, run = function() what(); return "ok" end })
+    local r = define(C, ("return tools.call(%q, {})"):format(EDIT))
+    return r, publish({ name = C, expected_revision = r, shared_revision = tools.current_revision("shared", C),
+      cases = { { args = {} } } })
+  end
+  local shared_was = util.read_file(shared_dir .. "/" .. C .. ".lua")
+  local _, said = edited(function() util.write_file(path, util.read_file(path) .. "\n-- a later edit\n") end)
+  ok(refused(said) and said:find("changed while its cases ran", 1, true), "an edit made during the cases is seen: " .. said)
+  ok((util.read_file(path) or ""):find("a later edit", 1, true), "and is not archived away")
+  _, said = edited(function() util.write_file(shared_dir .. "/" .. C .. ".lua", shared_was .. "\n-- another publish\n") end)
+  ok(refused(said) and said:find("changed while its cases ran", 1, true), "so is another publish: " .. said)
+  ok((util.read_file(shared_dir .. "/" .. C .. ".lua") or ""):find("another publish", 1, true), "which is not written over")
+  tools.registry[ASK], tools.registry[EDIT] = nil, nil
+  run("remove_tool", { name = C, scope = "shared" }); run("remove_tool", { name = C, scope = "global" })
+end
+
 do
   local deps = toolshare.dependents(A)
   eq(#deps == 1 and deps[1], B, "beta is recorded as depending on alpha")

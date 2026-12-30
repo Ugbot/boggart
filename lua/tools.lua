@@ -2503,8 +2503,7 @@ local function run_bounded(d, args)
 end
 
 -- run_def(def, args): one call of a compiled body under the same budget a
--- registry call gets, without the registry or the caller's pins. publish_tool
--- uses it to test the exact revision under review (lua/toolshare.lua).
+-- registry call gets, without the registry or the caller's pins, in place.
 function M.run_def(d, args) return run_bounded(d, args or {}) end
 
 -- A tool that says it is CPU-bound (`cpu = true`) computes in a pool worker
@@ -2530,6 +2529,10 @@ local function run_cpu(name, d, args)
   end
   return M.err(M.ERR.capability, "%s: cpu worker: %s", name, tostring(why))
 end
+-- run_apart(name, def, args): run_def in a pool worker, whatever the tool says
+-- of itself. publish_tool tests the exact revision under review with it
+-- (lua/toolshare.lua).
+function M.run_apart(name, d, args) return run_cpu(name, d, args or {}) end
 
 -- Record who made a tool, when, and against which revision (paper §17).
 -- Best-effort: a store that is not open must never stop a tool working.

@@ -145,7 +145,8 @@ end
 -- afresh. Not through the registry: the live entry may be another scope's
 -- copy, and a calling run's pins may hold an older revision, and either would
 -- make the evidence about other code. The body's own tools.call crossings are
--- admitted as usual.
+-- admitted as usual. Off the loop: a case may compute up to its deadline, and
+-- every other agent's turn and request would wait for each one.
 local function run_cases(name, src, cases)
   local tools = T()
   local out = {}
@@ -161,7 +162,7 @@ local function run_cases(name, src, cases)
     if type(args) ~= "table" then
       out[#out + 1] = { passed = false, detail = "case " .. i .. ": args must be an object" }
     else
-      local okr, res = pcall(tools.run_def, def, args)
+      local okr, res = pcall(tools.run_apart, name, def, args)
       local text = okr and (type(res) == "string" and res or json.encode(res)) or tostring(res)
       local passed = okr and not text:match("^Tool error:")
       local expect = type(c) == "table" and c.expect or nil
@@ -274,6 +275,15 @@ function M.publish(a)
   if not okg then
     return tools.err(tools.ERR.validation, "evidence gate refused '%s' [%s]: %s", name,
       gerr.code, gerr.detail)
+  end
+
+  -- the loop went on while the cases ran: what was checked above must still hold
+  local now_src = M.private_source(name, scope)
+  local now_shared = tools.current_revision("shared", name)
+  if not now_src or now_src.revision ~= src.revision or now_shared ~= shared_cur then
+    return tools.err(tools.ERR.validation, "revision conflict: %s changed while its cases ran "
+      .. "(%s is at %s, shared at %s); nothing was published", name, scope,
+      now_src and now_src.revision or "none", now_shared)
   end
 
   local dir = M.dir()

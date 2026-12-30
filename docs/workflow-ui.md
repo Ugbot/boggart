@@ -99,7 +99,8 @@ publish_tool{ name = "elapsed", expected_revision = "3f2a...",
 - **Evidence gate.** `harden.tool_gate` needs one passing case, run against the
   exact source at publish time, or enough recorded calls with no failure
   (`HARDEN.min_obs`, overridable with `min_obs`). A failing case refuses the
-  publish.
+  publish. The cases compute in an executor worker, so other agents carry on; a
+  change to either copy made meanwhile refuses the publish too.
 - **Dependencies.** A tool may call only shared or built-in tools. A call by
   literal name to a private tool is refused with that tool named.
 - **Pinned at admission.** A run admitted before a publish keeps the revision it
