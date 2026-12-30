@@ -296,6 +296,11 @@ do
   ok(perm.decide("test_run", {}, { mode = "smart", workspace = bare, rules = {} }) == "ask",
      "no manifest (an inferred run) asks")
 
+  -- a child with a checkout of its own tests that one, not the host's project
+  ok(perm.in_workdir(proj, "test_run", {}).root == proj, "test_run in a child's checkout runs there")
+  ok(perm.in_workdir(proj, "test_run", { root = "sub" }).root == proj .. "/sub", "a relative root is inside it")
+  ok(perm.in_workdir(proj, "test_run", { root = "/x" }).root == "/x", "an absolute one stays as given")
+
   -- and the call really runs through the invocation gate with no approver
   require("testrun.tool").register()
   local value, err = require("invoke").call(nil, "test_run", { root = proj, profile = "quick" },

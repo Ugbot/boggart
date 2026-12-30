@@ -798,7 +798,7 @@ M.CWD_TOOLS = { commit = true, push = true, integrate = true }
 
 -- in_workdir(dir, name, input) -> input with the paths a tool takes made
 -- absolute under `dir`: a path tool's `path` (list defaults to the root), a
--- git tool's `cwd` (defaults to the root). bash starts in the agent's root
+-- git tool's `cwd` and test_run's `root` (default the root). bash starts in the agent's root
 -- through tools.bash_dir. A child working in a worktree of its own (BMUX-148)
 -- reads and writes there, never in the process's directory; the permission
 -- guard then judges the absolute path it will really open. Here rather than
@@ -823,6 +823,8 @@ function M.in_workdir(dir, name, input)
     if input.path ~= nil or name == "list" then set("path", abs(input.path)) end
   elseif M.CWD_TOOLS[name] then
     set("cwd", abs(input.cwd))
+  elseif name == "test_run" then
+    set("root", abs(input.root))
   elseif name == "worktree" or name == "find_references" then
     if type(input.path) == "string" and input.path ~= "" then set("path", abs(input.path)) end
   end

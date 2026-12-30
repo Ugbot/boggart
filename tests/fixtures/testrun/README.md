@@ -47,3 +47,6 @@ edit in place.
   `-o json`, which fails on a `pending()` block. Recorded.
 
 Host names in the pytest and vitest reports are replaced with `fixture-host`.
+
+`c_cmake/` and `py_pytest/` are the small projects of the demos (`tests/testrun_demo_c.lua`,
+`tests/testrun_demo_py.lua`; docs/testrun.md, "Demo"). They declare no manifest: the agent writes it.

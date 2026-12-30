@@ -2255,6 +2255,8 @@ list(APPEND BOGGART_LUA_SUITES testrun_infer)
 list(APPEND BOGGART_LUA_SUITES swarmbench)
 # BTEST-10: the runner in the exit contract, the test_run permission class, testrun.remote
 list(APPEND BOGGART_LUA_SUITES testrun_contract)
+# A scripted agent held by the runner's verdict, on a C and a Python project
+list(APPEND BOGGART_LUA_SUITES testrun_demo_c testrun_demo_py)
 # BSWARM-70: the watchdog names stalled latch/io waits and CPU spins
 list(APPEND BOGGART_LUA_SUITES watchdog_liveness)
 # BSWARM-71: Phase 5 prove-it bench -- spin, never-answered wait, stalled worker
@@ -3480,6 +3482,18 @@ endforeach()
 unset(BOGGART_EXTRA_TEST_DIR)
 unset(BOGGART_EXTRA_SUITE_NAMES)
 
+# The demos' negative controls: one file, one entry a case.
+boggart_declare_lua_suites(testrun_controls)
+foreach(_case empty_dir no_ctest_tests no_api_key zero_failed makefile long_suite)
+  set(_name testrun_control_${_case})
+  add_test(NAME ${_name} COMMAND $<TARGET_FILE:boggart> --eval tests/testrun_controls.lua
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(${_name} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS "quick;gate"
+    ENVIRONMENT "TESTRUN_CONTROL=${_case};BOGGART_TEST_CMAKE=${CMAKE_COMMAND}")
+  _boggart_isolate_home(${_name} ${CMAKE_CURRENT_BINARY_DIR}/testhome/${_name})
+endforeach()
+set_tests_properties(testrun_control_long_suite PROPERTIES LABELS slow TIMEOUT 400)
+
 # ---- Lua test registration (BTEST-3) ----------------------------------------
 # Fails configure when a tests/*.lua is neither registered nor listed in
 # tests/HELPERS.txt, and labels every Lua suite: quick;gate by default, gate
@@ -3527,8 +3541,8 @@ find_program(BOGGART_TEST_NODE NAMES node nodejs)
 set_property(TEST wasm_core APPEND PROPERTY ENVIRONMENT
   "BOGGART_WASM_CORE=${BOGGART_WASM_CORE}" "BOGGART_TEST_NODE=${BOGGART_TEST_NODE}")
 # testrun_infer runs `boggart test` on a clean CMake fixture with this build's cmake (BTEST-9).
-set_property(TEST testrun_infer APPEND PROPERTY ENVIRONMENT "BOGGART_TEST_CMAKE=${CMAKE_COMMAND}")
-set_tests_properties(testrun_infer PROPERTIES TIMEOUT 300)
+set_property(TEST testrun_infer testrun_demo_c APPEND PROPERTY ENVIRONMENT "BOGGART_TEST_CMAKE=${CMAKE_COMMAND}")
+set_tests_properties(testrun_infer testrun_demo_c PROPERTIES TIMEOUT 300)
 find_program(BOGGART_TEST_PYTHON3 NAMES python3)
 set(_pytest_path "")
 if(BOGGART_TEST_PYTHON3)

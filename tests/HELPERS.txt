@@ -11,3 +11,4 @@ jail_fixture.lua
 agent_root_fixture.lua
 studio_threads_fixture.lua
 readalong_hub.lua
+testrun_demo_session.lua

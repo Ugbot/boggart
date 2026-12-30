@@ -170,7 +170,7 @@ Every registered Lua suite gets:
 | `LABELS` | `quick;gate` by default: hermetic, no network, no keys, fast |
 |  | `gate` for slow suites (`bench_control_unix`, `proc`, `stream_timeouts`) |
 |  | `live` for probes that need a network, a key or an installed program; these are in neither `quick` nor `gate` |
-|  | `slow` for suites that take minutes (`testrun_exec_slow`, about two); in neither `quick` nor `gate` |
+|  | `slow` for suites that take minutes (`testrun_exec_slow`, `testrun_control_long_suite`, about two each); in neither `quick` nor `gate` |
 | `TMPDIR` | `/tmp/bt-<build>/<name>`, a directory of its own, short enough for a Unix socket whatever `TMPDIR` ctest was started with. `os.tmpname()` makes its files there |
 | `FIXTURES_REQUIRED` | `leftovers`: see below |
 | `ENVIRONMENT` | not `live`: `HOME=<build>/testhome/<name>` (unless the suite sets `HOME` itself) and `CLAUDE_CONFIG_DIR=` empty, so no suite reads the host's MCP servers or plugins; `ANTHROPIC_BASE_URL` unset (unless the suite sets it), so no suite follows the shell to another endpoint; `BOGGART_HOME` unset the same way, so an exported one does not put every suite in one data directory |
@@ -946,6 +946,8 @@ either way.
 `criterion = N` it runs that tracker criterion's `test_ref` the way `boggart tracker prove criterion=N` does
 (docs/tracker.md) and records the result with `source = runner` and the sha256 of the verdict.json it came from, so
 a strict close accepts it. `criterion` picks its own tests, so it refuses `suites`, `labels` and `list`.
+A child with a checkout of its own runs the tests there: `root` defaults to that checkout, and a relative one is
+inside it.
 
 `init = true` writes the inferred draft `boggart.tests.lua` (`testrun.init`, as `boggart test --init` does) at
 `root`, or else the working directory, not the nearest manifest upward, and returns the path and the text so the
@@ -1144,6 +1146,45 @@ clone URL, the plan) from the checkout at `root`. It returns a table with `statu
 `req.backend`, a backend that raises, returns a non-table or a status outside that set, the verdict is `infra` with
 the reason: a remote run that did not happen, or whose answer cannot be read, proves nothing and never reads as a
 pass. Registering a name again replaces it.
+
+## Demo
+
+Two ctest entries play one agent session each, with a script in the place of the model and no network
+(`tests/testrun_demo_session.lua`). The agent is a child with a checkout and a task of its own. It writes
+`boggart.tests.lua` and calls `test_run`; it edits the source, gets it wrong and says it is done; the exit contract
+runs the declared tests, they fail, and it is sent back with the failing test's name; it repairs the edit, and the
+same tests let it complete. `testrun_demo_c` does this on a C project (cmake and ctest), `testrun_demo_py` on a Python
+one (pytest). In a fresh clone:
+
+```sh
+cmake -S . -B build && cmake --build build --parallel 4 --target boggart
+ctest --test-dir build -V -R '^testrun_demo_'                          # both sessions, printed step by step
+ctest --test-dir build -L gate -R '^testrun_control_'                  # the controls below
+ctest --test-dir build -L slow -R '^testrun_control_'                  # the one that takes two minutes
+```
+
+`testrun_demo_c` is Skipped without `cmake` or `cc`, `testrun_demo_py` without a `python3` on `PATH` that has pytest.
+
+The project they work on, by hand:
+
+```sh
+cp -R tests/fixtures/testrun/c_cmake /tmp/calc && cd /tmp/calc
+"$OLDPWD/boggart" test --init                                          # writes boggart.tests.lua: read it
+"$OLDPWD/boggart" test                                                 # pass, exit 0
+sed -i.orig 's/return a + b;/return a - b;/' calc.c
+"$OLDPWD/boggart" test                                                 # fail, exit 1: ctest::adds
+```
+
+The controls are what the runner must not be fooled by, an entry each (`tests/testrun_controls.lua`):
+
+| Entry | Checks |
+|---|---|
+| `testrun_control_empty_dir` | nothing to run is inconclusive, and holds a child |
+| `testrun_control_no_ctest_tests` | a CMake project with no tests, for which ctest exits 0, is `no_tests` |
+| `testrun_control_no_api_key` | `FAKE_API_KEY` in the runner's environment is not in the suite's |
+| `testrun_control_zero_failed` | "0 failed" in the output of a suite that exits 0 completes; with exit 1 it does not |
+| `testrun_control_makefile` | a Makefile with a `test` target beside a `tests/` directory: `make test`, not pytest |
+| `testrun_control_long_suite` | a suite of size `large` that runs 125 s passes; label `slow` |
 
 ## Limits
 

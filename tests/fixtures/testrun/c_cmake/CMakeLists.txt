@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.21)
+project(calc C)
+add_library(calc STATIC calc.c)
+add_executable(test_calc test_calc.c)
+target_link_libraries(test_calc PRIVATE calc)
+enable_testing()
+add_test(NAME adds COMMAND test_calc adds)
+add_test(NAME clamps COMMAND test_calc clamps)
