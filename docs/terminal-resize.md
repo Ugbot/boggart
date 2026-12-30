@@ -14,8 +14,8 @@ Where a page ends depends on the target's page size (16 KiB on arm64 macOS,
 `ghostty-resize-large-darwin-x86_64.json` for x86_64 macOS. Seven of the 79
 digests differ between them, and native matches each on its own target. On a
 machine without a capture the suite exits 77 (skipped) unless
-`BMUX_RESIZE_FIXTURE` names one. The x86_64 capture and its check ran under
-Rosetta, not on an Intel Mac.
+`BMUX_RESIZE_FIXTURE` names one. The x86_64 capture was made under Rosetta;
+the suite has passed against it on two Intel Macs (macOS 12.7.6, 2026-12-30).
 
 The [SDK page diagnostic](benchmarks/2026-10-13-sdk-page-topology.md) records
 actual page boundaries and managed-capacity growth. Its 59 frames agree with
