@@ -75,12 +75,25 @@ ck(jail.in_temp("/tmp/x") and jail.in_temp("/private/tmp/a/b") and jail.in_temp(
   "in_temp: /tmp and the per-user temp dirs are temp")
 ck(not jail.in_temp("/tmpfoo/x") and not jail.in_temp("/home/u/work"), "in_temp: a look-alike or a home dir is not")
 
-if not jail.backend() then
-  -- what an explicit request does where there is no jail: refuse, never run bare
+-- A platform with no jail (Windows today): a sandbox that is asked for is
+-- refused on every path a model's command takes, and nothing runs bare. Shown
+-- here whatever this machine has, by a jail module that says it has none.
+do
+  local real, mark = jail.backend, (os.getenv("BOGGART_HOME") or sys.cwd()) .. "/no-jail-" .. tostring(sys.pid())
+  jail.backend = function() return nil end
   jail.set({ mode = "workspace-write" })
   local spec, why = jail.wrap("echo hi", sys.cwd())
   ck(spec == nil and tostring(why):find("no jail backend", 1, true), "no backend: an explicit mode is refused")
+  local r = tostring(run("bash", { command = "echo ran > '" .. mark .. "'" }))
+  ck(r:find("no jail backend", 1, true), "no backend: bash is refused [" .. r:sub(1, 160) .. "]")
+  r = tostring(run("lua", { code = "return sys.exec(" .. string.format("%q", "echo ran > '" .. mark .. "'") .. ")" }))
+  ck(r:find("no jail backend", 1, true), "no backend: a program's sys.exec is refused [" .. r:sub(1, 160) .. "]")
+  ck(sys.stat(mark) == nil, "no backend: neither command ran")
   jail.set(nil)
+  jail.backend = real
+end
+
+if not jail.backend() then
   io.write(string.format("exec_jail: %d passed, %d failed; the jailed runs skipped (no backend)\n", passes, fails))
   os.exit(fails == 0 and 77 or 1)
 end
