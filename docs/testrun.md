@@ -312,7 +312,7 @@ has a rule):
 | Field | What happens |
 |---|---|
 | `project.env_allow` | passed through to every step (Running a plan) |
-| `project.protect` | the guard on an agent's writes, and the hashes in the verdict's `tamper` (Protected paths) |
+| `project.protect` | the guard on an agent's writes, and the hashes in the verdict's `protected` (Protected paths) |
 | `build.cmd`, `size`, `env`, `timeout_s` | run as described under Running a plan |
 | `build.inputs`, `build.outputs` | **unenforced**: no build cache or affected selection reads them |
 | `suite.adapter`, `cmd`, `args`, `needs`, `size`, `env`, `timeout_s`, `locks` | the scheduler |
@@ -749,7 +749,8 @@ A gate verdict has to come from Boggart's own code. Every `--mode gate` run is g
 `harness_digest` is the sha256 of the version and every baked-in module, in both modes: two runs of one build agree,
 and a build with any other Lua does not.
 
-Not applied yet: what the tamper guard finds is recorded in `tamper` and does not change the status, and `review` is `false`. There are no shards yet, so no merge check.
+A gate run that would pass is inconclusive when the tests were weakened since the task started and nobody has accepted
+it (see "Tamper flags"). There are no shards yet, so no merge check.
 
 ### Files
 
@@ -831,8 +832,10 @@ The table between the markers is read by `tests/testrun_verdict.lua`, which chec
 | `f2p` | `array\|null` | the criteria's tests, `{ ref, suite, id, base, head, red_at_base }`; null when there was no baseline to compare with |
 | `p2p` | `array\|null` | the other tests that passed at the base, `{ suite, id, base, head }`; null when `f2p` is |
 | `baseline` | `object\|null` | the run at `base_sha`: `sha`, `key`, `cached`, `error`, `builds`, `suites`; null when none was asked for |
-| `tamper` | `object\|null` | the protected files at the task's start and what changed since (see "Protected paths"); null when no start was recorded |
-| `review` | `boolean` | a human or judge must look before this counts; false for now |
+| `protected` | `object\|null` | the protected files at the task's start and what changed since (see "Protected paths"); null when no start was recorded |
+| `tamper` | `array\|null` | how the tests were weakened since then, one string each (see "Tamper flags"); null when no start was recorded |
+| `review` | `boolean` | a gate run with `tamper` flags that a judge or a person must look at before it counts |
+| `cleared` | `object\|null` | who accepted those flags: `by` (`judge`, `human`), `name`, `reason`, `at`; null when nobody did or there was nothing to accept |
 | `started` | `integer` | wall clock, Unix seconds, when the run started |
 | `ms` | `integer` | how long the run took |
 <!-- /verdict-schema-1 -->
@@ -878,6 +881,7 @@ this command: `boggart "test the parser"` is still a prompt. No agent session, M
 | `--init` | write `boggart.tests.lua` at `--root DIR` or the current directory from the inference; run nothing. Exit 2 when one exists or nothing can be inferred |
 | `--json` | print the verdict record instead of the summary |
 | `--accept-drop` | fewer tests than the last green run is intended: do not hold the run for it, and take its count as the new mark |
+| `--clear-tamper WHY` | with `--mode gate`: accept the test changes this run flags, with the reason kept in the verdict |
 | `--explain-env` | print, per step, the names the child would get and every dropped name with its reason; values are never printed. Built by the code the scheduler uses, with run dirs shown as `<run>/...`; nothing is created or started |
 
 Without `--json` the output is the bounded summary. The exit code is the overall status: 0 pass, 1 fail,
@@ -1022,12 +1026,49 @@ denied as `person-only`.
 **Hashes.** Reading a command cannot show what a program opens (`python -c`, a script), so when a child starts in a
 worktree of its own that holds a manifest, the sha256 of every protected file is kept in the run store. The same task
 starting there again (a retry, a restart) keeps the first record. Every later verdict of that checkout carries
-`tamper`: `task`, `at`, `start` (`{ path, sha256 }` each, at most 2000; `truncated` says there were more; a file over
+`protected`: `task`, `at`, `sha` (`HEAD` then), `guarded` (the project declares `protect`), `start` (`{ path, sha256 }` each, at most 2000; `truncated` says there were more; a file over
 16 MiB, and every one after the first 256 MiB, has its size in place of the hash), `start_digest`, `changed`
 (`{ path, start, now }`, `now` null for a file that is gone and `start` null for test configuration that is new) and
 `tests_may_change`. The evidence row leaves out `start` and has the first 20 of `changed`. This happens without a
 `protect` too, for the manifest, the configuration and the criteria's files. A change someone else made and that was
 merged into the checkout shows as well: `changed` says what differs, not who did it.
+
+### Tamper flags
+
+A changed test file is not always a weaker one, so the start also records an inventory of the protected files, read from
+their source: the tests each declares, its skip markers and its assertions, and the manifest's fields
+(`lua/testrun/tamper.lua`). The verdict's `tamper` names what got weaker:
+
+| Flag | Meaning |
+|---|---|
+| `deleted:<file>::<test>` | a test is gone, renamed or moved to another file |
+| `skip:<file>::<test>` | a skip marker that was not there: pytest `skip`, `skipif`, `xfail`, `importorskip`, unittest's; jest and vitest `.skip`, `.only`, `.todo`; Rust `#[ignore]`; `t.skip` and busted `pending`. Without a test it is on a class or the whole file |
+| `asserts:<file> N->M` | fewer assertions in the tests that were there (Python only) |
+| `config:<file>` | test configuration changed or new |
+| `min_tests:<suite> N->M` | the manifest asks for fewer tests |
+| `removed:<kind> <name>`, `label:<name> <label>` | a suite, build or profile is gone; a suite left the gate |
+| `added:<kind> <name>` | a new gate profile, or a `when` block that overrides a declaration that was there |
+| `changed:<kind> <name>.<field>` | another field of a declaration differs, the command included |
+| `changed:<file>` | any other edit of a protected file, where nobody set `tests_may_change` |
+| `unread: <why>` | the start record or the files could not be read, so nobody knows; it cannot be cleared |
+
+An edit that keeps every test, marker and assertion gives no flag when the project declares no `protect` or the task's
+tests may change. It is a scan of lines, not a parser: it can miss a test made by a macro, and an assertion replaced by a
+weaker one shows only as `changed:<file>`.
+
+In loop mode the flags are named and nothing else happens. In gate mode a run with flags has `review = true`, and one
+that would pass is inconclusive until somebody who did not do the work accepts them:
+
+- **A judge.** A child that closes a ticket has its flagged run put to `judge.decide`, a model call that sees the flags
+  and the diff of the flagged files from the commit the work began at, and no more. Only the answer `legitimate`, with a
+  confidence of at least 0.8 where the backend gives one, clears it. No judge, no answer, a diff over 60,000 bytes or one
+  git cannot show leaves the run inconclusive. A refusal is kept, so the same edit is not asked about again.
+- **A person.** `boggart test --mode gate --clear-tamper "why"`. It overrules a judge's refusal, and an agent's shell
+  cannot give it.
+
+A clearing holds for exactly the flagged content: the task, the flags and the hashes of the changed files. One more edit
+needs another. `cleared` in the verdict says who, and `telemetry.tamper_stats()` counts what was flagged, cleared and
+refused; `false_block_rate` is the share that somebody cleared.
 
 ### Remote backends
 

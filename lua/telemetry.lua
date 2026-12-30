@@ -59,6 +59,15 @@ function M.agent_exit(ctx, d) emit("agent:exit", ctx, d) end
 -- note: id, about.
 function M.graph(ctx, d) emit("graph", ctx, d) end
 
+-- What the test runner's tamper guard held back (testrun.tamper): flagged gate
+-- runs, how many somebody cleared, how many a judge refused. A cleared one was
+-- blocked for nothing, so false_block_rate is cleared / flagged (nil with none).
+function M.tamper_stats()
+  local r = require("runstore").tests.review_stats()
+  return { flagged = r.flagged, cleared = r.cleared, refused = r.refused,
+           false_block_rate = r.flagged > 0 and r.cleared / r.flagged or nil }
+end
+
 local function decode(s)
   if not s or s == "" then return {} end
   local ok, d = pcall(function() return bog.json.decode(s) end)

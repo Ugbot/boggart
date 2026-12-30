@@ -26,6 +26,7 @@ if os.getenv("TRB_ROOT") then
   os.exit(0)
 end
 
+require("judge").set_backend("off")           -- no model is asked here
 local passed, failed = 0, 0
 local function ok(c, n) if c then passed = passed + 1 else failed = failed + 1; io.write("FAIL: ", n, "\n") end end
 

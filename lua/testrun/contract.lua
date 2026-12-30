@@ -117,9 +117,10 @@ local function run(w, opts)
   if not p then return nil, tostring(perr) end
   local ro = { mode = mode }
   -- Closing a task: its criteria's tests must have failed where the work began
-  -- (testrun.baseline).
+  -- (testrun.baseline), and a judge, not the child, looks at a weakened test.
   if mode == "gate" and w.task then
-    local start = require("testrun.protect").start(w.root)
+    ro.judge = true
+    local start = require("testrun.protect").recorded(w.root)
     local refs, done = {}, {}
     if start and start.task == w.task and start.sha then
       for _, ref in ipairs(start.proven) do done[ref] = true end

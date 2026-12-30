@@ -73,6 +73,9 @@ M.EXIT = verdict.EXIT
 --   opts.base_sha, opts.criteria  a commit and the criteria's test_refs: a run
 --                   that would pass must also show that those tests did not
 --                   pass there (testrun.baseline)
+--   opts.judge      true: a gate run that only tamper flags hold back is put to
+--                   the judge (testrun.tamper)
+--   opts.clear_tamper  a person's reason for clearing those flags
 --   opts.accept_drop  true: fewer tests than the last green run is intended;
 --                   what this run collects becomes the new mark
 -- info = { res, paths = {verdict, junit, jsonl} | nil, write_error, summary,
@@ -115,15 +118,34 @@ function test(p, opts)
     end)
     if not okh then past = nil; vopts.history_error = type(herr) == "table" and herr.code or tostring(herr) end
   end
-  if vopts.tamper == nil and p.root then
-    local okt, t = pcall(function() return require("testrun.protect").compare(p.root) end)
-    if okt then vopts.tamper = t end
+  local seen, flags
+  if p.root then
+    local okt, terr = pcall(function()
+      local tamper, inv = require("testrun.tamper"), nil
+      seen, inv = require("testrun.protect").compare(p.root)
+      if seen then flags = tamper.flags(p.root, seen, inv) end
+    end)
+    -- Not knowing whether the tests were weakened is not a pass.
+    if not okt then
+      flags = { "unread: " .. tostring(type(terr) == "table" and terr.code or terr):sub(1, 200) }
+      vopts.uncleared = "what changed since the task started is not known"
+    end
   end
   local v = verdict.make(p, res, vopts)
   -- Only a run that would pass has anything to prove.
   if opts.base_sha and #(opts.criteria or {}) > 0 and v.status == "pass" then
     vopts.baseline = require("testrun.baseline").get(p, res, opts)
     vopts.base_sha = vopts.baseline.sha or opts.base_sha
+    v = verdict.make(p, res, vopts)
+  end
+  if seen or flags then
+    vopts.protected, vopts.tamper = seen, flags
+    if v.mode == "gate" and #flags > 0 and seen then
+      local okw, cleared, why = pcall(require("testrun.tamper").review, p.root, seen, flags,
+        { clear_tamper = opts.clear_tamper, judge = opts.judge and v.status == "pass" })
+      if okw then vopts.cleared, vopts.uncleared = cleared, why
+      else vopts.uncleared = "the review failed: " .. tostring(type(cleared) == "table" and cleared.code or cleared) end
+    end
     v = verdict.make(p, res, vopts)
   end
   local info = { res = res, history_error = vopts.history_error }

@@ -3,7 +3,7 @@
 --
 --   protect.begin(root, { task = "DEMO-1" })     -- when a child starts on a checkout
 --   local verdict, why = protect.check(path)     -- perm.guard, before a write
---   local tamper = protect.compare(root)         -- the verdict: what changed since
+--   local seen = protect.compare(root)           -- the verdict: what changed since
 --
 -- A project that declares `project "x" { protect = {...} }` turns the guard on.
 -- Protected are the files its globs match, its manifest, test configuration
@@ -13,7 +13,7 @@
 --
 -- check() only sees a write that names its file. The hashes are what catches the
 -- rest: compare() puts every start hash, and each file that no longer has
--- it, in the verdict.
+-- it, in the verdict, and testrun.tamper says which of the changes weaken a test.
 local json = require("json")
 
 local M = {}
@@ -114,15 +114,22 @@ end
 
 -- The recorded start of a checkout: { task, at, sha, globs, files = { {path, sha256} },
 -- proven = { test_ref }, truncated } | nil.
-function M.start(root)
+-- recorded() raises when the store cannot be read, so that a verdict never takes
+-- "not known" for "nothing changed"; start() gives nil.
+function M.recorded(root)
   if not (bog and bog.db) then return nil end
-  local ok, row = pcall(function() return require("runstore").tests.start(real(root)) end)
-  if not ok or not row then return nil end
+  local row = require("runstore").tests.start(real(root))
+  if not row then return nil end
   local okj, s = pcall(json.decode, row.body)
   if not okj or type(s) ~= "table" or s.dir ~= identity(real(root)) then return nil end
   s.task, s.at = row.task, row.at
   for _, k in ipairs({ "globs", "files", "proven" }) do if s[k] == nil or s[k] == json.array then s[k] = {} end end
   return s
+end
+
+function M.start(root)
+  local ok, s = pcall(M.recorded, root)
+  return ok and s or nil
 end
 
 -- Has a person said this task's tests may change? Read when asked, so taking
@@ -231,13 +238,15 @@ function M.begin(root, opts)
   if sys.stat(root .. "/" .. MANIFEST) ~= "file" then return nil, "no manifest" end
   local task = tostring(opts.task or "")
   local store = require("runstore").tests
-  local had = M.start(root)
+  local had = M.recorded(root)
   if had and had.task == task then return true end
   local globs = M.globs(root) or {}
   local files, truncated = collect(root, globs, criterion_files(root, task))
   local list = {}
   for rel, h in pairs(files) do list[#list + 1] = { path = rel, sha256 = h } end
   table.sort(list, function(a, b) return a.path < b.path end)
+  local paths = {}
+  for i, f in ipairs(list) do paths[i] = f.path end
   local sha, code = require("ship").git_any(root, { "rev-parse", "--verify", "-q", "HEAD" })
   local okr, proven = pcall(function() return require("tracker_core").test_refs(task, true) end)
   if not okr or task == "" then proven = {} end
@@ -247,17 +256,20 @@ function M.begin(root, opts)
     -- criteria an earlier child proved: their tests are green here already
     proven = #proven > 0 and proven or json.array,
     globs = #globs > 0 and globs or json.array, files = #list > 0 and list or json.array, truncated = truncated,
+    inventory = require("testrun.tamper").inventory(root, paths),
   }))
   return true
 end
 
--- compare(root) -> the verdict's `tamper`, or nil when no start was recorded:
--- { task, at, start = { {path, sha256} }, start_digest, changed = { {path,
--- start, now} }, tests_may_change, truncated }. `now` is null for a file that
--- is gone, `start` for test configuration that was not there.
+-- compare(root) -> the verdict's `protected`, or nil when no start was recorded:
+-- { task, at, sha, guarded, start = { {path, sha256} }, start_digest, changed =
+-- { {path, start, now} }, tests_may_change, truncated }. `now` is null for a file
+-- that is gone, `start` for test configuration that was not there; guarded says
+-- the project declares `protect`. The second result is what testrun.tamper's
+-- inventory held at the start.
 function M.compare(root)
   root = real(root)
-  local s = M.start(root)
+  local s = M.recorded(root)
   if not s then return nil end
   local changed, lines, was = {}, {}, {}
   for i, f in ipairs(s.files) do
@@ -271,11 +283,11 @@ function M.compare(root)
   end
   table.sort(changed, function(a, b) return a.path < b.path end)
   return {
-    task = s.task, at = s.at, start = #s.files > 0 and s.files or json.array,
+    task = s.task, at = s.at, sha = s.sha or json.null, guarded = #s.globs > 0, start = #s.files > 0 and s.files or json.array,
     start_digest = require("hash_c").sha256(table.concat(lines, "\n")),
     changed = #changed > 0 and changed or json.array,
     tests_may_change = may_change(s), truncated = s.truncated == true,
-  }
+  }, type(s.inventory) == "table" and s.inventory or { tests = {} }
 end
 
 -- ---- the guard -------------------------------------------------------------------

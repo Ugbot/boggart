@@ -350,7 +350,10 @@ end
 --   opts.flaked       suite name -> recorded runs in which it was flaky
 --   opts.sha, opts.dirty, opts.base_sha   override what git reports
 --   opts.baseline     testrun.baseline.get's result, judged against opts.criteria
---   opts.tamper       what testrun.protect.compare found since the task started
+--   opts.protected    what testrun.protect.compare found since the task started
+--   opts.tamper       testrun.tamper.flags: how the tests were weakened
+--   opts.cleared      who looked at those flags and let them pass, { by, name,
+--                     reason, at }; without it, opts.uncleared says why nobody did
 --   opts.started      wall seconds the run started (default res.started)
 function M.make(plan, res, opts)
   opts = opts or {}
@@ -382,7 +385,9 @@ function M.make(plan, res, opts)
     network_enforced = false,
     toolchain = { os = (plan.cell and plan.cell.os) or (plan.host and plan.host.os) or json.null, lua = _VERSION },
     base_sha = opts.base_sha or json.null,
-    f2p = json.null, p2p = json.null, baseline = json.null, tamper = opts.tamper or json.null, review = false,
+    f2p = json.null, p2p = json.null, baseline = json.null,
+    protected = opts.protected or json.null, tamper = opts.tamper and arr(opts.tamper) or json.null,
+    review = false, cleared = opts.cleared or json.null,
     ms = res.ms or 0,
   }
   local sha, dirty = opts.sha, opts.dirty
@@ -515,6 +520,21 @@ function M.make(plan, res, opts)
       .. "so its pass proves nothing; run the gate with BOGGART_SAFE=1", #overlay,
       #overlay == 1 and "" or "s", #overlay == 1 and "s" or "", overlay[1]))
   end
+  -- A weakened test is somebody else's to accept. A loop run only names it.
+  if opts.tamper and #opts.tamper > 0 then
+    local n = #opts.tamper
+    local named = table.concat(opts.tamper, ", ", 1, math.min(n, 5)) .. (n > 5 and string.format(" and %d more", n - 5) or "")
+    if v.mode ~= "gate" then reason("tamper: " .. named .. " (a gate run does not pass with this)")
+    elseif opts.cleared then
+      reason(string.format("tamper: %s: cleared by %s %s: %s", named, opts.cleared.by, tostring(opts.cleared.name),
+        tostring(opts.cleared.reason)))
+    else
+      v.review = true
+      if status == "pass" then status = "inconclusive" end
+      reason(string.format("tamper: %s: %s; restore the tests, or a judge or a person clears it", named,
+        tostring(opts.uncleared or "nobody has looked at it")))
+    end
+  end
   reasons = redact.deep(reasons, lits)
   if #reasons > M.MAX_REASONS then
     local more = #reasons - M.MAX_REASONS
@@ -565,8 +585,10 @@ M.FIELDS = {
   { "f2p", "array|null" },
   { "p2p", "array|null" },
   { "baseline", "object|null" },
-  { "tamper", "object|null" },
+  { "protected", "object|null" },
+  { "tamper", "array|null" },
   { "review", "boolean" },
+  { "cleared", "object|null" },
   { "started", "integer" },
   { "ms", "integer" },
 }

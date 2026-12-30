@@ -194,11 +194,11 @@ function M.evidence_payload(v)
     if #p.p2p == 0 then p.p2p = json.array end
   end
   -- the start hashes can be thousands; start_digest stands for them
-  if not null(v.tamper) then
-    p.tamper = {}
-    for k, x in pairs(v.tamper) do if k ~= "start" then p.tamper[k] = x end end
-    local changed = list(v.tamper.changed)
-    if #changed > 20 then p.tamper.changed, p.tamper.changed_count = { table.unpack(changed, 1, 20) }, #changed end
+  if not null(v.protected) then
+    p.protected = {}
+    for k, x in pairs(v.protected) do if k ~= "start" then p.protected[k] = x end end
+    local changed = list(v.protected.changed)
+    if #changed > 20 then p.protected.changed, p.protected.changed_count = { table.unpack(changed, 1, 20) }, #changed end
   end
   local admitted = {}
   for k in pairs(type(v.secret_ok) == "table" and v.secret_ok or {}) do admitted[#admitted + 1] = k end

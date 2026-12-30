@@ -329,7 +329,7 @@ end
 -- What the test runner remembers between runs (testrun.history decides what it
 -- means): each suite's green runs with the number of tests collected, for the
 -- ratchet, and its flakes. Bounded per suite and in all, oldest dropped.
-M.tests={GREEN_KEEP=50,FLAKE_KEEP=200,ROWS_KEEP=20000,START_KEEP=1000,BASELINE_KEEP=50}
+M.tests={GREEN_KEEP=50,FLAKE_KEEP=200,ROWS_KEEP=20000,START_KEEP=1000,BASELINE_KEEP=50,REVIEW_KEEP=5000}
 local tests_ready=setmetatable({},{__mode='k'})
 local function tests_db()
   local db=connection()
@@ -340,6 +340,7 @@ CREATE INDEX IF NOT EXISTS testrun_green_by ON testrun_green(project,selector,id
 CREATE TABLE IF NOT EXISTS testrun_flakes (id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, selector TEXT NOT NULL, test TEXT NOT NULL, level TEXT NOT NULL, mode TEXT NOT NULL, seed INTEGER NOT NULL, run_id TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS testrun_flakes_by ON testrun_flakes(project,selector,id);
 CREATE TABLE IF NOT EXISTS testrun_starts (root TEXT PRIMARY KEY, task TEXT NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS testrun_reviews (key TEXT PRIMARY KEY, root TEXT NOT NULL, task TEXT NOT NULL, flags TEXT NOT NULL, at INTEGER NOT NULL, by TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', cleared INTEGER NOT NULL DEFAULT 0, decided INTEGER);
 CREATE TABLE IF NOT EXISTS testrun_baselines (key TEXT PRIMARY KEY, at INTEGER NOT NULL, body TEXT NOT NULL);
 ]]))
     tests_ready[db]=true
@@ -383,6 +384,27 @@ function M.tests.set_start(root,task,body)
   checked(db:run('INSERT OR REPLACE INTO testrun_starts(root,task,at,body) VALUES(?,?,?,?)',{root,task,os.time(),body}))
   checked(db:run('DELETE FROM testrun_starts WHERE root<>? AND root NOT IN (SELECT root FROM testrun_starts ORDER BY at DESC LIMIT ?)',{root,M.tests.START_KEEP}))
   return true
+end
+-- What testrun.tamper flagged in a gate run, by its content, and who looked at
+-- it: by is '' (nobody yet), 'judge' or 'human'. A judge never overrules a
+-- decision; a person may.
+function M.tests.review(key)
+  return checked(tests_db():query('SELECT * FROM testrun_reviews WHERE key=?',{key}))[1]
+end
+function M.tests.add_review(key,root,task,flags)
+  local db=tests_db()
+  checked(db:run('INSERT OR IGNORE INTO testrun_reviews(key,root,task,flags,at) VALUES(?,?,?,?,?)',{key,root,task,flags,os.time()}))
+  checked(db:run('DELETE FROM testrun_reviews WHERE rowid<=(SELECT max(rowid) FROM testrun_reviews)-?',{M.tests.REVIEW_KEEP}))
+  return true
+end
+function M.tests.set_review(key,by,name,reason,cleared)
+  checked(tests_db():run('UPDATE testrun_reviews SET by=?1,name=?2,reason=?3,cleared=?4,decided=?5 WHERE key=?6 AND (by=\'\' OR ?1=\'human\')',
+    {by,name,reason,cleared and 1 or 0,os.time(),key}))
+  return true
+end
+function M.tests.review_stats()
+  return checked(tests_db():query("SELECT count(*) AS flagged,coalesce(sum(cleared),0) AS cleared,"..
+    "coalesce(sum(by<>'' AND cleared=0),0) AS refused FROM testrun_reviews"))[1]
 end
 -- What a base commit's suites gave (testrun.baseline), by action key.
 function M.tests.baseline(key)

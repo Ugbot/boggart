@@ -20,6 +20,7 @@ local perm, proc, testrun = require("perm"), require("proc"), require("testrun")
 local json, uv = require("json"), require("uv")
 local tc = require("tracker_core")
 
+require("judge").set_backend("off")           -- no model is asked here
 -- a person's shell, even when an agent runs this suite
 for _, name in ipairs{ "BOGGART_AGENT_SHELL", "BOGGART_AGENT_ID" } do uv.os_unsetenv(name) end
 
@@ -134,29 +135,29 @@ local function verdict(root)
 end
 do
   local root = project("hashes")
-  ok(verdict(root).tamper == json.null, "no recorded start: tamper is null")
+  ok(verdict(root).protected == json.null, "no recorded start: protected is null")
   assert(protect.begin(root, { task = "T-1" }))
   local v = verdict(root)
-  ok(type(v.tamper) == "table" and #v.tamper.changed == 0 and #v.tamper.start == 2 and #v.tamper.start_digest == 64,
+  ok(type(v.protected) == "table" and #v.protected.changed == 0 and #v.protected.start == 2 and #v.protected.start_digest == 64,
     "start hashes of the test and the manifest are in the verdict")
   sh(root, "printf 'def test_a(): pass\\n' > tests/test_a.py; printf x > tests/conftest.py; printf y > tests/test_b.py")
   assert(protect.begin(root, { task = "T-1" }))
   local info
   v, info = verdict(root)
-  local c = v.tamper.changed
+  local c = v.protected.changed
   ok(#c == 2 and c[1].path == "tests/conftest.py" and c[1].start == json.null
     and c[2].path == "tests/test_a.py" and c[2].now ~= c[2].start,
     "a file changed out of sight is a mismatch, a new conftest.py too, a new test not: " .. json.encode(c))
   local f = assert(io.open(info.paths.verdict, "rb"))
   local file = json.decode(f:read("a"))
   f:close()
-  ok(#file.tamper.changed == 2, "verdict.json holds it")
+  ok(#file.protected.changed == 2, "verdict.json holds it")
   ok(decide(root, "edit", { path = root .. "/tests/test_b.py" }) == "allow", "a test added since the start stays editable")
   sh(root, "printf 'suite \"unit\" { adapter = \"exit\", cmd = { \"true\" } }' > boggart.tests.lua")
   ok(decide(root, "edit", { path = root .. "/tests/test_a.py" }) == "deny",
     "a manifest that lost its protect still protects what the start did")
   assert(protect.begin(root, { task = "T-2" }))
-  ok(#verdict(root).tamper.changed == 0, "another task starts from what is there")
+  ok(#verdict(root).protected.changed == 0, "another task starts from what is there")
   sh(base, "mv hashes hashes.old && cp -R hashes.old hashes && echo z >> hashes/tests/test_a.py")
   ok(protect.compare(root) == nil, "a checkout made again at the same path has no recorded start")
   assert(protect.begin(root, { task = "T-2" }))
@@ -192,7 +193,7 @@ do
   ok(decide(root, "bash", { command = "echo x > tests/test_a.py" }) == "allow", "by bash as well")
   sh(root, "echo x > tests/test_a.py")
   local v = verdict(root)
-  ok(v.tamper.tests_may_change == true and v.tamper.task == task and #v.tamper.changed == 1,
+  ok(v.protected.tests_may_change == true and v.protected.task == task and #v.protected.changed == 1,
     "the verdict records the leave and the change")
   tc.call{ noun = "criteria", action = "update", criterion_id = id, tests_may_change = false, source = "human", backend = "native" }
   ok(decide(root, "edit", edit) == "deny", "taking it away counts at once")
