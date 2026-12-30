@@ -13,6 +13,10 @@
 -- I/O); before the discovery sweep skipped idle panes, serve used about 1%.
 -- An x86_64 core of 2013 (a Mac Pro) needs 30 to 50 ms for the same sweep and
 -- 120 to 140 with the skipping taken out, so there the line is 1%, 80 ms.
+-- A busy machine only ever adds to the figure (a virtual machine counts the time
+-- its host kept it waiting as its own: 20 to 60 ms in a Linux container on a
+-- loaded Mac), so a window over the line is measured again, twice at most. That
+-- idle panes are not read at all is bmux_fleet_discover's to say.
 -- IDLE_PANES and IDLE_WINDOW override the size and window, for measuring.
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local terminal=require 'terminal';local proc=require 'proc'
@@ -110,14 +114,18 @@ local ok,why=xpcall(function()
   local ctui=child:process_state().pid;assert(math.type(ctui)=='integer','the cTUI pid')
   -- settle: the sidebar's first look, its trailing refresh, attach replies
   idle_for(3)
-  local s0,c0=cpu(daemon.pid),cpu(ctui)
   local window=tonumber(os.getenv('IDLE_WINDOW') or 8)
-  idle_for(window)
-  local s1,c1=cpu(daemon.pid),cpu(ctui)
-  io.write(string.format('idle %d panes over %g s: serve %.3f s, cTUI %.3f s CPU\n',N,window,s1-s0,c1-c0))
   local limit=window*(uv.os_uname().machine=='x86_64'and 0.01 or 0.005)+1e-9
-  assert(s1-s0<=limit,string.format('serve spends CPU with %d idle panes: %.3f s in %g s',N,s1-s0,window))
-  assert(c1-c0<=limit,string.format('the cTUI spends CPU with %d idle panes: %.3f s in %g s',N,c1-c0,window))
+  local serve,shown
+  for _=1,3 do
+    local s0,c0=cpu(daemon.pid),cpu(ctui)
+    idle_for(window)
+    serve,shown=cpu(daemon.pid)-s0,cpu(ctui)-c0
+    io.write(string.format('idle %d panes over %g s: serve %.3f s, cTUI %.3f s CPU\n',N,window,serve,shown))
+    if serve<=limit and shown<=limit then break end
+  end
+  assert(serve<=limit,string.format('serve spends CPU with %d idle panes: %.3f s in %g s',N,serve,window))
+  assert(shown<=limit,string.format('the cTUI spends CPU with %d idle panes: %.3f s in %g s',N,shown,window))
   assert(screen():find('▸ 1 W1',1,true),'still showing the sidebar')
   finished=true
 end,debug.traceback)

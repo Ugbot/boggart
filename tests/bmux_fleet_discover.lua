@@ -6,6 +6,7 @@
 --   * `claude` started in a pane's interactive shell becomes a Fleet row with
 --     its pid, cwd and terminal, no control capability; when it leaves the
 --     foreground the row ends
+--   * a pane with no output is not read again and again
 --   * a non-provider foreground job lists nothing; a Fleet launch's own
 --     terminal running claude is not listed twice
 if package.config:sub(1,1)=='\\'then return 0 end
@@ -78,6 +79,12 @@ local ok,why=xpcall(function()
     'the row ends when claude leaves the foreground')
   await(function()local fg2=sentry.term:foreground_process();return fg2 and fg2.pid==shell.pid end,'the shell is back in front')
   assert(D.provider(sentry.term:foreground_process().argv)==nil)
+  -- a pane that says nothing is soon not read at all: what a hundred idle
+  -- panes cost (bmux_idle_cpu measures it, but not on every machine)
+  local sweep=control.panes.discover;local reads,quiet=0,0
+  function sweep:check(e,p)if e==sentry then reads=reads+1 end;return getmetatable(self).check(self,e,p)end
+  await(function()local n=reads;control.panes:sweep();quiet=reads==n and quiet+1 or 0;return quiet==20 end,'an idle shell is left alone')
+  sweep.check=nil
 
   -- a Fleet launch running the same CLI is listed once, as the launch
   local host=control.fleet.host_id
