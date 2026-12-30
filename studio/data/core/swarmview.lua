@@ -31,6 +31,7 @@ local style = require "core.style"
 local View = require "core.view"
 local widgets = require "core.widgets"
 local actions = require "core.fleetactions"
+local threadview = require "bmux.threadview"
 
 local feed = require "swarmfeed"
 
@@ -78,6 +79,8 @@ local STATE = {
   running = { "running",             "good"    },
   waiting_for_approval = { "waiting on approval", "warn" },
   waiting_for_answer = { "waiting for answer", "warn" },
+  waiting = { "waiting",              "warn"    },
+  interrupted = { "interrupted",      "warn"    },
 }
 
 function SwarmView:new()
@@ -608,10 +611,11 @@ function SwarmView:draw_roster(font, charw, x, y, lh, voff, cols, rows)
     local pend = rec.fleet_origin=='external' and rec.request or self:pending_for(rec.id)
     if pend then
       cell(font, charw, x, y + voff, C.act,
-        spent .. "approve? " .. pend.name .. " " .. (pend.summary or ""):gsub("%s+", " "),
+        spent .. (threadview.wait_text(rec.wait) and threadview.wait_text(rec.wait) .. ": " or "approve? ") .. pend.name .. " " .. (pend.summary or ""):gsub("%s+", " "),
         style.warn, cols - C.act)
     else
-      local activity=rec.activity==rec.state and word or rec.activity or feed.activity(rec)
+      -- a stopped thread: what it waits on and for how long, as the cTUI says it (BSWARM-45)
+      local activity=threadview.wait_text(rec.wait) or rec.activity==rec.state and word or rec.activity or feed.activity(rec)
       cell(font, charw, x, y + voff, C.act, spent..(SwarmView.MARK[SwarmView.attention(rec)] or '')..activity, rec.attention and style.warn or style.text, cols - C.act)
     end
     local id = rec.id
@@ -777,9 +781,9 @@ function SwarmView:draw_detail(font, charw, x, y, lh, voff, cols, rows)
         .. (SwarmView.spend(rec) and ("  spent: " .. SwarmView.spend(rec)) or "")
         .. (SwarmView.jail(rec) and ("  jail: " .. SwarmView.jail(rec)) or ""),
       rec.worker and ("parent session: "..tostring(rec.parent_session_id or '?')) or ("process: " .. tostring(rec.pid or "?") .. (rec.exit_status and rec.exit_status>=0 and ("  exit: " .. rec.exit_status) or "")),
-      rec.activity==rec.state and phase or rec.activity or "agent activity unknown",
+      threadview.wait_text(rec.wait) or rec.activity==rec.state and phase or rec.activity or "agent activity unknown",
       rec.reported_event and ('Last provider event: '..rec.reported_event) or '',
-      SwarmView.attention(rec)=='needs_you' and 'Needs you: focus the pane to respond' or rec.attention and 'Attention: focus the pane to respond' or '',
+      rec.wait and '' or SwarmView.attention(rec)=='needs_you' and 'Needs you: focus the pane to respond' or rec.attention and 'Attention: focus the pane to respond' or '',
       rec.request and ('Approval: '..rec.request.summary) or '',
       rec.control_result and (rec.control_result.accepted and 'Action accepted' or 'Action rejected: '..(rec.control_result.error or 'unknown reason')) or '',
       rec.error or "" } do

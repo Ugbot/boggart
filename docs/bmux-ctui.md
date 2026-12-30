@@ -224,6 +224,25 @@ command alone sends no OS notification. The older boolean `attention` is still
 sent and still drives notifications. Scheduler actors (`source: "swarm"`) are
 idle between any two messages, so they never turn `unread`.
 
+### Threads that are stopped on something (BSWARM-45)
+
+A thread that will not move by itself has a row of its own in Fleet
+(`source: "thread"`, id `wait:<thread>`), with `wait: {kind, since, reason?}`:
+
+| `wait.kind` | State | Row | Keys |
+| --- | --- | --- | --- |
+| `interrupted` | `interrupted` | `interrupted (crash) 5m` | `e` Resume: `POST /threads/:id/resume` |
+| `approval` | `waiting_for_approval` | `waits on approval 2m` | `a` Approve, `r` Reject: the inbox's allow and deny |
+| `question` | `waiting_for_answer` | `waits on question 1h` | answer it in the threads view |
+| `ci`, `review`, `timer`, `external` | `waiting` | `waits on ci 3h` | |
+
+The first three also need you. The rows are read from the threads, the inbox,
+the open questions and the waitpoints on each refresh; nothing is stored for
+them, so after a restart they say what the store says. One thread has one row:
+an approval before a question before a waitpoint before the interruption. The
+threads view and Studio show the same text (`bmux.threadview` `wait_text`), and
+offer Resume (`E` in the threads view) on an interrupted thread.
+
 ### Needs you: rings, jump and OS notifications (BMUX-42)
 
 An agent needs you when its provider reports a finished turn or an approval

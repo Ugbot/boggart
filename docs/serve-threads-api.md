@@ -178,6 +178,8 @@ dot segment gets `400`, never a file or another route.
 - `active_turn` is a turn object (see below) or `null`. `op` is the commit or
   push in flight, or `null`.
 - `pending_approvals` counts the asks parked in this thread's session.
+- `waiting` is `{kind, since}` when an undecided approval or an open question
+  holds the thread, else null; `interrupted` is described under restarts below.
 - `prs` lists the pull requests opened from the thread, oldest first, as
   `{number, url, state, head, base, at}` (stored on the row, so it survives a
   restart). `state` is what Boggart last knew (`open` when it opened it).

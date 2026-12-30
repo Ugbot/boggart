@@ -1288,6 +1288,17 @@ function UI:actions(row)
     add('Q', 'Queue' .. ((row.queued or 0) > 0 and (' (' .. row.queued .. ')') or ''), function() self:open_queue(row) end)
   end
   if row.turn then add('i', 'Cancel turn', function() self.client:cancel(row.id, accepted(self, 'Cancel')) end) end
+  if row.wait and row.wait.kind == 'interrupted' then
+    add('E', 'Resume', function()
+      self.client:resume(row.id, function(why, value)
+        if self.closed then return end
+        if why then self:note('Resume refused: ' .. problem_text(why))
+        elseif type(value) == 'table' and value.continued == true then self:note('Continuing the interrupted turn')
+        else self:note('Not continued: ' .. View.clean_text(tostring(type(value) == 'table' and value.waiting or 'unknown reason'))) end
+        self:refresh()
+      end)
+    end)
+  end
   if row.pending > 0 then
     add('a', 'Approve', function() self:decide(row, 'approve') end)
     add('r', 'Deny', function() self:decide(row, 'deny') end)

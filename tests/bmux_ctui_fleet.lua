@@ -410,6 +410,72 @@ local ok,why=xpcall(function()
   await(function()return not ui.client.pending and not probe.client.busy end)
   assert(#sent==2 and sent[1]==sent[2]and request('GET','/terminals').total==retained)
   probe:close();probe=nil
+
+  -- Threads stopped on something, after a restart (BSWARM-45): a second
+  -- server starts on a store another one left behind. One turn was cut off by
+  -- a crash (its row still says running), one waits on an approval, one on CI.
+  local home=dir..'/restarted';assert(uv.fs_mkdir(home,448));assert(uv.fs_mkdir(home..'/work',448))
+  local seed=assert(io.open(home..'/seed.lua','w'))
+  seed:write(([[
+    local store,TS,json=bog.store,require 'threadstore',require 'json'
+    local function thread(title,state,messages)
+      local sid=store.sess_create(title,'fixture');store.sess_save(sid,title,'fixture',messages)
+      return assert(TS.create{title=title,state=state,cwd=%q,session_id=sid}).id
+    end
+    local said={{role='user',content='go'}}
+    local cut=thread('Cut off','running',{said[1],{role='assistant',content={{type='tool_use',id='u1',name='bash',input={command='true'}}}}})
+    local asks=thread('Asks','idle',said);local ci=thread('On CI','idle',said)
+    local A=require 'approvals';local input={path=%q,content='approved from the Fleet\n'}
+    store.kv_set('approval:perm:old.1',json.encode{v=1,request_id='perm:old.1',tool='write',input=input,
+      input_hash=A.input_hash('write',input),thread_id=asks,created=os.time()-120,deadline=os.time()+3600,state='pending'})
+    require('waitpoint').create{kind='ci',thread_id=ci}
+    io.write('IDS ',cut,' ',asks,' ',ci,'\n')]]):format(home..'/work',home..'/work/ok.txt'))
+  seed:close()
+  -- nothing listens on port 1: a turn this starts fails at once and calls no model
+  local env='env HOME='..q(home)..' BOGGART_HOME='..q(home..'/.boggart')..' ANTHROPIC_API_KEY=fixture ANTHROPIC_BASE_URL=http://127.0.0.1:1 '
+  local pipe=io.popen('cd '..q(home)..' && '..env..q(uv.exepath())..' --eval '..q(home..'/seed.lua')..' 2>&1');local said=pipe:read('a');pipe:close()
+  local cut,asks,ci=said:match('IDS (%S+) (%S+) (%S+)');assert(cut,said)
+  layout:close();fleet:close();admin:close()
+  assert(uv.kill(daemon.pid,'sigterm'));assert(daemon:wait().code==0,'clean daemon shutdown')
+  socket=dir..'/sock2';daemon=proc.start('exec '..env..q(uv.exepath())..' serve --socket '..q(socket),90)
+  await(function()local info=uv.fs_lstat(socket);return info and info.type=='socket'end)
+  admin=Native.new{socket=socket,timeout_ms=30000};fleet=Fleet.new{socket=socket,timeout_ms=30000}
+  layout=Layout.new{socket=socket,timeout_ms=30000}
+  ready,probing=false,false
+  await(function()
+    if not ready and not probing then probing=true;admin:request('GET','/health',nil,function(e,v)probing=false;ready=not e and v.ok end)end
+    return ready
+  end)
+  good(function(cb)fleet:start(cb)end);good(function(cb)layout:start(cb)end)
+  local function on(tid)for _,r in ipairs(fleet:view().agents)do if r.thread_id==tid and r.source=='thread'then return r end end end
+  await(function()return on(cut)and on(asks)and on(ci)end,'every stopped thread has a row')
+  assert(on(cut).state=='interrupted'and on(cut).wait.kind=='interrupted'and on(cut).wait.reason=='crash',json.encode(on(cut)))
+  assert(on(asks).wait.kind=='approval'and on(ci).wait.kind=='ci'and on(ci).state=='waiting')
+  for _,r in ipairs(fleet:view().agents)do assert(r.state~='running','a reaped thread is not shown running: '..json.encode(r))end
+  for _,t in ipairs(request('GET','/threads').threads)do assert(t.state~='running','nor in the thread list')end
+  start();open_fleet()
+  await(function()
+    local s=screen()
+    return s:find('Cut off | interrupted %(crash%) %d+[smh]')and s:find('Asks | waits on approval [23]m')and s:find('On CI | waits on ci %d+[sm]')
+  end,'each says what it waits on and for how long')
+  assert(not screen():find('| running',1,true))
+  -- approving from the row runs the parked call once, and the ask is gone
+  select_agent(on(asks).id);await(function()return screen():find('a Approve',1,true)end)
+  write('a')
+  await(function()local r=on(asks);return not(r and r.request)and uv.fs_stat(home..'/work/ok.txt')end,'approving from Fleet resolves the ask')
+  assert(#request('GET','/approvals').approvals==0)
+  -- resuming is POST /threads/:id/resume: the turn is queued again. The serve
+  -- runs one turn at a time and refuses while the approved call's turn goes on.
+  -- So a refusal says why, and pressing it again once that turn is over works.
+  select_agent(on(cut).id);await(function()return screen():find('e Resume',1,true)end)
+  local again=0
+  await(function()
+    if request('GET','/threads/'..cut).thread.interrupted==json.null and not on(cut)then return true end
+    if uv.hrtime()>=again and screen():find('e Resume',1,true)then again=uv.hrtime()+1e9;write('e')end
+  end,'resuming from Fleet continues the turn')
+  local log=json.encode(request('GET','/threads/'..cut..'/events/log'))
+  assert(log:find('"resumed":true',1,true),log)
+  esc();detach()
   stopped=true
 end,debug.traceback)
 if probe then probe:close()end

@@ -38,6 +38,10 @@ F.start_model({ routes = {
     { tool_use = { id = "toolu_t1", name = "spawn", input = { task = "TW WRITE token.txt", name = "tw",
       backend = "claude", perms = wide } } },
     { text = "token done" } } },
+  { match = "ASK-FLEET", replies = {
+    { tool_use = { id = "toolu_f1", name = "spawn", input = { task = "FW WRITE fleet.txt", name = "fw",
+      backend = "claude", perms = wide } } },
+    { text = "fleet done" } } },
   { match = "ASK-RO", replies = {
     { tool_use = { id = "toolu_r1", name = "spawn", input = { task = "XR only look", name = "xr",
       backend = "codex", perms = ro } } },
@@ -165,6 +169,24 @@ F.finish(xpcall(function()
       eq(type(d4.decided_by) == "table" and d4.decided_by.principal, "human:ana", "the log names ana")
       eq(type(d4.decided_by) == "table" and d4.decided_by.token, tid, "... and the token id, never the token")
       ck(not json.encode(d4):find(tok, 1, true), "the token itself is not in it")
+      -- the same from the thread's row in the Fleet (BSWARM-45)
+      local Z = smart_thread("ask fleet", "ASK-FLEET go")
+      local ask5 = parked(Z)
+      if ck(ask5 ~= nil, "a fifth spawn asks") then
+        local _, fleet = F.http("GET", "/fleet")
+        local row
+        for _, r in ipairs(fleet.agents or {}) do if r.source == "thread" and r.thread_id == Z.id then row = r end end
+        ck(row and row.state == "waiting_for_approval" and row.request.id == ask5.id, "the thread's row waits on it")
+        F.token = tok
+        local fs, fb = F.http("POST", "/fleet/commands", { host_id = fleet.host_id, client_id = "ana-phone", command_seq = 1,
+          agent_id = "wait:" .. Z.id, generation = 1, action = "approve", request_id = ask5.id, decision = "reject" })
+        F.token = owner
+        eq(fs, 200, "ana rejects it from the Fleet [" .. F.oneline(json.encode(fb)) .. "]")
+        ck(F.wait_for(function() return ended(Z) end, 600), "that turn ends too")
+        local d5 = decided(Z.id, ask5.id)
+        eq(d5.decision, "reject", "the rejection is on the thread's log")
+        eq(type(d5.decided_by) == "table" and d5.decided_by.principal, "human:ana", "and the log names ana")
+      end
     end
   end
 

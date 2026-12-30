@@ -112,6 +112,9 @@ function Client:launch(opts,callback)return self:_mutate('launch',opts,callback)
 function Client:command(id,generation,action,payload,callback)
   callback=callback or function()end
   local record=self:find(id)
+  -- an interrupted thread has no process to resume: its turn is continued
+  -- through the thread's own route (BSWARM-45)
+  if record and action=='resume'and M.resumes_thread(record)then return self:resume_thread(record.thread_id,callback)end
   if not record or record.generation~=generation or not record.capabilities[action]then callback(problem('Agent action expired or unavailable'));return end
   local fields={agent_id=id,generation=generation,action=action}
   if payload~=nil and (type(payload)~='table'or getmetatable(payload)~=nil)then callback(problem('Agent action fields required'));return end
@@ -168,6 +171,26 @@ function Client:git_op(id,generation,action,fields,callback)
     local op=type(value)=='table'and value.op
     if type(op)~='table'or type(op.id)~='string'or not op.id:match('^[%w_]+$')then callback(problem('Invalid Fleet operation','protocol'));return end
     poll(op.id)
+  end)
+end
+-- resumes_thread(record) -> is this the row of a thread whose turn was cut off
+function M.resumes_thread(record)
+  return record.source=='thread'and record.state=='interrupted'and type(record.thread_id)=='string'
+    and #record.thread_id<=128 and record.thread_id:match('^[%w_-]+$')~=nil
+end
+-- resume_thread(thread_id, callback): POST /threads/:id/resume. The server
+-- answers why a thread it bound was not continued; that is a refusal here.
+function Client:resume_thread(tid,callback)
+  return self.transport:request('POST','/threads/'..tid..'/resume',{},function(why,value)
+    if self.closed then return end
+    if why then
+      local r=type(why.response)=='table'and why.response.error
+      local said=type(r)=='table'and r.message or r
+      if label(said,1024)then why.message=said end
+    elseif type(value)~='table'or value.continued~=true then
+      why=problem('The thread was not continued: '..(type(value)=='table'and label(value.waiting,128)and value.waiting or 'unknown reason'))
+    end
+    callback(why,value)
   end)
 end
 -- request_detail(id, generation, callback): the approval the agent waits on

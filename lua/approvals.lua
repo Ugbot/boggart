@@ -321,7 +321,8 @@ local function fleet_items()
   local okr, recs = pcall(reg.records, reg)
   if not okr then return out end
   for _, rec in ipairs(recs) do
-    if type(rec.request) == "table" and rec.request.id ~= nil and not ENDED[rec.state] then
+    -- a waiting thread's row (source "thread") shows an ask that is already here
+    if type(rec.request) == "table" and rec.request.id ~= nil and rec.source ~= "thread" and not ENDED[rec.state] then
       local id = fleet_id(rec)
       out[id] = { rec = rec, item = {
         id = id, source = "fleet",
@@ -411,6 +412,19 @@ refresh_orphans = function()
   return fresh
 end
 
+-- parked() -> the items this process can answer itself: its own parked asks
+-- and the ones a dead serve left. The Fleet's agents are not in it, so the
+-- roster can read it (BSWARM-45).
+function M.parked()
+  local out = {}
+  for _, p in ipairs(perm().pending_list()) do out[#out + 1] = serve_item(p) end
+  refresh_orphans()
+  for _, row in pairs(orphans) do
+    if not perm().pending[row.request_id] then out[#out + 1] = orphan_item(row) end
+  end
+  return out
+end
+
 -- asking() -> the set of thread ids with an undecided ask in this process (a
 -- child's ask counts for its parent too), and [false] when one belongs to no
 -- thread: what the Fleet roster marks as needing you (BMUX-41).
@@ -432,11 +446,7 @@ end
 function M.list(filter)
   filter = filter or {}
   local out = {}
-  for _, p in ipairs(perm().pending_list()) do out[#out + 1] = serve_item(p) end
-  refresh_orphans()
-  for _, row in pairs(orphans) do
-    if not perm().pending[row.request_id] then out[#out + 1] = orphan_item(row) end
-  end
+  for _, it in ipairs(M.parked()) do out[#out + 1] = it end
   for _, f in pairs(fleet_items()) do out[#out + 1] = f.item end
   if filter.thread_id then
     local keep = {}

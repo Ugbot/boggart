@@ -1,4 +1,5 @@
 -- Presentation adapter in the common Fleet; execution stays on the server.
+local Client=require 'bmux.fleetclient'
 local M={};local Source={};Source.__index=Source
 local function key(host,id)return 'remote:'..host..':'..type(id)..':'..tostring(id)end
 function M.new(registry,client,focus,changed)
@@ -37,6 +38,8 @@ function Source:update()
     for _,action in ipairs{'prompt','interrupt','approve','stop','resume'}do
       row.capabilities[action]=self.client:can_command()and wire.capabilities[action]or false
     end
+    -- a cut-off thread is resumed through its own route (BSWARM-45)
+    if Client.resumes_thread(wire)then row.capabilities.resume=self.client:can_command()end
     if wire.request then row.request={id=wire.request.id,kind=wire.request.kind,name=wire.request.name,summary=wire.request.summary,
       diff=wire.request.diff,input_preview=wire.request.input_preview}end
     if wire.control_result then

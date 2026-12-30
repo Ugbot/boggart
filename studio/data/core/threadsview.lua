@@ -582,6 +582,18 @@ function ThreadsView:cancel(row)
   end)
 end
 
+-- Resume a turn a shutdown or a crash cut off (BSWARM-45): the serve repairs
+-- the calls it was in the middle of and continues it.
+function ThreadsView:resume(row)
+  local c = store.client(); if not c or not row then return end
+  c:resume(row.id, function(why, value)
+    if why then self:note("Resume refused: " .. store.problem(why), true)
+    elseif type(value) == "table" and value.continued == true then self:note("Continuing the interrupted turn in " .. row.title)
+    else self:note("Not continued: " .. store.clean(tostring(type(value) == "table" and value.waiting or "unknown reason")), true) end
+    store.refresh()
+  end)
+end
+
 -- ---- BMUX-160 / BMUX-211: the cursor's file, hunk or line ---------------------
 function ThreadsView:set_cursor(i)
   local id = self.selected_id; if not id then return end
@@ -712,6 +724,9 @@ function ThreadsView:actions(row)
       items[#items + 1] = { label = "Cancel", tone = style.error, action = function() self:cancel(row) end }
     else
       items[#items + 1] = { label = "Prompt", action = function() self:prompt() end }
+    end
+    if row.wait and row.wait.kind == "interrupted" then
+      items[#items + 1] = { label = "Resume", action = function() self:resume(row) end }
     end
     items[#items + 1] = { label = "Review", active = self.tab == "review", action = function() self:set_tab("review") end }
     items[#items + 1] = { label = "Timeline", active = self.tab == "timeline", action = function() self:set_tab("timeline") end }

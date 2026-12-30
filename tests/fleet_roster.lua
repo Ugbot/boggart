@@ -42,6 +42,8 @@ if not bog.db then bog.store.open() end
 bog.sched = bog.sched or require("sched")
 local api = require("threadapi")
 local real_thread_of_job = api.thread_of_job
+-- the suite's HOME outlives a run
+for _, r in ipairs(api.interrupted()) do api.set_interrupted(r.id, nil) end
 
 local ok, why = xpcall(function()
   assert(control.start({ socket = socket }))
@@ -117,6 +119,28 @@ local ok, why = xpcall(function()
   roster.unregister("testsrc")
   reg:_changed()
   await(function() return fc:find("test:r1") == nil end, "an unregistered source leaves the stream")
+
+  -- threads stopped on something (BSWARM-45): over the cap, the newest approval
+  -- is still listed and an old interruption is what goes
+  local ts, perm = require("threadstore"), require("perm")
+  local cap = roster.WAIT_ROWS; roster.WAIT_ROWS = 2
+  local function waiting() return by_source(control.fleet:snapshot().agents, "thread") end
+  for i = 1, 3 do
+    local t = ts.create({ title = "cut " .. i, state = "idle", cwd = dir })
+    api.set_interrupted(t.id, "crash", nil)
+  end
+  local asking = ts.create({ title = "asks", state = "idle", cwd = dir })
+  local ask = { name = "bash", input = {}, summary = ("x "):rep(1500), thread_id = asking.id, created = os.time() + 60 }
+  perm.track(ask)
+  local wrows = waiting()
+  eq(#wrows, 2, "the rows are capped")
+  eq(wrows[2] and wrows[2].thread_id, asking.id, "the approval is kept")
+  local shown = wrows[2] and wrows[2].request and wrows[2].request.input_preview or ""
+  ck(shown:find("cut short", 1, true), "a long command says it is cut short")
+  roster.WAIT_ROWS = cap
+  ask.decision = "reject"; perm.settle(ask)
+  eq(#waiting(), 3, "answered: only the interruptions are left")
+  for _, r in ipairs(waiting()) do api.set_interrupted(r.thread_id, nil) end
 
   -- GET /agents and GET /fleet agree on the swarm ids
   local _, ag = call(admin, "GET", "/agents")

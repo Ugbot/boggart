@@ -99,6 +99,22 @@ application.add_thread(function()
     F.await(function() return F.thread(row.id).state == 'removed' end, 'removed after discard')
     assert(F.git(F.repo, 'rev-parse --verify -q refs/boggart/' .. row.id .. '/final') ~= '', 'the final checkpoint keeps the work')
 
+    -- BSWARM-45: a thread whose turn was cut off offers Resume, and no other does
+    do
+      local function resume_of(r)
+        for _, it in ipairs(tv:actions(r)) do if it.label == 'Resume' then return it end end
+      end
+      local cut = { id = 't_cut', title = 'cut', state = 'idle', wait = { kind = 'interrupted', since = 1 } }
+      assert(not resume_of({ id = 't_cut', title = 'cut', state = 'idle' }), 'nothing to resume')
+      local real, refresh, asked = store.client, store.refresh, nil
+      store.refresh = function() end
+      store.client = function() return { resume = function(_, id, cb) asked = id; cb(nil, { continued = false, waiting = 'approval' }) end } end
+      local okr, whyr = pcall(function() resume_of(cut).action() end)
+      store.client, store.refresh = real, refresh
+      assert(okr, whyr)
+      assert(asked == 't_cut' and tv.message.text == 'Not continued: approval', 'Resume asks the serve and says its answer')
+    end
+
     -- BSTUD-86: the rows follow the serve's SSE feed, not a 2 s poll. With
     -- polling and the slow resync pushed out of reach, a thread made behind
     -- Studio's back (straight at the API) still shows, because its

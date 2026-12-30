@@ -123,6 +123,25 @@ function M.pr_text(pr)
   return s
 end
 
+-- age(since, now) -> "12s", "5m", "3h", "2d": how long ago, in one unit
+function M.age(since, now)
+  local s = math.max(0, math.floor((now or os.time()) - since))
+  if s < 60 then return s .. "s" end
+  if s < 3600 then return s // 60 .. "m" end
+  if s < 86400 then return s // 3600 .. "h" end
+  return s // 86400 .. "d"
+end
+-- wait_text(wait, now) -> "interrupted (crash) 5m", "waits on approval 2m":
+-- one line for a stopped thread, the same in every list (BSWARM-45). wait is
+-- {kind, since, reason?}: a Fleet row's `wait`, or a thread row's.
+function M.wait_text(w, now)
+  if type(w) ~= "table" or not str(w.kind) then return nil end
+  local kind = clean(w.kind):sub(1, 32)
+  local s = kind == "interrupted" and "interrupted" .. (str(w.reason) and " (" .. clean(w.reason):sub(1, 32) .. ")" or "")
+    or "waits on " .. kind
+  return s .. (num(w.since) and " " .. M.age(w.since, now) or "")
+end
+
 -- rows(threads) -> {{id, title, state, branch, glyph, badges = {...}, ...}}
 -- Badges, in order: running turn, pending approvals, diff stat, dirty, PR.
 -- The open terminals a thread row lists, newest last: {id, generation, busy}.
@@ -212,6 +231,11 @@ function M.rows(threads)
         queued = math.tointeger(num(t.queued) or 0) or 0,
         -- a multi-repo thread's repository names, primary first (BMUX-221)
         repos = M.repo_names(t.repos),
+        -- its turn was cut off, or it waits on an answer: {kind, since, reason?}
+        -- (BSWARM-45). A thread with a turn queued or running is not cut off.
+        wait = type(t.waiting) == "table" and str(t.waiting.kind) and { kind = str(t.waiting.kind), since = num(t.waiting.since) }
+          or not (turn and str(turn.state)) and type(t.interrupted) == "table" and str(t.interrupted.reason)
+            and { kind = "interrupted", since = num(t.interrupted.at), reason = str(t.interrupted.reason) } or nil,
         -- a live owner lease (BSTUD-87): some process drives its session. A
         -- JSON null is an empty table (json.null): nobody does (BSTUD-84)
         leased = type(t.leased) == "table" and next(t.leased) ~= nil
@@ -224,6 +248,7 @@ function M.rows(threads)
       if row.issue then b[#b + 1] = "#" .. row.issue end
       if row.turn then b[#b + 1] = row.turn end
       if row.op then b[#b + 1] = row.op .. "..." end
+      if row.wait then b[#b + 1] = M.wait_text(row.wait) end
       if row.pending > 0 then b[#b + 1] = "!" .. row.pending end
       if row.questions > 0 then b[#b + 1] = "?" .. row.questions end
       if row.queued > 0 then b[#b + 1] = "q" .. row.queued end

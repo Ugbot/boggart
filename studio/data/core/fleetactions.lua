@@ -7,7 +7,7 @@ function M.external(view,rec)
   local revision=rec.input_revision;local request_id=rec.request and rec.request.id
   for _,entry in ipairs{{'focus','Focus pane'},{'prompt','Send prompt'},
     {'interrupt','Interrupt',style.error},{'approve','Approve'},
-    {'approve','Reject',style.error},{'stop',rec.worker and 'Cancel worker' or 'Stop',style.error}}do
+    {'approve','Reject',style.error},{'stop',rec.worker and 'Cancel worker' or 'Stop',style.error},{'resume','Resume'}}do
     local action=entry[1];local decision=entry[2]=='Reject' and 'reject' or 'approve'
     if rec.capabilities[action] and (action~='approve' or request_id)then
       local function perform(payload)

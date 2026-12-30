@@ -9,7 +9,8 @@ local profiles={{text='Boggart TUI',provider='boggart',name='Boggart TUI'},
   {text='Claude Code',provider='claude',cmd='claude',name='Claude Code'},
   {text='Custom agent command',custom=true}}
 -- text from a repository or the server (a path, a patch line, a branch): no control bytes
-local clean=require('bmux.threadview').clean_text
+local View=require 'bmux.threadview'
+local clean=View.clean_text
 local function label(tc,x,y,text,width,selected)
   if width>0 then tc.puts(x,y,sys.cell_take(text,width),selected and '93ddfa'or 'e1e1e6',nil,selected and {bold=true}or nil)end
 end
@@ -651,6 +652,14 @@ function UI:move(delta)
   if list then return end
   local row=self:rows()[self.index];self.selected_id=row and row.remote_id
 end
+-- an age on screen (BSWARM-45) is drawn again while the list is open; nothing
+-- else would wake a quiet terminal
+M.TICK_MS=10000
+function UI:tick()
+  if not self.ticker then self.ticker=require('uv').new_timer()end
+  if self.ticker:is_active()then return end
+  self.ticker:start(M.TICK_MS,0,function()if not self.closed and self.mode then self.app.dirty=true end end)
+end
 function UI:draw(tc,w,h)
   self.hits={};tc.clear()
   if w<1 or h<1 then return end
@@ -734,11 +743,12 @@ function UI:draw(tc,w,h)
   end
   local first=math.max(1,self.index-capacity+1)
   local rows=self:rows()
+  for _,rec in ipairs(rows)do if rec.wait then self:tick();break end end
   for i=first,math.min(#rows,first+capacity-1)do
     local rec=rows[i];local row_y=i-first+1;local index=i
     -- '!' marks a row that needs you, '•' one with something unread, 'x' a
     -- failed one; the pane's OSC title follows
-    label(tc,0,row_y,(rec==row and '> 'or '  ')..(needs_you(rec)and '! 'or MARK[rec.attention_state]or '')..rec.short_id..' '..rec.name..' | '..rec.state
+    label(tc,0,row_y,(rec==row and '> 'or '  ')..(needs_you(rec)and '! 'or MARK[rec.attention_state]or '')..rec.short_id..' '..rec.name..' | '..(View.wait_text(rec.wait)or rec.state)
       ..(type(rec.cost_usd)=='number'and string.format(' | ~$%.2f',rec.cost_usd)or '')
       ..(type(rec.sandbox)=='table'and rec.sandbox.mode~='off'and ' | jail '..rec.sandbox.mode..', network '..tostring(rec.sandbox.network)or '')
       ..(rec.git and rec.git.branch and ' | '..WorkspaceView.git_text(rec.git)or '')
@@ -764,6 +774,7 @@ end
 function UI:close()
   if self.closed then return end;self.closed=true
   open_uis[self]=nil
+  if self.ticker then self.ticker:stop();self.ticker:close();self.ticker=nil end
   if self.source then self.source:close()end
   if self.client then self.client:close()end
 end

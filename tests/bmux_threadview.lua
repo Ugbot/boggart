@@ -23,6 +23,39 @@ local a, b, c = rows[1], rows[2], rows[3]
 eq(table.concat(a.badges, ' '), '!1 +5 -1 * #7', 'badges: approvals, diff stat, dirty, PR')
 eq(a.pr.url, 'https://github.com/o/r/pull/7', 'latest PR link kept')
 eq(a.pending, 1, 'pending count')
+-- what a stopped thread waits on, and for how long (BSWARM-45)
+do
+  local now = os.time()
+  local r = View.rows{
+    { id = 't_1', state = 'idle', active_turn = json.null, waiting = json.null, interrupted = { reason = 'crash', at = now - 300, turn = 'x' } },
+    { id = 't_2', state = 'idle', active_turn = json.null, waiting = { kind = 'approval', since = now - 7200 }, interrupted = { reason = 'shutdown', at = now } },
+    { id = 't_3', state = 'running', active_turn = { state = 'running' }, waiting = json.null, interrupted = { reason = 'crash', at = now } },
+    { id = 't_4', state = 'idle', active_turn = json.null, waiting = json.null, interrupted = json.null } }
+  eq(r[1].badges[1], 'interrupted (crash) 5m', 'an interrupted thread says why and when')
+  eq(r[2].badges[1], 'waits on approval 2h', 'an ask comes before the interruption')
+  eq(r[3].wait, nil, 'a thread whose turn runs is not cut off')
+  eq(r[4].wait, nil, 'nothing to wait on')
+  eq(View.wait_text({ kind = 'c\27[2Ji', since = now + 60 }, now):find('\27', 1, true), nil, 'no control bytes, no negative age')
+  eq(View.age(now - 3 * 86400, now), '3d', 'days')
+end
+-- E continues an interrupted thread, and says what the server answered
+do
+  local app, asked, reply = {}, 0, nil
+  local ui = require('bmux.tuithreads').new(app)
+  ui.client = { resume = function(_, id, cb) asked = asked + 1; eq(id, 't_1', 'resume names the thread'); cb(reply.why, reply.value) end,
+    list = function() end }
+  local function press(thread, r)
+    reply = r; ui.rows = View.rows{ thread }; ui.index = 1; ui.message = nil; ui:input({ type = 'key', key = 'char', char = 'E' })
+    return ui.message
+  end
+  local cut = { id = 't_1', state = 'idle', active_turn = json.null, waiting = json.null, interrupted = { reason = 'crash', at = os.time() } }
+  eq(press(cut, { value = { continued = true } }), 'Continuing the interrupted turn', 'E resumes')
+  eq(press(cut, { value = { continued = false, waiting = 'approval\27[2J' } }), 'Not continued: ' .. View.clean_text('approval\27[2J'), 'or says what it waits on')
+  eq(press(cut, { why = { message = 'a turn is running' } }), 'Resume refused: a turn is running', 'or why not')
+  eq(asked, 3, 'one request a press')
+  press({ id = 't_1', state = 'idle', active_turn = json.null, waiting = json.null, interrupted = json.null }, {})
+  eq(asked, 3, 'nothing to resume: E does nothing')
+end
 eq(b.badges[1], 'running', 'a running turn leads the badges')
 eq(b.glyph, '*', 'running glyph')
 eq(b.dirty_known, false, 'dirty null is unknown, not clean')

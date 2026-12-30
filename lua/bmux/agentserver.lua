@@ -29,7 +29,7 @@ function M.install(control)
       if #text>65536 or not text:match('^%s*{')then return response(nil,{status=400,message='bounded Fleet command object required'})end
       local parsed,body=pcall(json.decode,text)
       if not parsed then return response(nil,{status=400,message='invalid Fleet command JSON'})end
-      return response(host:submit(name,body))
+      return response(host:submit(name,body,name=='commands'and require('approvals').decider(req)or nil))
     end,name=='launch'and 'launch a single server-owned native agent with literal argv' or 'route a sequence-checked action to the exact live agent runtime')
   end
   -- Mark agents read (BMUX-42): what a client sends when the person has seen

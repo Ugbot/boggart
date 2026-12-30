@@ -390,7 +390,8 @@ local function view(row)
   p.diff = ds and { files = ds.files, added = ds.added, removed = ds.removed,
     base_sha = ds.base_sha, merge_base = ds.merge_base, at = ds.at } or json.null
   p.active_turn = turn_view(active[row.id]) or json.null
-  p.pending_approvals = #pending_for(row)
+  local asks = pending_for(row)
+  p.pending_approvals = #asks
   p.op = op_view(op_of[row.id]) or json.null
   p.prs = arr(T().prs(row))
   -- the PR's last known state and checks (BMUX-46), and whether a failing
@@ -408,7 +409,17 @@ local function view(row)
   p.fanout = type(meta.fanout) == "string" and meta.fanout or json.null
   local plan = TM().plan(row)
   p.plan = plan and { state = plan.state, turn = plan.turn, created = plan.created } or json.null
-  p.pending_questions = #Q().list({ thread_id = row.id })
+  local questions = Q().list({ thread_id = row.id })
+  p.pending_questions = #questions
+  -- what the thread waits on and since when (BSWARM-45): the oldest ask, else
+  -- the oldest question
+  local w = asks[1] and { kind = "approval", since = asks[1].created } or nil
+  if not w then
+    for _, q in ipairs(questions) do
+      if not w or q.created < w.since then w = { kind = "question", since = q.created } end
+    end
+  end
+  p.waiting = w or json.null
   -- open handoffs that point at it (BTEAM-20): the sidebar badges them
   p.handoffs = require("handoff").open_for_thread(row.id)
   -- a child thread says whose it is and how it ended (BMUX-206)

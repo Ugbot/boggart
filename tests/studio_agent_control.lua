@@ -88,6 +88,29 @@ local ok,err=xpcall(function()
   if os.getenv('BMUX_RENDER_DIR')then assert(system.save_screenshot(os.getenv('BMUX_RENDER_DIR')..'/fleet-approval.bmp'))end
   frame(3);click('Approve');await(function()return rec.state=='idle' and screen(view):find('FIXTURE_APPROVED',1,true)end)
   assert(rec.session_id==sid and rec.pid==pid)
+  -- a stopped thread's row from a joined server (BSWARM-45) says what it waits
+  -- on and since when; Resume and Approve go through the server's client
+  do
+    local sent={};local now=os.time()
+    local function wire(id,state,wait,request)
+      return {id=id,generation=1,provider='boggart',source='thread',name=id,state=state,thread_id='t_'..id,activity='',
+        wait=wait,request=request,capabilities={approve=request~=nil},attention_state='needs_you'}
+    end
+    local agents={wire('cut','interrupted',{kind='interrupted',since=now-305,reason='crash'}),
+      wire('ask','waiting_for_approval',{kind='approval',since=now-125},{id='perm:1',kind='approval',name='bash',summary='make install'})}
+    local client={client_id='bswarm45',live=true,view=function()return {host_id='h',agents=agents}end,can_command=function()return true end,
+      command=function(_,id,_,action,payload)sent[#sent+1]=id..' '..action..' '..tostring(payload and payload.decision);return {done=true}end}
+    local source=require('bmux.fleetsource').new(registry,client)
+    fleet.selected=source:find('cut').id
+    local drawn,draw_text={},renderer.draw_text
+    renderer.draw_text=function(font,t,...)drawn[#drawn+1]=tostring(t);return draw_text(font,t,...)end
+    local okd,errd=pcall(frame,3);renderer.draw_text=draw_text;assert(okd,errd)
+    local all=table.concat(drawn,'\n')
+    assert(all:find('interrupted (crash) 5m',1,true)and all:find('waits on approval 2m',1,true),'the rows say what they wait on')
+    click('Resume');fleet.selected=source:find('ask').id;click('Approve');click('Reject')
+    assert(table.concat(sent,', ')=='cut resume nil, ask approve approve, ask approve reject',table.concat(sent,', '))
+    source:close();fleet.selected=rec.id;frame(3)
+  end
   assert(registry:control(rec.id,rec.generation,'focus'));view:send('/quit\r')
   await(function()return rec.state=='exited'end)
   assert(not rec.capabilities.prompt and not rec.capabilities.approve and rec.session_id==sid)

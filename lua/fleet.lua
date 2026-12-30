@@ -14,7 +14,8 @@ local states = { starting=true, alive=true, unknown=true, running=true, idle=tru
 --   running    a turn is under way
 --   idle       nothing to look at
 M.ATTENTION = { idle=true, running=true, needs_you=true, unread=true, error=true }
-local asking = { waiting_for_approval=true, waiting_for_answer=true }
+-- an interrupted thread (BSWARM-45) goes on only when somebody resumes it
+local asking = { waiting_for_approval=true, waiting_for_answer=true, interrupted=true }
 local working = { running=true, paused=true, waiting_for_approval=true, waiting_for_answer=true }
 function M.attention_state(rec, asked)
   if rec.state=='failed' and not rec.failure_seen then return 'error' end
@@ -256,7 +257,7 @@ end
 -- (fleet_remote) carries that host's own state, and a scheduler actor is idle
 -- between any two messages, so neither is followed.
 function Registry:_source_turn(rec)
-  if rec.fleet_remote or rec.source=='swarm' then return end
+  if rec.fleet_remote or rec.source=='swarm' or rec.source=='thread' then return end
   local turn=self.source_turns[rec.id]
   if not turn then turn={};self.source_turns[rec.id]=turn end
   if working[rec.state] then turn.unread=false

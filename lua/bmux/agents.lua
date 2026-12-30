@@ -216,6 +216,10 @@ function Host:_record(rec)
   end
   -- a saved agent a restart brought back (BMUX-335) can be resumed under its id
   if owner and owner.recipe and owner.rec==rec and(ended[rec.state]or rec.retired)then out.capabilities.resume=true end
+  -- what a stopped thread waits on, and since when (BSWARM-45)
+  if type(rec.wait)=='table'then
+    out.wait={kind=safe(rec.wait.kind,32),since=Shape.integer(rec.wait.since,0)and rec.wait.since or nil,reason=safe(rec.wait.reason,64)}
+  end
   if type(rec.request)=='table'then
     out.request=self:_ask(rec.request,Ask.PREVIEW)
   end
@@ -501,13 +505,14 @@ end
 -- out, through the same capability and generation checks the registry keeps
 -- for its own agents. A remote host's rows (fleet_remote) are never commanded
 -- through this server: it is not their host.
-function Host:_source_command(b,tid)
+function Host:_source_command(b,tid,by)
   local rec,owner
   if tid then
     for _,r in ipairs(self.registry:records())do
       if self.registry.agents[r.id]~=r and not r.fleet_remote then
         local okt,t=pcall(require('roster').record_thread,r)
-        if okt and t==tid and(not rec or ended[rec.state]or not ended[r.state])then rec,owner=r,self.registry:source_owner(r)end
+        -- a thread's waiting row (BSWARM-45) stands in only when no agent has it
+        if okt and t==tid and(not rec or r.source~='thread'and(ended[rec.state]or not ended[r.state]))then rec,owner=r,self.registry:source_owner(r)end
       end
     end
   else
@@ -522,16 +527,16 @@ function Host:_source_command(b,tid)
   -- a handler that raises is an uncertain outcome: the receipt gate answers
   -- 500 and never runs the same command again
   local accepted,id=self.registry:control(rec.id,rec.generation,b.action,
-    {text=b.text,input_revision=b.input_revision,request_id=b.request_id,decision=b.decision})
+    {text=b.text,input_revision=b.input_revision,request_id=b.request_id,decision=b.decision,by=by})
   if not accepted then return fail(409,type(id)=='string'and id or 'agent action unavailable')end
   self:_changed()
   return {accepted=true,agent_id=rec.id,generation=rec.generation or 1,command_id=type(id)=='string'and id or nil}
 end
-function Host:_command(b)
+function Host:_command(b,by)
   local tid=b.agent_id:match('^thread:(.+)$')
   local rec
   if tid then rec=self:_by_thread(tid)else rec=self.registry.agents[b.agent_id]end
-  if not rec then return self:_source_command(b,tid)end
+  if not rec then return self:_source_command(b,tid,by)end
   if rec.generation~=b.generation then return fail(409,'stale agent runtime')end
   if b.action=='resume'then
     local s=self.sessions[rec.id]
@@ -547,7 +552,7 @@ function Host:_command(b)
   if s and s.entry then self:_refresh(s)end
   if b.action=='prompt'and rec.input_revision~=b.input_revision then return fail(409,'agent input revision changed')end
   if b.action=='approve'and (type(rec.request)~='table'or rec.request.id~=b.request_id)then return fail(409,'approval request changed')end
-  local accepted,id=self.registry:control(rec.id,b.generation,b.action,{text=b.text,input_revision=b.input_revision,request_id=b.request_id,decision=b.decision})
+  local accepted,id=self.registry:control(rec.id,b.generation,b.action,{text=b.text,input_revision=b.input_revision,request_id=b.request_id,decision=b.decision,by=by})
   if not accepted then return fail(409,type(id)=='string'and id or 'agent action unavailable')end
   self:_changed();return {accepted=true,agent_id=rec.id,generation=rec.generation,command_id=id}
 end
@@ -609,13 +614,14 @@ function Host:_resume(rec,s)
   out.resumed=true
   return out
 end
-function Host:submit(route,b)
+-- by: who sent it (approvals.decider), for a command that answers an approval
+function Host:submit(route,b,by)
   local valid,why=Shape.validate(route,b);if not valid then return fail(400,why)end
   if self.closed then return fail(503,'Fleet host is closed')end
   if b.host_id~=self.host_id then return fail(409,'Fleet host changed')end
   return self.receipts:run(b.client_id,b.command_seq,route..':'..json.encode(b),function()
     if route=='launch'then return self:_launch(b)end
-    return self:_command(b)
+    return self:_command(b,by)
   end)
 end
 function Host:close()
