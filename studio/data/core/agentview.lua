@@ -724,6 +724,10 @@ function AgentView:submit(text, shown)
         -- is for other teams) the turn stops rather than run with every tool.
         if okag and rec and rec.role then role_rec = rec
         else extra.refused = okag and "role '" .. tostring(bog.session.role) .. "' could not be applied" or tostring(rec) end
+      elseif not okag and #(bog.session.skills or {}) > 0 then
+        -- the chat's skills narrow it the same way: one that is gone stops the
+        -- turn instead of offering everything
+        extra.refused = tostring(rec)
       end
     end
     local okrun, err = pcall(extra.refused and function() error(extra.refused, 0) end or bog.api.run_on, bog.session, text,

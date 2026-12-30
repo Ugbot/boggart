@@ -88,6 +88,13 @@ local ok,err=xpcall(function()
   local last;for _,e in ipairs(view.entries)do if tostring(e.text):find('no longer exists',1,true)then last=e end end
   assert(last,'and the chat says why')
   pick('No role');assert(bog.session.role==nil);turn();assert(#offered==all,'every tool again')
+  -- the same for skills: one that is gone runs no turn
+  local skills=bog.session.skills;bog.session.skills={'no-such-skill'}
+  offered=nil;assert(view:submit('with a lost skill'));await(function()return not view.busy end,'that turn ends')
+  bog.session.skills=skills
+  assert(offered==nil,'a skill that is gone runs no turn')
+  last=nil;for _,e in ipairs(view.entries)do if tostring(e.text):find('no-such-skill',1,true)then last=e end end
+  assert(last,'and the chat names it')
   bog.api.run_on=real
   print('Studio roles: Library sections, role chip, offered tools and fail-closed role pass')
 end,debug.traceback)
