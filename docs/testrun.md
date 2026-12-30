@@ -29,6 +29,7 @@ Built so far:
 - events, a telemetry span and `/test` for a run that is going on (`lua/testrun/live.lua`);
 - builds and suites in the OS sandbox (`lua/testrun/confine.lua`), and on Linux in a cgroup each (`lua/testrun/cgroup.lua`);
 - results reused in loop mode, and runs done twice (`lua/testrun/cache.lua`);
+- tests written with `bog.test` and the adapter that runs them (`lua/testkit.lua`, `adapters/boggart.lua`);
 - cells of a matrix, only the suites a change touches, and the plan as a ctest file (`lua/testrun/{affected,export}.lua`).
 
 ## Spawn: `proc.start`
@@ -347,7 +348,7 @@ has a rule):
 | `suite.retries`, `profile.retries`, `profile.flaky` | retries and the `flaky` rule |
 | `suite.network` | `none` and `localhost` confine the suite (Confinement); **unenforced**, with the reason, where the OS did not hold it. `any` is the host's network |
 | `suite.rlimits` | the scheduler, through `proc.start`; a suite one of them killed is `error`, not a failure. `as` is **unenforced** on macOS, `pids` wherever the step had no cgroup to hold it, and all of them on Windows |
-| `suite.files` | with `inputs`: files the suite depends on (Reusing a result, Affected selection); alone **unenforced**: nothing reads it |
+| `suite.files` | with `inputs`: files the suite depends on (Reusing a result, Affected selection); with the `boggart` adapter, what it runs; else **unenforced**: nothing reads it |
 | `project.matrix` | the cells (Matrix); a run is one of them, so the others are listed as **unenforced** |
 | `profile.labels` | selection |
 | `profile.select` | `all` is what every run does; `affected` leaves out what a change does not touch in loop mode (Affected selection), and is **unenforced** where every suite ran |
@@ -448,6 +449,7 @@ The environment is the one `testrun.env.build` gives (above), with the adapter's
 |---|---|
 | `TEST_REPORT`, `XML_OUTPUT_FILE` | `<step>/report/junit.xml` |
 | `TEST_RANDOM_SEED` | the run's seed |
+| `TEST_TIMEOUT` | the step's time limit in seconds |
 | `TEST_PREMATURE_EXIT_FILE` | `<step>/report/premature_exit` |
 | `TEST_UNDECLARED_OUTPUTS_DIR` | `<step>/out` |
 | `SOURCE_DATE_EPOCH` | `opts.source_date_epoch`, default `315532800` (1980-01-01) |
@@ -565,6 +567,7 @@ has `argv(suite, ctx)`, which builds the command and forces machine-readable out
 | `vitest` | `cmd` (default `npx vitest run`) `--reporter=junit --outputFile=$TEST_REPORT --retry=0` + `args` | the JUnit report | `parsed` |
 | `jest` | `cmd` (default `npx jest`) + `args` + `--ci --reporters=default --reporters=jest-junit`, with `JEST_JUNIT_OUTPUT_FILE=$TEST_REPORT` | the JUnit report (needs `jest-junit` in the project) | `parsed` |
 | `busted` | `cmd` (default `busted`) `-o <report>/busted_json.lua` + `args` | the handler's JSON object, the last line of the step's output that decodes to one | `parsed` |
+| `boggart` | `cmd` (default the running Boggart) `--eval <report>/boggart_files.lua`, over the suite's `files`; `args` are `#tag`s | the JUnit report the files' cases make | `parsed`; `exit_only` when a file does not use `bog.test` |
 
 Wave 2 (`go` to `busted`) in brief; each adapter file's header has the details and the tool version its fixtures
 come from (all recorded from the real tools, `tests/fixtures/testrun/README.md`):
@@ -674,6 +677,45 @@ Adapters register with `require("testrun.adapters").register(a)`; the plan reads
 for `exit` and `tap`, and `testrun.run` to find each suite's adapter. Recorded reports for each tool version live in `tests/fixtures/testrun/<tool>-<version>/`, and a new
 tool version gets a new directory rather than an edit. The trust-level idea comes from LuaRocks' build types
 (builtin vs command); no code is shared.
+
+### `bog.test`: tests in Lua
+
+A file run by `boggart --eval` can declare named cases (`lua/testkit.lua`):
+
+```lua
+local t = bog.test
+t.describe("the parser", function()
+  local dir
+  t.before_each(function() dir = t.tmpdir() end)          -- and t.after_each; the directory goes with the case
+  t.it("reads a number #quick", function() t.eq(parse("1"), 1) end)
+  t.it("waits for a reply", function()
+    local reply = t.await(function(done) ask(done) end)   -- until `done` is called
+    t.ok(reply.ok, "the reply")
+  end)
+  t.pending("reads a date", "no dates yet")
+end)
+return t.finish()
+```
+
+- **Checks**: `ok(v, what)`, `eq(got, want, what)` and `neq` (tables by content), `raises(fn, text)`, which returns the
+  error; any other error in a case fails it too. `skip(why)` ends a case as skipped. A failure names the line.
+- **Waiting**: a case runs in a coroutine, so `proc.run`, `proc.sleep` and `t.await` let the loop turn. One that never
+  comes back fails with the place it waits at when the file's time is up; the rest of the file is then not run, and that is
+  a failure too. The time is the suite's (`TEST_TIMEOUT`), else that of `finish{ size = "medium" }`. Code that loops without
+  waiting is stopped by the runner's own limit.
+- **`insulate(name, fn)`** is a `describe` whose cases each leave the globals and the loaded modules as they found them.
+- **Tags** are the `#words` in the names of a case and its blocks. `args = { "#quick" }` runs the cases with any of them.
+- **Order**: in a run by `boggart test` cases are shuffled with the run's seed, which the verdict has; otherwise they run as
+  declared.
+- **`finish()`** runs them, prints the failures and a count, writes JUnit to `$TEST_REPORT` and returns 0 when all passed, 1
+  when one failed or there are none, 77 when every one was skipped. If a file forgets it, they are run at its end.
+
+The `boggart` adapter runs each of `files` (globs; one that names no file is an error) in a process with a home of its own and
+puts the cases in one report, as `<file>::<block>: <case>`. A file that does not use `bog.test` is one test, `(exit code)`,
+and is not narrowed by tags. The adapter cannot pick single cases, so a retry or a criterion runs the whole suite.
+
+Under ctest the same files run as before, one test each. `boggart test --suite cases` runs those of Boggart's own that are
+written this way.
 
 ## Verdict
 

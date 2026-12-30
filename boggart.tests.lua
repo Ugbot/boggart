@@ -3,6 +3,8 @@
 --   quick  hermetic, no network, no keys, fast
 --   gate   quick plus the slow ones: what a change must pass
 --   live   needs a network, a key or an installed program
+-- The suite `cases` runs the files written with bog.test on their own, without ctest, and
+-- the verdict then names their cases: boggart test --suite cases
 -- An agent spawned in a worktree of this repository is held to `quick`, and
 -- one closing a ticket to `gate`, before it may say it is done.
 project "boggart" {}
@@ -18,6 +20,12 @@ end
 suite "quick" (labelled("quick"))
 suite "gate" (labelled("gate"))
 suite "live" (labelled("live"))
+suite "cases" {
+  adapter = "boggart", cmd = { "./boggart" }, needs = { "configure", "build" }, labels = { "cases" }, size = "large",
+  files = { "tests/cell_partition.lua", "tests/grapheme_edit.lua", "tests/help.lua", "tests/http_body.lua",
+            "tests/looplag.lua", "tests/mining_ast.lua", "tests/policy.lua", "tests/store_save.lua",
+            "tests/trace.lua", "tests/voice_build.lua" },
+}
 
 profile "quick" { labels = { "quick" } }
 profile "gate" { labels = { "gate" }, no_tests = "fail" }

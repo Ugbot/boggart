@@ -2910,7 +2910,9 @@ elseif bog.mode == "models" then
 
 elseif bog.mode == "eval" then
   local chunk = assert(loadfile(boggart.eval_file))
+  bog.test = require("testkit").new()
   local rc = chunk()
+  if bog.test.unfinished() then rc = bog.test.finish() end   -- a file that forgot to run its cases
   return type(rc) == "number" and rc or 0
 
 elseif (bog.mode == "headless" or bog.mode == "oneshot") and output_format ~= "text" then

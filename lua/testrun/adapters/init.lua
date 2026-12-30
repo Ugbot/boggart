@@ -75,7 +75,7 @@ function M.names()
   return t
 end
 
-for _, n in ipairs({ "exit", "ctest", "pytest", "tap", "go", "nextest", "cargo", "vitest", "jest", "busted" }) do
+for _, n in ipairs({ "exit", "ctest", "pytest", "tap", "go", "nextest", "cargo", "vitest", "jest", "busted", "boggart" }) do
   M.register(require("testrun.adapters." .. n))
 end
 

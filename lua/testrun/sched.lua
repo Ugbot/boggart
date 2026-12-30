@@ -76,7 +76,7 @@ M.PROBE_TIMEOUT = 30
 M.RESERVED = {
   HOME = true, TMPDIR = true, TEST_TMPDIR = true, XDG_CONFIG_HOME = true, XDG_CACHE_HOME = true,
   XDG_DATA_HOME = true, XDG_STATE_HOME = true, USERPROFILE = true, TMP = true, TEMP = true,
-  LOCALAPPDATA = true, TEST_REPORT = true, XML_OUTPUT_FILE = true, TEST_RANDOM_SEED = true,
+  LOCALAPPDATA = true, TEST_REPORT = true, XML_OUTPUT_FILE = true, TEST_RANDOM_SEED = true, TEST_TIMEOUT = true,
   TEST_PREMATURE_EXIT_FILE = true, TEST_UNDECLARED_OUTPUTS_DIR = true, BOGGART_RUN_MARKER = true,
   GIT_CONFIG_NOSYSTEM = true,
 }
@@ -289,6 +289,7 @@ local function step_env(ctx, kind, step, run)
   end
   set.TEST_REPORT, set.XML_OUTPUT_FILE = report, report
   set.TEST_RANDOM_SEED = tostring(ctx.seed)
+  set.TEST_TIMEOUT = tostring(math.ceil(M.timeout_for(step, ctx.mult)))
   set.TEST_PREMATURE_EXIT_FILE = run.report .. "/premature_exit"
   set.TEST_UNDECLARED_OUTPUTS_DIR = run.out
   set.SOURCE_DATE_EPOCH = set.SOURCE_DATE_EPOCH or tostring(ctx.source_date_epoch)
@@ -954,6 +955,7 @@ function M.explain_env(plan, opts)
   opts = opts or {}
   local ctx = {
     plan = plan, run_id = "<run_id>", cell = opts.cell or cell_name(plan.cell), seed = 0,
+    mult = multiplier(plan, opts),
     source_date_epoch = opts.source_date_epoch or M.SOURCE_DATE_EPOCH, parent_env = opts.parent_env,
   }
   local function fake_run(kind, name)

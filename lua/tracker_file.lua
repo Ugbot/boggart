@@ -298,6 +298,8 @@ function M.parse_junit(xml)
       failure = body:find("<failure[%s/>]") ~= nil, error = body:find("<error[%s/>]") ~= nil,
       reruns = 0,
     }
+    local fs = body:find("<failure[%s/>]") or body:find("<error[%s/>]")
+    if fs then c.message = attr(body:sub(fs, (tag_end(body, fs) or #body + 1) - 1), "message") end
     local ss = body:find("<skipped[%s/>]")
     if ss then
       c.skipped = true

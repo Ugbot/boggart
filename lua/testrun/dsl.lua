@@ -295,7 +295,7 @@ M.ENFORCEMENT = {
     end,
     inputs = function(_, r) if r and r.uncached then return "its result is not reused: " .. r.uncached end end,
     files = function(_, r)
-      if not (r and r.inputs) then return "without `inputs` beside it nothing reads it" end
+      if not (r and (r.inputs or r.adapter == "boggart")) then return "without `inputs` beside it nothing reads it" end
     end,
     network = function(v, r)
       if v == "any" or (r and (r.network_enforced or r.status == "not_run")) then return nil end
