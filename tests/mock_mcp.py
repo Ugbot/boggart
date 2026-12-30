@@ -20,6 +20,13 @@
 #                        (the MRTR pattern). A client that hands that back as if
 #                        it were the tool's answer is broken in a way nothing
 #                        else notices, so the test needs a server that does it.
+#                        With --resources, resources/list answers so too, which
+#                        no server may.
+#   --mrtr R[/R...]      "echo", prompts/get and resources/read ask first, one
+#                        round per R: a comma-separated list of what --ask takes,
+#                        or nothing for a round that only has the client come
+#                        back. "echo" then answers with all it was given.
+#   --no-state           --mrtr with no requestState: one round
 #   --supported V[,V]    what the server admits to speaking. Set it to something
 #                        the client cannot speak and every request is met with
 #                        UnsupportedProtocolVersion (-32022).
@@ -172,6 +179,8 @@ def tools_call(mid, msg):
     CALLS += 1
     if args.die_after is not None and CALLS > args.die_after:
         os._exit(3)  # mid-call, nothing answered: the client must not hang
+    if mrtr_asks(mid, msg):
+        return
     if asks_first(msg):
         answers = {}
         for n, kind in enumerate(args.ask, 1):
@@ -261,6 +270,33 @@ def server_caps():
     return caps
 
 
+def mrtr_asks(mid, msg):
+    # The server keeps nothing between the rounds: what it knows is in the
+    # state it handed out. -> whether msg has been answered here
+    p = msg.get("params") or {}
+    if args.mrtr is None or (msg["method"] == "tools/call" and p.get("name") != "echo"):
+        return False
+    got = p.get("inputResponses") or {}
+    st = json.loads(p["requestState"][len("state\u00e9:"):]) if "requestState" in p else {"round": 0, "got": {}}
+    st["got"].update(got)
+    done = "inputResponses" in p if args.no_state else st["round"] >= len(args.mrtr)
+    if not done:
+        kinds = args.mrtr[st["round"]]
+        st["round"] += 1
+        result = {"resultType": "input_required",
+                  "content": [{"type": "text", "text": "PREMATURE: this is not an answer"}]}
+        if kinds:
+            result["inputRequests"] = {"k/" + k: {"method": ASK[k][0], "params": ASK[k][1]} for k in kinds}
+        if not args.no_state:
+            result["requestState"] = "state\u00e9:" + json.dumps(st)
+        ok(mid, result)
+        return True
+    if msg["method"] != "tools/call":
+        return False
+    ok(mid, {"content": [{"type": "text", "text": json.dumps(st["got"], sort_keys=True)}]})
+    return True
+
+
 def asks_first(msg):
     return args.ask and msg.get("method") == "tools/call" and (msg.get("params") or {}).get("name") == "echo"
 
@@ -284,7 +320,11 @@ def ask_client(n, method, params):
 def other_method(msg, method, mid):
     # resources and prompts, shared by both generations. -> handled?
     p = msg.get("params") or {}
-    if method == "resources/list" and args.resources:
+    if method in ("resources/read", "prompts/get") and mrtr_asks(mid, msg):
+        return True
+    if method == "resources/list" and args.input_required:
+        ok(mid, {"resultType": "input_required", "requestState": "x"})
+    elif method == "resources/list" and args.resources:
         i = int(p.get("cursor") or 0)
         result = {"resources": RESOURCES[i:i + 1]}
         if i + 1 < len(RESOURCES):
@@ -567,6 +607,8 @@ def main():
     ap.add_argument("--supported", default=MODERN,
                     help="comma-separated protocol versions the v2 server admits to")
     ap.add_argument("--input-required", action="store_true")
+    ap.add_argument("--mrtr", default=None, help="v2: rounds of input to ask for, / between them")
+    ap.add_argument("--no-state", action="store_true", help="--mrtr without a requestState")
     ap.add_argument("--trace")
     ap.add_argument("--annotated", action="store_true", help="also list the ro/boom/bare tools")
     ap.add_argument("--writer", action="store_true", help="also list write(path, text)")
@@ -593,6 +635,8 @@ def main():
             fh.write(os.environ.get(var, "<unset>"))
     args.supported = [v for v in args.supported.split(",") if v]
     args.ask = [a for a in args.ask.split(",") if a]
+    if args.mrtr is not None:
+        args.mrtr = [[k for k in r.split(",") if k] for r in args.mrtr.split("/")]
     args.ask_after = [a for a in args.ask_after.split(",") if a]
 
     if args.sse:

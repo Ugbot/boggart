@@ -56,7 +56,8 @@
  *                                       capabilities?, instructions?}
  *   conn:alive()               -> false once the server is gone (reconnect)
  *   conn:notifications()       -> { method, ... } the server sent; drains
- *   conn:on_request(fn | nil)  -> answer server-to-client requests with
+ *   conn:on_request(fn | nil)  -> answer server-to-client requests, and what
+ *                                 an input_required result asks for, with
  *                                 fn(method, params_json) -> result_json |
  *                                 nil, message[, code]
  *   conn:waiting()             -> how many of those are queued; the bus topic
@@ -327,6 +328,14 @@ typedef struct {
   uint64_t deadline; /* now_ms() value, 0 = none */
   uint64_t asked_at; /* when the server's request being answered was taken up */
   int asks;          /* how many of those this call has answered */
+  /* What an input_required result has us do before asking again: set for the
+   * requests that may be answered with one, by method and by params (owned). */
+  const char *method;
+  cJSON *params;
+  int again;      /* the last result was one: answer `wanted`, then resend */
+  cJSON *wanted;  /* its inputRequests, less those answered */
+  cJSON *answers; /* the inputResponses so far */
+  cJSON *state;   /* its requestState, sent back as it came */
   char *out; /* result JSON (owned) */
   char *err; /* error text (owned) */
 } mcpcall;
@@ -420,17 +429,16 @@ static cJSON *client_info(void) {
  * So the C client declares nothing by itself: only the Lua host, which
  * installs the on_request handler that answers them, knows what it can keep.
  *
- * Only the handshake generation declares them. In 2026-07-28 a server does
- * not send requests of its own; it asks through an input_required result
- * (MRTR), which this client does not implement -- so there, declaring a
- * capability would invite a request it cannot complete. */
+ * The handshake generation is told once and asks by requests of its own;
+ * 2026-07-28 is told on every request and asks through input_required results
+ * (see input_required). The names are the same; it has no roots.listChanged. */
 static cJSON *client_caps(mcpconn *c) {
   cJSON *o = cJSON_CreateObject();
-  int f = (c && c->era == ERA_LEGACY) ? c->ccaps : 0;
+  int f = c ? c->ccaps : 0;
   if (f & CC_ROOTS) {
     cJSON *r = cJSON_AddObjectToObject(o, "roots");
     /* the roots are the project's and do not change under a connection */
-    cJSON_AddBoolToObject(r, "listChanged", 0);
+    if (c->era == ERA_LEGACY) cJSON_AddBoolToObject(r, "listChanged", 0);
   }
   if (f & CC_SAMPLING) cJSON_AddObjectToObject(o, "sampling");
   if (f & CC_ELICIT) cJSON_AddObjectToObject(o, "elicitation"); /* {} = form mode */
@@ -1232,35 +1240,79 @@ static const char *rpc_error_text(mcpconn *c, cJSON *errobj) {
  * plausible object, and passing it up as though it were the tool's output would
  * hand the model an interim protocol artefact and call it an answer.
  *
- * boggart does not implement MRTR yet: it answers sampling, elicitation and
- * roots requests only as JSON-RPC requests on a connection that carries them
- * (stdio, legacy SSE). Until it does, the honest response to an input_required
- * result is a tool error naming what was asked for -- not silence, and not a
- * fabricated answer. */
+ * It is taken up only for a call that keeps what it takes to go round again
+ * (input_required, below); anywhere else it is an error. */
 static const char *bad_result_type(mcpconn *c, cJSON *result) {
   if (!result || c->era != ERA_MODERN) return NULL;
   cJSON *rt = cJSON_GetObjectItem(result, "resultType");
   if (!cJSON_IsString(rt)) return NULL; /* absent == complete */
   if (strcmp(rt->valuestring, "complete") == 0) return NULL;
-  if (strcmp(rt->valuestring, "input_required") == 0) {
-    char asked[256];
-    size_t used = 0;
-    asked[0] = 0;
-    cJSON *reqs = cJSON_GetObjectItem(result, "inputRequests");
-    cJSON *r;
-    cJSON_ArrayForEach(r, reqs) {
-      cJSON *m = cJSON_GetObjectItem(r, "method");
-      if (!cJSON_IsString(m)) continue;
-      int w = snprintf(asked + used, sizeof(asked) - used, "%s%s", used ? ", " : "", m->valuestring);
-      if (w < 0 || (size_t)w >= sizeof(asked) - used) break;
-      used += (size_t)w;
-    }
-    return seterr(c, "mcp: the server asked for more input (%s) before it can answer; "
-                  "boggart does not implement MRTR, so nothing was completed",
-                  used ? asked : "no requests given");
-  }
+  if (strcmp(rt->valuestring, "input_required") == 0)
+    return "mcp: the server asked for more input where it may not, so nothing was completed";
   /* An unrecognized resultType MUST be treated as invalid, not guessed at. */
   return seterr(c, "mcp: unrecognized resultType '%s'", rt->valuestring);
+}
+
+/* ---- input_required: a call in several round trips -------------------------
+ * How a 2026-07-28 server asks the client something. Its result is not the
+ * answer but `inputRequests`, a map of requests like the ones older servers
+ * send, and `requestState`, a string only the server understands; one of the
+ * two may be missing. The client answers each request and sends the original
+ * request again, under a new id, with `inputResponses` under the same keys and
+ * the state exactly as it came. The server keeps nothing in between, and may
+ * ask again. Only these three requests may be answered so. */
+static const char *takes_input(const char *method) {
+  static const char *const M[] = { "tools/call", "prompts/get", "resources/read" };
+  for (size_t i = 0; i < sizeof(M) / sizeof(M[0]); i++)
+    if (strcmp(method, M[i]) == 0) return M[i];
+  return NULL;
+}
+
+/* The declared capability a request from the server comes under, or 0. */
+static int ask_cap(const cJSON *method) {
+  if (!cJSON_IsString(method)) return 0;
+  const char *m = method->valuestring;
+  return strcmp(m, "roots/list") == 0 ? CC_ROOTS
+       : strcmp(m, "sampling/createMessage") == 0 ? CC_SAMPLING
+       : strcmp(m, "elicitation/create") == 0 ? CC_ELICIT : 0;
+}
+
+/* Take an input_required result up: the caller of call_poll goes on from there
+ * (call_wait). NULL, or why it cannot be. */
+static const char *input_required(mcpcall *h, cJSON *result) {
+  cJSON *reqs = cJSON_DetachItemFromObject(result, "inputRequests");
+  cJSON *state = cJSON_DetachItemFromObject(result, "requestState");
+  const char *bad = NULL;
+  cJSON *r;
+  if ((reqs && !cJSON_IsObject(reqs)) || (state && !cJSON_IsString(state)) || (!reqs && !state))
+    bad = "mcp: the server asked for more input without saying what";
+  /* a round that only has us come back counts as one, or it could go on for ever */
+  h->asks += reqs && reqs->child ? cJSON_GetArraySize(reqs) : 1;
+  if (!bad && h->asks > MCP_MAX_ASKS) bad = "mcp: the server asked too much within one call";
+  cJSON_ArrayForEach(r, reqs) {
+    if (!bad && !(ask_cap(cJSON_GetObjectItem(r, "method")) & h->c->ccaps))
+      bad = "mcp: the server asked for input this client did not offer";
+  }
+  if (bad) { cJSON_Delete(reqs); cJSON_Delete(state); return bad; }
+  h->wanted = reqs;
+  h->answers = reqs ? cJSON_CreateObject() : NULL;
+  h->state = state;
+  h->again = 1;
+  return NULL;
+}
+
+/* Everything asked for is answered: send the original request again. */
+static void input_send(mcpcall *h) {
+  cJSON *params = h->params ? cJSON_Duplicate(h->params, 1) : cJSON_CreateObject();
+  if (h->answers) cJSON_AddItemToObject(params, "inputResponses", h->answers);
+  if (h->state) cJSON_AddItemToObject(params, "requestState", h->state);
+  cJSON_Delete(h->wanted);
+  h->wanted = h->answers = h->state = NULL;
+  h->again = 0;
+  const char *err = NULL;
+  h->id = start_call(h->c, h->method, params, &err);
+  if (h->id < 0) { h->err = strdup(err ? err : "mcp request failed"); h->done = 1; }
+  h->deadline = now_ms() + h->c->call_ms;
 }
 
 static void call_finish(mcpcall *h, cJSON *resp /*owned*/) {
@@ -1277,7 +1329,10 @@ static void call_finish(mcpcall *h, cJSON *resp /*owned*/) {
   } else {
     cJSON *result = cJSON_GetObjectItem(resp, "result");
     capture_server_info(h->c, result);
-    const char *bad = bad_result_type(h->c, result);
+    cJSON *rt = h->method ? cJSON_GetObjectItem(result, "resultType") : NULL;
+    int more = cJSON_IsString(rt) && strcmp(rt->valuestring, "input_required") == 0;
+    const char *bad = more ? input_required(h, result) : bad_result_type(h->c, result);
+    if (more && !bad) { cJSON_Delete(resp); return; }
     if (bad) {
       h->err = strdup(bad);
       cJSON_Delete(resp);
@@ -2298,6 +2353,48 @@ static int call_sreq_cont(lua_State *L, int status, lua_KContext ctx) {
   return call_wait(L);
 }
 
+/* One of an input_required result's requests has been answered, or refused.
+ * What is refused outright (a sampling turn nobody approved) ends the call: the
+ * server is not waiting, so there is nobody to tell but our own caller. A
+ * person who declines a form is an answer like any other. */
+static int call_input_cont(lua_State *L, int status, lua_KContext ctx) {
+  (void)ctx;
+  mcpcall *h = (mcpcall *)luaL_checkudata(L, HANDLE_IDX, API_TYPE_CALL);
+  int base = HANDLE_IDX + 2, ran = status == LUA_OK || status == LUA_YIELD;
+  cJSON *key = cJSON_Parse(lua_tostring(L, base));
+  cJSON *res = ran && lua_type(L, base + 1) == LUA_TSTRING ? cJSON_Parse(lua_tostring(L, base + 1)) : NULL;
+  if (cJSON_IsObject(res) && cJSON_IsString(key) && h->answers) {
+    cJSON_AddItemToObject(h->answers, key->valuestring, res);
+  } else {
+    const char *why = lua_tostring(L, ran ? base + 2 : -1);
+    cJSON_Delete(res);
+    h->err = strdup(seterr(h->c, "mcp: the server asked for something before it could answer, and did not get it: %s",
+                           why ? why : "no answer"));
+    h->done = 1;
+  }
+  cJSON_Delete(key);
+  lua_settop(L, HANDLE_IDX);
+  return call_wait(L);
+}
+
+static int input_ask(lua_State *L, mcpcall *h, cJSON *rq /*owned*/) {
+  lua_settop(L, HANDLE_IDX);
+  lua_getiuservalue(L, HANDLE_IDX, 1); /* HANDLE_IDX+1: the conn the handle pins */
+  if (!push_handler(L, HANDLE_IDX + 1)) {
+    cJSON_Delete(rq);
+    h->err = strdup("mcp: the server asked for input, and nothing here answers it");
+    h->done = 1;
+    return call_push(L, h);
+  }
+  lua_pop(L, 1);
+  /* the key it is answered under takes the place of a request's id */
+  char *key = rq->string ? strdup(rq->string) : NULL;
+  cJSON_DeleteItemFromObject(rq, "id");
+  cJSON_AddStringToObject(rq, "id", key ? key : "");
+  free(key);
+  return sreq_call(L, rq, HANDLE_IDX + 1, call_input_cont);
+}
+
 /* Wait for the response. Under the swarm scheduler this yields ("io", handle)
  * -- the same protocol lua/sched.lua already uses for async HTTP -- so other
  * agents keep running (and http.pump keeps their streams alive) while an MCP
@@ -2306,6 +2403,11 @@ static int call_wait(lua_State *L) {
   mcpcall *h = (mcpcall *)luaL_checkudata(L, HANDLE_IDX, API_TYPE_CALL);
   for (;;) {
     if (h->done) return call_push(L, h);
+    if (h->again) {
+      cJSON *rq = h->wanted ? cJSON_DetachItemViaPointer(h->wanted, h->wanted->child) : NULL;
+      if (!rq) { input_send(h); continue; }
+      return input_ask(L, h, rq);
+    }
     if (h->c->io && h->c->io->nsreqs > 0) {
       lua_settop(L, HANDLE_IDX);
       lua_getiuservalue(L, HANDLE_IDX, 1); /* HANDLE_IDX+1: the conn the handle pins */
@@ -2326,6 +2428,7 @@ static int call_wait(lua_State *L) {
     if (lua_isyieldable(L)) {
       call_poll(h, MCP_YIELD_MS);
       if (h->done) return call_push(L, h);
+      if (h->again) continue;
       wake_by(h->deadline);
       lua_pushliteral(L, "io");
       lua_pushvalue(L, HANDLE_IDX);
@@ -2337,10 +2440,19 @@ static int call_wait(lua_State *L) {
 
 static int start_and_wait(lua_State *L, mcpconn *c, const char *method, cJSON *params, int want_tools) {
   const char *err = NULL;
+  const char *again = c->era == ERA_MODERN ? takes_input(method) : NULL;
+  cJSON *keep = again && params ? cJSON_Duplicate(params, 1) : NULL;
   int id = start_call(c, method, params, &err);
-  if (id < 0) { lua_pushnil(L); lua_pushstring(L, err ? err : "mcp request failed"); return 2; }
+  if (id < 0) {
+    cJSON_Delete(keep);
+    lua_pushnil(L);
+    lua_pushstring(L, err ? err : "mcp request failed");
+    return 2;
+  }
   lua_settop(L, HANDLE_IDX - 1);
-  new_call(L, 1, c, id, want_tools);
+  mcpcall *h = new_call(L, 1, c, id, want_tools);
+  h->method = again;
+  h->params = keep;
   return call_wait(L);
 }
 
@@ -2532,6 +2644,11 @@ static int l_call_close(lua_State *L) {
   /* Only our own memory: the connection may already be finalized. */
   free(h->out); h->out = NULL;
   free(h->err); h->err = NULL;
+  cJSON_Delete(h->params);
+  cJSON_Delete(h->wanted);
+  cJSON_Delete(h->answers);
+  cJSON_Delete(h->state);
+  h->params = h->wanted = h->answers = h->state = NULL;
   h->done = 1;
   return 0;
 }

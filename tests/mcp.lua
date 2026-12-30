@@ -352,23 +352,24 @@ end
 
 -- ---- a v2 server that asks for input mid-call (MRTR) ----
 do
-  -- boggart does not implement MRTR. The requirement is not that it answers
-  -- the input request, it is that it never passes an "input_required" result
-  -- off as the tool's answer -- that result carries content blocks that read
-  -- like a real reply, and handing them to the model would be a fabrication.
+  -- Answering it is tests/mcp_client_requests.lua. Here: an "input_required"
+  -- result is never passed off as the tool's answer -- it carries content
+  -- blocks that read like a real reply, and handing them to the model would be
+  -- a fabrication. This server is declined (nobody is here to ask) and asks
+  -- again for ever, so the call has to be ended.
   local names = bog.mcphost.add{ name = "needy", command = "python3",
-    args = { "tests/mock_mcp.py", "--era", "v2", "--input-required", "--trace", trace_path() } }
+    args = { "tests/mock_mcp.py", "--era", "v2", "--input-required", "--resources", "--trace", trace_path() } }
   ok(names ~= nil, "v2 input_required server still connects")
 
   local out = tostring(bog.tools.run("mcp__needy__echo", { text = "hi" }))
   ok(out:find("Tool error"), "input_required surfaces as a tool error")
-  ok(out:find("MRTR"), "the error says why: MRTR is not implemented (" .. tostring(out) .. ")")
-  ok(out:find("elicitation/create"), "the error names what the server asked for")
+  ok(out:find("asked too much within one call", 1, true), "the error says why (" .. tostring(out) .. ")")
   ok(not out:find("PREMATURE"), "the interim result is NOT passed off as the answer")
 
-  -- the same, one layer down: the raw client call must fail, not return
-  local res, e = bog.mcphost.conns["needy"]:call("echo", '{"text":"hi"}')
-  ok(res == nil and tostring(e):find("MRTR"), "raw conn:call rejects an input_required result")
+  -- a request that may not be answered so: refused, and not sent again
+  local res, e = bog.mcphost.conns["needy"]:request("resources/list")
+  ok(res == nil and tostring(e):find("where it may not", 1, true),
+    "input_required on another request is an error (" .. tostring(e) .. ")")
 end
 
 -- ---- a v2 server that speaks no version we do ----

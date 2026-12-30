@@ -3,9 +3,11 @@
 -- stdio server (tests/mock_mcp.py --ask), which sends each request in the
 -- middle of a tools/call and echoes back the answer it got.
 --
---   declared     initialize carries roots, sampling and elicitation; a spec
---                that asks for none gets none, and the stateless generation
---                (no server requests, only MRTR, not implemented) gets none
+--   declared     initialize carries roots, sampling and elicitation, and so
+--                does every request of the stateless generation; a spec that
+--                asks for none gets none
+--   round trips  the stateless generation's input_required results: answered,
+--                and the request sent again with the answers
 --   roots        roots/list answers with the project directory
 --   sampling     a model call behind the approval: allowed in auto mode or by
 --                a person, refused headless (-1, the spec's "user rejected")
@@ -74,10 +76,9 @@ do
     "v2 connects")
   local meta = ((first(tr2, "tools/list") or {}).params or {})._meta or {}
   local mc = meta["io.modelcontextprotocol/clientCapabilities"] or {}
-  -- The stateless generation asks through input_required results (MRTR), not
-  -- requests, and boggart does not implement MRTR: declaring there would
-  -- invite what it cannot complete.
-  ok(next(mc) == nil, "a v2 request's _meta declares none of them")
+  ok(type(mc.roots) == "table" and next(mc.roots) == nil, "a v2 request's _meta declares roots")
+  ok(type(mc.sampling) == "table", "and sampling")
+  ok(type(mc.elicitation) == "table", "and elicitation")
 
   local tr3 = bog.userdir .. "/none.jsonl"
   ok(H.add{ name = "bare", command = "python3", args = { "tests/mock_mcp.py", "--trace", tr3 },
@@ -357,6 +358,16 @@ do
   ok(res == nil and tostring(err):find("timeout", 1, true), "a call has a deadline of its own (" .. tostring(err) .. ")")
   os.rename(hold .. ".gone", hold .. ".go")
 
+  -- the stateless generation's rounds are POSTs like the first, headers and all
+  tr = add("around", "--era v2 --mrtr elicitation")
+  H.ui.elicit = function() return { name = "Ada" } end
+  a, raw = answers("around")
+  eq(((a["k/elicitation"] or {}).content or {}).name, "Ada", "input_required over http (" .. tostring(raw) .. ")")
+  local last = lines(tr)
+  last = last[#last]
+  eq((last._http or {})["mcp-method"], "tools/call", "the retry names its method")
+  eq((last._http or {})["mcp-name"], "echo", "and its tool")
+
   -- 2026-07-28 took these requests away: a server that sends one is not answered
   tr = add("stale", "--era v2 --ask roots,ping")
   a, raw = answers("stale")
@@ -367,6 +378,116 @@ do
 
   H.ui.elicit, bog.perm_noninteractive = nil, ni0
   for _, h in ipairs(procs) do pcall(function() h:kill("sigkill") end) end
+end
+
+-- ---- the stateless generation: input_required ----
+do
+  local ni0, impl0 = bog.perm_noninteractive, H.sample_impl
+  local st = perm.state()
+  local mode0 = st.mode
+  st.mode, bog.perm_noninteractive = "auto", false
+  st.recent = nil -- the sampling turns above, which one more would make a run of
+  H.sample_impl = function() return "4", "test-model" end
+  local forms = 0
+  H.ui.elicit = function() forms = forms + 1; return { name = "Ada" } end
+  local n = 0
+  local function add(...)
+    n = n + 1
+    local name, tr = "rounds" .. n, bog.userdir .. "/rounds" .. n .. ".jsonl"
+    ok(H.add{ name = name, command = "python3",
+      args = { "tests/mock_mcp.py", "--era", "v2", "--trace", tr, ... } }, name .. " connects")
+    return name, function(method)
+      local out = {}
+      for line in io.lines(tr) do
+        local m = json.decode(line)
+        if m.method == method then out[#out + 1] = m end
+        if not m.method then out.replied = true end
+      end
+      return out
+    end
+  end
+
+  -- three rounds: two requests, one, and one that only has us come back
+  local name, sent = add("--mrtr", "sampling,elicitation/roots/")
+  local a, raw = answers(name)
+  eq((((a["k/sampling"] or {}).content) or {}).text, "4", "a sampling turn is answered (" .. tostring(raw) .. ")")
+  eq((a["k/elicitation"] or {}).action, "accept", "a form is")
+  eq(((((a["k/roots"] or {}).roots) or {})[1] or {}).uri, "file://" .. sys.cwd(), "and roots, in a later round")
+  local calls = sent("tools/call")
+  eq(#calls, 4, "the call was sent once and three times more")
+  for i = #calls + 1, 4 do calls[i] = { params = {} } end
+  local ids = {}
+  for i, m in ipairs(calls) do
+    ok(m.id and not ids[m.id], "attempt " .. i .. " has an id of its own")
+    ids[m.id or 0] = true
+    eq(json.encode({ m.params.name, (m.params.arguments or {}).text }), '["echo","x"]', "attempt " .. i .. " is the same call")
+  end
+  ok(calls[1].params.requestState == nil and calls[1].params.inputResponses == nil, "the first carries no answers")
+  ok(calls[4].params.inputResponses == nil and calls[4].params.requestState, "a round that asked nothing gets the state alone")
+  local third = calls[3].params.inputResponses or {}
+  ok(third["k/roots"] and not third["k/sampling"],
+    "a round gets its own answers, not the last one's")
+  ok(not sent("tools/call").replied, "and no JSON-RPC response is ever sent")
+
+  -- under the scheduler the wait and the person's answer both yield
+  local sched = require("sched")
+  H.ui.elicit = function()
+    local rec = { decision = nil }
+    local t = uv.new_timer()
+    t:start(20, 0, function() t:close(); rec.decision = "ok" end)
+    coroutine.yield("block", rec)
+    return { name = "Ada" }
+  end
+  name, sent = add("--mrtr", "elicitation", "--no-state")
+  a = nil
+  local t0 = uv.hrtime()
+  sched.add("rounds", coroutine.create(function() a, raw = answers(name) end))
+  sched.run({})
+  eq((((a or {})["k/elicitation"] or {}).content or {}).name, "Ada", "answered from an actor (" .. tostring(raw) .. ")")
+  ok((uv.hrtime() - t0) / 1e9 < 30, "without waiting for the call's deadline to wake it")
+  ok(sent("tools/call")[2].params.requestState == nil, "no state given, none sent back")
+
+  -- prompts and resources ask the same way
+  H.ui.elicit = function() forms = forms + 1; return { name = "Ada" } end
+  forms = 0
+  name = add("--mrtr", "elicitation", "--prompts", "--resources")
+  local res, err = H.conns[name]:request("resources/read", '{"uri":"mem://a"}')
+  ok(res and res:find("contents of mem://a", 1, true), "resources/read goes round (" .. tostring(err) .. ")")
+  res, err = H.conns[name]:request("prompts/get", '{"name":"greet","arguments":{"arg":"Bo"}}')
+  ok(res and res:find("Say hello to Bo", 1, true), "and prompts/get (" .. tostring(err) .. ")")
+  eq(forms, 2, "each after a form")
+
+  -- a refused model turn ends the call: the server is not waiting for a no
+  st.mode = "smart"
+  H.ui.confirm = function() return false end
+  name, sent = add("--mrtr", "sampling")
+  res, err = H.conns[name]:call("echo", '{"text":"x"}')
+  ok(res == nil and tostring(err):find("sampling refused", 1, true), "a refusal is the caller's error (" .. tostring(err) .. ")")
+  eq(#sent("tools/call"), 1, "and the call is not sent again")
+  H.ui.confirm = nil
+
+  -- a declined form is an answer
+  H.ui.elicit = function() return "decline" end
+  name = add("--mrtr", "elicitation")
+  a, raw = answers(name)
+  eq((a["k/elicitation"] or {}).action, "decline", "a declined form goes back as one (" .. tostring(raw) .. ")")
+
+  -- what was not offered is not answered
+  forms = 0
+  H.ui.elicit = function() forms = forms + 1; return {} end
+  ok(H.add{ name = "unoffered", command = "python3", client_caps = { roots = true },
+    args = { "tests/mock_mcp.py", "--era", "v2", "--mrtr", "roots,elicitation" } }, "connects")
+  res, err = H.conns.unoffered:call("echo", '{"text":"x"}')
+  ok(res == nil and tostring(err):find("did not offer", 1, true), "an undeclared request ends the call (" .. tostring(err) .. ")")
+  eq(forms, 0, "and reaches nobody")
+
+  -- and a server that keeps having us come back is left
+  name, sent = add("--mrtr", string.rep("/", 100))
+  res, err = H.conns[name]:call("echo", '{"text":"x"}')
+  ok(res == nil and tostring(err):find("too much", 1, true), "the rounds are counted (" .. tostring(err) .. ")")
+  eq(#sent("tools/call"), 33, "one call and 32 rounds")
+
+  H.ui.elicit, H.sample_impl, bog.perm_noninteractive, st.mode = nil, impl0, ni0, mode0
 end
 
 -- ---- no handler: the C client answers rather than leave the server waiting ----

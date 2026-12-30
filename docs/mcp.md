@@ -42,21 +42,25 @@ arguments, and `/mcp:<server>:<prompt> key=value ...` has the server expand one
 into the next user message. A server that does not offer the capability says
 so (`server mock does not offer resources`) and is asked nothing.
 
-On the handshake generation the client declares **roots**, **sampling** and
-**elicitation**, and answers each request a server sends mid-call, over stdio,
-SSE, or the event stream a Streamable HTTP server answers a POST with (each
-answer is then a POST of its own): `roots/list` with the project directory; `sampling/createMessage` with a
-model call on the session's route, behind the same approval a gated tool gets
-(allowed in auto mode or by a person, refused where nobody can approve, with
-the spec's user-rejected code); `elicitation/create` by asking the person (the
-REPL asks field by field), or declined in a headless run rather than left to
-hang. `ping` is always answered, and with no handler installed anything else is
-refused at once. The studio has no sampling or elicitation prompts of its own
-yet. One call answers at most 32 requests, and a call may take 60 seconds
-(`call_timeout_s` in its `mcp_servers.lua` entry), not counting the time a person or a
-model takes over what the server asked.
+The client declares **roots**, **sampling** and **elicitation**, and answers
+what a server asks in the middle of a call: `roots/list` with the project
+directory; `sampling/createMessage` with a model call on the session's route,
+behind the same approval a gated tool gets (allowed in auto mode or by a person,
+refused where nobody can approve, with the spec's user-rejected code);
+`elicitation/create` by asking the person (the REPL asks field by field), or
+declined in a headless run rather than left to hang. The studio has no sampling
+or elicitation prompts of its own yet.
 
-A server may also ask between calls. Its request is answered as soon as it
+How a server asks depends on its generation (next section). An older one sends
+requests of its own over stdio, SSE, or the event stream a Streamable HTTP
+server answers a POST with, and each answer is sent back beside the open call;
+`ping` is always answered, and with no handler installed anything else is
+refused at once. A `2026-07-28` server returns an `input_required` result, and
+the call is sent again with the answers. Either way one call answers at most 32
+requests, and may take 60 seconds (`call_timeout_s` in its `mcp_servers.lua`
+entry), not counting the time a person or a model takes over what was asked.
+
+An older server may also ask between calls. Its request is answered as soon as it
 arrives, by a background task that holds up no turn, one question per server at
 a time. Eight sampling or elicitation requests are answered this way until the
 next model request; the rest are refused, so a server nobody is using cannot
@@ -100,15 +104,21 @@ studio can show which generation each one is speaking.
 
 Results in the new generation are polymorphic: `resultType` is `"complete"` or
 `"input_required"`. An older server sends none, which clients must read as
-`"complete"`. **boggart does not implement MRTR** (multi round-trip requests:
-the server asking for an elicitation, a sampling turn or the roots list before
-it can answer). On this generation it declares no client capabilities, so a
-conforming server has no legal input request to make of it; if one arrives
-anyway the call fails with a tool error naming what was asked for. It is never passed off as the answer:
-an `input_required` result carries content blocks that read like a real reply,
-and handing those to the model would be a fabrication. The `x-mcp-header`
-extension (mirroring nominated tool *parameters* into `Mcp-Param-*` headers) is
-also not implemented: the annotation lives in the tool's input schema, which the
+`"complete"`. On `tools/call`, `prompts/get` and `resources/read` an
+`input_required` result is a **multi round-trip request** (MRTR): it carries
+`inputRequests`, `requestState` or both. The client gets each answer as above and
+sends the same request again under a new id, with the answers in
+`inputResponses` under the server's keys and the state exactly as it came (none
+if none was given). The server may ask again. A declined form is an answer and
+goes back; a refused model turn ends the call with a tool error, since the
+server is not waiting to be told. A request for something the client did not
+declare, an `input_required` result on any other request, or more than 32
+requests and rounds is an error too. The result is never passed off as the
+answer: it can carry content blocks that read like a real reply, and handing
+those to the model would be a fabrication.
+
+The `x-mcp-header` extension (mirroring nominated tool *parameters* into
+`Mcp-Param-*` headers) is not implemented: the annotation lives in the tool's input schema, which the
 Lua registration layer holds and never passes to the C client.
 
 Verified against real third-party software, not only the mock server in
