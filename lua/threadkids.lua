@@ -374,11 +374,12 @@ end
 -- not wait in the inbox until its deadline (BMUX-286). For a child stopped on
 -- its own; when the whole turn is cancelled the serve loop answers the asks
 -- (and keeps a durable one when the process is stopping).
-function M.drop_asks(agent_id, reason)
+-- only: just the agent's own, for a kill that leaves what it started running.
+function M.drop_asks(agent_id, reason, only)
   local perm = package.loaded.perm
   if not perm or agent_id == nil then return 0 end
   local ids = { [agent_id] = true }
-  local sched = bog and bog.sched
+  local sched = not only and bog and bog.sched
   for _, id in ipairs(sched and sched.descendants and sched.descendants(agent_id) or {}) do ids[id] = true end
   local mine = {}
   for _, rec in pairs(perm.pending) do

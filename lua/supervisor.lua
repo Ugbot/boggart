@@ -111,7 +111,12 @@ local function exec(c)
       if cid ~= c.except then if c.on then co:pause() else co:resume() end end
     end)
   elseif c.verb == "kill_all" then
-    for _, a in ipairs((bog.sched and bog.sched.actors) or {}) do bog.sched.kill(a.id) end
+    local ids = {}   -- a kill edits the actors list
+    for _, a in ipairs((bog.sched and bog.sched.actors) or {}) do ids[#ids + 1] = a.id end
+    for _, aid in ipairs(ids) do
+      pcall(function() require("threadkids").drop_asks(aid, "killed by operator", true) end)
+      bog.sched.kill(aid)
+    end
     each_coordinator(function(_, co) co:kill() end)
   end
   if c.seq and c.origin == ORIGIN then results[c.seq] = { ok, why } end

@@ -90,6 +90,41 @@ end
 bus.unsubscribe(obs)
 bog.sched, bog.thread = sched_save, thread_save
 
+-- ---- an operator's kill takes the agent's parked asks with it (BMUX-347) ----
+do
+  bog.sched, bog.thread = sched_save or require("sched"), thread_save or require("thread")
+  if not bog.db then bog.store.open() end
+  local sched, perm = require("sched"), require("perm")
+  local bsched, bthread = bog.sched, bog.thread
+  bog.sched, bog.thread = sched, require("thread")
+  local resolved = {}
+  local h = bog.events.on("permission:resolved", function(_, d) resolved[d.request_id] = d end)
+  -- 901 started 902; 903 is on its own
+  sched.add(901, coroutine.create(function()
+    sched.add(902, coroutine.create(function() coroutine.yield("io") end))
+    coroutine.yield("io")
+  end))
+  sched.add(903, coroutine.create(function() coroutine.yield("io") end))
+  sched.step()
+  local function park(id) return perm.track({ name = "bash", input = { command = "x" }, summary = "x", agent_id = id }) end
+  local a1, a2, a3 = park(901), park(902), park(903)
+  local other = park(nil)
+  sup.kill(901)
+  ok(perm.pending[a1] == nil, "a killed agent's ask leaves the inbox")
+  ok(resolved[a1] and resolved[a1].decision == "reject" and tostring(resolved[a1].reason):find("killed", 1, true),
+    "as a rejection that says the agent was killed")
+  -- the kill stops one agent: what it started runs on, and may be answered
+  ok(sched.alive(902) and perm.pending[a2] ~= nil, "an agent it started keeps running, and keeps its ask")
+  ok(perm.pending[a3] ~= nil and perm.pending[other] ~= nil, "nobody else's ask is touched")
+  sched.add(904, coroutine.create(function() coroutine.yield("io") end))
+  sup.kill_all()
+  ok(sched.count() == 0, "kill_all leaves no agent running (" .. sched.count() .. ")")
+  ok(perm.pending[a2] == nil and perm.pending[a3] == nil, "and none of their asks waiting")
+  ok(perm.pending[other] ~= nil, "an ask no agent made stays")
+  bog.events.off(h)
+  bog.sched, bog.thread = bsched, bthread
+end
+
 io.write(failed == 0 and ("supervisor: all " .. passed .. " passed\n")
                       or ("supervisor: " .. failed .. " FAILED, " .. passed .. " passed\n"))
 os.exit(failed == 0 and 0 or 1)

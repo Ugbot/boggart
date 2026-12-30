@@ -1275,6 +1275,7 @@ function M.kill(id)
       pcall(require("ctxgraph").record_return, prec.session, id, false, "(killed by operator)")
     end
   end
+  pcall(function() require("threadkids").drop_asks(id, "killed by operator", true) end)
   return bog.sched.kill(id)
 end
 

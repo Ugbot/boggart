@@ -42,6 +42,10 @@ ask parked in the serve that answers it; elsewhere they are refused the same way
   perm. `id` is its `request_id`. `always` runs the call it answers and stops
   asking for that tool, inside the workspace, in the place the ask came from
   (see "What `always` covers", below). It is not persisted.
+- A stopped agent's asks go with it: a cancel, or an operator's kill
+  (`supervisor.kill`, `kill_all`), rejects what the agent had parked
+  (`permission:resolved`, reason `killed by operator`). An agent it had
+  started runs on after a kill, and keeps its own asks.
 - An approved write or edit runs only where its ask said it lands (BMUX-247):
   the ask keeps the resolved target, and when the approved call runs the path
   is resolved again. If a link or a path component was repointed while the
