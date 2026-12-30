@@ -317,8 +317,8 @@ These are load-bearing; the pool must respect them:
      Tested in `tests/coordinator_actor.lua`.
    - **Third slice shipped (BSWARM-83):** an actor coordinator can fan out.
      A worker state has no `swarm` or `mcp`, so `workers.coordinator` takes
-     `opts.main_tools` (default: every swarm tool and `mcp__*` tool the main
-     thread has registered) and gives the actor a stub for each that posts a
+     `opts.main_tools` (default: every tool the main thread has registered that
+     a worker does not run itself, `workers.runs_here`) and gives the actor a stub for each that posts a
      `call` event and blocks, in a short-recv Lua loop that kill and pause
      still reach, for the reply. The actor's own gate decides each call
      first; the main thread runs only names on the list, as one scheduler
@@ -519,6 +519,27 @@ These are load-bearing; the pool must respect them:
      credential broker on main decide a crossed turn), `tests/runjob.lua`
      (a profile child writes, reports its tool calls, and a cancel stops its
      bash) and `tests/fork_repl.lua`.
+   - **Thirteenth slice shipped: the same agent on either side.** A child on an
+     actor used to be offered the worker state's own registry plus a list of
+     names, so a tool the main thread registers late (`tracker`, `judge`,
+     `story`) was missing there. Now main builds the list for each request, as
+     it does for a front-end turn, and decides who runs what: the worker runs
+     only the built-ins in `workers.HERE` (files, git, processes, the web and
+     the store: nothing they do is kept in a Lua state), each only while main's
+     registry still holds the definition it started with (`tools.builtin`), and
+     the file tools only while nothing on main stands in for the disk. Every
+     other tool, a new one included, is a stub that runs on main through the
+     child's own `run_tool`. Main admits those calls and the worker does not,
+     so an approver is asked once for a call and not twice. To let a worker run
+     a new tool, add it to `workers.HERE`; leaving it out costs main-loop time,
+     never the tool.
+     The child also keeps its name there (`opts.agent`): its turn, tool and
+     permission records, its file claims and what it remembers are filed under
+     its id, its run and its project; no empty session row is made for the
+     turn; and `tool:before`, `tool:result`, `tool:redacted` and the `file:*`
+     events of a call made there are heard on main, under the child's session.
+     Tested in `tests/coordinator_tools.lua` (the two lists compared whole, for
+     the same child on either side) and `tests/coordinator_identity.lua`.
 5. **Prove it.** A deterministic bench (mock wire) that reproduces a Lua spin, a
    never-answered wait, and a stalled worker, and **asserts the safepoint kill
    fires** and the bus shows exactly where it stalled.

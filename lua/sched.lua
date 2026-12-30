@@ -57,7 +57,7 @@ local function remove(a, reason, detail)
   -- file claims are guaranteed to be let go -- finished, crashed or killed
   -- alike. Without it a crashed agent would hold a file forever and its peers
   -- would route around a claim nobody is honouring.
-  if bog and bog.claims then pcall(bog.claims.release_all, a.id) end
+  if bog and bog.claims and not a.guest then pcall(bog.claims.release_all, a.id) end
   -- `detail` carries the crash reason (a boggart_error message or a raw error),
   -- so a UI can say WHY an agent died -- otherwise a fan-out that collapses on,
   -- say, a bad API key just looks like "0 agents" with no explanation.
@@ -408,14 +408,19 @@ function M.resume_ready() return resume_sweep() end
 -- Already inside a coroutine (a studio thread, a turn) we just call through
 -- so the outer driver keeps pumping. Otherwise we become a one-shot actor
 -- and drain until it finishes.
-function M.drive(fn)
+--
+-- id: run it as this agent. For a worker state, whose turn belongs to an agent
+-- of the main thread: what the agent claims or records there is under its own
+-- name, and its claims are let go when it stops on main, not with this turn.
+function M.drive(fn, id)
   if coroutine.isyieldable() then return fn() end
-  local id = "drive:" .. tostring({})
+  local guest = id ~= nil
+  id = id or "drive:" .. tostring({})
   local pack
   local co = coroutine.create(function()
     pack = table.pack(pcall(fn))
   end)
-  M.add(id, co)
+  M.add(id, co).guest = guest or nil
   M.run({ should_stop = function() return M.by_id[id] == nil end })
   if not pack then error("sched.drive: actor vanished before returning") end
   if not pack[1] then error(pack[2]) end

@@ -4223,6 +4223,12 @@ for name, def in pairs(require("skills").tools) do M.register(name, def) end
 -- discover which skills fit a task before granting them. See lua/skillrouter.lua.
 for name, def in pairs(require("skillrouter").tools) do M.register(name, def) end
 
+-- The tools every state that loads this file has, a worker's included, by the
+-- definition they had here. A name registered later, or replaced, is this
+-- state's alone (workers.runs_here).
+M.builtin = {}
+for name, d in pairs(M.registry) do M.builtin[name] = d end
+
 -- An exec worker (lua/execworker.lua, BBONE-120) runs only the lua tool's own
 -- body; every tool a program calls is the parent's. So its boot skips the
 -- tool files and skills, which are most of what a boot costs in a full home.

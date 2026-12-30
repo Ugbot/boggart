@@ -544,10 +544,11 @@ end
 --               address the actor by it, as they do a swarm agent
 --   main_tools  names of tools the actor calls back to THIS thread to run:
 --               the swarm tools (spawn, await, send, ...) and MCP tools live
---               only here. Default: every swarm tool and mcp__* tool this
---               thread has registered; {} for none. The actor's own gate
---               (perm.wrap_run) decides each call first; this side runs only
---               names on the list. They run as one scheduler actor whose id
+--               only here. Default: every tool this thread has registered
+--               that a worker does not run (runs_here); {} for none. The
+--               actor's own gate (perm.wrap_run) decides each call first,
+--               unless main_run admits them; this side runs only names on the
+--               list. They run as one scheduler actor whose id
 --               is the coordinator's mailbox (a thread row, made on the
 --               first call), so spawn parents its children there and await
 --               receives their results. They need a driver: handle:wait, or
@@ -562,7 +563,13 @@ end
 --               id and await receives on the child's own mailbox.
 --   main_run    fn(name, input) that runs a main-thread tool (default
 --               bog.tools.run): a child passes its main-side run_tool, so
---               its pack pin and MCP project filters apply as on main.
+--               its pack pin and MCP project filters apply as on main. It
+--               admits what it runs, so the actor does not.
+--   here        names of the built-ins the actor runs itself; any other name
+--               neither here nor in main_tools is taken out of its registry.
+--               Default: all it has
+--   agent       { id, run_id, parent_id, workdir, skill_pin }: whose turn it
+--               is, for what the actor records, claims and remembers
 --   system      the system prompt: text or system blocks (built on this thread)
 --   offer       the tool schemas to offer the model, exactly as this thread
 --               would ({name, description, input_schema} each); default the
@@ -637,7 +644,7 @@ local coord_n = 0
 -- The plain part of this thread's permission state (the floor every chain is
 -- decided against), for the actor to stand on. If any key holds code there is
 -- no plain form, and the actor keeps its own fresh (non-interactive) state.
-local FLOOR_KEYS = { "mode", "approve_all", "tool_policy", "rules", "guards", "headless" }
+local FLOOR_KEYS = { "mode", "approve_all", "tool_policy", "rules", "guards", "headless", "workspace" }
 local function plain_copy(v, depth)
   local t = type(v)
   if t == "string" or t == "number" or t == "boolean" then return v end
@@ -673,16 +680,35 @@ local function providers_live()
   return P and type(P.providers) == "table" and next(P.providers) ~= nil
 end
 
+-- The built-in tools an agent's turn on a worker runs there. They work on
+-- files, processes, git, the web and the store and keep nothing in the Lua
+-- state, so it does not matter which state runs them, and they are most of a
+-- turn's CPU time. Every other tool runs on the main thread: one that is
+-- registered late (tracker, test_run, an extension's, an MCP server's), one
+-- that replaced a built-in, one whose code needs the restricted allocator, and
+-- one that reads or changes what the main thread holds (define_tool, on_event,
+-- goap's actions). So a tool that is missing here is slower, never absent.
+-- "files": on main as well while something there stands in for the disk.
+M.HERE = {
+  read = "files", list = "files", write = "files", edit = "files", multi_edit = "files",
+  apply_patch = "files", code_search = "files", symbol_search = "files", find_references = "files",
+  code_index = true, bash = true, checkpoint = true, restore = true, git_diff = true, history = true,
+  remember = true, recall = true, forget = true, sql = true, web_fetch = true,
+}
+
+-- runs_here(name) -> may a worker state run this tool for an agent of this one?
+function M.runs_here(name)
+  local T, kind = bog.tools, M.HERE[name]
+  local d = T.registry[name]
+  if not kind or d == nil or d ~= T.builtin[name] then return false end
+  return kind ~= "files" or not (T.read_source or T.write_sink) and require("toolfs").is_local()
+end
+
 -- The default main_tools: what a worker state cannot run itself.
 local function default_main_tools()
   local names = {}
-  local okS, ts = pcall(require, "tools_swarm")
-  local reg = bog and bog.tools and bog.tools.registry or {}
-  if okS and type(ts) == "table" and ts.defs then
-    for name in pairs(ts.defs) do if reg[name] then names[#names + 1] = name end end
-  end
-  for name in pairs(reg) do
-    if type(name) == "string" and name:sub(1, 5) == "mcp__" then names[#names + 1] = name end
+  for name in pairs(bog and bog.tools and bog.tools.registry or {}) do
+    if not M.runs_here(name) then names[#names + 1] = name end
   end
   return names
 end
@@ -717,6 +743,7 @@ local cfg = json.decode(worker.arg)
 -- one store connection per thread: the main state's bog.db cannot cross
 if bog.store and bog.store.open and not bog.db then pcall(bog.store.open) end
 require("principals").act_as(cfg.principal)
+bog.project = cfg.project -- what this turn remembers, recalls and records is the project's its owner is in
 pcall(function() require("embedsource").attach() end)
 local sess = { messages = cfg.messages or {}, inbox = cfg.inbox or {} }
 -- a spawned child's session limits (token_budget, deadline_at, effort, ...):
@@ -750,6 +777,14 @@ if bog.perm and type(cfg.user_rules) == "table" then
 end
 -- bash and sys.exec here run under the sandbox the owner is under
 require("jail").inherit(cfg.sandbox)
+-- cfg.agent: whose turn this is, for what looks that up by the running agent
+-- (telemetry, claims, the skill versions a worker of its own would inherit).
+if type(cfg.agent) == "table" then
+  bog.sched, bog.thread = require("sched"), require("thread")
+  local rec = cfg.agent
+  rec.session = sess
+  bog.thread.live_recs[rec.id] = rec
+end
 local run_opts = {}
 local function emit(ev) worker.post(json.encode(ev)) end
 -- A notice this turn logs (a retried request) is the owner's to show: written
@@ -804,18 +839,24 @@ end
 local function call_main(name, input)
   return ask_main("call", { name = name, input = input, trace = require("otlp").context() })
 end
-for name, d in pairs(cfg.main_tools or {}) do
-  local own = bog.tools.registry[name]
-  local def = {
-    description = own and own.description or d.description or name,
-    input_schema = own and own.input_schema or d.input_schema or { type = "object" },
-    effect = own and own.effect or d.effect,
+local function stub(name, d)
+  bog.tools.register(name, {
+    description = d.description or name,
+    input_schema = d.input_schema or { type = "object" },
+    effect = d.effect,
     defer = d.defer,
     on_main = true, -- nothing runs in this state (invoke.lua's allocator check)
     run = function(input) return call_main(name, input) end,
-  }
-  bog.tools.register(name, def)
+  })
 end
+-- cfg.here: the tools this turn runs in this state. Any other the main thread
+-- does not name either is gone there, so it is gone here.
+if type(cfg.here) == "table" then
+  local reg, here = bog.tools.registry, {}
+  for _, name in ipairs(cfg.here) do here[name] = true end
+  for name in pairs(reg) do if not here[name] then reg[name] = nil end end
+end
+for name, d in pairs(cfg.main_tools or {}) do stub(name, d) end
 if cfg.setup then
   local chunk = assert(load(cfg.setup, "=coordinator.setup"))
   run_opts = chunk() or {}
@@ -855,7 +896,13 @@ if cfg.live_offer then
   end
   run_opts.tools = function()
     local r = ask_main("offer", { what = "tools" })
-    if type(r) == "table" and type(r.value) == "table" then return r.value end
+    if type(r) == "table" and type(r.value) == "table" then
+      -- one that main got since this turn began: main runs it
+      for _, t in ipairs(r.value) do
+        if t.input_schema and not bog.tools.registry[t.name] then stub(t.name, t) end
+      end
+      return r.value
+    end
     return tools0 and tools0() or {}
   end
 end
@@ -919,7 +966,7 @@ if type(cfg.allow) == "table" then
     run_opts.tools = function()
       local out = {}
       for _, n in ipairs(bog.tools.names()) do
-        local d = allow[n] and bog.tools.registry[n]
+        local d = bog.tools.allowed(allow, n) and bog.tools.registry[n]
         if d then
           out[#out + 1] = { name = n, description = d.description or "",
             input_schema = d.input_schema or { type = "object", properties = {} } }
@@ -1043,9 +1090,21 @@ run_tool = run_tool
   or (bog.perm and bog.perm.wrap_run(bog.tools.run, cfg.perm or bog.perm.state()))
   or bog.tools.run
 run_opts.run_tool = function(name, input)
-  if allow and not allow[name] then
+  if allow and not bog.tools.allowed(allow, tostring(name)) then
     drain()
     return "Tool error: " .. tostring(name) .. " is not one of this agent's tools"
+  end
+  -- cfg.main_admits: a tool of the main thread's is admitted there, under the
+  -- agent's whole context, and only there: decided here as well, an approver
+  -- would be asked twice about one call. A name neither side has is main's to
+  -- refuse.
+  if cfg.main_admits then
+    local d = bog.tools.registry[name]
+    if not d or d.on_main then
+      local res = call_main(name, input)
+      drain()
+      return res
+    end
   end
   -- before the gate, so it judges the absolute path the tool will open
   if workdir and bog.perm and bog.perm.in_workdir then input = bog.perm.in_workdir(workdir, name, input) end
@@ -1111,7 +1170,7 @@ local ok, err, stop = pcall(require("sched").drive, function()
   return bog.api.run_on(sess, cfg.prompt, function(t)
     if t and t ~= "" then out[#out + 1] = t; emit({ kind = "text", text = t }) end
   end, run_opts)
-end)
+end, cfg.agent and cfg.agent.id)
 if ok then
   -- stop is what the caller's exit contract reads (max_rounds, token_budget,
   -- deadline are failures there, not successes)
@@ -1169,6 +1228,8 @@ function M.coordinator(prompt, opts)
     floor = perm_floor(), user_rules = plain_copy(require("perm").rules, 0), sandbox = require("jail").carry(),
     child_roots = opts.workdir and package.loaded.perm and package.loaded.perm.child_roots or nil,
     session = opts.session, run_id = opts.run_id, parent_id = opts.parent_id, principal = self.principal,
+    here = opts.here, main_admits = opts.main_run ~= nil or nil, project = require("project").current(),
+    agent = opts.agent,
     otlp = require("otlp").carry(),
     images = opts.images, handoff = opts.handoff, model_gate = opts.model_gate ~= false or nil })
   self.h = raw.spawn(COORD_SRC, {
@@ -1362,6 +1423,16 @@ local function run_call(self, ev)
   reply(self, ev.cid, res, imgs)
 end
 
+-- The same under the turn's own session, which is what the events of the call
+-- (tool:before, an ask) name, as they would in run_on here.
+local function run_as_owner(self, ev)
+  if self.gate_session == nil then return run_call(self, ev) end
+  local E = require("events")
+  local prev = E.bind_session(self.gate_session)
+  run_call(self, ev)
+  E.bind_session(prev)
+end
+
 function Coord:serve(ev)
   if ev.kind == "gate" then return serve_gate(self, ev) end
   -- No provider on main right now: nothing could take the ask, and nothing
@@ -1387,7 +1458,7 @@ function Coord:serve(ev)
   if sched.by_id[mbox] then
     return reply(self, ev.cid, "Tool error: a main-thread tool is already running for this coordinator")
   end
-  sched.add(mbox, coroutine.create(function() run_call(self, ev) end))
+  sched.add(mbox, coroutine.create(function() run_as_owner(self, ev) end))
 end
 
 -- serve_pending() -> true if it ran a queued main-thread call (inline mode).
@@ -1396,7 +1467,7 @@ end
 function Coord:serve_pending()
   local ev = self.calls and table.remove(self.calls, 1)
   if not ev then return false end
-  run_call(self, ev)
+  run_as_owner(self, ev)
   return true
 end
 
@@ -1572,6 +1643,23 @@ local function plain(v, depth)
   return out
 end
 
+M.plain = plain
+
+-- What run_on reads off a session besides its messages (limits, telemetry,
+-- compaction, accounting), for the copy an actor runs on. take_state brings
+-- back what it changed. The id is the session's own, so the actor's run_on
+-- records under it and does not create an empty row (ensure_session).
+local SESSION_KEYS = { "id", "parent_id", "role", "task_shape", "token_budget", "deadline_at", "effort",
+  "max_tokens", "context_limit", "max_rounds", "usage", "_turns", "_tools", "_compacted_n", "_tool_select",
+  "compact_effort", "compact_ratio" }
+function M.session_fields(S)
+  local out = {}
+  for _, k in ipairs(SESSION_KEYS) do out[k] = plain(S[k]) end
+  -- a role bundle or a shape given as a table means nothing over there
+  for _, k in ipairs({ "role", "task_shape" }) do if type(out[k]) ~= "string" then out[k] = nil end end
+  return out
+end
+
 -- lay_tail(msgs, from, tail) -> msgs: a live_transcript event laid over the
 -- owner's copy, in place. A message that says the same keeps its table: the
 -- session log (sessionlog.sync) tells a rewritten transcript by its tables, and
@@ -1594,6 +1682,7 @@ local function take_state(S, st)
     if st[k] ~= nil then S[k] = st[k] end
   end
 end
+M.take_state = take_state
 
 -- session_turn(S, text, on_text, opts[, wopts]) -> true, msg, stop | nil, why
 -- Runs one turn of a MAIN-thread session (the serve loop's, a front end's)
@@ -1695,6 +1784,8 @@ function M.session_turn(S, text, on_text, opts, wopts)
     or bog.tools.run
   local inbox = S.inbox or {}
   S.inbox = {}
+  local fields = M.session_fields(S)
+  fields.token_budget = opts.token_budget or S.token_budget
   -- images the prompt names (an attachment) are claimed for S here, where
   -- they were put; the actor is granted them
   local I = require("images")
@@ -1732,16 +1823,7 @@ function M.session_turn(S, text, on_text, opts, wopts)
     -- each checkpoint the actor's run_on makes runs the caller's here and
     -- waits for it, so one that raises stops the turn as it does on main
     checkpoint_fn = opts.checkpoint and function() return opts.checkpoint() end or nil,
-    -- the session's own id, so the actor's run_on finds the row it belongs
-    -- to instead of creating an empty one (ensure_session)
-    session = { id = S.id, token_budget = opts.token_budget or S.token_budget, deadline_at = S.deadline_at,
-      effort = S.effort, max_tokens = S.max_tokens, context_limit = S.context_limit,
-      max_rounds = S.max_rounds, usage = S.usage, _turns = S._turns, _tools = S._tools,
-      _compacted_n = S._compacted_n, _tool_select = S._tool_select,
-      -- what run_on reads for telemetry, compaction and accounting
-      role = type(S.role) == "string" and S.role or nil, parent_id = S.parent_id,
-      task_shape = type(S.task_shape) == "string" and S.task_shape or nil,
-      compact_effort = S.compact_effort, compact_ratio = S.compact_ratio },
+    session = fields,
     run_id = opts.run_id, parent_id = opts.parent_id,
     -- in order with the text and tool lines around it
     on_log = function(t) hooks[#hooks + 1] = function() bog.log(t, owner) end end,

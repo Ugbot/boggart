@@ -990,16 +990,25 @@ local function actor_turn(rec, task, sink)
     end
   end
   local o = rec.opts or {}
-  local swarm_tools = {}
-  local okS, ts = pcall(require, "tools_swarm")
-  if okS and type(ts) == "table" and ts.defs then swarm_tools = ts.defs end
-  -- Offer what the child would be offered on main. A worker state has no
-  -- swarm and no MCP, so those tools are stubs on the actor that call back
-  -- here, where the child's own scheduler actor runs them (inline, below):
-  -- a spawn from the child parents the grandchild under the child's id and
-  -- await receives on its mailbox, as on main. Without a scheduler actor to
-  -- run them on, the swarm tools are left out.
+  -- The child is offered what it would be offered on main: the list is made
+  -- here, for every request. The worker runs the tools it can (runs_here);
+  -- the rest are stubs there that call back here, where the child's own
+  -- scheduler actor runs them (inline, below) through the child's own
+  -- run_tool: a spawn from the child parents the grandchild under the child's
+  -- id, await receives on its mailbox, and a pack tool is the revision the
+  -- child started on (under_pin), as on main. Without a scheduler actor to run
+  -- them on, the swarm tools are left out.
   local yieldable = coroutine.isyieldable()
+  local swarm_tools = not yieldable and require("tools_swarm").defs or {}
+  local function offered()
+    local out = {}
+    for _, t in ipairs(o.tools and o.tools() or {}) do
+      if type(t) == "table" and type(t.name) == "string" and not swarm_tools[t.name] then
+        out[#out + 1] = workers.plain(t)
+      end
+    end
+    return out
+  end
   local invoke = require("invoke")
   local chain = invoke.portable(o.invocation_context, { approver = true })
   -- No plain form (invoke.main_gated): every tool is a main tool, admitted
@@ -1007,28 +1016,24 @@ local function actor_turn(rec, task, sink)
   -- ledger reserves and settles, the follow hook re-reads, the code-mode
   -- floor refuses, exactly as on main. Only the model loop is on the actor.
   local gate_main = chain == nil
-  local allow, main = {}, {}
-  local reg = bog.tools and bog.tools.registry or {}
-  for _, t in ipairs(o.tools and o.tools() or {}) do
-    local n = type(t) == "table" and t.name
-    local swarm = type(n) == "string" and swarm_tools[n] ~= nil
-    if type(n) == "string" and (yieldable or not swarm) then
-      allow[#allow + 1] = n
-      -- Code tools (a pack's or a model-authored tool's body, and `lua`) run
-      -- only under the restricted allocator, which a worker state lacks
-      -- (invoke refuses them there), and a pack tool must resolve at the
-      -- revision the child started on (under_pin). So they come back here
-      -- with the swarm and MCP tools, through the child's own run_tool,
-      -- still bounded by their memory and time limits.
-      local d = reg[n]
-      local code = n == "lua" or (type(d) == "table" and (d.body or d.pack))
-      -- test_run is not in a worker state, and its events belong here
-      if gate_main or swarm or code or n == "test_run" or n:sub(1, 5) == "mcp__" then main[#main + 1] = n end
-    end
+  local offer, here, main, allow = offered(), {}, {}, {}
+  -- every tool, not only those offered: tool_search finds the others
+  for _, n in ipairs(bog.tools.names()) do
+    if not gate_main and workers.runs_here(n) then here[#here + 1] = n else main[#main + 1] = n end
   end
-  local inbox = rec.session.inbox or {}
-  rec.session.inbox = {}
+  -- an agent held to a set of tools is held to it there too
+  if yieldable then for n in pairs(rec.allow or {}) do allow[#allow + 1] = n end
+  else for _, t in ipairs(offer) do allow[#allow + 1] = t.name end end
   local s = rec.session
+  local inbox = s.inbox or {}
+  s.inbox = {}
+  -- images its task or a steer names were put here: claimed here, granted there
+  local I = require("images")
+  local imgs = I.claim(task, s)
+  for _, t in ipairs(inbox) do
+    for _, sha in ipairs(I.claim(t, s)) do imgs[#imgs + 1] = sha end
+  end
+  local events, wrote = require("events"), {}
   rec.actor_runs = (rec.actor_runs or 0) + 1
   local c = workers.coordinator(task, {
     id = "agent-" .. tostring(rec.id) .. "/actor-" .. rec.actor_runs,
@@ -1036,8 +1041,15 @@ local function actor_turn(rec, task, sink)
     messages = s.messages, setup = M.child_actor_setup,
     -- a route spec or model name; only a string crosses (run_on resolves it)
     model = (type(s.route) == "string" and s.route) or (type(s.model) == "string" and s.model) or nil,
-    system = o.system and o.system() or nil,
-    allow = allow, main_tools = main, thread_row = false,
+    system = o.system and o.system() or nil, offer = offer,
+    offer_fn = function(what)
+      if what == "system" then return o.system and o.system() or nil end
+      return offered()
+    end,
+    allow = (allow[1] or not yieldable) and allow or nil, here = here, main_tools = main, main_any = true,
+    thread_row = false, images = imgs, image_session = s,
+    agent = { id = rec.id, run_id = o.run_id, parent_id = o.parent_id, skill_pin = plain(rec.skill_pin),
+      workdir = rec.workdir },
     -- a worktree child's paths and bash land in its worktree on the actor too
     workdir = rec.workdir,
     -- the child's main-side run_tool: its pack pin and MCP project filters
@@ -1048,12 +1060,7 @@ local function actor_turn(rec, task, sink)
     -- approval bar exactly as it would on main
     approve = (not gate_main) and invoke.approver(o.invocation_context) or nil,
     inbox = inbox, on_unread = workers.unread_to(s),
-    session = plain({ token_budget = s.token_budget, deadline_at = s.deadline_at,
-      effort = s.effort, max_tokens = s.max_tokens, context_limit = s.context_limit,
-      max_rounds = s.max_rounds, task_shape = s.task_shape,
-      -- the tool selection it inherited (toolsearch.inherit; a fork's is
-      -- frozen), so the actor offers what the child would be offered here
-      _tool_select = s._tool_select }),
+    session = workers.session_fields(s),
     run_id = o.run_id, parent_id = o.parent_id,
     -- the child's tool marker (a log line, a job's progress event), with the
     -- call's input, as run_on calls it on main
@@ -1061,7 +1068,11 @@ local function actor_turn(rec, task, sink)
     -- a meter or a cap on this thread sees the child's model calls as its
     -- own: asked and counted under the child's session, as on main
     -- report_refused: so are its refused calls, for a caller that reports them
-    relay = { "model:usage", o.report_refused and "tool:refused" or nil }, gate_session = s.id,
+    -- and so is each call it makes there and each file it changes, for who
+    -- watches those here (a goal's record of effects, a list of changed files)
+    relay = { "model:usage", "tool:before", "tool:result", "tool:redacted", "file:write", "file:edit",
+      "file:delete", events.any("tool:output") and "tool:output" or nil,
+      o.report_refused and "tool:refused" or nil }, gate_session = s.id,
     on_log = function(t) bog.log(t, rec.id) end,
     -- The transcript is stored as the turn goes, as run_on stores it on main:
     -- a call's intent is on its row before the call runs, so a process that
@@ -1072,14 +1083,14 @@ local function actor_turn(rec, task, sink)
       if ev.kind == "text" and ev.text then sink(ev.text)
       elseif ev.kind == "transcript" and type(ev.tail) == "table" and math.type(ev.from) == "integer" then
         s.messages = workers.lay_tail(s.messages or {}, ev.from, ev.tail)
+        workers.take_state(s, ev.state)
         if ev.save and o.checkpoint then o.checkpoint() end
-      elseif ev.kind == "event" and ev.name == "model:usage" then
+      elseif ev.kind == "event" and type(ev.name) == "string" then
         local data = type(ev.data) == "table" and ev.data or {}
-        if s.id ~= nil then data.session = s.id end
-        require("events").emit("model:usage", data)
-      elseif ev.kind == "event" and ev.name == "tool:refused" and type(ev.data) == "table" then
-        ev.data.session = s.id
-        require("events").emit("tool:refused", ev.data)
+        if ev.name:sub(1, 5) == "file:" then
+          if ev.name ~= "file:delete" then wrote[#wrote + 1] = data.path end
+        elseif s.id ~= nil then data.session = s.id end
+        events.emit(ev.name, data)
       elseif ev.kind == "tool" and o.on_tool and type(ev.name) == "string" then
         local okh, herr = pcall(o.on_tool, ev.name, type(ev.input) == "table" and ev.input or {})
         if not okh then io.stderr:write("boggart: agent tool hook failed: ", tostring(herr), "\n") end
@@ -1090,6 +1101,8 @@ local function actor_turn(rec, task, sink)
   local function settled()
     -- steers that landed on main while the actor runs ride its next request
     while s.inbox and #s.inbox > 0 do c:steer(table.remove(s.inbox, 1)) end
+    -- the files it wrote, for the check of the skill it carries out
+    while wrote[1] do require("skills").record_saved(table.remove(wrote, 1), nil, true) end
     return c.finished
   end
   if yieldable then
