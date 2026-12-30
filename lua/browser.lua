@@ -325,6 +325,22 @@ function M.open(opts)
   return self
 end
 
+-- How a browser that is gone ended. A Mac nobody is logged in to has no login
+-- session, and Chrome then stops itself about ten seconds after it starts:
+-- AppKit asks that session for a service, waits, and raises (seen with Chrome
+-- 122 on macOS 12). The console belongs to root while nobody is logged in.
+function Browser:_exited()
+  wait(function() return self.dead end, 2) -- its pipe closes before its exit is known
+  local how = "browser exited"
+  if (self.exit_signal or 0) ~= 0 then how = how .. " (signal " .. self.exit_signal .. ")"
+  elseif (self.exit_code or 0) ~= 0 then how = how .. " (exit code " .. self.exit_code .. ")" end
+  local console = uv.os_uname().sysname == "Darwin" and uv.fs_stat("/dev/console")
+  if console and console.uid == 0 then
+    how = how .. "; nobody is logged in to this Mac's screen, which Chrome can need even headless"
+  end
+  return how
+end
+
 function Browser:_send(method, params, session, timeout_s)
   if self.dead or self.closed then return nil, "browser is not running" end
   self.next_id = self.next_id + 1
@@ -337,7 +353,7 @@ function Browser:_send(method, params, session, timeout_s)
   local reply = self.replies[id]
   self.replies[id] = nil
   if not got or not reply then
-    if self.dead or self.eof then return nil, method .. ": browser exited" end
+    if self.dead or self.eof then return nil, method .. ": " .. self:_exited() end
     return nil, method .. ": no answer within " .. tostring(timeout_s or self.timeout_s) .. "s"
   end
   if reply.error then

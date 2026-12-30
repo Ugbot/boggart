@@ -29,6 +29,12 @@ and a throwaway profile under the temp dir that is removed on close. Waits run
 on the one uv loop: on a scheduler coroutine a call yields, so other agents keep
 running; every wait has a timeout (30 s by default).
 
+A call to a browser that has gone says how it ended: its signal or exit code.
+On a Mac nobody is logged in to (a server reached over ssh, say) headless Chrome
+can stop itself about ten seconds after it starts, because there is no login
+session: seen with Chrome 122 on macOS 12. The error then says that nobody is
+logged in to the screen.
+
 ## The `browser` tool
 
 One tool, an `action` per call. The verbs follow agent-browser's, so scripts

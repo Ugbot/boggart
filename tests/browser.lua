@@ -186,8 +186,43 @@ else
   io.write("browser: stand-in skipped (needs BOGGART_TEST_BIN and a POSIX shell)\n")
 end
 
+if caps.process_groups then
+  local exe = dir .. "/dying-chrome"
+  local f = assert(io.open(exe, "w")); f:write("#!/bin/sh\nkill -TRAP $$\n"); f:close()
+  assert(uv.fs_chmod(exe, 493))
+  local b, err = B.open{ exe = exe }
+  ok(b == nil and tostring(err):find("browser exited (signal 5)", 1, true), "a browser that dies says how: " .. tostring(err))
+end
+
 -- ---- 4. the P6 gate flow, in a real browser where one is installed -----------------
-if B.find() and serve and serve.listen then
+-- Chrome stops itself on a Mac nobody is logged in to (Browser:_exited). That is
+-- the machine's, not ours, but only a Chrome started without any of our code
+-- can show it: dies_alone(exe) -> the signal it died of, or nil if it stayed up.
+local function dies_alone(exe)
+  local profile = dir .. "/alone"
+  local signal, done
+  local h = assert(uv.spawn(exe, { args = { "--headless=new", "--remote-debugging-port=0", "--user-data-dir=" .. profile,
+    "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "about:blank" },
+    stdio = {} }, function(_, sig) signal, done = sig, true end))
+  if not B._wait(function() return done end, 30) then
+    signal = nil
+    uv.process_kill(h, "sigkill"); B._wait(function() return done end, 10)
+  end
+  uv.close(h)
+  return signal ~= 0 and signal or nil
+end
+local real, cannot = B.find(), nil
+if real then
+  local first, why = B.open{}
+  if first then first:close()
+  else
+    local sig = dies_alone(real)
+    if sig then cannot = "the installed browser dies of signal " .. sig .. " on this machine without boggart too; " .. tostring(why) end
+  end
+end
+if cannot then
+  -- the rest of the suite still counts; the exit code below says skipped
+elseif real and serve and serve.listen then
   local hits = {}
   local PAGE = [[<!doctype html><html><head><title>Dev app</title></head><body>
 <h1>Sign up</h1>
@@ -263,4 +298,8 @@ end
 B.close_all()
 pcall(sys.rmtree, dir)
 io.write(string.format("browser: %d passed, %d failed\n", passed, failed))
+if failed == 0 and cannot then
+  io.write("browser: real-browser gate skipped: ", cannot, "\n")
+  os.exit(77)
+end
 os.exit(failed == 0 and 0 or 1)
