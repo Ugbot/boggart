@@ -188,9 +188,7 @@ local function where(rec)
   return type(own) == "string" and own ~= "" and own or sys.cwd()
 end
 
--- The checkout `dir` is in. Not tools.project_root: that one runs git, which a
--- prompt cannot wait for where it is built, and is kept for the life of the
--- process, so every thread was told the repository of whichever asked first.
+-- The checkout `dir` is in.
 local function root_at(dir) return require("mcpconfig").root_of(dir) end
 
 -- The repository the checkout `root` is a linked worktree of, or nil.
@@ -199,6 +197,7 @@ local function worktree_of(root)
   local common = (require("jail").git_roots(root)[2] or ""):match("^(.+)/objects$")
   return common and (common:match("^(.+)/%.git$") or common)
 end
+M.worktree_of = worktree_of
 
 function M.place(rec)
   local cwd = where(rec)

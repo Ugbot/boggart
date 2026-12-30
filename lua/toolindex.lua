@@ -496,7 +496,7 @@ end
 local function usage_stats()
   local store = bog.store
   if not bog.db or not store or not store.tool_stats then return nil end
-  local okq, rows = pcall(store.tool_stats, bog.tools.project_root and bog.tools.project_root() or "")
+  local okq, rows = pcall(store.tool_stats, bog.tools.repo_root and bog.tools.repo_root() or "")
   if not okq or type(rows) ~= "table" then return nil end
   local by = {}
   for _, r in ipairs(rows) do by[r.name .. "\0" .. (r.scope or "")] = r end

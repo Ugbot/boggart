@@ -277,6 +277,13 @@ end
 -- project_of does not read across sessions. BOGGART_GRAPH_CROSS_SESSION=0 (or
 -- sess.graph_cross_session = false) keeps a conversation to its own graph.
 
+-- One for all the checkouts of a repository, so that the threads of a serve,
+-- each in a worktree of its own, find what the others learned.
+local function repo_root()
+  local ok, r = pcall(function() return bog.tools.repo_root() end)
+  return ok and r or nil
+end
+
 -- Record the project root `sess`'s graph belongs to. Kept in the graph state
 -- (so it costs no port traffic of its own beyond the state write the round
 -- makes anyway) and handed to the backend's index once, when it changes.
@@ -290,14 +297,10 @@ function M.mark_project(sess, root)
   if type(be.set_project) == "function" then be.set_project(M.sid(sess), root) end
 end
 
--- The project the conversation is in, without shelling out: what its graph
--- recorded, else the root already known to this process.
+-- The project the conversation is in: what its graph recorded, else the one
+-- the caller works in.
 function M.project(sess)
-  local p = M.backend(sess) and M.gstate(sess).project
-  if not p then
-    local ok, r = pcall(function() return bog.tools.project_root_cached() end)
-    p = ok and r or nil
-  end
+  local p = M.backend(sess) and M.gstate(sess).project or repo_root()
   if type(p) == "string" and p ~= "" then return p end
   return nil
 end
@@ -391,7 +394,7 @@ function M.compact(sess, msgs, start, task, opts)
     local ok, r = pcall(function() return bog.tools.project_root() end)
     root = ok and r or (sys and sys.cwd and sys.cwd()) or nil
   end
-  M.mark_project(sess, root)
+  M.mark_project(sess, repo_root() or root)
   local rt = M.rt(sess)
   local gs = M.gstate(sess)
   local got = ingest.run(be, sid, msgs, from, start - 1, { root = root, digests = rt.digests, now = opts.now,
@@ -514,7 +517,7 @@ function M.ingest_live(sess)
     local ok, r = pcall(function() return bog.tools.project_root() end)
     root = ok and r or (sys and sys.cwd and sys.cwd()) or nil
   end
-  M.mark_project(sess, root)
+  M.mark_project(sess, repo_root() or root)
   local got = require("ctxgraph.ingest").run(be, sid, msgs, from, #msgs,
     { root = root, digests = rt.digests, live = true, match = rt.cursor == nil, state = M.gstate(sess),
       prev = prev, returns = rt.returns })

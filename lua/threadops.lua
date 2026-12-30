@@ -511,6 +511,8 @@ local function chdir(dir)
   if uv.cwd() == dir then return true end
   local ok, err = uv.chdir(dir)
   if not ok then return nil, "internal", "cannot enter " .. dir .. ": " .. tostring(err) end
+  local tools = package.loaded.tools
+  if type(tools) == "table" and tools.forget_project then tools.forget_project() end
   return true
 end
 

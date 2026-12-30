@@ -38,11 +38,9 @@ end
 local SCOPES = { session = true, project = true, ["global"] = true, shared = true }
 local function good_name(name) return type(name) == "string" and #name <= 128 and name:match("^[%a_][%w_]*$") ~= nil end
 
--- The directory a scope's files are in, or nil: session tools have none, and
--- a project nobody has looked up is not looked up from a route (it runs git).
+-- The directory a scope's files are in, or nil: session tools have none.
 local function dir_of(scope)
   if scope == "session" or not SCOPES[scope] then return nil end
-  if scope == "project" and not T().project_root_cached() then return nil end
   return T().tools_dir(scope)
 end
 

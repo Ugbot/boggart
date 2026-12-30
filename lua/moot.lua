@@ -234,7 +234,13 @@ function M.root(opts)
   if M.root_override then return M.root_override end
   local env = os.getenv("BOGGART_TEAM_DIR")
   if env and env ~= "" then return env end
-  local ok, r = pcall(function() return bog.tools.project_root() end)
+  -- the caller's checkout, or its repository when only that has a team folder
+  local ok, r = pcall(function()
+    local here = bog.tools.project_root()
+    if sys.stat(here .. "/.boggart/team") == "dir" then return here end
+    local repo = bog.tools.repo_root()
+    return sys.stat(repo .. "/.boggart/team") == "dir" and repo or here
+  end)
   local base = ok and r or (sys.cwd and sys.cwd()) or "."
   return base .. "/.boggart/team"
 end

@@ -171,6 +171,7 @@ function M.add_root(name, dir)
   for _, r in ipairs(p.roots) do if M.canon(r) == full then return p.roots end end
   p.roots[#p.roots + 1] = full
   bog.store.project_put(name, { roots = p.roots })
+  if bog.tools then bog.tools.forget_project() end
   bog.events.emit("project:roots", { name = name, roots = p.roots })
   return p.roots
 end
@@ -185,6 +186,7 @@ function M.remove_root(name, dir)
   -- canonical (or under another spelling) still matches.
   for _, r in ipairs(p.roots) do if M.canon(r) ~= full then out[#out + 1] = r end end
   bog.store.project_put(name, { roots = out })
+  if bog.tools then bog.tools.forget_project() end
   return out
 end
 

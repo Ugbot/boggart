@@ -756,7 +756,7 @@ M.tools = {
       need(type(a.goal) == "string" and a.goal ~= "", "plan_new needs 'goal'")
       local project = a.project
       if not project then
-        local ok, root = pcall(function() return require("tools").project_root() end)
+        local ok, root = pcall(function() return require("tools").repo_root() end)
         project = ok and root or ""
       end
       -- The goal is the topic: an installed context provider (lua/context_hook.lua)

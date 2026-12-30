@@ -44,9 +44,22 @@ assign that chat to a project, or forget the memory.
 | **Memory** | project-only, `global` readable underneath | the current project; promotion to `global` is explicit |
 | **Chats / sessions** | belong to one project | the current project; **reassignable** |
 | **Skills** | a skill lists the projects it serves | global unless keyed to a project |
-| **Tools** | already project-scoped (`tools_dir("project")`) — unify onto project identity | current project |
+| **Tools** | the project the caller works in (`tools.repo_root()`), see below | current project |
 | **Search / `code_index`** | over the project's roots | — |
 | **Roots and worktrees** | the project owns them; a worktree added for a branch becomes another root | — |
+
+One process can work in several repositories at once: the threads of a serve,
+or an agent with a worktree of its own. A project tool (`define_tool` with
+`scope = "project"`), its call and failure counts and the revision it was
+written against belong to the repository its author was working in. Only turns
+working in that repository are offered it and can run it, so two repositories
+may each have a tool of the same name. All checkouts of a repository share its
+tools, and so do all roots of the current named project. A worktree in which
+tools were saved while each checkout had its own keeps those.
+
+`tools.project_root()` is the checkout the caller works in, where its commands,
+commits and pushes run; `tools.repo_root()` is the project its records are filed
+under. Neither runs git.
 
 ## Storage: one home, one direction
 

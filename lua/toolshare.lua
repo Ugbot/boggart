@@ -179,7 +179,7 @@ end
 local function usage_stats(name, scope)
   local tools = T()
   if not bog.db or not bog.store or not bog.store.tool_stats then return nil end
-  local project = scope == "project" and tools.project_root() or ""
+  local project = scope == "project" and tools.repo_root() or ""
   local okq, rows = pcall(bog.store.tool_stats, project)
   if not okq then return nil end
   for _, r in ipairs(rows) do
@@ -204,7 +204,7 @@ local function retire_private(name, scope)
   local ok, err = os.remove(dir .. "/" .. name .. ".lua")
   if not ok then return nil, err end
   if bog.store and bog.store.tool_forget then
-    pcall(bog.store.tool_forget, name, scope, scope == "project" and tools.project_root() or "")
+    pcall(bog.store.tool_forget, name, scope, scope == "project" and tools.repo_root() or "")
   end
   local d = tools.registry[name]
   if d and d.scope == scope then tools.registry[name] = nil end
@@ -339,7 +339,7 @@ function M.remove(name, scope)
   -- The usage row goes too: those counts describe a procedure that no longer
   -- exists, and would otherwise attach to the next tool that takes the name.
   if bog.store and bog.store.tool_forget then
-    pcall(bog.store.tool_forget, name, scope, scope == "project" and tools.project_root() or "")
+    pcall(bog.store.tool_forget, name, scope, scope == "project" and tools.repo_root() or "")
   end
   local d = tools.registry[name]
   if d and d.scope == scope then tools.registry[name] = nil end

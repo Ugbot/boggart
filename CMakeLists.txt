@@ -2759,6 +2759,7 @@ if(NOT WIN32)
   # case, a corrupt session log falls back to the blob (BSWARM-41);
   # thread_resume_busy: a thread is resumed while another thread's turn runs;
   # serve_thread_place: each thread's prompt names its own repository;
+  # serve_two_repos: and has that repository's project tools and their counts;
   # serve_drain: SIGTERM drains (503 draining, interrupted/shutdown, parked
   # approvals kept, resume_on_start) within 25 s (BSWARM-55);
   # waitpoint_reenter: a turn suspends its thread with wait_for; the answer,
@@ -2813,7 +2814,7 @@ if(NOT WIN32)
   # embedsource: vectors from a local server or a model file, indexed by a serve
   # in steps and across a restart (BBONE-133)
   foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
-          thread_resume thread_resume_busy serve_thread_place serve_drain waitpoint_reenter serve_pair mcp_serve mcp_code_inbox mcp_code_program openapi_spec connect thread_move service_cli spawn_foreign_backend
+          thread_resume thread_resume_busy serve_thread_place serve_two_repos serve_drain waitpoint_reenter serve_pair mcp_serve mcp_code_inbox mcp_code_program openapi_spec connect thread_move service_cli spawn_foreign_backend
           spawn_foreign_ask spawn_foreign_where usage_route thread_tool_output thread_commands tracker_routes fleet_actions
           thread_reuse_worktree serve_overlay_rules serve_sessions thread_held_prompt
           serve_token_log spawn_machine spawn_split goal_split trigger_github embedsource)

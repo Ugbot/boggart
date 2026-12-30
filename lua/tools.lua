@@ -1415,26 +1415,41 @@ end
 -- bare key in a table constructor. The scope is still named "global" to users.
 M.SCOPES = { session = true, project = true, ["global"] = true }
 
--- Identify the project: the git root if there is one, else the working
--- directory. The git root is the better key because it is stable no matter
--- which subdirectory the agent happens to be started from.
-local project_cache = nil
--- Drop the cached project root. Needed when the working directory changes
--- while the process is running -- which it now can, because the GUI lets you
--- choose a folder to work in. Without this, project-scoped tools would keep
--- being filed under the directory boggart happened to start in.
-function M.forget_project() project_cache = nil end
+-- Which project is a question about the caller. One process works in several
+-- repositories (the threads of a serve, a child with a worktree of its own), so
+-- nothing here is kept for the process: it is worked out from the directory
+-- the caller's turn works in. No git is run, so any code may ask.
+local SEEN_NS = 1000000000    -- how long what was found out about a directory is taken as it was
+local seen = { dirs = {}, named = {}, repos = {} }
+-- What changes the process's directory, or a named project's roots, calls this.
+function M.forget_project() seen = { dirs = {}, named = {}, repos = {} } end
 
--- The project root only if it is already known.
---
--- project_root() shells out to `git rev-parse`, and proc.run yields
--- ("proc", handle) when it is called from inside a coroutine -- correct under
--- boggart's scheduler, and fatal anywhere else, because the editor's thread
--- runner expects a yield to be a number of seconds. Callers that merely want
--- to *report* the root must not be the ones to compute it.
-function M.project_root_cached() return project_cache end
+-- The process's directory. Asking the system takes longer than all the rest
+-- here, and a list of tools asks some hundred times.
+local function process_dir()
+  local now = require("uv").hrtime()
+  if not seen.cwd or now - seen.cwd_at >= SEEN_NS then seen.cwd, seen.cwd_at = sys.cwd() or ".", now end
+  return seen.cwd
+end
 
--- A NAMED project supersedes the git-derived root.
+local project_slug
+
+-- { root = the checkout `dir` is in, repo = the repository that checkout is of }
+local function repo_at(dir)
+  local uv = require("uv")
+  local s, now = seen.dirs[dir], uv.hrtime()
+  if s and now - s.at < SEEN_NS then return s end
+  local root = require("mcpconfig").root_of(dir) or dir
+  root = uv.fs_realpath(root) or root
+  local repo = require("prompt").worktree_of(root)
+  -- a worktree somebody saved tools in while each had its own goes on with them
+  if repo and sys.stat(bog.userdir .. "/projects/" .. project_slug(root) .. "/tools") == "dir" then repo = nil end
+  s = { at = now, root = root, repo = repo or root }
+  seen.dirs[dir] = s
+  return s
+end
+
+-- A NAMED project supersedes the directory-derived root.
 --
 -- Before projects existed this was "the git repo you are standing in, else the
 -- working directory", and it decided where project-scoped tools live. A named
@@ -1443,30 +1458,46 @@ function M.project_root_cached() return project_cache end
 -- is current and has roots, its first root IS the project root. Tools scoped to
 -- a project therefore follow the project, which is the unification BPROJ-2
 -- asked for rather than a second parallel notion of "where am I".
---
--- Cached per project name: switching projects must not return a stale root, and
--- re-deriving it per call would shell out to git.
-local named_root_for = nil
-local named_root = nil
-
-function M.project_root()
-  local okp, proj = pcall(require, "project")
-  if okp then
-    local here = proj.current()
-    if named_root_for == here and named_root then return named_root end
-    local roots = proj.roots(here)
-    if roots and roots[1] then
-      named_root_for, named_root = here, roots[1]
-      return named_root
-    end
-    named_root_for, named_root = here, nil   -- global, or a project with no roots
+local function named_roots()
+  local name = rawget(_G, "bog") and bog.project
+  if name == nil or name == "global" then return nil end
+  local n, now = seen.named[name], require("uv").hrtime()
+  if not (n and now - n.at < SEEN_NS) then
+    n = { at = now, roots = require("project").roots(name) or {} }
+    seen.named[name] = n
   end
-  if project_cache then return project_cache end
-  local r = require("proc").run("git rev-parse --show-toplevel", 10)
-  local root = (r.code == 0) and (r.out or ""):match("^%s*(.-)%s*$") or nil
-  if not root or root == "" or root:find("\n") then root = sys.cwd() end
-  project_cache = root
-  return root
+  return n.roots[1] and n.roots or nil
+end
+
+-- The directory that is the caller's own: its worktree, the bound thread's.
+local function own_dir()
+  local own = M.agent_workdir()
+  if own then return own end
+  local tops = package.loaded.threadops
+  -- a bound thread is where the process is
+  return type(tops) == "table" and type(tops.current) == "function" and tops.current() and process_dir() or nil
+end
+
+-- The checkout the caller works in: of its own directory, else the named
+-- project's first root, else the process's.
+function M.project_root()
+  local own = own_dir()
+  if own then return repo_at(own).root end
+  local named = named_roots()
+  return named and named[1] or repo_at(process_dir()).root
+end
+
+-- The project the caller's work belongs to, whichever checkout of it they are
+-- in: what project tools, their statistics and other project records are filed
+-- under. The named project when the checkout is of one of its roots.
+function M.repo_root()
+  local here, named = M.project_root(), named_roots()
+  if named and here == named[1] then return here end
+  local repo = repo_at(here).repo
+  for _, r in ipairs(named or {}) do
+    if repo == r or repo:sub(1, #r + 1) == r .. "/" or repo_at(r).repo == repo then return named[1] end
+  end
+  return repo
 end
 
 -- Every directory this project works in. Search and file completion want the
@@ -1485,7 +1516,7 @@ end
 -- The basename keeps it readable; the digest keeps two same-named checkouts
 -- apart. Lua has no crypto here, and none is needed -- this is a bucket name,
 -- not a security boundary.
-local function project_slug(root)
+function project_slug(root)
   local base = root:gsub("[/\\]+$", ""):match("([^/\\]+)$") or "root"
   local h = 5381
   for i = 1, #root do h = (h * 33 + root:byte(i)) % 0x7FFFFFFF end
@@ -1494,7 +1525,7 @@ end
 
 local function tools_dir(scope)
   if scope == "project" then
-    return bog.userdir .. "/projects/" .. project_slug(M.project_root()) .. "/tools"
+    return bog.userdir .. "/projects/" .. project_slug(M.repo_root()) .. "/tools"
   end
   -- shared: loaded by everyone who points at the same folder (a synced or
   -- mounted one), written only by publish_tool (lua/toolshare.lua)
@@ -1507,19 +1538,22 @@ local function tools_dir(scope)
 end
 M.tools_dir = tools_dir
 
+-- HEAD of the caller's checkout, and what it was when last asked: this is
+-- consulted whenever a project tool fails, and shelling out to git on every
+-- failure would be silly.
+local revs = {}
 local function git_rev()
-  local r = require("proc").run("git rev-parse --short HEAD", 10)
-  if r.code ~= 0 then return nil end
-  local rev = (r.out or ""):match("^%s*(%w+)%s*$")
+  local root = M.project_root()
+  local r = require("proc").run({ cmd = "git rev-parse --short HEAD", cwd = root, timeout_s = 10 })
+  local rev = r.code == 0 and (r.out or ""):match("^%s*(%w+)%s*$") or nil
+  revs[root] = rev or false
   return rev
 end
 
--- Current HEAD, cached per process: this is consulted whenever a project tool
--- fails, and shelling out to git on every failure would be silly.
-local rev_cache, rev_done = nil, false
 function M.current_rev()
-  if not rev_done then rev_done = true; rev_cache = git_rev() end
-  return rev_cache
+  local rev = revs[M.project_root()]
+  if rev == nil then return git_rev() end
+  return rev or nil
 end
 
 -- Was this tool learned against a different revision of the repository?
@@ -1597,7 +1631,7 @@ end
 local function load_scope(scope)
   local dir = tools_dir(scope)
   if sys.stat(dir) ~= "dir" then return end
-  local project = (scope == "project") and M.project_root() or ""
+  local project = (scope == "project") and M.repo_root() or ""
   for _, fname in ipairs(sys.listdir(dir) or {}) do
     if fname:match("%.lua$") then
       local name = fname:gsub("%.lua$", "")
@@ -1638,11 +1672,80 @@ end
 -- Shared, then global, then project, so a project tool deliberately shadows a
 -- global one of the same name, and both shadow a shared one: the more specific
 -- knowledge about *this* repository should win over a general helper. Session
--- tools are never on disk.
+-- tools are never on disk. Project ones are read when somebody in that project
+-- first asks (project_tools below).
+local everyones = {}      -- every tool that is not a project's
+local projects            -- root -> { fresh=, tools= }; nil until the tool files may be read
+local function drop_gone(set, scope)
+  local dir = tools_dir(scope)
+  for name, d in pairs(set) do
+    if d.body and d.scope == scope and sys.stat(dir .. "/" .. name .. ".lua") ~= "file" then set[name] = nil end
+  end
+end
 local function load_user_tools()
+  drop_gone(everyones, "shared"); drop_gone(everyones, "global")
   load_scope("shared")
   load_scope("global")
-  load_scope("project")
+  projects = projects or {}
+  for _, p in pairs(projects) do p.fresh = false end
+end
+
+-- The project tools of the caller's repository, by name. Every read of the
+-- registry asks, so the answer to the same question is kept as long as the
+-- rest of what was seen.
+local function project_tools()
+  if not projects then return nil end
+  local own, now = own_dir() or "", require("uv").hrtime()
+  local by = seen.repos[bog.project or "global"] or {}
+  local r = by[own]
+  if not r or now - r.at >= SEEN_NS then
+    r = { at = now, root = M.repo_root() }
+    by[own] = r
+    seen.repos[bog.project or "global"] = by
+  end
+  local root = r.root
+  local p = projects[root]
+  if not p then p = { tools = {} }; projects[root] = p end
+  if not p.fresh then
+    p.fresh = true
+    drop_gone(p.tools, "project")
+    load_scope("project")
+  end
+  return p.tools
+end
+
+-- M.registry reads and writes as one table of tools, in which each caller finds
+-- the project tools of the repository they work in and no other's: two may
+-- each have a `deploy`, and an agent must be offered, asked about and given
+-- its own whichever of them the process looked at first.
+local function registry_by_caller()
+  return setmetatable({}, {
+    __index = function(_, name)
+      local own = project_tools()
+      local d = own and own[name]
+      if d ~= nil then return d end
+      return everyones[name]
+    end,
+    __newindex = function(_, name, d)
+      if projects and type(d) == "table" and d.scope == "project" and d.project then
+        projects[d.project] = projects[d.project] or { tools = {} }
+        projects[d.project].tools[name] = d
+        return
+      end
+      -- one name, one tool, for whoever sets it
+      local own = project_tools()
+      if own then own[name] = nil end
+      everyones[name] = d
+    end,
+    __pairs = function()
+      local own = project_tools()
+      if not own or next(own) == nil then return next, everyones, nil end
+      local all = {}
+      for name, d in next, everyones do all[name] = d end
+      for name, d in next, own do all[name] = d end
+      return next, all, nil
+    end,
+  })
 end
 
 -- ---- skills that carry code (their `provides`) -----------------------------
@@ -1813,7 +1916,7 @@ local function tool_define(a)
     return M.err(M.ERR.validation, "scope must be session, project or global (got %q)", tostring(scope))
   end
   def.scope = scope
-  def.project = (scope == "project") and M.project_root() or ""
+  def.project = (scope == "project") and M.repo_root() or ""
   def.cpu = a.cpu == true or nil
   local text = render_tool_file(name, a.description, schema, a.lua, def.cpu)
   def.revision = revision_of(text)
@@ -1938,9 +2041,9 @@ function M.schemas()
   local out = {}
   local profile_only = not M.profile() and PROFILE_ONLY or {}
   for _, name in ipairs(M.names()) do
+    local d = M.registry[name]
     if name:sub(1, #SKILL_PREFIX) ~= SKILL_PREFIX and not profile_only[name]
-       and not M.registry[name].graph_only then
-      local d = M.registry[name]
+       and not d.graph_only then
       out[#out + 1] = {
         name = name,
         description = d.description or "",
@@ -2969,7 +3072,7 @@ function M.capability(name,version,metadata)
 end
 
 -- Populate the registry (called fresh on every load/reload).
-M.registry = {}
+M.registry = registry_by_caller()
 -- read of a png, jpeg, gif or webp returns the image itself (BBENCH-29): its
 -- bytes go to the image store and the result names them with a marker line
 -- that the agent loop turns into an image block (lua/images.lua). Over 5 MB
@@ -3106,7 +3209,7 @@ local function ship_opt(p)
   return p
 end
 -- Where a model commit or push runs: the given cwd, else the project root
--- (the same anchor `bash` starts in). A cwd outside the workspace is the
+-- (the checkout `bash` starts in). A cwd outside the workspace is the
 -- perm guard's business, as it is for read/write/edit: perm.subject names the
 -- cwd for these tools and perm.guard asks before one outside cwd and every
 -- project root.
@@ -3426,7 +3529,7 @@ M.register("lua", {
 local function tool_tools(a)
   local stats = {}
   if bog.db and bog.store and bog.store.tool_stats then
-    local okq, rows = pcall(bog.store.tool_stats, M.project_root())
+    local okq, rows = pcall(bog.store.tool_stats, M.repo_root())
     if okq then for _, r in ipairs(rows) do stats[r.name] = r end end
   end
   local names = M.names()

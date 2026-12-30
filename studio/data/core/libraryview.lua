@@ -112,9 +112,9 @@ local SCOPE_TAG = {
 
 -- `may_block` is true only when a person asked for this -- opening the view, or
 -- pressing Refresh -- and never on the three-second timer or from a draw.
--- project_root() and stale_note() shell out to git; on the main thread that
--- froze the first paint of the view for as long as git took, and the pcall is
--- no protection because pcall in Lua 5.5 is yieldable.
+-- stale_note() shells out to git; on the main thread that froze the first paint
+-- of the view for as long as git took, and the pcall is no protection because
+-- pcall in Lua 5.5 is yieldable.
 local function tool_entries(may_block)
   local out = {}
   local reg = (bog and bog.tools and bog.tools.registry) or {}
@@ -122,10 +122,7 @@ local function tool_entries(may_block)
   -- Provenance and usage come from the tools table, keyed by (name, scope):
   -- tool_stats already returns the rows for this project plus the global ones.
   local stats, root = {}, ""
-  pcall(function()
-    root = (may_block and bog.tools.project_root()
-            or bog.tools.project_root_cached()) or ""
-  end)
+  pcall(function() root = bog.tools.repo_root() or "" end)
   if bog.store and bog.store.tool_stats then
     local ok, rows = pcall(bog.store.tool_stats, root)
     if ok then
@@ -652,13 +649,9 @@ end
 -- project on the machine, and a UI that renders those as the same button is
 -- lying about what the second one does.
 
--- Called from draw(), so it must not discover the project root: tools_dir
--- ("project") calls project_root(), and a git rev-parse reachable from a
--- repaint is a frozen window. A project tool can only have been loaded through
--- the same tools_dir, so by now the root is cached; if not, say so.
+-- Called from draw(): tools_dir runs no git.
 function LibraryView:tool_path(e)
   if not (e.def and e.def.body) or not e.scope or e.scope == "session" then return nil end
-  if e.scope == "project" and not bog.tools.project_root_cached() then return nil end
   local ok, dir = pcall(bog.tools.tools_dir, e.scope)
   if not ok or not dir then return nil end
   return dir .. "/" .. e.name .. ".lua"

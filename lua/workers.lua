@@ -850,11 +850,17 @@ local function stub(name, d)
   })
 end
 -- cfg.here: the tools this turn runs in this state. Any other the main thread
--- does not name either is gone there, so it is gone here.
-if type(cfg.here) == "table" then
-  local reg, here = bog.tools.registry, {}
-  for _, name in ipairs(cfg.here) do here[name] = true end
-  for name in pairs(reg) do if not here[name] then reg[name] = nil end end
+-- does not name either is gone there, so it is gone here. A table of this
+-- turn's own: tools.lua's reads the project tools of the directory asked from,
+-- and those are the main thread's.
+do
+  local reg, kept = bog.tools.registry, {}
+  if type(cfg.here) == "table" then
+    for _, name in ipairs(cfg.here) do kept[name] = bog.tools.builtin[name] or reg[name] end
+  else
+    for name, d in pairs(reg) do kept[name] = d end
+  end
+  bog.tools.registry = kept
 end
 for name, d in pairs(cfg.main_tools or {}) do stub(name, d) end
 if cfg.setup then

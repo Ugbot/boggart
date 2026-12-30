@@ -205,6 +205,112 @@ ok(T.report({ name = "flaky" }):find("error('nope')", 1, true) ~= nil,
 -- built-ins are not "learned" and should not clutter the learned list
 ok(not rep:match("\nread%s+%w+%s+%d"), "built-in tools are excluded from the learned list")
 
+-- ---- several repositories in one process (BSWARM-118) ----
+-- A serve's threads and a child in a worktree work in other places than the
+-- process does. What is theirs follows the directory they work in.
+local other, tree = bog.userdir .. "/other", bog.userdir .. "/tree"
+sys.mkdir_p(other .. "/sub")
+assert(os.execute("cd " .. qq(other) .. " && git init -q . && git -c user.name=t -c user.email=t@t.invalid "
+  .. "commit -q --allow-empty -m other >/dev/null 2>&1 && cd " .. qq(proj)
+  .. " && git worktree add -q -b side " .. qq(tree) .. " >/dev/null 2>&1"), "a second repository and a worktree")
+other, tree = require("uv").fs_realpath(other), require("uv").fs_realpath(tree)
+local workdir = T.agent_workdir
+local function at(dir, fn, ...)
+  T.agent_workdir = function() return dir end
+  local r = table.pack(fn(...))
+  T.agent_workdir = workdir
+  return table.unpack(r, 1, r.n)
+end
+local function listed(name) for _, n in ipairs(T.names()) do if n == name then return true end end return false end
+local function count(project, name)
+  for _, r in ipairs(bog.store.tool_stats(project)) do
+    if r.name == name and r.project == project then return r.calls, r end
+  end
+end
+
+eq(at(other .. "/sub", T.project_root), other, "the root is that of the caller's own directory")
+eq(T.project_root(), root, "and asking there changed nothing here")
+eq(at(tree, T.project_root), tree, "a worktree is a checkout of its own")
+eq(at(tree, T.repo_root), root, "of the same repository")
+ok(at(tree, listed, "p_tool") and at(tree, T.run, "p_tool", {}) == "P2", "whose project tools it has")
+ok(not at(other, listed, "p_tool"), "another repository is not offered them")
+ok(at(other, T.run, "p_tool", {}):find("unknown tool", 1, true) ~= nil, "nor can it run them")
+eq(at(other, T.run, "dual", {}), "from-global", "and has the global tool a project one hides elsewhere")
+
+at(other, T.run, "define_tool", { name = "p_tool", description = "the other one", lua = "return 'OTHER'" })
+eq(at(other, T.run, "p_tool", {}), "OTHER", "a tool of the same name is that repository's")
+eq(T.run("p_tool", {}), "P2", "and this one still has its own")
+eq(at(other, function() return T.registry.p_tool.description end), "the other one", "the entry is the caller's")
+eq(count(other, "p_tool"), 1, "each is counted under its own repository")
+local _, mine = count(root, "p_tool")
+local _, theirs = count(other, "p_tool")
+ok(mine.git_rev and theirs.git_rev and mine.git_rev ~= theirs.git_rev, "with that repository's revision")
+eq(at(other, T.current_rev), theirs.git_rev, "which is what HEAD is there")
+ok(at(other, T.report, {}):find("the other one", 1, true) ~= nil, "a report is of the caller's tools")
+ok(not at(other, T.report, {}):find("flaky", 1, true), "and of no other repository's")
+
+-- a commit or push that names no directory is of the caller's checkout
+local ship, went = package.loaded.ship, nil
+package.loaded.ship = { push = function(o) went = o.cwd; return { remote = "origin" } end }
+at(tree, T.registry.push.run, { remote = "origin" })
+eq(went, tree, "a push from a worktree is of that worktree")
+package.loaded.ship = ship
+
+-- the team folder is the checkout's, else its repository's
+local moot = require("moot")
+eq(at(tree, moot.root), tree .. "/.boggart/team", "a worktree's own team folder")
+sys.mkdir_p(proj .. "/.boggart/team")
+eq(at(tree, moot.root), root .. "/.boggart/team", "or the one its repository has")
+eq(at(other, moot.root), other .. "/.boggart/team", "never another repository's")
+
+-- one name is one tool to whoever sets it
+at(other, T.run, "define_tool", { name = "p_tool", description = "for now", scope = "session", lua = "return 'S'" })
+eq(at(other, T.run, "p_tool", {}), "S", "a session tool takes the place of the project's own")
+eq(T.run("p_tool", {}), "P2", "but not of another project's")
+T.registry.p_tool = nil
+eq(T.registry.p_tool, nil, "a tool taken away is gone")
+at(other, function() T.registry.p_tool = nil end)
+T.reload_tools()
+eq(T.run("p_tool", {}), "P2", "and a rescan finds the saved one")
+eq(at(other, T.run, "p_tool", {}), "OTHER", "there as well")
+
+-- removed for good
+local share = require("toolshare")
+ok(at(other, share.remove, "p_tool", "project"), "one repository's tool is removed")
+eq(at(other, function() return T.registry.p_tool end), nil, "it is gone there")
+eq(count(other, "p_tool"), nil, "with its count")
+eq(T.run("p_tool", {}), "P2", "and here still")
+ok(share.remove("dual", "global"), "a global tool hidden here is removed")
+eq(at(other, function() return T.registry.dual end), nil, "from every repository")
+eq(T.run("dual", {}), "from-project", "but the one that hid it")
+
+-- tools saved when a worktree was a project of its own are not lost
+local slug_dir = at(other, T.tools_dir, "project")
+ok(slug_dir ~= at(tree, T.tools_dir, "project"), "two repositories, two places")
+local tree2 = bog.userdir .. "/tree2"
+assert(os.execute("git -C " .. qq(proj) .. " worktree add -q -b side2 " .. qq(tree2) .. " >/dev/null 2>&1"))
+tree2 = require("uv").fs_realpath(tree2)
+local h = 5381
+for i = 1, #tree2 do h = (h * 33 + tree2:byte(i)) % 0x7FFFFFFF end
+local kept = bog.userdir .. "/projects/tree2-" .. string.format("%08x", h) .. "/tools"
+sys.mkdir_p(kept)
+require("util").write_file(kept .. "/old_tool.lua", T.render_tool_file("old_tool", "from before",
+  { type = "object", properties = {} }, "return 'OLD'"))
+eq(at(tree2, T.run, "old_tool", {}), "OLD", "a worktree with saved tools of its own goes on with them")
+eq(at(tree2, T.repo_root), tree2, "and files there")
+
+-- a named project: its first root is the project, for each checkout of its roots
+local P = require("project")
+assert(P.create("pair", { root, other }))
+assert(P.switch("pair"))
+eq(T.repo_root(), root, "a named project's first root")
+eq(at(tree, T.repo_root), root, "a worktree of it is that project")
+eq(at(other, T.repo_root), root, "and so is its second root")
+eq(at(other, T.project_root), other, "whose checkout is still its own")
+P.remove_root("pair", other)
+eq(at(other, T.repo_root), other, "a root taken out is a project of its own at once")
+P.switch("global")
+
 if bog.db then bog.db:close() end
 sys.rmtree(bog.userdir)
 
