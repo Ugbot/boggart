@@ -367,7 +367,8 @@ end
 local function serve_item(p)
   local rec = perm().pending[p.request_id] or {}
   return {
-    scopes = scopes_for(ask_thread(rec)),
+    -- a call on another machine keeps its rule there (lua/machines.lua)
+    scopes = rec.keep and { "thread" } or scopes_for(ask_thread(rec)),
     id = p.request_id, source = "serve",
     thread_id = nn(rec.thread_id or thread_of_session(p.session)),
     agent_id = nn(rec.agent_id or (rec.serve_job and "serve") or nil),
@@ -605,7 +606,7 @@ function M.decide(id, decision, by, scope)
     if rec.decision ~= nil then return nil, "stale_request", "approval " .. id .. " was already decided" end
     local st = type(rec.perm_state) == "table" and rec.perm_state or nil
     local tid = rec.thread_id or thread_of_session(rec.session)
-    local offered = scopes_for(ask_thread(rec))
+    local offered = rec.keep and { "thread" } or scopes_for(ask_thread(rec))
     if scope ~= nil then
       local found = false
       for _, s in ipairs(offered) do if s == scope then found = true end end
@@ -621,7 +622,8 @@ function M.decide(id, decision, by, scope)
     -- workspace; outside it they still ask (perm.decide).
     local kept, unkept = true, nil
     if d == "always" or d == "block" then
-      kept, unkept = keep_rule(rec.name or rec.tool, d, scope, ask_thread(rec), st)
+      if rec.keep then kept, unkept = rec.keep(d)
+      else kept, unkept = keep_rule(rec.name or rec.tool, d, scope, ask_thread(rec), st) end
     end
     if tid then
       emit("thread:approval_decided", { thread_id = tid, request_id = id,

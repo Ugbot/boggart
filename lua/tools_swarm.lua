@@ -169,7 +169,7 @@ local function sync_placement_schema()
 end
 
 -- add_placer(name, { accepts = fn(placement, args) -> bool,
---                    spawn = fn(ctx) -> true | nil, err,
+--                    spawn = fn(ctx) -> true | {fields for the answer} | nil, err,
 --                    description = "..." })
 -- ctx: placement, task, args (the spawn arguments without placement), id (the
 -- child's agent id, a thread row already made), parent_id, mailbox,
@@ -239,7 +239,12 @@ local function place(a)
     if not reported then reported = true; pcall(bog.store.thread_set_status, id, "error") end
     return "Tool error: [validation_error] placer " .. placer.name .. ": " .. tostring(okc and why or res)
   end
-  return json.encode{ spawned = id, placer = placer.name }
+  -- a placer may add to the answer (where the child runs, its branch)
+  local out = { spawned = id, placer = placer.name }
+  if type(res) == "table" then
+    for k, v in pairs(res) do if out[k] == nil then out[k] = v end end
+  end
+  return json.encode(out)
 end
 
 defs.spawn = {

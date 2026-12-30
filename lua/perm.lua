@@ -366,6 +366,10 @@ function summary_of(name, input)
     local cwd = (type(input.cwd) == "string" and input.cwd ~= "") and " (in " .. input.cwd .. ")" or ""
     return tostring(input.command or "") .. cwd
   end
+  -- a call a child agent wants to make on another machine (lua/machines.lua)
+  if name == "machine_call" then
+    return string.format("on %s, %s: %s", tostring(input.machine), tostring(input.tool), tostring(input.summary))
+  end
   -- integrate: where, what onto what, and whether it moves the base, so the
   -- person approving sees the branch that would move (BSWARM-22)
   if name == "integrate" then
@@ -519,6 +523,12 @@ function build_request(name, input, st)
                 summary = M.summarise(name, input) }
   local ws = type(st) == "table" and st.workspace or nil
   if name == "apply_patch" then return patch_request(rec, input or {}, ws) end
+  -- a call a child agent wants to make on another machine (lua/machines.lua):
+  -- its files are not here, so the card shows what that machine sent
+  if name == "machine_call" then
+    for k, v in pairs(require("machines").request(rec.input)) do rec[k] = v end
+    return rec
+  end
   -- publish_tool: the ask carries the exact source being published, as a diff
   -- against the shared copy it would replace (BBONE-139).
   if name == "publish_tool" then
@@ -2798,6 +2808,9 @@ function M.wrap_run(run, st, hooks)
       return landed(rec)
     end
     if hooks.before_track then hooks.before_track(rec) end
+    -- a call another machine is waiting to make (lua/machines.lua) is not kept
+    -- over a restart: the child asks again there, and nothing here could run it
+    if rec.keep then rec.durable = nil end
     M.track(rec)
     local asked,ask_error=pcall(hooks.on_ask,rec)
     if not asked then

@@ -25,7 +25,8 @@
 local json = require("json")
 local M = {}
 
-M.USAGE = [==[usage: boggart connect <url|socket> [--token-file PATH] [--output-format text|json] <verb> [args]
+M.USAGE = [==[usage: boggart connect <url|socket|machine> [--token-file PATH] [--output-format text|json] <verb> [args]
+       boggart connect machines [recover]
 
 token: --token-file PATH, BOGGART_SERVE_TOKEN_FILE, BOGGART_SERVE_TOKEN, or the
 serve's own token file (loopback). --token T works but is visible in ps.
@@ -41,6 +42,10 @@ verbs:
                              follow the serve's event stream (one JSON line
                              each) until N events, S seconds, or interrupted
   hook <name> [json]         deliver an event as hook:<name>
+
+machine: a name from "machines" in config.json (docs/machines.md). `connect
+machines` lists them with their state and what their children left behind;
+`connect machines recover` fetches that work as branches here.
 ]==]
 
 local function out(s) io.stdout:write(s); io.stdout:flush() end
@@ -117,7 +122,13 @@ local function open(target, o)
     return T.new_conn({ socket = target, where = target })
   end
   local host, port = T.parse_url(target)
-  if not host then return nil, "the target must be a socket path or http://127.0.0.1:PORT" end
+  if not host then
+    -- a machine from config.json, with the token file it names there
+    local machines = require("machines")
+    local m = machines.load()[target]
+    if m then return machines.open(m) end
+    return nil, "the target must be a socket path, http://127.0.0.1:PORT or the name of a machine in config.json"
+  end
   local token, terr = M.explicit_token(o)
   if terr then return nil, terr end
   if not token and bog.userdir then
@@ -306,6 +317,47 @@ function V.prompt(ctx, pos)
   return res.exit_code
 end
 
+-- `connect machines [recover]`: the machines in config.json, and the work their
+-- children left there when the side that followed them went away (lua/machines.lua)
+local function machines_cmd(o, verb)
+  local machines = require("machines")
+  if verb == "recover" then
+    local rows, failed = machines.recover(), 0
+    for _, r in ipairs(rows) do
+      if r.why then failed = failed + 1 end
+      if o.format == "json" then out(json.encode(r) .. "\n")
+      elseif r.why then out(string.format("%s: agent %s (%s): %s\n", r.machine, tostring(r.id), tostring(r.name), r.why))
+      else
+        out(string.format("%s: agent %s (%s): %s\n", r.machine, tostring(r.id), tostring(r.name),
+          r.branch and ("its changes are on branch " .. r.branch .. ":" .. tostring(r.stat)) or "it changed no files"))
+      end
+    end
+    if #rows == 0 and o.format ~= "json" then out("nothing to recover\n") end
+    return failed == 0 and 0 or 1
+  end
+  local rows, bad = machines.status()
+  local left = machines.leftovers()
+  local code = #bad == 0 and 0 or 1
+  if o.format == "json" then
+    out(json.encode({ machines = #rows > 0 and rows or json.array, errors = #bad > 0 and bad or json.array,
+      left = #left > 0 and left or json.array }) .. "\n")
+    return code
+  end
+  for _, r in ipairs(rows) do
+    local n = 0
+    for _ in pairs(r.repos) do n = n + 1 end
+    out(string.format("%-16s %-12s %s  %d %s%s\n", r.name, r.state, r.where, n, n == 1 and "repository" or "repositories",
+      r.why and ("  (" .. r.why .. ")") or r.version and ("  " .. r.version) or ""))
+  end
+  if #rows == 0 and #bad == 0 then out("no machines: add them to config.json (docs/machines.md)\n") end
+  for _, l in ipairs(left) do
+    out(string.format("left on %s: %s, agent %s (%s); `boggart connect machines recover` fetches it\n", l.machine, l.thread,
+      tostring(l.id), tostring(l.name)))
+  end
+  for _, why in ipairs(bad) do errw("boggart connect: config.json machines: " .. why .. "\n") end
+  return code
+end
+
 function M.main(args)
   local o, pos = M.parse(args or {})
   if not o then errw("boggart connect: " .. tostring(pos) .. "\n" .. M.USAGE); return 2 end
@@ -315,11 +367,17 @@ function M.main(args)
       .. "use --token-file PATH or BOGGART_SERVE_TOKEN\n")
   end
   local target, verb = table.remove(pos, 1), table.remove(pos, 1)
-  if not target or not verb then errw(M.USAGE); return 2 end
-  local fn = V[verb]
-  if not fn then errw("boggart connect: unknown verb " .. verb .. "\n" .. M.USAGE); return 2 end
-  local conn, why = open(target, o)
-  if not conn then errw("boggart connect: " .. tostring(why) .. "\n"); return 2 end
+  local fn, conn, why
+  if target == "machines" then
+    if verb ~= nil and verb ~= "recover" then errw(M.USAGE); return 2 end
+    fn = function() return machines_cmd(o, verb) end
+  else
+    if not target or not verb then errw(M.USAGE); return 2 end
+    fn = V[verb]
+    if not fn then errw("boggart connect: unknown verb " .. verb .. "\n" .. M.USAGE); return 2 end
+    conn, why = open(target, o)
+    if not conn then errw("boggart connect: " .. tostring(why) .. "\n"); return 2 end
+  end
   local code = 1
   bog.sched = bog.sched or require("sched")
   local co = coroutine.create(function()

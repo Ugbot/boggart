@@ -117,6 +117,22 @@ function M.describe(handle)
   return copy(state)
 end
 
+-- restricts(handle) -> false when no scope takes anything away: each allows
+-- every capability and names nothing else (what a serve gives its operator). An
+-- invalid handle restricts: decide() refuses every call under it.
+function M.restricts(handle)
+  local state = compiled[handle]
+  if not state then return true end
+  for _, s in ipairs(state.scopes) do
+    local c = s.capabilities or {}
+    local all = c.allow == nil
+    for _, v in ipairs(c.allow or {}) do all = all or v == "*" end
+    if not all or (c.deny and #c.deny > 0) or s.approval == true
+      or next(s.resources or {}) or next(s.limits or {}) or next(s.quotas or {}) then return true end
+  end
+  return false
+end
+
 local function matches(values, value, evaluator)
   for _, v in ipairs(values or {}) do
     if evaluator == "capability" and v == "*" then return true end

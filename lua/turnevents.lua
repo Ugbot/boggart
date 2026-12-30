@@ -346,6 +346,8 @@ function M.run(S, text, c, o)
   if timed_out then
     if bog.supervisor then pcall(bog.supervisor.kill_all)
     else for _, a in ipairs(bog.sched.actors) do pcall(bog.sched.kill, a.id) end end
+    -- a child on another machine is told to stop before this process exits
+    if package.loaded.machines then pcall(package.loaded.machines.flush, 3000) end
     pcall(bog.api.repair_history, S)
     turn_err = string.format("timed out after %ds", deadline)
   elseif not ok and turn_err == nil then

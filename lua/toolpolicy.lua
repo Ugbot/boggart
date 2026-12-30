@@ -345,6 +345,18 @@ local function best_in(entries, scope, provider, short)
   return best
 end
 
+-- restricts(project) -> true when an entry that applies here asks or blocks
+function M.restricts(project)
+  if project == nil then
+    local okp, P = pcall(require, "project")
+    project = okp and P.current() or M.GLOBAL
+  end
+  for _, e in ipairs(M.entries()) do
+    if e.verdict ~= "allow" and (e.scope == M.GLOBAL or e.scope == project) then return true end
+  end
+  return false
+end
+
 -- lookup(name[, project[, entries]]) -> perm verdict ("allow"|"ask"|"deny")
 -- and the entry that gave it, or nil when the table says nothing about name.
 function M.lookup(name, project, entries)

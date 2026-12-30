@@ -2293,6 +2293,7 @@ function bog.activate_agents()
   bog.tools_swarm = bog.tools_swarm or require("tools_swarm")
   if swarm and swarm.attach then pcall(swarm.attach, bog.db) end
   pcall(bog.tools_swarm.register)
+  pcall(function() require("machines").install() end) -- children on the user's other machines
   pcall(bog.judge.register) -- the `judge` tool; routes per /judge
   pcall(bog.tracker.register) -- the `tracker` tool; native or station per /tracker backend
   pcall(function() require("testrun.tool").register() end) -- the `test_run` tool
@@ -2512,6 +2513,7 @@ elseif bog.mode == "serve" then
 
   if drain then drain:cancel() end
   for _,signal in ipairs(shutdown_signals)do signal:stop();signal:close()end
+  if package.loaded.machines then pcall(package.loaded.machines.flush, 3000) end
   triggers.stop()
   control.stop()
   control.draining = nil

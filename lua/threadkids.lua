@@ -329,7 +329,8 @@ function M.view(row)
   return { id = row.id, title = row.title, state = state, parent_thread = row.parent_thread,
     name = c.name, agent = c.agent, agent_id = c.agent_id, task = c.task, outcome = c.outcome,
     error = c.error, live = live, worktree = row.managed == true or nil, cwd = row.cwd,
-    branch = row.managed and row.branch or nil, commit = c.commit, commits = c.commits,
+    -- a child on another machine has no worktree here: its branch and where it ran
+    branch = row.managed and row.branch or c.branch, machine = c.machine, commit = c.commit, commits = c.commits,
     diff_stat = c.diff_stat, uncommitted = c.uncommitted, started = c.started, ended = c.ended,
     backend = c.backend, usage = c.usage, stop = c.stop,
     cost_usd = type(c.usage) == "table" and tonumber(c.usage.cost_usd) or nil,

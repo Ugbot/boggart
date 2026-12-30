@@ -452,8 +452,10 @@ function M.import(o)
   -- the commits: the merge base must be here already (a clone of the same origin)
   local mb = man.merge_base
   if not git1(repo, { "cat-file", "-e", mb .. "^{commit}" }) then
+    -- its HEAD is named so that a sender which knows that commit can send a
+    -- bundle from there instead (M.pack{have=}, lua/machines.lua)
     return nil, "conflict", "the target repository lacks the thread's merge base " .. mb
-      .. "; fetch its origin first"
+      .. "; fetch its origin first (its HEAD is " .. tostring(git1(repo, { "rev-parse", "HEAD" })) .. ")"
   end
   local base_sha = (type(man.base_sha) == "string" and man.base_sha:match("^%x+$")) and man.base_sha or nil
   if base_sha and not git1(repo, { "cat-file", "-e", base_sha .. "^{commit}" }) then
@@ -546,6 +548,154 @@ function M.import(o)
   end
   return T().public(final), { diff_sha256 = dhash, from = man.thread_id, head = head, commits = man.commits,
     messages = #msgs, warning = warn }
+end
+
+-- ---- a commit there and back, with no thread here (BBONE-221) -----------------------------
+-- lua/machines.lua runs a child agent on another serve. What it starts from is
+-- a commit of this checkout, not a thread, and what comes back becomes a branch
+-- here, not a worktree. Both travel in the same hashed bundle as a move.
+
+-- The commits a bundle may leave out: the newest commit of `head` that is on a
+-- remote-tracking branch here, so any clone of the same origin should have it.
+-- `have`: a commit the target said it has. -> sha | nil (send everything)
+local function shared_base(cwd, head, have)
+  if have then return git1(cwd, { "merge-base", head, have }) end
+  local out = git1(cwd, { "rev-list", "--boundary", "--topo-order", head, "--not", "--remotes" })
+  if not out then return nil end
+  if out == "" then return head end                    -- head itself is on a remote
+  return out:match("%-(%x+)") or (git1(cwd, { "for-each-ref", "--count=1", "refs/remotes" }) == "" and head or nil)
+end
+
+local function tree_diff_digest(cwd, from, to, path)
+  local okd, why = sh(cwd, "git -c core.quotepath=off diff --binary --full-index --no-renames --no-color --no-ext-diff "
+    .. shq(from) .. " " .. shq(to) .. " > " .. shq(path))
+  if not okd then return nil, why end
+  local h, herr = file_hash(path)
+  os.remove(path)
+  return h, herr
+end
+
+-- pack{cwd, head, branch, title?, model?, mode?, have?}
+--   -> {dir, sha256, manifest, base} | nil, code, why
+-- A bundle of the commit `head` of the checkout at cwd, to be imported there as
+-- a thread on `branch`. Uncommitted edits are not in it. The caller removes it
+-- with M.drop_bundle.
+function M.pack(o)
+  local cwd, head = o.cwd, o.head
+  local base = shared_base(cwd, head, o.have)
+  if not base then return nil, "conflict", "this repository and the target share no commit" end
+  drop_stale()
+  local dir = moves_root() .. "/out-" .. head:sub(1, 12) .. "-" .. tostring(require("uv").hrtime())
+  if not sys.mkdir_p(dir) then return nil, "internal", "cannot create " .. dir end
+  pcall(sys.chmod, dir, 448)
+  local function fail(code, why) rmtree_flat(dir); return nil, code, why end
+  local commits = math.tointeger(tonumber(git1(cwd, { "rev-list", "--count", base .. ".." .. head }) or "")) or 0
+  if commits > 0 then
+    -- a bundle carries a named ref, and the target fetches this branch from it
+    local ref = "refs/heads/" .. o.branch
+    local okr, rerr = git1(cwd, { "update-ref", ref, head, "" })
+    if not okr then return fail("conflict", "branch " .. o.branch .. " exists here: " .. tostring(rerr)) end
+    local okb, berr = sh(cwd, "git bundle create " .. shq(dir .. "/branch.bundle") .. " " .. shq(ref) .. " "
+      .. shq("^" .. base) .. " 2>&1")
+    git1(cwd, { "update-ref", "-d", ref, head })
+    if not okb then return fail("internal", "git bundle: " .. tostring(berr)) end
+  end
+  local dhash, derr = tree_diff_digest(cwd, base, head, dir .. "/.thread.diff")
+  if not dhash then return fail("internal", "diff: " .. tostring(derr)) end
+  local thread = { title = o.title, base = base, base_sha = base, branch = o.branch, model = o.model,
+    meta = o.mode and { perm_mode = o.mode } or nil }
+  local files = {}
+  for name, text in pairs({ ["uncommitted.patch"] = "", ["transcript.json"] = "[]", ["thread.json"] = json.encode(thread) }) do
+    if not write_file(dir .. "/" .. name, text) then return fail("internal", "cannot write " .. name) end
+  end
+  for _, name in ipairs({ "branch.bundle", "uncommitted.patch", "transcript.json", "thread.json" }) do
+    if sys.stat(dir .. "/" .. name) == "file" then
+      local h, n = file_hash(dir .. "/" .. name)
+      if not h then return fail("internal", name .. ": " .. tostring(n)) end
+      files[name] = { sha256 = h, bytes = n }
+    end
+  end
+  local manifest = { format = M.FORMAT, created = os.time(), branch = o.branch, base = base, base_sha = base,
+    head = head, merge_base = base, commits = commits, messages = 0, diff_sha256 = dhash, files = files }
+  local mtext = json.encode(manifest)
+  if not write_file(dir .. "/manifest.json", mtext) then return fail("internal", "cannot write the manifest") end
+  return { dir = dir, sha256 = sha256(mtext), manifest = manifest, base = base }
+end
+
+-- read one chunk of a packed bundle -> data, eof | nil, why
+function M.pack_chunk(pack, file, offset)
+  local f = io.open(pack.dir .. "/" .. file, "rb")
+  if not f then return nil, file .. " is not in the bundle" end
+  local size = f:seek("end")
+  f:seek("set", offset)
+  local data = f:read(M.CHUNK_BYTES) or ""
+  f:close()
+  return data, offset + #data >= size
+end
+function M.drop_bundle(pack)
+  if type(pack) == "table" and type(pack.dir) == "string" and pack.dir:find("/moves/out-", 1, true) then
+    rmtree_flat(pack.dir)
+  end
+end
+
+-- take_branch{sha256, repo, branch, head, message} -> {head, commits, files, stat, messages} | nil, code, why
+-- A staged bundle as a branch of `repo`: its commits, with any uncommitted
+-- edits as one more commit. No worktree is made and none is touched. `head` is
+-- the commit the work started from. The branch is written last, and only when
+-- the diff from the merge base is the sender's, so a bad copy leaves nothing.
+-- With no change since `head`, no branch is made (commits = 0).
+function M.take_branch(o)
+  local dir, repo = staged_dir(o.sha256), o.repo
+  local man, code, why = M.verify(dir, o.sha256)
+  if not man then return nil, code, why end
+  local okm, msgs = pcall(json.decode, read_file(dir .. "/transcript.json") or "")
+  msgs = okm and type(msgs) == "table" and msgs or {}
+  if not git1(repo, { "cat-file", "-e", man.merge_base .. "^{commit}" }) then
+    return nil, "conflict", "the work starts from a commit this repository lacks: " .. man.merge_base
+  end
+  local tmpref = "refs/boggart-move/" .. o.sha256:sub(1, 16)
+  local function done(...) pcall(git1, repo, { "update-ref", "-d", tmpref }); return ... end
+  local tip = man.merge_base
+  if (math.tointeger(man.commits) or 0) > 0 then
+    local bpath = dir .. "/branch.bundle"
+    local okf, ferr = sh(repo, "git bundle verify " .. shq(bpath) .. " >/dev/null 2>&1 && git fetch --no-tags "
+      .. "--no-write-fetch-head -q " .. shq(bpath) .. " " .. shq("+refs/heads/" .. man.branch .. ":" .. tmpref) .. " 2>&1")
+    if not okf then return done(nil, "conflict", "the returned commits do not apply here: " .. tostring(ferr)) end
+    tip = git1(repo, { "rev-parse", "--verify", "-q", tmpref }) or ""
+  end
+  if tip ~= man.head then return done(nil, "hash_mismatch", "the returned branch tip is not the manifest's head") end
+  if (math.tointeger(man.files["uncommitted.patch"].bytes) or 0) > 0 then
+    local who = require("ship").commit_identity(repo, { agent_id = o.agent_id })
+    local name, email = nil, nil
+    if who and type(who.author) == "string" then name, email = who.author:match("^(.-)%s*<([^<>]+)>$") end
+    local out, cerr = sh(repo, table.concat({
+      "set -e",
+      "idx=$(mktemp \"${TMPDIR:-/tmp}/boggart-mv.XXXXXX\")",
+      "trap 'rm -f \"$idx\"' EXIT",
+      "rm -f \"$idx\"; export GIT_INDEX_FILE=\"$idx\"",
+      "git read-tree " .. shq(tip),
+      "git apply --cached --binary --whitespace=nowarn " .. shq(dir .. "/uncommitted.patch"),
+      "tree=$(git write-tree)",
+      (name and email) and ("export GIT_AUTHOR_NAME=" .. shq(name) .. " GIT_AUTHOR_EMAIL=" .. shq(email)) or ":",
+      "git commit-tree \"$tree\" -p " .. shq(tip) .. " -m " .. shq(o.message or "work of a child agent"),
+    }, "\n"))
+    local sha = out and out:match("(%x+)%s*$")
+    if not sha then return done(nil, "internal", "committing the returned edits failed: " .. tostring(cerr)) end
+    tip = sha
+  end
+  local dhash, derr = tree_diff_digest(repo, man.merge_base, tip, moves_root() .. "/.take-" .. o.sha256:sub(1, 16) .. ".diff")
+  if dhash ~= man.diff_sha256 then
+    return done(nil, "diff_mismatch", "the returned work does not equal the sender's diff" .. (derr and (": " .. derr) or ""))
+  end
+  local r = { head = tip, messages = msgs, commits = 0 }
+  if git1(repo, { "rev-parse", tip .. "^{tree}" }) ~= git1(repo, { "rev-parse", o.head .. "^{tree}" }) then
+    r.commits = math.tointeger(tonumber(git1(repo, { "rev-list", "--count", o.head .. ".." .. tip }) or "")) or 0
+    r.stat = git1(repo, { "diff", "--shortstat", o.head, tip })
+    local oku, uerr = git1(repo, { "update-ref", "refs/heads/" .. o.branch, tip, "" })
+    if not oku then return done(nil, "conflict", "branch " .. o.branch .. " could not be made: " .. tostring(uerr)) end
+    r.branch = o.branch
+  end
+  return done(r)
 end
 
 -- ---- 3. confirm ------------------------------------------------------------------------

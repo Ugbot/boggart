@@ -253,7 +253,7 @@ allow policy, `boggart_diff`, searches that shell out) is refused there with a
 reason; use `boggart mcp` over stdio, or the `/threads` routes (a thread's diff
 is `GET /threads/:id/diff`).
 
-## 4. `boggart connect <url|socket> <verb>` (BTEAM-21)
+## 4. `boggart connect <url|socket|machine> <verb>` (BTEAM-21)
 
 A client of a running serve, for scripts and for one boggart driving another:
 
@@ -282,3 +282,7 @@ result-object shape of section 1 (fields the serve does not report, such as
 usage and diff, are null or empty). Exit codes: 0 ok, 1 failed (including
 `unauthorized` and an unreachable serve), 2 usage. Every request has a
 deadline; `prompt` waits `--timeout` seconds (default 600).
+
+A machine listed in `config.json` can be named instead of addressed.
+`boggart connect machines` lists them, and `boggart connect machines recover`
+fetches what child agents left there ([machines](machines.md)).

@@ -83,7 +83,9 @@ sub-agents and wait for them. Each has its own transcript, mailbox, skills and
 permitted tools. They run concurrently, message each other over an internal bus,
 and are journalled so an interrupted swarm can resume. The built-in agents are a
 coordinator, planner, researcher, coder and critic. The cap is 16 at once unless
-you set `BOGGART_MAX_AGENTS`.
+you set `BOGGART_MAX_AGENTS`. Children can also run on
+[your other machines](docs/machines.md), with their approvals and their work
+coming back to this one.
 
 ![Fleet: four agents, their state, and controls for the selected one](docs/images/swarm.png)
 

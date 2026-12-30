@@ -322,6 +322,58 @@ function M.main_gated(context)
   end
   return held
 end
+-- elsewhere(context) -> { mode =, held = what|nil }: the limits a call made
+-- outside this process would have to keep (lua/machines.lua). `mode` is the
+-- least permissive mode in the chain. `held` names the first limit that only
+-- this process enforces: a rule or tool policy that asks or refuses, an allow
+-- list, a profile, pack or code-mode floor, a quota, an extension that judges
+-- each call. The caller refuses to send work out while one is there.
+local function not_plain_allow(v)
+  if type(v) == "table" then
+    for _, x in pairs(v) do if not_plain_allow(x) then return true end end
+    return false
+  end
+  return v == "deny" or v == "ask"
+end
+function M.elsewhere(context)
+  local ok, states = pcall(chain, context)
+  if not ok then return { mode = "chat", held = "a permission chain that no longer holds" } end
+  local perm = require("perm")
+  local whole = perm.state()
+  local mode, held = M.owned_mode(context) or whole.mode or "smart", nil
+  local function hold(what) held = held or what end
+  local function judge(st)
+    if type(st) ~= "table" then return end
+    mode = perm.cap_mode(mode, st.mode) or mode
+    if not_plain_allow(st.tool_policy) or not_plain_allow(st.tool_table) then hold("a tool policy") end
+    if not_plain_allow(st.rules) or not_plain_allow(st.agent_rules) then hold("permission rules") end
+  end
+  for _, s in ipairs(states) do
+    judge(s.state)
+    if s.invalid or s.blocked then hold("a permission chain that no longer holds")
+    elseif s.allow and next(s.allow) then hold("a list of allowed tools")
+    elseif s.policy and require("policy").restricts(s.policy) then hold("a policy")
+    elseif s.base then hold("an agent profile")
+    elseif s.pack then hold("a pack's permissions")
+    elseif s.code_mode then hold("the limits of code mode")
+    elseif s.ledger or s.estimate or s.actual then hold("a quota") end
+  end
+  -- what holds every call of this process, whoever makes it
+  if not_plain_allow(perm.rules) or not_plain_allow(whole.rules) or not_plain_allow(whole.agent_rules) then
+    hold("permission rules")
+  end
+  if not_plain_allow(whole.tool_policy) then hold("a tool policy") end
+  local okt, table_denies = pcall(function() return require("toolpolicy").restricts(whole.project) end)
+  if not okt or table_denies then hold("a tool policy") end
+  -- a hook asked before each call. A goal's own is about effects this machine
+  -- may already have had, and a child elsewhere cannot repeat one of those
+  for _, h in ipairs(require("events").list()) do
+    if h.pattern == "tool:authorize" and h.source ~= "goalstore" then hold("an extension that judges each tool call") end
+  end
+  local shared = whole.policy or (whole.policy_scopes and require("policy").compile(whole.policy_scopes))
+  if (whole.policy or whole.policy_scopes) and require("policy").restricts(shared) then hold("a policy") end
+  return { mode = mode, held = held }
+end
 -- approver(context) -> fn(name, input, why) -> approved, reason, by | nil
 -- The interactive approver M.call would ask for a call under this context
 -- (the leaf-most one, unless a base link after it drops it), so an actor's
