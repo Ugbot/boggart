@@ -109,6 +109,8 @@ if port then
   local p2 = serve({}, port)
   eq(p2, port, "the server restarts on the same port")
   eq(run("mcp__old__echo", { text = "again" }), "echo: again", "the next call reconnects over sse")
+  local r = tostring(run("mcp__old__echo", { text = ("x"):rep(17 << 20) }))
+  ok(#r < 1000 and r:find("over 16 MB", 1, true) ~= nil, "a 17 MB event ends the stream, and says why: " .. r:sub(1, 300))
   H.drop("old")
 end
 

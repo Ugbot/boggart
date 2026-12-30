@@ -102,6 +102,8 @@
 #define MCP_MAX_PENDING 128 /* cap on undelivered responses per connection */
 #define MCP_MAX_NOTES 32    /* cap on undelivered server notifications */
 #define MCP_MAX_SREQS 32    /* cap on unanswered server-to-client requests */
+#define MCP_MAX_MSG ((size_t)16 << 20) /* cap on one message, on every transport */
+#define MCP_TOO_BIG "the server sent a message over 16 MB"
 
 /* Client capabilities a connection may declare (spec.client_caps). */
 #define CC_ROOTS 1
@@ -228,6 +230,7 @@ typedef struct mcpio {
   int64_t exit_status;
   int eof;    /* child stdout closed */
   int io_err; /* first fatal read/write error (uv errno) */
+  int too_big; /* closed for a message over MCP_MAX_MSG */
   char *rbuf;
   size_t rlen, rcap;
   pending *pend;
@@ -551,7 +554,14 @@ static void io_alloc(uv_handle_t *h, size_t suggested, uv_buf_t *buf) {
 static void io_read(uv_stream_t *s, ssize_t nread, const uv_buf_t *buf) {
   mcpio *io = (mcpio *)s->data;
   (void)buf;
-  if (nread > 0) { io->rlen += (size_t)nread; io_drain(io); return; }
+  if (nread > 0) {
+    io->rlen += (size_t)nread;
+    io_drain(io);
+    if (io->rlen <= MCP_MAX_MSG) return;
+    io->too_big = io->eof = 1; /* no end in sight, and nothing to resync on */
+    uv_read_stop(s);
+    return;
+  }
   if (nread == 0) return; /* nothing available yet */
   io->eof = 1; /* UV_EOF: the server exited */
   if (nread != UV_EOF && !io->io_err) io->io_err = (int)nread;
@@ -606,6 +616,7 @@ static int stdio_send(mcpconn *c, cJSON *req /*borrowed*/) {
 
 static size_t gb_write(char *ptr, size_t sz, size_t nm, void *ud) {
   growbuf *g = ud; size_t n = sz * nm;
+  if (g->len + n > MCP_MAX_MSG) return 0; /* CURLE_WRITE_ERROR, see http_answer */
   if (g->len + n + 1 > g->cap) {
     size_t nc = g->cap ? g->cap * 2 : 8192;
     while (nc < g->len + n + 1) nc *= 2;
@@ -798,7 +809,7 @@ static cJSON *http_answer(hxfer *t, CURLcode rc, const char **err) {
   *err = NULL;
   if (rc != CURLE_OK) {
     if (curl_gone(rc)) c->dead = 1;
-    *err = curl_easy_strerror(rc);
+    *err = rc == CURLE_WRITE_ERROR ? MCP_TOO_BIG : curl_easy_strerror(rc);
     return NULL;
   }
   long status = 0;
@@ -1051,6 +1062,7 @@ static size_t sse_write(char *ptr, size_t sz, size_t nm, void *ud) {
   memcpy(io->rbuf + io->rlen, ptr, n);
   io->rlen += n;
   sse_drain(io);
+  if (io->rlen > MCP_MAX_MSG || io->ev_data.len > MCP_MAX_MSG) { io->too_big = 1; return 0; }
   return n;
 }
 
@@ -1198,6 +1210,11 @@ static void call_finish(mcpcall *h, cJSON *resp /*owned*/) {
   h->done = 1;
 }
 
+/* Why a connection that is over never answered. */
+static const char *gone_text(const mcpio *io) {
+  return io && io->too_big ? "no response (" MCP_TOO_BIG ")" : "no response (server exited)";
+}
+
 /* One step towards completion: look for our response, otherwise let the loop
  * run (at most wait_ms) and look again. */
 static void call_poll(mcpcall *h, int wait_ms) {
@@ -1213,7 +1230,7 @@ static void call_poll(mcpcall *h, int wait_ms) {
   if (failed) { h->err = failed; h->failed = 1; h->done = 1; return; }
   if (!c->io || c->io->eof || c->io->io_err) {
     c->dead = 1;
-    h->err = strdup("no response (server exited)");
+    h->err = strdup(gone_text(c->io));
     h->done = 1;
     return;
   }
@@ -1240,7 +1257,7 @@ static cJSON *transact_raw(mcpconn *c, const char *method, cJSON *params,
     if (resp) return resp;
     if (failed) { *err = seterr(c, "%s", failed); free(failed); return NULL; }
     if (!c->io || c->io->eof || c->io->io_err) {
-      c->dead = 1; *err = "no response (server exited)"; return NULL;
+      c->dead = 1; *err = gone_text(c->io); return NULL;
     }
     if (now_ms() >= deadline) { *err = "no response (timeout)"; return NULL; }
   }
@@ -1538,7 +1555,7 @@ static int connect_cont(lua_State *L, int status, lua_KContext phase) {
     if (!resp) {
       const char *terr = h->err;
       if (c->io && (c->io->eof || c->io->io_err)) {
-        return connect_fail(L, c, terr ? terr : "no response (server exited)");
+        return connect_fail(L, c, terr ? terr : gone_text(c->io));
       }
       pr = PROBE_LEGACY;
     } else {

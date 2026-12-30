@@ -28,7 +28,9 @@ restarts) keeps its tools registered and reconnects on its next call; a call
 that was in flight when it died is reported, not retried, and a reconnect that
 fails waits 1, 5, then 30 s before the next attempt. A server that sends
 `notifications/tools/list_changed` is re-listed before the next model request.
-These raise the events `mcp:down`, `mcp:up` and `mcp:tools_changed`. What a
+These raise the events `mcp:down`, `mcp:up` and `mcp:tools_changed`. A message
+over 16 MB is dropped and reported; over stdio and SSE that ends the
+connection, and the next call reconnects. What a
 server's `initialize` (or `server/discover`) says in `instructions` goes into
 the system prompt, after the cached head, in server-name order and capped per
 server and in total.

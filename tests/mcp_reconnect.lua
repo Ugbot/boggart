@@ -11,6 +11,7 @@
 --              "add" within one poll
 --   http       a Streamable HTTP server restarted on the same port recovers
 --   events     mcp:down / mcp:up / mcp:tools_changed reach a handler
+--   size       a message over 16 MB is dropped with an error that says so
 local json = require("json")
 local proc = require("proc")
 
@@ -159,6 +160,19 @@ do
   H.drop("px")
 end
 
+-- ---- a message with no end in sight ----
+-- echo sends the text back, so the answer is over the limit; what is kept of
+-- it is not. (tests/mcp_sse.lua has the third transport.)
+local HUGE = ("x"):rep(17 << 20)
+do
+  local names = H.add{ name = "big", command = "python3", args = { "tests/mock_mcp.py" } }
+  ok(names ~= nil, "a server for the size limit connects")
+  local r = tostring(run("mcp__big__echo", { text = HUGE }))
+  ok(#r < 1000 and r:find("over 16 MB", 1, true) ~= nil, "a 17 MB line is refused, by its size: " .. r:sub(1, 300))
+  eq(run("mcp__big__echo", { text = "small" }), "echo: small", "the next call reconnects")
+  H.drop("big")
+end
+
 -- ---- an HTTP server restarted on the same port ----
 local procs = {}
 do
@@ -190,6 +204,9 @@ do
     local names, err = H.add{ name = "hr", transport = "http", url = "http://127.0.0.1:" .. port .. "/mcp" }
     ok(names ~= nil, "http server connects (" .. tostring(err) .. ")")
     eq(run("mcp__hr__echo", { text = "a" }), "echo: a", "http call answers")
+    local r = tostring(run("mcp__hr__echo", { text = HUGE }))
+    ok(#r < 1000 and r:find("over 16 MB", 1, true) ~= nil, "a 17 MB body is refused, by its size: " .. r:sub(1, 300))
+    eq(run("mcp__hr__echo", { text = "a" }), "echo: a", "and the connection goes on")
     h1:kill("sigkill")
     local deadline = os.time() + 10
     while h1:poll() ~= "done" and os.time() < deadline do mcp.pump(50) end
