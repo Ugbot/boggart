@@ -366,8 +366,9 @@ end
 
 -- ---- stored digests of a server's entry --------------------------------------------
 -- An entry can hold a secret as it is (an env value, a header, an argument). A
--- plain digest of one in the store lets whoever reads the store try values
--- against it, so every digest kept there is salted, with a salt of this store's.
+-- plain digest of one can be looked up, and is the same in every store that has
+-- the secret, so every digest kept is salted, with a salt of this store's. The
+-- salt is in the store too: whoever has all of it can still try guesses.
 local SALT_KEY = "mcp.salt"
 local APPROVAL_PREFIX, CACHE_PREFIX = "mcp.approval.", "mcp.toolcache."
 local salts = setmetatable({}, { __mode = "k" }) -- the open store -> its salt

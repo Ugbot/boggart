@@ -542,8 +542,7 @@ end
 -- What a server offered last time it connected, with a digest of its spec
 -- (command, args, url, env, headers): a changed spec is a different server and
 -- connects. Only the digest is stored, and salted (mcpconfig.salted), never the
--- spec, so a token in an env or header value does not land in the store and
--- cannot be guessed back from what does.
+-- spec, so a token in an env or header value does not land in the store.
 local function canon(v)
   local t = type(v)
   if t ~= "table" then return t .. ":" .. tostring(v) end

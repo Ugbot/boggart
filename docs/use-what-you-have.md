@@ -80,7 +80,9 @@ approval in one clone is not one in another. Until then start-up logs
 
 An entry can hold a secret as it is, so nothing of it is stored but a digest
 salted with a value of the store's own (`mcpconfig.salted`). The same goes for
-the tool lists Boggart keeps to offer a server before it connects.
+the tool lists Boggart keeps to offer a server before it connects. The salt is in
+the store as well, so someone who has the whole store can still test guesses at a
+short secret: name it as `${VAR}` instead.
 
 ```
 mcp: 'name' needs approval: approve with `boggart mcp approve name` or /mcp approve name (...)
