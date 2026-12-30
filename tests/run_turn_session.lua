@@ -68,6 +68,23 @@ eq(old_row and #old_row.messages, 2, "the first conversation's row was not writt
 local new_row = S.id and bog.store.sess_load(S.id)
 eq(new_row and #new_row.messages, 2, "the second conversation's turn saved into its own row")
 
+-- A session held to skills or a role that no longer exist does not run at all:
+-- without its record it would be offered every tool.
+for what, set in pairs({ skill = function(s) s.skills = { "no-such-skill" } end,
+                         role = function(s) s.role = "no-such-role" end }) do
+  bog.new_session()
+  S = bog.active_session()
+  set(S)
+  local ran = false
+  bog.api.run_on = function(...) ran = true; return stub(...) end
+  ok, err = pcall(bog.api.run_turn, "do it", nil)
+  bog.api.run_on = real_run_on
+  ck(not ok and not ran, "run_turn does not run with an unknown " .. what)
+  ck(tostring(err):find("no-such-" .. what, 1, true) ~= nil, "and names it: " .. tostring(err))
+  ok, err = pcall(bog.thread.adopt_session_agent, {}, S, "do it", nil)
+  ck(not ok and tostring(err):find("no-such-" .. what, 1, true) ~= nil, "the REPL and -p stop the same way (" .. what .. ")")
+end
+
 if fails == 0 then
   io.write("ok  run_turn_session: the first turn runs as the session's agent, checkpointing into its row\n")
 else

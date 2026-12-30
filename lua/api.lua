@@ -3910,7 +3910,10 @@ function M.run_turn(user_text, on_text)
     and bog.skillrouter.auto_enabled()
   if (not opts or reroute) and bog.thread and bog.thread.session_agent then
     local ok, rec = pcall(bog.thread.session_agent, sess, nil, user_text)
-    if ok then opts = rec.opts end
+    if ok then opts = rec.opts
+    elseif bog.thread.is_narrowed(sess) then
+      error(rec, 0)   -- its role or a skill is gone: not a turn with every tool
+    end
   end
   -- Checkpoint the default session to the store after each assistant message /
   -- tool result, so an interrupted turn survives to be resumed.

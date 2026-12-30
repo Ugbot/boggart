@@ -1666,8 +1666,8 @@ local function run_one_turn(text)
     bog.log_tool(name, input)
   end
   if bog.thread and bog.thread.adopt_session_agent then
-    -- Only a role session raises here (its role is gone): the turn does not
-    -- run rather than run with every tool.
+    -- Only a session with a role or skills raises here (one is gone): the turn
+    -- does not run rather than run with every tool.
     local okadopt, aerr = pcall(bog.thread.adopt_session_agent, opts, S, text, st)
     if not okadopt then
       io.stderr:write("boggart: ", tostring(aerr), "\n")

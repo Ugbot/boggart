@@ -293,8 +293,8 @@ function M.run(S, text, c, o)
   end
   opts.on_tool = function(name, input) c.tool_call(name, input) end
   if bog.thread and bog.thread.adopt_session_agent then
-    -- Only a role session raises here (its role is gone): the result says so
-    -- and the turn does not run with every tool.
+    -- Only a session with a role or skills raises here (one is gone): the
+    -- result says so and the turn does not run with every tool.
     local okadopt, aerr = pcall(bog.thread.adopt_session_agent, opts, S, text, st)
     if not okadopt then
       for _, h in ipairs(handles) do pcall(ev.off, h) end

@@ -369,15 +369,21 @@ function M.role_agent(sess)
   return rec
 end
 
+-- Whether a session's role or skills hold it to fewer tools than the registry.
+function M.is_narrowed(S)
+  return S ~= nil and (S.role ~= nil or #(S.skills or {}) > 0)
+end
+
 -- The REPL and -p keep their own run_tool (approval prompts, the result
 -- collector) and take the rest from the session's agent record. A role
--- session must still refuse what its role does not hold, and must not run
--- at all when its record cannot be built (an unknown role would otherwise
--- fall back to every tool). -> rec | nil
+-- session must still refuse what its role does not hold, and a session
+-- narrowed by a role or by skills must not run at all when its record cannot
+-- be built (one that is gone would otherwise fall back to every tool).
+-- -> rec | nil
 function M.adopt_session_agent(opts, S, text, st)
   local okrec, rec = pcall(M.session_agent, S, nil, text)
   if not okrec then
-    if S and S.role then error(rec, 0) end
+    if M.is_narrowed(S) then error(rec, 0) end
     return nil
   end
   if not (rec and rec.opts) then return rec end
