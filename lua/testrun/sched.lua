@@ -43,6 +43,7 @@ local proc = require("proc")
 local tenv = require("testrun.env")
 local dsl = require("testrun.dsl")
 local adapters = require("testrun.adapters")
+local confine = require("testrun.confine")
 
 local caps = sys.caps()
 
@@ -232,17 +233,18 @@ local function slurp(path, cap)
   return s or ""
 end
 
--- Run an adapter's probe once per run per (adapter, program, PATH), with the
--- step's environment: a suite with a PATH of its own can find another program
--- of that name. Returns true or nil, reason.
-local function probe(ctx, ad, argv, env)
+-- Run an adapter's probe once per run per (adapter, program, PATH, sandbox), with
+-- the step's environment: a suite with a PATH of its own can find another program
+-- of that name. That program can be the project's own, so it runs in the step's
+-- sandbox. Returns true or nil, reason.
+local function probe(ctx, ad, argv, env, box)
   if not ad.probe then return true end
-  local key = ad.name .. "\0" .. tostring(argv[1]) .. "\0" .. tostring(env and env.PATH)
+  local key = ad.name .. "\0" .. tostring(argv[1]) .. "\0" .. tostring(env and env.PATH) .. "\0" .. tostring(box.name)
   local cached = ctx.probes[key]
   if cached == nil then
     local okp, why = ad.probe(argv, {
       run = function(pargv)
-        return proc.run{ argv = pargv, cwd = ctx.plan.root, env = env, timeout_s = M.PROBE_TIMEOUT, grace_s = 1 }
+        return proc.run{ argv = box.wrap(pargv), cwd = ctx.plan.root, env = env, timeout_s = M.PROBE_TIMEOUT, grace_s = 1 }
       end,
     })
     cached = okp and true or (why or "probe failed")
@@ -344,14 +346,20 @@ local function start_step(ctx, kind, step, parent)
     return nil
   end
   if not argv then return unstarted("error", aerr) end
+  local box, bwhy = { wrap = function(a) return a end }, nil
+  if confine.wants(ctx.plan, step) then
+    box, bwhy = confine.box(ctx, step, run, vars)
+    if not box then return unstarted("error", "sandbox: " .. bwhy) end
+  end
   if ad then
-    local okp, why = probe(ctx, ad, argv, env)
+    local okp, why = probe(ctx, ad, argv, env, box)
     if not okp then return unstarted("infra", ad.name .. ": " .. tostring(why)) end
   end
   r.started = now_ms()
   r.status = "running"
+  r.sandbox, r.network_enforced, r.unheld = box.name, box.network, box.why
   local h = proc.start{
-    argv = argv, cwd = ctx.plan.root, env = env,
+    argv = box.wrap(argv), cwd = ctx.plan.root, env = env,
     timeout_s = r.timeout_s, grace_s = ctx.grace,
     out_path = r.log, out_cap = ctx.out_cap, rlimits = step.rlimits,
   }
@@ -422,6 +430,8 @@ local function finish_step(ctx, kind, step, h)
     r.status, r.reason = "error", h.spawn_error
   elseif res.timed_out then
     r.status, r.reason = "timeout", string.format("timed out after %g s", r.timeout_s)
+  elseif r.sandbox and confine.unstarted(res.code, r.log) then
+    r.status, r.reason = "error", confine.unstarted(res.code, r.log)
   elseif limit_reason(step, res.code) then
     r.status, r.reason = "error", limit_reason(step, res.code)
   elseif res.code == 0 then
@@ -830,7 +840,7 @@ function M.run(plan, opts)
     return res
   end
   if not base then return infra("no run base: pass opts.base or open a store") end
-  res.dir = base .. "/" .. ctx.run_id
+  res.dir, ctx.base = base .. "/" .. ctx.run_id, base
 
   -- 1. disk floor, before anything is created
   local where = existing(base)
@@ -841,6 +851,9 @@ function M.run(plan, opts)
     return infra(string.format("disk: %.0f bytes free under %s, below the floor of %.0f bytes",
       free, where, res.disk_floor))
   end
+
+  ctx.sandbox = confine.ready(plan)
+  if ctx.sandbox and ctx.sandbox.infra then return infra(ctx.sandbox.infra) end
 
   local cell_dir = res.dir .. "/" .. ctx.cell
   local okd, derr = sys.mkdir_p(cell_dir .. "/+build")

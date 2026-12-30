@@ -205,7 +205,7 @@ local SIZE = one_of({ small = true, medium = true, large = true, enormous = true
 M.FIELDS = {
   project = {
     env_allow = list_of(env_name),
-    protect = list_of(str),
+    protect = list_of(str), caches = list_of(str),
   },
   build = {
     cmd = command, inputs = list_of(tokstr), outputs = list_of(tokstr),
@@ -234,19 +234,23 @@ M.FIELDS = {
 -- declaration that is accepted and then quietly ignored reads as a promise the
 -- run did not keep (`network = "none"` with the network wide open).
 --   true                 the plan, scheduler or verdict acts on it
---   function(value)      nil when this value is acted on, else the reason it
---                        is not; the verdict lists it under `unenforced`
+--   function(value, r)   nil when this value is acted on, else the reason it
+--                        is not; the verdict lists it under `unenforced`. r is
+--                        what the run did with the step ({ sandbox, ... })
 -- tests/testrun_enforce.lua checks every field in M.FIELDS has an entry.
 local NO_SELECT = "affected selection is not built, so it does not narrow the run"
 M.ENFORCEMENT = {
   project = {
     env_allow = true,
     protect = true,
+    caches = function(_, r) if not (r and r.sandbox) then return "no step was confined: they may write anywhere" end end,
   },
   build = {
     cmd = true, size = true, env = true, timeout_s = true,
     inputs = function() return "no build cache or " .. NO_SELECT .. " reads inputs" end,
-    outputs = function() return "no build cache reads outputs" end,
+    outputs = function(_, r)
+      if not (r and r.sandbox) then return "the build was not confined to them, and no build cache reads outputs" end
+    end,
   },
   suite = {
     adapter = true, cmd = true, args = true, needs = true, size = true, labels = true, min_tests = true,
@@ -257,16 +261,16 @@ M.ENFORCEMENT = {
       if #out > 0 then return "this OS holds no limit on " .. table.concat(out, ", ") .. ": the suite ran without it" end
     end,
     files = function() return NO_SELECT end,
-    network = function(v)
-      if v == "any" then return nil end
-      return "there is no network sandbox yet: the suite ran with the host's network"
+    network = function(v, r)
+      if v == "any" or (r and (r.network_enforced or r.status == "not_run")) then return nil end
+      return tostring(r and r.unheld or "the profile runs it unconfined") .. "; the suite had the host's network"
     end,
   },
   profile = {
     labels = true, retries = true, flaky = true, no_tests = true, require_trust = true, shuffle = true,
     timeout_mult = true,
-    -- none and required are acted on (required makes the run infra); best
-    -- falls back to none, and the verdict's `sandbox` says so.
+    -- best runs without one where there is none, and the verdict's `sandbox`
+    -- says so; required does not run at all then.
     sandbox = true,
     select = function(v)
       if v == "all" then return nil end
@@ -276,10 +280,10 @@ M.ENFORCEMENT = {
   settings = { timeout_mult = true },
 }
 
--- unenforced(kind, field, value) -> reason | nil
-function M.unenforced(kind, field, value)
+-- unenforced(kind, field, value, r) -> reason | nil
+function M.unenforced(kind, field, value, r)
   local e = (M.ENFORCEMENT[kind] or {})[field]
-  if type(e) == "function" then return e(value) end
+  if type(e) == "function" then return e(value, r) end
   if e == nil then return "the runner has no rule for this field" end
   return nil
 end

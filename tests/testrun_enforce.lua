@@ -13,8 +13,9 @@
 --     retries win over the suite's; expect = "fail" is never retried;
 --   * shuffle: a seeded permutation, the same for the same seed, recorded in
 --     the verdict's selection.order;
---   * network = "none", select = "affected", protect, files and build
---     inputs/outputs are stamped unenforced; locks and network = "any" are not.
+--   * select = "affected", files, build inputs and, in a profile that confines
+--     nothing, network = "none" and outputs are stamped unenforced; locks and
+--     network = "any" are not.
 -- POSIX only (sh): Windows skips.
 -- Run: boggart --eval tests/testrun_enforce.lua
 local caps = sys.caps()
@@ -296,10 +297,10 @@ end
 do
   local p = plan_of([[
 project "demo" { protect = { "tests/**" }, env_allow = { "LANG" } }
-build "b" { cmd = { "true" }, inputs = { "src/**" } }
+build "b" { cmd = { "true" }, inputs = { "src/**" }, outputs = { "out/" } }
 suite "closed" { adapter = "exit", cmd = { "true" }, network = "none", needs = { "b" }, files = { "x.lua" } }
 suite "open" { adapter = "exit", cmd = { "true" }, network = "any", locks = { "port:5432" } }
-profile "gate" { select = "affected", sandbox = "best" }
+profile "gate" { select = "affected", sandbox = "none" }
 ]], { profile = "gate" })
   local _, v = run(p, "stamped")
   local u = unenforced(v, "suite", "closed", "network")
@@ -311,7 +312,8 @@ profile "gate" { select = "affected", sandbox = "best" }
   ok(unenforced(v, "suite", "closed", "files") ~= nil, "files is stamped (no affected selection)")
   ok(unenforced(v, "profile", "gate", "select") ~= nil, "select = affected is stamped")
   ok(unenforced(v, "profile", "gate", "sandbox") == nil and v.sandbox == "none",
-    "sandbox = best falls back to none, which the record says")
+    "sandbox = none is what ran, and the record says so")
+  ok(unenforced(v, "build", "b", "outputs") ~= nil, "outputs nothing was held to are stamped")
   ok(unenforced(v, "project", "demo", "protect") == nil, "protect is enforced (tests/testrun_protect.lua)")
   ok(unenforced(v, "project", "demo", "env_allow") == nil, "env_allow is enforced")
   ok(unenforced(v, "build", "b", "inputs") ~= nil, "build inputs are stamped")

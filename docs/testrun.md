@@ -26,7 +26,8 @@ Built so far:
   `boggart test --init` and `test_run{init=true}`, which write it out as a draft;
 - the `test_run` permission class, the runner's verdict in a spawned child's exit contract
   (`lua/testrun/contract.lua`) and the `testrun.remote` backend registry (`lua/testrun/remote.lua`);
-- events, a telemetry span and `/test` for a run that is going on (`lua/testrun/live.lua`).
+- events, a telemetry span and `/test` for a run that is going on (`lua/testrun/live.lua`);
+- builds and suites in the OS sandbox (`lua/testrun/confine.lua`).
 
 ## Spawn: `proc.start`
 
@@ -315,7 +316,7 @@ checkout.
 
 | Verb | Fields |
 |---|---|
-| `project "<name>" {...}` | `env_allow` (variable names), `protect` (globs) |
+| `project "<name>" {...}` | `env_allow` (variable names), `protect` (globs), `caches` (directories outside the project) |
 | `build "<name>" {...}` | `cmd`, `inputs`, `outputs`, `size`, `env`, `timeout_s` |
 | `suite "<name>" {...}` | `adapter`, `cmd`, `args`, `needs` (build names), `files`, `size`, `labels`, `min_tests`, `retries`, `locks`, `network` (`none`, `localhost`, `any`), `expect` (`pass`, `fail`), `env`, `timeout_s`, `rlimits` (`cpu`, `as`, `nofile`, `fsize`) |
 | `profile "<name>" {...}` | `labels`, `retries`, `select` (`all`, `affected`), `flaky` (`inconclusive`, `fail`), `no_tests` (`fail`, `inconclusive`), `require_trust` (`parsed`, `exit_only`, `shell`, `inferred`), `shuffle`, `sandbox` (`none`, `best`, `required`), `timeout_mult` |
@@ -335,19 +336,20 @@ has a rule):
 | `project.env_allow` | passed through to every step (Running a plan) |
 | `project.protect` | the guard on an agent's writes, and the hashes in the verdict's `protected` (Protected paths) |
 | `build.cmd`, `size`, `env`, `timeout_s` | run as described under Running a plan |
-| `build.inputs`, `build.outputs` | **unenforced**: no build cache or affected selection reads them |
+| `project.caches`, `build.outputs` | where a confined step may write (Confinement); **unenforced** when nothing was confined |
+| `build.inputs` | **unenforced**: no build cache or affected selection reads them |
 | `suite.adapter`, `cmd`, `args`, `needs`, `size`, `env`, `timeout_s`, `locks` | the scheduler |
 | `suite.labels` | profile and `--label` selection |
 | `suite.min_tests`, `expect` | the verdict rules |
 | `suite.retries`, `profile.retries`, `profile.flaky` | retries and the `flaky` rule |
-| `suite.network` | `any` is what every suite gets; `none` and `localhost` are **unenforced**: there is no network sandbox yet, and `network_enforced` stays `false` |
+| `suite.network` | `none` and `localhost` confine the suite (Confinement); **unenforced**, with the reason, where the OS did not hold it. `any` is the host's network |
 | `suite.rlimits` | the scheduler, through `proc.start`; a suite one of them killed is `error`, not a failure. `as` is **unenforced** on macOS, and all of them on Windows |
 | `suite.files` | **unenforced**: affected selection is not built |
 | `profile.labels` | selection |
 | `profile.select` | `all` is what every run does; `affected` is **unenforced** and every selected suite runs |
 | `profile.no_tests`, `require_trust` | the verdict rules |
 | `profile.shuffle` | the seeded start order |
-| `profile.sandbox` | `required` makes the run infra (nothing is confined yet); `best` falls back to none, which the record's `sandbox` says; `none` is what runs |
+| `profile.sandbox` | `best` and `required` confine every step, `none` no step (Confinement). Where there is no sandbox `required` is infra and nothing starts, and `best` runs, which the record's `sandbox` says |
 | `profile.timeout_mult`, `when` `timeout_mult` | the timeout multiplier |
 
 **Commands.** A list is an argv and runs the program directly. A string runs under `sh -c` and the plan stamps it
@@ -760,8 +762,7 @@ The overall `status`, first match:
 
 1. the run stopped before it started (`res.status = "infra"`, the disk floor): **infra**;
 2. gate mode with an inferred manifest: **inconclusive**, "no tests declared";
-3. the profile says `sandbox = "required"`: **infra**. Nothing is confined yet, so every record says
-   `sandbox = "none"` and `network_enforced = false`;
+3. the profile says `sandbox = "required"` and a step ran without one: **infra**;
 4. no suite was selected: **inconclusive**, with the reason "empty selection". A run that proves nothing never
    passes;
 5. any build or suite whose verdict is fail: **fail**;
@@ -862,8 +863,8 @@ The table between the markers is read by `tests/testrun_verdict.lua`, which chec
 | `plan_digest` | `string` | the plan's digest |
 | `harness_digest` | `string\|null` | sha256 of Boggart's version and every module baked into it (see "Golden mode") |
 | `harness` | `object` | `name`, `version` (Boggart's), `lua`, `golden` (a gate run with no overlay), `state` (`golden`, `overlaid` or `loop`) |
-| `sandbox` | `enum:none,best,required` | the confinement achieved: always `none` for now |
-| `network_enforced` | `boolean` | whether the network was cut off: always `false` for now |
+| `sandbox` | `string` | the confinement every step that ran had: `seatbelt`, `landlock:vN` (N is the kernel's ABI), or `none` when one had none |
+| `network_enforced` | `boolean` | every suite that ran was held to the `none` or `localhost` it declares |
 | `unenforced` | `array` | `{ decl, name, field, value, reason }` for each declared manifest field the run did not apply (see "What the runner applies"); `value` is null for a list |
 | `env_digest` | `string` | sha256 over the steps' `env_digest`s, in order |
 | `env_dropped` | `array` | `{ name, reason }` for every parent variable kept from a step, once per name and reason; names only |
@@ -893,7 +894,7 @@ A step entry (`builds[]`, `suites[]`) has `name`, `kind` (`suite` or `build`), `
 `status` (`pass`, `fail`, `error`, `timeout`, `no_tests`, `skip`, `infra`, `not_run`), `verdict`, `rule`,
 `reasons`, `raw_status` (the scheduler's), `trust`, `trust_reasons`, `code` (null when it did not exit), `timed_out`,
 `ms`, `counts`, `expect`, `min_tests`, `dir`, `log`, `out_truncated`, `group_killed`, `stray_killed` (the stray
-sweep's `{ pid, name, via, in_group }`), `env_digest`, `attempts`
+sweep's `{ pid, name, via, in_group }`), `env_digest`, `sandbox` and `network_enforced` (this step's own), `attempts`
 (how many times it ran, 1 without a retry), `flaky`, `flaky_level` and `reruns` when it has them, and, when it did not pass, `tail`. A test entry has `suite`, `id`, `status` (`pass`, `fail`, `skip`, `error`, `flaky`), `ms` and `message`.
 
 `env_digest` per step is the sha256 of the child's environment as sorted `NAME=value` lines, with the step's
@@ -1020,6 +1021,47 @@ a child in the checkout would start the same run again, without end.
 The completion record carries the run: `rec.testrun = { status, kind, profile, mode, run_id, digest, failing }` on
 the child, in its `agent:exit` telemetry record and in the result message its parent receives. `digest` is the
 sha256 of the run's `verdict.json` (`testrun.digest`), as `tracker prove` records it.
+
+### Confinement
+
+A step can run inside the OS sandbox agents' commands have (`boggart jail`, docs/sandbox.md): Seatbelt on macOS, Landlock
+and seccomp on Linux. Which steps do:
+
+- `sandbox = "best"` or `"required"` in the profile: every build and suite;
+- no `sandbox` in the profile: the suites that say `network = "none"` or `"localhost"`;
+- `sandbox = "none"`: none.
+
+A confined step writes to its own run dir (`HOME`, `TMPDIR`, `${run.tmp}`, `${run.out}`, its report), to the `outputs` a
+build declares, a suite to those of the builds it `needs`, and to `project.caches`. Nowhere else: not the source, not
+`.git`, not `/tmp`. It reads everything but the user's credential files (`~/.ssh`, `~/.aws/credentials`, `~/.netrc` and
+the rest of the credential guard's list). `none` cuts off the network, this machine's own ports too; `localhost` leaves
+those; builds, and suites that say nothing, keep the host's.
+
+```lua
+project "demo" { caches = { "~/.cargo/registry" } }
+build "lib" { cmd = { "make" }, outputs = { "build/" } }
+suite "unit" { adapter = "ctest", needs = { "lib" }, cmd = { "ctest", "--test-dir", "build" }, network = "none" }
+profile "gate" { sandbox = "required" }
+```
+
+An output is a path in the project; what stands before its first wildcard counts. One that is the whole project, leaves it (a
+link is followed), or is or holds `.git` or a protected path makes the step an `error`, and it does not start. A
+`protect` pattern that begins with a wildcard cannot be compared with a directory, so such a file under an output is
+left to the hashes. A cache is absolute or under `~/`; one that is in the project, or that holds the project, the home
+directory or Boggart's data, is refused the same way.
+
+The verdict says what was held, not what was asked. `sandbox` is `none` as soon as one step ran without, each step entry
+has its own `sandbox` and `network_enforced`, and a declared `network` the OS did not hold is in `unenforced` with the
+reason:
+
+- macOS refuses a sandbox inside another one, so a run started by an agent that is itself confined has none. The runner
+  tries one before the first step rather than trust the platform's name;
+- Landlock holds TCP by port and not by address, so `localhost` cannot be held on Linux. With `required` that is infra;
+- Landlock has no way to take a path away from a tree it allows, so the credential files stay readable on Linux;
+- Unix sockets are files and stay open under `none`: a step can still ask a local daemon (an ssh agent, a container
+  engine) to do something for it;
+- on macOS a program with the setuid bit (`ps`, `sudo`) does not start in a sandbox;
+- Windows has none.
 
 ### Following a run
 
@@ -1212,7 +1254,8 @@ The controls are what the runner must not be fooled by, an entry each (`tests/te
 
 ## Limits
 
-This is not a sandbox. A child can still read any file the user can, reach the network, and start processes that
+A step that is not confined (see "Confinement") can read any file the user can, write to it and reach the network. Any
+step can start processes that
 leave its process group (`setsid`, a double fork); `testrun.run` kills what is left in the group and the stray
 sweep (above) finds most that left it, but not a daemon that clears its environment, leaves the run dir and drops
 its fds, and Windows has no sweep. A child started in the background (`cmd &`) keeps running after `verify_cmd.run` returns

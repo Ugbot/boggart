@@ -60,9 +60,14 @@ suite "maker" { adapter = "exit", cmd = "touch ${root}/created_by_suite", labels
 profile "pass" { labels = { "ok" } }
 profile "fail" { labels = { "ok", "bad" } }
 profile "none" { labels = { "nothing-carries-this" } }
-profile "infra" { labels = { "ok" }, sandbox = "required" }
+suite "old" { adapter = "ctest", cmd = { "${root}/oldctest" }, labels = { "old" } }
+profile "infra" { labels = { "ok", "old" } }
 ]])
 mf:close()
+mf = assert(io.open(proj .. "/oldctest", "w"))   -- a tool that cannot do the job is infra
+mf:write("#!/bin/sh\necho ctest version 3.10.0\n")
+mf:close()
+assert(sys.chmod(proj .. "/oldctest", 493))
 
 local SECRET = "fake-secret-value-0451"
 local function boggart(args, cwd, safe)

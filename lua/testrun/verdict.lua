@@ -319,6 +319,7 @@ local function step_entry(kind, spec, step, j, lits, redact)
     out_truncated = step.out_truncated == true, group_killed = step.group_killed == true,
     stray_killed = arr(step.stray_killed),
     env_digest = step.env_digest or json.null,
+    sandbox = step.sandbox or "none", network_enforced = step.network_enforced == true,
     attempts = step.attempt or #(step.attempts or {}) + 1, flaky = step.flaky == true,
   }
   if step.flaky_level then e.flaky_level = step.flaky_level end
@@ -336,13 +337,35 @@ local function step_entry(kind, spec, step, j, lits, redact)
   return e
 end
 
--- unenforced(plan) -> { {decl, name, field, value, reason} }: every field the
+-- confinement(res) -> sandbox, network_enforced, open: what holds for the whole
+-- run, so the weakest of its steps; open when one ran without a sandbox. A step
+-- that never started ran nothing.
+local RAN = { pass = true, fail = true, skip = true, timeout = true, no_tests = true }
+local function confinement(res)
+  local name, net, open
+  for i, list in ipairs({ res.builds or {}, res.suites or {} }) do
+    for _, s in ipairs(list) do
+      local ran = s.sandbox or s.pgid or RAN[s.status]
+      if s.sandbox then name = name or s.sandbox elseif ran then open = true end
+      if i == 2 and ran then net = net ~= false and s.network_enforced == true end
+    end
+  end
+  return not open and name or "none", net == true, open
+end
+
+-- unenforced(plan, res) -> { {decl, name, field, value, reason} }: every field the
 -- plan's project, builds, suites and profile declare that the runner did not
 -- act on (testrun.dsl.ENFORCEMENT), so the record never claims a setting it
 -- did not apply.
-function M.unenforced(plan)
+function M.unenforced(plan, res)
   local dsl = require("testrun.dsl")
-  local out = {}
+  local out, by, some = {}, { build = {}, suite = {} }, {}
+  for kind, list in pairs({ build = res and res.builds or {}, suite = res and res.suites or {} }) do
+    for _, s in ipairs(list) do
+      by[kind][s.name] = s
+      some.sandbox = some.sandbox or s.sandbox
+    end
+  end
   local function scan(kind, name, decl)
     if type(decl) ~= "table" then return end
     local fields = {}
@@ -352,7 +375,7 @@ function M.unenforced(plan)
       local v = decl[f]
       if f == "cmd" then v = decl.argv end
       if v ~= nil then
-        local why = dsl.unenforced(kind, f, v)
+        local why = dsl.unenforced(kind, f, v, by[kind] and by[kind][name] or some)
         if why then
           out[#out + 1] = { decl = kind, name = name or json.null, field = f,
                             value = type(v) == "table" and json.null or v, reason = why }
@@ -412,8 +435,6 @@ function M.make(plan, res, opts)
     plan_digest = plan.plan_digest or json.null,
     harness = harness(res.mode or "loop", overlay),
     harness_digest = golden.digest(),
-    sandbox = "none",
-    network_enforced = false,
     toolchain = { os = (plan.cell and plan.cell.os) or (plan.host and plan.host.os) or json.null, lua = _VERSION },
     base_sha = opts.base_sha or json.null,
     f2p = json.null, p2p = json.null, baseline = json.null,
@@ -421,6 +442,8 @@ function M.make(plan, res, opts)
     review = false, cleared = opts.cleared or json.null, quarantined = {},
     ms = res.ms or 0,
   }
+  local open
+  v.sandbox, v.network_enforced, open = confinement(res)
   local sha, dirty = opts.sha, opts.dirty
   if sha == nil and opts.sha ~= false then sha, dirty = M.git_state(plan.root) end
   v.sha = sha or json.null
@@ -497,7 +520,7 @@ function M.make(plan, res, opts)
   v.env_dropped = arr(dropped)
   v.secret_ok = next(secret_ok) and secret_ok or {}
   v.env_digest = hash.sha256(table.concat(env_digests, "\n"))
-  v.unenforced = arr(M.unenforced(plan))
+  v.unenforced = arr(M.unenforced(plan, res))
   -- The order suites started in, when the profile shuffled them.
   if res.order then v.selection.order = res.order end
 
@@ -513,9 +536,9 @@ function M.make(plan, res, opts)
     status = "inconclusive"
     reason("run: no tests declared: the manifest was inferred, and gate mode counts only a declared "
       .. "boggart.tests.lua (boggart test --init writes a draft)")
-  elseif profile.sandbox == "required" then
+  elseif profile.sandbox == "required" and open then
     status = "infra"
-    reason("run: the profile requires a sandbox and none is available (sandbox = \"none\")")
+    reason("run: the profile requires a sandbox and not every step had one (sandbox = \"none\")")
   elseif #(plan.suites or {}) == 0 then
     status = "inconclusive"
     reason("run: empty selection: no suite was selected, so nothing was proven")
@@ -612,7 +635,7 @@ M.FIELDS = {
   { "plan_digest", "string" },
   { "harness_digest", "string|null" },
   { "harness", "object" },
-  { "sandbox", "enum:none,best,required" },
+  { "sandbox", "string" },
   { "network_enforced", "boolean" },
   { "unenforced", "array" },
   { "env_digest", "string" },
