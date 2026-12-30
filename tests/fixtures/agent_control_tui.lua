@@ -33,6 +33,8 @@ bog.api.run_on=function(session,text,sink,opts)
   elseif text=='approval' then
     local result=opts.run_tool('read',{path='README.md'})
     sink(result:find('permission_error',1,true) and 'FIXTURE_REJECTED' or 'FIXTURE_APPROVED')
+  elseif text:find('^write ')then
+    opts.run_tool('write',{path=text:sub(7),content='fixture'});sink('FIXTURE_WRITE_ENDED')
   elseif text=='wait' then
     sink('FIXTURE_WAITING')
     while not session.inbox or #session.inbox==0 do coroutine.yield('approve')end

@@ -17,4 +17,10 @@ void bctl_layout_usage(void);
 /* Browser verbs over the serve socket (BMUX-50); -1 when verb is not "browser". */
 int bctl_browser_verb(const char *socket,const char *verb,int argc,char **argv,int i);
 void bctl_browser_usage(void);
+/* Fleet verbs over the serve socket (BMUX-39); -1 when verb is not one of them. */
+int bctl_fleet_verb(const char *socket,const char *verb,int argc,char **argv,int i);
+void bctl_fleet_usage(void);
+/* Sends one Fleet command (route "launch" or "commands") as this socket's one
+ * command client; fields is the body without its envelope. NULL when refused. */
+cJSON *bctl_fleet_submit(const char *socket,const char *host,const char *route,cJSON *fields,const char *what,char **refused,int *held);
 #endif

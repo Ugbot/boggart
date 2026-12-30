@@ -565,6 +565,7 @@ add_library(boggart_core OBJECT
   src/bctl_term.c
   src/bctl_layout.c
   src/bctl_browser.c
+  src/bctl_fleet.c
   src/ljail.c
   src/bogcrash.c
   src/ljson.c
@@ -2918,6 +2919,8 @@ list(APPEND BOGGART_BMUX_SUITES bmux_server_ctl)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctl_terminal)
 # bmux_ctl_layout: ctl layout/launch verbs and the no-GUI gate script (BMUX-37, BMUX-38 #1453)
 list(APPEND BOGGART_BMUX_SUITES bmux_ctl_layout)
+# ctl_fleet: prompt, interrupt, approve, stop and sessions on one command client per socket (BMUX-39)
+list(APPEND BOGGART_BMUX_SUITES ctl_fleet)
 list(APPEND BOGGART_BMUX_SUITES bmux_scrollfind)
 # bmux_prompt_marks: OSC 133 row marks in the grid, the wire row and Ctrl-B { } jumps (BMUX-27)
 list(APPEND BOGGART_BMUX_SUITES bmux_prompt_marks)
@@ -3049,6 +3052,7 @@ set_tests_properties(process_e2e PROPERTIES TIMEOUT 400)
 set_tests_properties(bmux_server_ctl PROPERTIES TIMEOUT 180)
 set_tests_properties(bmux_ctl_terminal PROPERTIES TIMEOUT 90)
 set_tests_properties(bmux_ctl_layout PROPERTIES TIMEOUT 120)
+set_tests_properties(ctl_fleet PROPERTIES TIMEOUT 300)
 
 set(_pane_suites studio_ghostty_import studio_terminal_image studio_terminal_inline_images studio_terminal_prompts studio_terminal_select studio_title studio_paste_attach studio_mcp_servers studio_library_actions studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_box_glyphs studio_terminal_ligatures studio_attention studio_text_blend studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_dictation studio_voice_settings studio_bmux studio_bmux_tree studio_bmux_layout studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard studio_fleet_board)
 set(_pane_suites_tail studio_bmux_sidebar studio_chooser studio_present_probe studio_transport_shutdown studio_project_scan studio_onboarding studio_chat_find studio_review_find studio_thread_mru studio_thread_store studio_thread_popout

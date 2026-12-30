@@ -264,7 +264,7 @@ static int usage(void) {
         "       boggart ctl [--socket PATH] notify --provider NAME [JSON] < hook.json\n"
         "       boggart ctl [--socket PATH] run [--best-effort] [--provider NAME] [--name LABEL] -- COMMAND [ARG...]\n"
         "       boggart ctl hooks setup|remove [--dir DIR]   agent wrappers for shells Studio did not start\n",stderr);
-  bctl_terminal_usage();bctl_layout_usage();bctl_browser_usage();return 2;
+  bctl_terminal_usage();bctl_layout_usage();bctl_fleet_usage();bctl_browser_usage();return 2;
 }
 static int run_command(wrapper *w,int argc,char **argv,int i) {
   const char *provider="custom",*name=NULL;int best_effort=0;
@@ -295,6 +295,7 @@ int boggart_ctl_main(int argc,char **argv) {
   if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK)return 1;
   int terminal=bctl_terminal_verb(serve,verb,argc,argv,i);
   if(terminal<0)terminal=bctl_layout_verb(serve,verb,argc,argv,i);
+  if(terminal<0)terminal=bctl_fleet_verb(serve,verb,argc,argv,i);
   curl_global_cleanup();
   if(terminal>=0)return terminal;
   if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK)return 1;

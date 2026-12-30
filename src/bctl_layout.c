@@ -6,17 +6,10 @@
  * capability checks. Verb names follow cmux's where they were free, so hook
  * scripts written for it alias cleanly. */
 #include "bctl_internal.h"
-#include "uv.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifndef _WIN32
-#include <unistd.h>
-#else
-#include <process.h>
-#define getpid _getpid
-#endif
 /* The host caps a hierarchy at 512 views; its snapshot stays well under this. */
 #define LAYOUT_LIMIT (4u*1024u*1024u)
 #define MAX_LEAVES 512
@@ -36,7 +29,7 @@ void bctl_layout_usage(void) {
         "       boggart ctl [--socket SERVE] resize-split [-w WS] [-s SURFACE] SPLIT RATIO\n"
         "       boggart ctl [--socket SERVE] close-view|rename-view [SCOPE] [--view V] [TITLE]\n"
         "       boggart ctl [--socket SERVE] launch [SCOPE] [--split DIR|--no-view] [--provider P] [--name N]\n"
-        "                  [--cwd DIR] [--cols N] [--rows N] [--history N] [-- COMMAND [ARG...]]\n"
+        "                  [--cwd DIR] [--cols N] [--rows N] [--history N] [NAME] [-- COMMAND [ARG...]]\n"
         "         SCOPE is [-w WS] [-s SURFACE] [-p PANE]; each defaults to the one this runs in, else the\n"
         "         selected or focused one\n",stderr);
 }
@@ -298,9 +291,7 @@ static int place(const char *socket,const options *o,cJSON *view,const char *spl
   return 0;
 }
 /* Launch through the Fleet, so the agent is a server-owned runtime with a
- * terminal, then show it in a pane. The launch envelope wants a client id and
- * a sequence; one invocation sends one launch, so the pid and a clock make
- * the pair unique without state on disk. */
+ * terminal, then show it in a pane. */
 static int launch(const char *socket,const options *o) {
   const char *provider=o->provider ? o->provider : o->command_count ? "custom" : "boggart";
   if((o->split && !direction(o->split)) || (o->split && o->no_view))return usage();
@@ -308,9 +299,7 @@ static int launch(const char *socket,const options *o) {
   scope s;
   if(!o->no_view && !resolve(socket,snapshot,o,PANE,&s)){cJSON_Delete(snapshot);return 1;}
   cJSON *body=cJSON_CreateObject();
-  cJSON_AddStringToObject(body,"host_id",str(snapshot,"host_id") ? str(snapshot,"host_id") : "");cJSON_Delete(snapshot);
-  char client[64];snprintf(client,sizeof client,"ctl-%ld-%llx",(long)getpid(),(unsigned long long)(uv_hrtime()&0xffffffffffull));
-  cJSON_AddStringToObject(body,"client_id",client);cJSON_AddNumberToObject(body,"command_seq",1);
+  char host[130];snprintf(host,sizeof host,"%s",str(snapshot,"host_id") ? str(snapshot,"host_id") : "");cJSON_Delete(snapshot);
   cJSON_AddStringToObject(body,"provider",provider);
   if(o->name)cJSON_AddStringToObject(body,"name",o->name);
   if(o->cwd)cJSON_AddStringToObject(body,"cwd",o->cwd);
@@ -322,7 +311,7 @@ static int launch(const char *socket,const options *o) {
     cJSON *args=cJSON_AddArrayToObject(body,"args");
     for(int k=1;k<o->command_count;k++)cJSON_AddItemToArray(args,cJSON_CreateString(o->command[k]));
   }
-  cJSON *receipt=call(socket,NULL,"/fleet/launch",body,"launch",NULL,0);cJSON_Delete(body);
+  cJSON *receipt=bctl_fleet_submit(socket,host,"launch",body,"launch",NULL,NULL);cJSON_Delete(body);
   if(!receipt)return 1;
   int code=0;
   if(!o->no_view) {
@@ -384,7 +373,11 @@ int bctl_layout_verb(const char *socket,const char *verb,int argc,char **argv,in
     fputs("bmux: private serve socket unavailable (set BOGGART_SERVE_SOCKET or pass --socket)\n",stderr);return 1;
   }
   if(!strcmp(verb,"tree")){if(o.count)return usage();return tree(socket,o.json);}
-  if(!strcmp(verb,"launch")){if(o.count)return usage();return launch(socket,&o);}
+  if(!strcmp(verb,"launch")) {
+    if(o.count>1 || (o.count && o.name))return usage();
+    if(o.count)o.name=o.positional[0];
+    return launch(socket,&o);
+  }
   if(!strcmp(verb,"new-workspace")) {
     if(o.count)return usage();
     cJSON *extra=cJSON_CreateObject();cJSON_AddStringToObject(extra,"title",o.title ? o.title : "Workspace");

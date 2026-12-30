@@ -433,8 +433,34 @@ Closing a view drops the reference only: the agent and its terminal keep
 running until stopped. The launched terminal is a server pane, so
 `boggart ctl run` and `ctl notify` inside it report to the same Fleet.
 
+## Commanding agents from a script (BMUX-39)
+
+```sh
+boggart ctl launch --no-view --provider boggart w1   # NAME as --name does
+boggart ctl prompt w1 "fix the test"        # '-' reads stdin
+boggart ctl interrupt w1                    # end the turn
+boggart ctl approve w1 --pending reject     # the request it waits on, or --request ID; approve|reject
+boggart ctl stop w1                         # end the agent
+boggart ctl sessions --limit 5              # stored conversations, newest first
+```
+
+An agent is named by its Fleet id, or by its name when exactly one live agent
+has it. Each verb prints the server's JSON receipt and exits 0 once the agent
+has taken the command (`stop`: once it has ended). It exits 1 with the reason
+when there is no such agent, the agent refuses, or nothing is heard within
+`--timeout` ms (default 10000), and 2 on a usage error. `prompt` also waits
+that long for an agent that has only just been launched; `approve` waits for a
+request only when `--timeout` is given. `approve --pending` prints the request
+it decided on.
+
+The Fleet takes 128 command clients and keeps each one's last receipt, so all
+`ctl` commands on one socket are one client. Its id and sequence are kept in
+`BOGGART_HOME/ctl/<hash>.json` (0600, in a 0700 directory), and commands sent
+at once take turns. A restarted serve, or a file that is lost or out of step,
+starts a new client by itself. `launch` uses the same client.
+
 `tests/bmux_ctl_layout.lua` is the no-GUI gate script: it creates a workspace,
 splits it, launches an agent, sends input, reads the screen, waits for a
 prompt and has a hook in the agent's pane report a notify that the Fleet shows
 as attention, all over the socket; then it exercises the remaining verbs and
-their refusals.
+their refusals. `tests/ctl_fleet.lua` does the same for the Fleet verbs.
