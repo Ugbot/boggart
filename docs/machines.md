@@ -89,6 +89,11 @@ serve is set to that. When a call of its needs a yes, the question appears
 where the parent's own questions appear, under the child's name, with the
 machine, the tool and the diff. Nothing runs there until you answer.
 
+A serve left at its default mode, `smart`, asks about every write and command,
+also when the parent runs in `auto`. For children that work unattended, start
+the serve on that machine with `BOGGART_PERM_MODE=auto`. The parent's own mode
+still caps the child.
+
 - "Always" and "block" are kept on the child's thread there. They add no rule
   here.
 - If nobody can answer (a run with `-p`, for example), the call is refused.

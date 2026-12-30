@@ -323,9 +323,33 @@ function M.main_gated(context)
   end
   return held
 end
+-- mode_deciders(states) -> fn(state): does its mode count? All do, unless a
+-- thread's own state (owns_mode) is in the chain: then only that one and those
+-- derived from it. M.call and M.elsewhere ask the same question here.
+local function mode_deciders(states)
+  local owners
+  for _,s in ipairs(states) do if s.owns_mode then owners=owners or {};owners[s]=true end end
+  if not owners then return function() return true end end
+  local memo={}
+  local function inside(s)
+    if owners[s] then return true end
+    if memo[s]~=nil then return memo[s] end
+    memo[s]=false
+    local r=false
+    for _,h in ipairs({s.parent or false,s.extra or false}) do
+      local c=h and contexts[h]
+      if c and inside(c) then r=true;break end
+    end
+    memo[s]=r
+    return r
+  end
+  return inside
+end
+
 -- elsewhere(context) -> { mode =, held = what|nil }: the limits a call made
 -- outside this process would have to keep (lua/machines.lua). `mode` is the
--- least permissive mode in the chain. `held` names the first limit that only
+-- least permissive mode in the chain, of the states whose mode decides a call
+-- here; chat counts wherever it is. `held` names the first limit that only
 -- this process enforces: a rule or tool policy that asks or refuses, an allow
 -- list, a profile, pack or code-mode floor, a quota, an extension that judges
 -- each call. The caller refuses to send work out while one is there.
@@ -343,14 +367,15 @@ function M.elsewhere(context)
   local whole = perm.state()
   local mode, held = M.owned_mode(context) or whole.mode or "smart", nil
   local function hold(what) held = held or what end
-  local function judge(st)
+  local decides_mode = mode_deciders(states)
+  local function judge(st, counts)
     if type(st) ~= "table" then return end
-    mode = perm.cap_mode(mode, st.mode) or mode
+    if counts or st.mode == "chat" then mode = perm.cap_mode(mode, st.mode) or mode end
     if not_plain_allow(st.tool_policy) or not_plain_allow(st.tool_table) then hold("a tool policy") end
     if not_plain_allow(st.rules) or not_plain_allow(st.agent_rules) then hold("permission rules") end
   end
   for _, s in ipairs(states) do
-    judge(s.state)
+    judge(s.state, decides_mode(s))
     if s.invalid or s.blocked then hold("a permission chain that no longer holds")
     elseif s.allow and next(s.allow) then hold("a list of allowed tools")
     elseif s.policy and require("policy").restricts(s.policy) then hold("a policy")
@@ -618,21 +643,7 @@ function M.call(context, name, args, options)
     -- or "always allow": the thread's mode answers that for its turn. States
     -- derived from it (a sub-agent, a profile: the owner is among their
     -- ancestors) keep everything: they only narrow. Chat stays chat.
-    local owners
-    for _,s in ipairs(states) do if s.owns_mode then owners=owners or {};owners[s]=true end end
-    local inside_memo={}
-    local function inside(s)
-      if owners[s] then return true end
-      if inside_memo[s]~=nil then return inside_memo[s] end
-      inside_memo[s]=false
-      local r=false
-      for _,h in ipairs({s.parent or false,s.extra or false}) do
-        local c=h and contexts[h]
-        if c and inside(c) then r=true;break end
-      end
-      inside_memo[s]=r
-      return r
-    end
+    local decides_mode=mode_deciders(states)
     -- A pure capability (no paths, no effects) gives perm's guards nothing to
     -- inspect, and their stuck-loop check is about a model repeating a tool
     -- call: counting a script's own primitive calls made the third
@@ -654,7 +665,7 @@ function M.call(context, name, args, options)
       return c
     end
     local function mode_state(s,st)
-      if not owners or type(st)~='table' or inside(s) then return st end
+      if type(st)~='table' or decides_mode(s) then return st end
       local c={};for k2,v in pairs(st) do c[k2]=v end
       c.mode,c.approve_all=(c.mode=="chat" and "chat" or "auto"),false
       return c

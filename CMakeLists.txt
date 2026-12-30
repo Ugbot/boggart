@@ -2692,11 +2692,13 @@ if(NOT WIN32)
   # the token (BBONE-222)
   # spawn_machine: spawn{placement={machine=}} runs the child on another serve;
   # asks come here, the work comes back as a branch, a stop reaches it (BBONE-221)
+  # spawn_split: one goal in three parts, one here and one on each of two other
+  # serves, merged and checked here; BOGGART_DRILL_MACHINES names real machines
   foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
           thread_resume serve_drain waitpoint_reenter serve_pair mcp_serve mcp_code_inbox openapi_spec connect thread_move service_cli spawn_foreign_backend
           spawn_foreign_ask usage_route thread_tool_output thread_commands tracker_routes fleet_actions
           thread_reuse_worktree serve_overlay_rules serve_sessions thread_held_prompt
-          serve_token_log spawn_machine)
+          serve_token_log spawn_machine spawn_split)
     add_test(NAME ${_tfs}
       COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
         BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
