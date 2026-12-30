@@ -207,16 +207,30 @@ papering over them:
 - A write root that does not exist when the command starts is left out, so in
   a linked worktree git cannot create `packed-refs.lock` in the main
   repository: a commit works, deleting a branch or a tag there does not.
-- `deny`: a seccomp filter makes `socket()` for `AF_INET`, `AF_INET6` and
-  `AF_PACKET` fail with `EACCES`, and `io_uring_setup` too, since io_uring can
-  open sockets without `socket()`. `AF_UNIX` is untouched. A syscall from
-  another architecture's table (x32, 32-bit) kills the program: the filter
-  reads numbers for the native table only.
+- `deny`: a seccomp filter lets `socket()` make `AF_UNIX` and `AF_NETLINK`
+  sockets (files, and questions to this machine's own kernel) and nothing
+  else: `AF_INET`, `AF_INET6`, `AF_PACKET`, `AF_VSOCK`, `AF_SMC` and the rest
+  fail with `EACCES`. So does `io_uring_setup`, since io_uring can open
+  sockets without `socket()`. A syscall from another architecture's table
+  (x32, 32-bit) kills the program: the filter reads numbers for the native
+  table only.
 - `loopback`: Landlock ABI 4 port rules (bind and connect) for the listed
-  ports, plus the seccomp filter refusing non-stream IP sockets (UDP, raw).
-  Landlock matches ports, not addresses: a listed port is reachable on any
-  host. Without ABI 4 or without ports it is exit 2, `jail: loopback needs
-  landlock abi>=4 and ports`.
+  ports, plus the same filter with TCP let through. The port rules see only
+  TCP's `bind` and `connect`, so everything else that could carry IP is
+  refused: UDP, raw, SCTP and MPTCP sockets, and a send with `MSG_FASTOPEN`,
+  which connects by itself. Landlock matches ports, not addresses: a listed
+  port is reachable on any host. Without ABI 4 or without ports it is exit 2,
+  `jail: loopback needs landlock abi>=4 and ports`.
+- Unix sockets are not held: a command can connect to any the user can, an
+  abstract one included, whatever the network policy. Where the program behind
+  one starts things for whoever asks (the user's `systemd`, by
+  `systemd-run --user`; a Docker daemon), what it starts is outside the
+  sandbox. On a machine with such a socket the jail stops mistakes, not a
+  command that means to get out: run as a user without one, or in a container.
+- Landlock holds what files contain and where they are, not their mode, times
+  or extended attributes: a command can still `chmod` or `touch` a file of the
+  user's outside the write roots, which macOS refuses. It can also signal the
+  user's other processes, as on macOS.
 - Inside a container whose own seccomp profile hides the Landlock syscalls,
   there is no backend, and the jail refuses as on any platform without one.
 

@@ -89,6 +89,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
@@ -533,12 +534,17 @@ static int ll_allow_tmp(ll_ctx *c, uint64_t access) {
 #ifndef __NR_io_uring_setup
 #define __NR_io_uring_setup 425
 #endif
+#define JAIL_MSG_FASTOPEN 0x20000000 /* MSG_FASTOPEN, which some libc headers leave out */
 
-/* deny: socket(AF_INET | AF_INET6 | AF_PACKET) is EACCES. loopback: an IP
- * socket that is not a stream (UDP, raw) is EACCES; TCP is left to Landlock's
- * port rules. In both, io_uring_setup is EACCES, since io_uring can open a
- * socket without calling socket(). Another architecture's syscall table (x32,
- * a 32-bit binary) would read the numbers differently, so it is killed. */
+/* What may open a socket. deny: only AF_UNIX (a file, held by the write rules)
+ * and AF_NETLINK (this machine's own kernel, which getaddrinfo asks). loopback:
+ * also IP, but only a TCP stream, since Landlock's port rules see nothing else:
+ * UDP, raw, SCTP and MPTCP would connect past them, and so would TCP Fast Open,
+ * which connects from a send. Every other family is refused by not being named:
+ * some carry IP (AF_SMC falls back to TCP) or leave a VM (AF_VSOCK).
+ * io_uring_setup is EACCES, since io_uring can open a socket without calling
+ * socket(). Another architecture's syscall table (x32, a 32-bit binary) would
+ * read the numbers differently, so it is killed. */
 static int install_net_filter(const char *network) {
 #if defined(JAIL_AUDIT_ARCH) && defined(__NR_socket)
   int loopback = !strcmp(network, "loopback");
@@ -554,19 +560,31 @@ static int install_net_filter(const char *network) {
     /* 4 */ BPF_STMT(BPF_JMP | BPF_JA, 1),
 #endif
     /* 5 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
-    /* 6 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_io_uring_setup, 10, 0), /* -> 17 deny */
-    /* 7 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socket, 1, 0),
-    /* 8 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-    /* 9 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])), /* low word: LE only */
-    /* 10 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_INET, 3, 0),     /* -> 14 */
-    /* 11 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_INET6, 2, 0),    /* -> 14 */
-    /* 12 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_PACKET, 4, 0),   /* -> 17 deny */
-    /* 13 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-    /* 14 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1])),
-    /* 15 */ BPF_STMT(BPF_ALU | BPF_AND | BPF_K, 0xf), /* the type without SOCK_NONBLOCK/CLOEXEC */
-    /* 16 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SOCK_STREAM, (unsigned char)(loopback ? 1 : 0), 0),
-    /* 17 */ BPF_STMT(BPF_RET | BPF_K, deny),
-    /* 18 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    /* 6 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_io_uring_setup, 20, 0), /* -> 27 deny */
+    /* 7 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socket, 8, 0),      /* -> 16 */
+    /* 8 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_sendto, 3, 0),      /* -> 12 */
+    /* 9 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_sendmmsg, 2, 0),    /* -> 12 */
+    /* 10 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_sendmsg, 3, 0),    /* -> 14 */
+    /* 11 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    /* the flags of a send; args are read by their low word: LE only */
+    /* 12 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[3])),
+    /* 13 */ BPF_STMT(BPF_JMP | BPF_JA, 1),
+    /* 14 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2])),
+    /* 15 */ BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, JAIL_MSG_FASTOPEN, 11, 12),
+    /* socket(family, type, protocol) */
+    /* 16 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])),
+    /* 17 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_UNIX, 10, 0),        /* -> 28 allow */
+    /* 18 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_NETLINK, 9, 0),      /* -> 28 allow */
+    /* 19 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_INET, 1, 0),         /* -> 21 */
+    /* 20 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AF_INET6, 0, 6),        /* else -> 27 deny */
+    /* 21 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1])),
+    /* 22 */ BPF_STMT(BPF_ALU | BPF_AND | BPF_K, 0xf), /* the type without SOCK_NONBLOCK/CLOEXEC */
+    /* 23 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SOCK_STREAM, (unsigned char)(loopback ? 0 : 3), 3),
+    /* 24 */ BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2])),
+    /* 25 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 2, 0),               /* -> 28 allow */
+    /* 26 */ BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, IPPROTO_TCP, 1, 0),     /* -> 28 allow */
+    /* 27 */ BPF_STMT(BPF_RET | BPF_K, deny),
+    /* 28 */ BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
   };
   struct sock_fprog prog = { .len = (unsigned short)(sizeof f / sizeof f[0]), .filter = f };
   if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog, 0, 0) != 0) {

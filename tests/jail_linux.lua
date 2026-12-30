@@ -3,9 +3,12 @@
 --
 --   * a write outside write_roots fails with EACCES and leaves no file; one
 --     inside lands; tmp=false closes the temp dirs
+--   * the ways round that a program may try (a link out of the root, a rename
+--     across it, truncating, a child in a session of its own) are refused too
 --   * network deny refuses a TCP socket and leaves AF_UNIX alone
 --   * loopback without ports is exit 2 with the reason; with ports, only those
---     ports connect
+--     ports connect, and only by TCP: not by SCTP, nor by a Fast Open send
+--   * env_allow is the program's whole environment; a bad profile runs nothing
 --   * read_roots holds reads; read_deny alone is reported as not enforced
 --
 -- Skips (77) off Linux, and where the kernel offers no Landlock (or a
@@ -62,6 +65,31 @@ ck(out:find("Permission denied", 1, true) ~= nil, "the program sees EACCES [" ..
 ck(require("jail").denied(out), "jail.denied() recognises a Landlock refusal")
 out, code = jail(P, { "/bin/sh", "-c", "cd " .. work .. " && echo out > ../outside/rel.txt" })
 ck(code ~= 0 and sys.stat(outside .. "/rel.txt") == nil, "'../' out of the root is refused too")
+-- the ways round: each leaves what is outside as it was
+local function put(path, text) local h = assert(io.open(path, "w")); h:write(text); h:close() end
+local function get(path) local h = io.open(path, "r"); if not h then return nil end; local t = h:read("a"); h:close(); return t end
+local kept = outside .. "/kept.txt"
+put(kept, "kept\n")
+assert(uv.fs_symlink(outside, work .. "/link"))
+for _, try in ipairs({
+  { "through a link in the root", "echo out > " .. work .. "/link/linked.txt", "linked.txt" },
+  { "from a session of its own", "setsid sh -c 'echo out > " .. outside .. "/session.txt'", "session.txt" },
+  { "by a rename out of the root", "echo a > " .. work .. "/moved && mv " .. work .. "/moved " .. outside .. "/moved.txt", "moved.txt" },
+  { "by a hard link out of it", "echo a > " .. work .. "/hard && ln " .. work .. "/hard " .. outside .. "/hard.txt", "hard.txt" },
+  { "a directory", "mkdir " .. outside .. "/dir", "dir" },
+  { "a symbolic link", "ln -s /etc " .. outside .. "/sym", "sym" },
+}) do
+  out, code = jail(P, { "/bin/sh", "-c", try[2] })
+  ck(code ~= 0 and uv.fs_lstat(outside .. "/" .. try[3]) == nil, "nothing is made outside: " .. try[1] .. " [" .. oneline(out) .. "]")
+end
+for _, try in ipairs({
+  { "truncated", ": > " .. kept }, { "appended to", "echo more >> " .. kept }, { "removed", "rm -f " .. kept },
+  { "moved into the root", "mv " .. kept .. " " .. work .. "/taken" },
+  { "written through a hard link to it", "ln " .. kept .. " " .. work .. "/alias && echo more >> " .. work .. "/alias" },
+}) do
+  out, code = jail(P, { "/bin/sh", "-c", try[2] })
+  ck(code ~= 0 and get(kept) == "kept\n", "a file outside is not " .. try[1] .. " [" .. oneline(out) .. "]")
+end
 out, code = jail(P, { "/bin/sh", "-c", "echo x > /dev/null && echo fine" })
 ck(code == 0 and out:find("fine", 1, true), "/dev/null is writable [" .. oneline(out) .. "]")
 local probe_tmp = "/tmp/jail-probe-" .. tostring(sys.pid())
@@ -93,6 +121,14 @@ if py.code == 0 then
   ck(code ~= 0 and not out:find("hello", 1, true), "network deny: TCP to a local listener is refused [" .. oneline(out) .. "]")
   out, code = jail({ network = "allow" }, { pyb, "-c", string.format(src0, port) })
   ck(code == 0 and out:find("hello", 1, true), "network allow: it connects [" .. oneline(out) .. "]")
+  -- every family but AF_UNIX and AF_NETLINK, not only the ones called IP:
+  -- AF_VSOCK (40) leaves a VM and AF_SMC (43) falls back to TCP
+  for _, family in ipairs({ 40, 43 }) do
+    out, code = jail({ network = "deny" }, { pyb, "-c", "import socket; socket.socket(" .. family .. ", socket.SOCK_STREAM)" })
+    ck(code ~= 0 and out:find("Permission denied", 1, true), "network deny: socket family " .. family .. " is EACCES [" .. oneline(out) .. "]")
+  end
+  out, code = jail({ network = "deny" }, { pyb, "-c", "import socket; socket.getaddrinfo('127.0.0.1', 80); socket.if_nameindex(); print('asked')" })
+  ck(code == 0 and out:find("asked", 1, true), "network deny: the kernel's own tables can be read [" .. oneline(out) .. "]")
   if (caps.jail_abi or 0) >= 4 then
     local src = "import socket; s=socket.create_connection(('127.0.0.1', %d)); print(s.recv(5))"
     out, code = jail({ network = "loopback", ports = { port } }, { pyb, "-c", string.format(src, port) })
@@ -102,6 +138,19 @@ if py.code == 0 then
     out, code = jail({ network = "loopback", ports = { port } },
       { pyb, "-c", "import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM); print('udp made')" })
     ck(code ~= 0 and not out:find("udp made", 1, true), "loopback: UDP is refused [" .. oneline(out) .. "]")
+    -- Landlock's port rules hold connect() on a TCP socket and nothing else
+    for name, proto in pairs({ SCTP = 132, MPTCP = 262 }) do
+      out, code = jail({ network = "loopback", ports = { port } },
+        { pyb, "-c", "import socket; socket.socket(socket.AF_INET, socket.SOCK_STREAM, " .. proto .. ")" })
+      ck(code ~= 0 and out:find("Permission denied", 1, true), "loopback: " .. name .. " is refused [" .. oneline(out) .. "]")
+    end
+    local other = port == 65535 and 1 or port + 1
+    for call, send in pairs({ sendto = "s.sendto(b'x', 0x20000000, a)", sendmsg = "s.sendmsg([b'x'], [], 0x20000000, a)" }) do
+      out, code = jail({ network = "loopback", ports = { other } }, { pyb, "-c", string.format(
+        "import socket; s=socket.socket(); a=('127.0.0.1', %d); %s; print(s.recv(5))", port, send) })
+      ck(code ~= 0 and not out:find("hello", 1, true) and out:find("Permission denied", 1, true),
+        "loopback + ports: Fast Open by " .. call .. " does not reach an unlisted port [" .. oneline(out) .. "]")
+    end
   end
 end
 uv.close(server)
@@ -126,6 +175,24 @@ out, code = jail({ read_roots = sysroots, write_roots = { work } }, { "/bin/cat"
 ck(code == 0 and out:find("in", 1, true), "read_roots: a file inside them is readable [" .. oneline(out) .. "]")
 local pr = require("proc").run({ argv = { bin, "jail", "--profile", '{"read_deny":["**/.env"]}', "--print" } })
 ck(pr.code == 0 and pr.out:find("read_deny not enforced", 1, true), "--print says read_deny alone is not enforced [" .. oneline(pr.out) .. "]")
+
+-- ---- env_allow and bad profiles, as on macOS -----------------------------------
+out, code = jail({ env_allow = { "PATH", "JAIL_KEEP" } }, { "/usr/bin/env" })
+ck(code == 0 and out:find("PATH=", 1, true) and not out:find("HOME=", 1, true),
+  "env_allow: only the listed variables reach the program [" .. oneline(out) .. "]")
+for what, bad in pairs({
+  ["an unknown field"] = { write_roots = { work }, wrte_roots = { "/" } },
+  ["an unknown network value"] = '{"network":"some"}',
+  ["write_roots that is not a list"] = '{"write_roots":"' .. work .. '"}',
+  ["a relative write root"] = '{"write_roots":["relative/dir"]}',
+  ["a port outside 1..65535"] = '{"network":"loopback","ports":[0]}',
+  ["a profile that is not JSON"] = "not json",
+}) do
+  out, code = jail(bad, { "/usr/bin/touch", marker })
+  ck(code == 2 and sys.stat(marker) == nil, what .. " is exit 2 and runs nothing [" .. tostring(code) .. " " .. oneline(out) .. "]")
+end
+out, code = jail({}, { base .. "/no-such-program" })
+ck(code == 127, "a program that cannot start is exit 127 (got " .. tostring(code) .. ")")
 
 sys.rmtree(base)
 io.write(string.format("jail_linux: %d passed, %d failed\n", passes, fails))
