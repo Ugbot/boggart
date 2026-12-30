@@ -1972,6 +1972,8 @@ list(APPEND BOGGART_LUA_SUITES voice)
 # and read aloud (BVOICE-4, BVOICE-12)
 list(APPEND BOGGART_LUA_SUITES voiceprefs)
 list(APPEND BOGGART_LUA_SUITES codesearch)
+# gitignore: the index's walk leaves out what git ignores, held against git's own list
+list(APPEND BOGGART_LUA_SUITES gitignore)
 list(APPEND BOGGART_LUA_SUITES perm)
 # perm_bash_rules: bash rules over every command of a line, and a cwd outside the workspace
 list(APPEND BOGGART_LUA_SUITES perm_bash_rules)

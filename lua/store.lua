@@ -1377,29 +1377,37 @@ end
 -- is a repo -- it respects .gitignore and skips build junk for free -- else a
 -- bounded recursive walk that skips the usual noise dirs. fsmonitor is off: it
 -- is a command the repository's config names, and searching code must not run
--- one. The git call is
--- pcall'd because proc.run yields, which is only valid under the scheduler; a
--- --eval/headless context falls through to the walk. The second result is
--- true when the list is git's and whole: a file it does not name is not one to
--- index.
+-- one. -z, or a name that is not ASCII comes back quoted and is no file. The
+-- git call is pcall'd because it raises where nothing may wait (a uv
+-- callback). The walk, in a repository, leaves out what its ignore files name
+-- (lua/gitignore.lua), links to directories and other repositories inside it,
+-- as git's list does.
+-- The second result is true when the list is git's and whole: a file it does
+-- not name is not one to index.
 local function code_file_list()
   local ok, r = pcall(function()
-    return require("proc").run("git -c core.fsmonitor=false ls-files --cached --others --exclude-standard 2>/dev/null", 30)
+    return require("proc").run("git -c core.fsmonitor=false ls-files -z --cached --others --exclude-standard 2>/dev/null", 30)
   end)
-  if ok and r and r.code == 0 and type(r.out) == "string" and r.out:match("%S") then
+  if ok and r and r.code == 0 and type(r.out) == "string" then
     local files = {}
-    for line in r.out:gmatch("[^\n]+") do files[#files + 1] = line end
+    for path in r.out:gmatch("[^\0]+") do files[#files + 1] = path end
     return files, #files <= CODE_MAX_FILES
   end
-  local files, stack = {}, { "." }
+  local GI = require("gitignore")
+  local repo = GI.open(code_root())
+  if repo and not repo.chain then return {} end
+  local files, stack = {}, { { ".", repo and repo.chain } }
   while #stack > 0 and #files < CODE_MAX_FILES do
-    local dir = table.remove(stack)
+    local dir, chain = table.unpack(table.remove(stack))
     for _, name in ipairs(sys.listdir(dir) or {}) do
       local p = (dir == ".") and name or (dir .. "/" .. name)
       local kind = sys.stat(p)
+      local out = repo and (name == ".git" or GI.ignored(chain, repo.prefix .. p, kind == "dir"))
       if kind == "dir" then
-        if not CODE_SKIP_DIR[name] then stack[#stack + 1] = p end
-      elseif kind == "file" then
+        if not (CODE_SKIP_DIR[name] or out or repo and (sys.stat(p .. "/.git") or sys.lstat(p) ~= "dir")) then
+          stack[#stack + 1] = { p, repo and GI.enter(chain, repo.root, repo.prefix .. p) }
+        end
+      elseif kind == "file" and not out then
         files[#files + 1] = p
       end
     end

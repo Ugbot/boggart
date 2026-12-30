@@ -134,7 +134,8 @@ A project's roots are where it works: `code_index`/`code_search` cover them,
 `@file` completes within them, `bash` starts in the first one. The native index
 is kept per directory, so two checkouts never answer each other's searches.
 `code_index` refreshes it: changed files are read again, and files that are gone,
-or that git ignores now, are dropped.
+or that git ignores now, are dropped. When git cannot be asked, the ignore
+files are read directly (`lua/gitignore.lua`), so what git ignores stays out.
 
 Roots are stored canonical (absolute, symlinks resolved; `project.canon`) and
 every comparison canonicalizes both sides, so `/tmp/x` and `/private/tmp/x`, or
