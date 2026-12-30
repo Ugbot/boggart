@@ -580,6 +580,8 @@ end
 --   tool_input  true: each { kind = "tool" } event carries the call's input
 --   think       true: the model's reasoning comes back as { kind = "think", text = }
 --   on_compact  true: a compaction comes back as { kind = "compact", summary = }
+--   on_log      fn(text): a notice the turn logs (a retried request);
+--               default bog.log
 --   allow       list of tool names: the only ones offered and run
 --   perm        plain permission state the actor's gate decides with
 --   perm_chain  a whole chain of them ({state=, allow=, ask=}, invoke.portable),
@@ -746,6 +748,9 @@ end
 require("jail").inherit(cfg.sandbox)
 local run_opts = {}
 local function emit(ev) worker.post(json.encode(ev)) end
+-- A notice this turn logs (a retried request) is the owner's to show: written
+-- to the terminal from here it lands on top of a full-screen chat.
+bog.log = function(msg) pcall(emit, { kind = "log", text = tostring(msg) }) end
 -- this turn's OTLP spans leave through the main thread's exporter
 require("otlp").join(cfg.otlp, function(s) emit({ kind = "span", span = s }) end)
 local function take(msg)
@@ -1175,7 +1180,8 @@ function M.coordinator(prompt, opts)
       if ev.kind == "span" then return require("otlp").accept(ev.span) end
       -- relayed events and transcript tails are the owner's to keep, not a
       -- log to hold for the life of the turn
-      if ev.kind ~= "event" and ev.kind ~= "transcript" and ev.kind ~= "think" and ev.kind ~= "compact" then
+      if ev.kind ~= "event" and ev.kind ~= "transcript" and ev.kind ~= "think" and ev.kind ~= "compact"
+        and ev.kind ~= "log" then
         self.events[#self.events + 1] = ev
       end
       if ev.kind == "tool" then
@@ -1197,7 +1203,8 @@ function M.coordinator(prompt, opts)
         self.step.tool = nil
         self:release()
       end
-      if opts.on_event then opts.on_event(ev) end
+      if ev.kind == "log" then (opts.on_log or bog.log)(tostring(ev.text))
+      elseif opts.on_event then opts.on_event(ev) end
     end,
   })
   self.label = opts.label or id
@@ -1678,6 +1685,8 @@ function M.session_turn(S, text, on_text, opts, wopts)
       task_shape = type(S.task_shape) == "string" and S.task_shape or nil,
       compact_effort = S.compact_effort, compact_ratio = S.compact_ratio },
     run_id = opts.run_id, parent_id = opts.parent_id,
+    -- in order with the text and tool lines around it
+    on_log = function(t) hooks[#hooks + 1] = function() bog.log(t, owner) end end,
     on_event = function(ev)
       if ev.kind == "text" and ev.text then
         local t = ev.text

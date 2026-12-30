@@ -61,6 +61,7 @@ return {
     offered[#offered + 1] = table.concat(names, ",")
     if round == 1 then
       if think then think("pondering the probe") end
+      bog.log("asking again")
       return { role = "assistant", content = { { type = "tool_use", id = "c1",
         name = "probe", input = { tag = "one" } } }, usage = { input_tokens = 5, output_tokens = 2 } }, "tool_use"
     end
@@ -92,6 +93,8 @@ local function note(kind, v)
   log[#log + 1] = kind .. ":" .. tostring(v)
   owner_seen[#owner_seen + 1] = bog.sched.current()
 end
+local main_log = bog.log
+bog.log = function(msg, from) note("log", tostring(msg) .. "/" .. tostring(from)) end
 bog.sched.add(OWNER, coroutine.create(function()
   local okr, msg, stop = pcall(bog.api.run_on, S, "use the probe", function(t) note("text", t) end, {
     system = function() return "you are a test" end,
@@ -118,6 +121,7 @@ bog.sched.add(OWNER, coroutine.create(function()
   if okr then result = { msg = msg, stop = stop } else terr = msg end
 end))
 bog.sched.run({ should_stop = function() return bog.sched.by_id[OWNER] == nil end })
+bog.log = main_log
 
 ok(terr == nil, "the turn finished (" .. tostring(terr) .. ")")
 local text = ""
@@ -136,6 +140,9 @@ local i_text = order:find("text:", 1, true)
 ok(i_tool ~= nil, "on_tool got the call's name and input (" .. order .. ")")
 ok(i_think and i_tool and i_run and i_text and i_think < i_tool and i_tool < i_run and i_run < i_text,
   "hooks ran in the order of the turn: think, tool marker, the call, then the answer (" .. order .. ")")
+local i_log = order:find("log:asking again/" .. OWNER, 1, true)
+ok(i_log and i_think < i_log and i_log < i_tool,
+  "a notice the model loop logs comes to main's bog.log, in order and with its owner (" .. order .. ")")
 local all_owner = #owner_seen > 0
 for _, id in ipairs(owner_seen) do if id ~= OWNER then all_owner = false end end
 ok(all_owner, "every hook ran in the caller's own coroutine")

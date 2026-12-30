@@ -1198,8 +1198,8 @@ function M.run(opts)
   -- anything either). A tool call also closes the open assistant run, so the
   -- transcript reads as clean prose segments. Restored on exit.
   local saved_log_tool, saved_log = bog.log_tool, bog.log
-  local function is_coord()
-    local cur = bog.sched and bog.sched.current()
+  local function is_coord(from)
+    local cur = from or bog.sched and bog.sched.current()
     return cur == nil or cur == st.coord.id
   end
   local function activity(line)
@@ -1216,7 +1216,11 @@ function M.run(opts)
     end
     activity("\u{00BB} " .. tostring(name) .. preview) -- "» name: preview"
   end
-  bog.log = function(msg) if is_coord() then activity("\u{00B7} " .. tostring(msg)) end end
+  -- from: the agent a line came from, when its turn runs on a worker thread
+  -- (lua/workers.lua) and the line arrives as a message
+  bog.log = function(msg, from)
+    if is_coord(from) then activity("\u{00B7} " .. (tostring(msg):gsub("[%s%c]+", " "))) end
+  end
 
   -- The between-turns prompt is the same event loop as a turn, just with no
   -- actors running: drain every buffered key, act on it, then sleep in a single

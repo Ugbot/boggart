@@ -1009,6 +1009,7 @@ local function actor_turn(rec, task, sink)
     -- a meter or a cap on this thread sees the child's model calls as its
     -- own: asked and counted under the child's session, as on main
     relay = { "model:usage" }, gate_session = s.id,
+    on_log = function(t) bog.log(t, rec.id) end,
     on_event = function(ev)
       if ev.kind == "text" and ev.text then sink(ev.text)
       elseif ev.kind == "event" and ev.name == "model:usage" then
