@@ -30,6 +30,8 @@ carries all of it between machines over HTTP. Team artifacts and the
 | handoffs, and handoffs between machines | `lua/handoff.lua` | `tests/handoff.lua`, `tests/team_handoffs.lua` | BTEAM-20 done, BTEAM-78 |
 | the hub: `/team` routes, invitations, watermark sync | `lua/teamhub.lua` | `tests/teamhub.lua`, `tests/teamhub_drill.lua` | BTEAM-22 done |
 | a role and its skills shared with one team, seen by its members only | the [team quickstart](#team-quickstart-a-shared-role) | `tests/team_roles_drill.lua` | BTEAM-77 done, on two machines on 2026-12-30 |
+| two people, each with a serve of their own: who may answer an ask, the hub gone and back, a key taken away | [two people at work](#two-people-at-work) | `tests/team_roles_drill.lua` | done, on two machines on 2026-12-30 |
+| a swarm with no hub and no daemon | [without a hub](#without-a-hub) | `tests/swarm_alone.lua` | done |
 | session shares and followers | `lua/teamhub.lua` | `tests/teamhub.lua` | BTEAM-31 done |
 | a share read along with, live, in bmux and Studio | `lua/teamhub.lua`, `lua/readalong.lua` | `tests/team_readalong.lua`, `tests/bmux_ctui_follow.lua`, `tests/studio_readalong.lua` | BTEAM-32 done |
 | signed skill packs | `lua/skillpack.lua`, `lua/packcli.lua` | `tests/skillpack.lua` | BTEAM-18 done |
@@ -396,6 +398,56 @@ only and sees `eng`'s role and skills, not `ops`' and not ana's own.
 
 A role may name a skill its reader cannot see. The name shows in `boggart role
 show`; the skill does not load, and the role is narrower there by what it gave.
+
+### Two people at work
+
+Each person runs a serve of their own, on their own machine, as their own
+account. The hub carries what they share; it does not run their work, and it is
+not a way into it. `tests/team_roles_drill.lua` does all of this with two serves
+and one hub.
+
+- **Asks.** An agent's ask waits in the [inbox](approvals.md) of the serve that
+  runs it, and no other. Who may answer is that serve's to say:
+
+  | with | on bo's serve | on ana's, the hub |
+  |---|---|---|
+  | bo's own token | sees and answers | refused (`401`) |
+  | ana's own token | refused (`401`) | sees and answers |
+  | the key the hub gave bo | refused (`401`) | `/team/` only: neither sees nor answers (`403`) |
+  | `boggart serve pair --scope read`, run by bo | sees, cannot answer (`403`) | refused (`401`) |
+  | `boggart serve pair --scope write`, run by bo | sees, may allow or deny one call; `always` is refused (`403`) | refused (`401`) |
+
+  `decided_by` on the answer names the token it came with, and
+  `boggart serve tokens rm ID` takes a pairing back at once.
+- **An update of a skill** is there from the next sync. An agent started after it
+  works from the new text.
+- **With the hub gone** a sync says it cannot reach it, and everything else goes on:
+  sessions, serves, swarms, and the skills already pulled. What is written
+  meanwhile goes up once, on the first sync after it is back.
+- **Taking a key back** (`boggart serve tokens rm ID` on the hub) ends that
+  person's syncs. Nothing made afterwards reaches them. It cannot recall what
+  they already pulled: those are files on their machine, and their own serve
+  and agents go on working.
+
+### Without a hub
+
+Nothing on this page is needed for a swarm. One `boggart` process runs an agent and
+every agent it spawns, talks to the model you chose, listens on nothing and
+starts nothing that outlives it (`tests/swarm_alone.lua`). A hub is a serve you
+or a teammate runs. Boggart comes with no address of one, and looks for none.
+
+### What a member's files hold
+
+| file | what is in it |
+|---|---|
+| `$BOGGART_HOME/team/hub.json` (0600) | the hub's address, the member's own key, who they are there, the teams it put them in, how far each repository has synced, and the shares they follow. `boggart team hub leave` removes the key |
+| `.boggart/team/TEAM/` in the repository | every version of what those teams share, as plain JSON |
+| `.boggart/team/_private/` | what the member wrote for themselves. A sync sends it to the hub, which gives it back to them alone; the hub's owner has the file on disk |
+| the credential store | their signing key, their box key, and the team secrets they were sent, sealed |
+
+There is nothing there of a team they are not in, no other member's private
+artifacts, no other member's key, and not the hub's own token. A role may name a
+skill they cannot see, and the hub's register lists its people and teams.
 
 - **Invitations** are one-time codes in a URL fragment, with a deadline
   (`--ttl`, default a day). The code is only a bearer for `POST /team/join`.
