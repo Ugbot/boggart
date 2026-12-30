@@ -232,11 +232,12 @@ local function slurp(path, cap)
   return s or ""
 end
 
--- Run an adapter's probe once per run per (adapter, program), with the
--- step's environment. Returns true or nil, reason.
+-- Run an adapter's probe once per run per (adapter, program, PATH), with the
+-- step's environment: a suite with a PATH of its own can find another program
+-- of that name. Returns true or nil, reason.
 local function probe(ctx, ad, argv, env)
   if not ad.probe then return true end
-  local key = ad.name .. "\0" .. tostring(argv[1])
+  local key = ad.name .. "\0" .. tostring(argv[1]) .. "\0" .. tostring(env and env.PATH)
   local cached = ctx.probes[key]
   if cached == nil then
     local okp, why = ad.probe(argv, {

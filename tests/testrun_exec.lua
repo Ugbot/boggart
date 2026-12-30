@@ -131,12 +131,20 @@ end
 
 -- ---- stdin is /dev/null; exit codes --------------------------------------------------
 do
+  -- What a machine has installed must not decide these: one has no cargo, the
+  -- other a cargo without nextest, which answers as cargo does.
+  local cargo_dir = base .. "/cargo-only"
+  assert(sys.mkdir_p(cargo_dir))
+  local f = assert(io.open(cargo_dir .. "/cargo", "wb"))
+  f:write("#!/bin/sh\necho 'error: no such command: `nextest`' >&2\nexit 101\n"); f:close()
+  assert(uv.fs_chmod(cargo_dir .. "/cargo", 493))
   local p = plan_of([[
 suite "stdin" { adapter = "exit", size = "small", cmd = { "sh", "-c", "cat; echo done" } }
 suite "skip"  { adapter = "exit", size = "small", cmd = { "sh", "-c", "exit 77" } }
 suite "bad"   { adapter = "exit", size = "small", cmd = { "sh", "-c", "exit 3" } }
 suite "nope"  { adapter = "exit", size = "small", cmd = { "/nonexistent/bog-no-such-program" } }
-suite "nocmd" { adapter = "nextest", size = "small" }
+suite "nocargo" { adapter = "nextest", size = "small", env = { PATH = "/nonexistent" } }
+suite "nonextest" { adapter = "nextest", size = "small", env = { PATH = "]] .. cargo_dir .. [[" } }
 ]], { host = { os = "linux" } })
   local t0 = uv.hrtime()
   local res = testrun.run(p, { base = runs, run_id = "codes", jobs = 4 })
@@ -146,9 +154,12 @@ suite "nocmd" { adapter = "nextest", size = "small" }
   local bad = by_name(res, "bad")
   ok(bad.status == "fail" and bad.code == 3, "exit 3 is fail with code 3")
   ok(by_name(res, "nope").status == "error", "a program that cannot start is error, never fail or pass")
-  local nc = by_name(res, "nocmd")
+  local nc = by_name(res, "nocargo")
   ok(nc.status == "error" and tostring(nc.reason):find("nextest", 1, true) ~= nil,
     "a suite whose adapter is not available is error, naming it: " .. tostring(nc.reason))
+  nc = by_name(res, "nonextest")
+  ok(nc.status == "infra" and tostring(nc.reason):find("install cargo-nextest", 1, true) ~= nil,
+    "a cargo without nextest is infra and says what to install, not a failed build: " .. tostring(nc.reason))
 end
 
 -- ---- criterion 2 (fast form): TERM, grace, KILL the whole group ----------------------

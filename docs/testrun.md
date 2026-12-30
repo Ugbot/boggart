@@ -498,7 +498,7 @@ are raw facts:
 | `timeout` | killed at its timeout |
 | `error` | could not start, had no command to run, or its adapter could not believe its report |
 | `no_tests` | its adapter read a report with nothing in it |
-| `infra` | its adapter's tool cannot do the job here (ctest older than 3.21) |
+| `infra` | its adapter's tool cannot do the job here (ctest older than 3.21, cargo without nextest) |
 | `not_run` | the disk floor, or a build it needs did not pass |
 
 What they add up to (pass, fail, inconclusive, infra) is decided by the verdict rules (see Verdict). A `pass`
@@ -666,7 +666,7 @@ for each):
 | Rule | When | Status | Verdict |
 |---|---|---|---|
 | `not_run` | the suite never started (a build it needs did not pass, the disk floor) | `not_run` | inconclusive |
-| `infra` | the adapter's tool cannot do the job here (ctest older than 3.21) | `infra` | infra |
+| `infra` | the adapter's tool cannot do the job here (ctest older than 3.21, cargo without nextest) | `infra` | infra |
 | `timeout` | killed at its timeout | `timeout` | fail |
 | `hard_error` | exit 99, the automake and Meson code for "the harness broke" | `error` | inconclusive |
 | `premature_exit` | the test left `TEST_PREMATURE_EXIT_FILE` behind | `error` | inconclusive |

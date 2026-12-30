@@ -101,6 +101,26 @@ end
 
 M.EXIT = { ok = 0, no_tests = 4, failed = 100, build_failed = 101 }
 
+-- probe(argv, ctx): is there a nextest at all? cargo answers a command it does
+-- not have with 101, which is also nextest's code for a build that failed, so
+-- a machine without cargo-nextest would read as a broken project. Any other
+-- trouble is left for the run itself to report.
+function M.probe(argv, ctx)
+  local cmd = {}
+  for i, a in ipairs(argv) do
+    cmd[i] = a
+    if a == "nextest" then
+      cmd[i + 1] = "--version"
+      local r = ctx.run(cmd)
+      if r and r.code == M.EXIT.build_failed and tostring(r.out):find("no such %l*command") then
+        return nil, string.format("`%s` has no nextest command: install cargo-nextest", tostring(argv[1]))
+      end
+      return true
+    end
+  end
+  return true
+end
+
 function M.parse(report, code, suite)
   local res = common.result(M.trust)
   if report == nil then
