@@ -264,6 +264,37 @@ local function body()
   eq(xsc.status, "failed", "wait over HTTP: a failed read fails the run [" .. F.oneline(json.encode(b)) .. "]")
   ck(type(xsc.error) == "table" and xsc.error.kind ~= "runtime_error",
      "wait over HTTP: with the read's own kind [" .. F.oneline(json.encode(xsc.error)) .. "]")
+  -- a session of its own at initialize: what tells two clients of one token apart
+  do
+    local function post(m, session)
+      local raw = F.sh(string.format("curl -s -i --max-time 60 -X POST -H %s %s -H 'content-type: application/json' --data-binary %s %s",
+        F.q("Authorization: Bearer " .. tostring(F.token)), session and "-H " .. F.q("Mcp-Session-Id: " .. session) or "",
+        F.q(json.encode(m)), F.q(F.base .. "/mcp/code")))
+      local head, body = raw:match("^(.-)\r?\n\r?\n(.*)$")
+      local okj, v = pcall(json.decode, body or "")
+      return okj and v or body, (head or ""):match("[Mm]cp%-[Ss]ession%-[Ii]d: (%S+)")
+    end
+    local function hello()
+      return select(2, post({ jsonrpc = "2.0", id = 1, method = "initialize", params = { protocolVersion = "2025-06-18", capabilities = {} } }))
+    end
+    local one, two = hello(), hello()
+    ck(one and two and #one >= 32 and one ~= two, "initialize gives each client a session [" .. tostring(one) .. "]")
+    ck(select(2, post({ jsonrpc = "2.0", id = 2, method = "tools/list" }, one)) == nil, "...and no other reply does")
+    local function spin(session)
+      local v = post({ jsonrpc = "2.0", id = 5, method = "tools/call", params = { name = "exec", arguments = {
+        program = "local i = 0; while true do i = i + 1; tools.search('q' .. i) end", intent = "shared token", wait_ms = 0 } } }, session)
+      return type(v) == "table" and v.result and v.result.structuredContent and v.result.structuredContent.run_id
+    end
+    local function state(run)
+      local _, v = F.http("GET", "/runs/" .. tostring(run)); return type(v) == "table" and v.run and v.run.status
+    end
+    local r1, r2 = spin(one), spin(two)
+    post({ jsonrpc = "2.0", method = "notifications/cancelled", params = { requestId = 5 } }, one)
+    eq(state(r1), "cancelled", "a cancel stops its own client's run")
+    eq(state(r2), "running", "and not the other's of the same number")
+    F.http("POST", "/runs/" .. tostring(r2) .. "/cancel", {})
+    eq((F.http("DELETE", "/mcp/code")), 405, "a session is not ended by its client")
+  end
   -- BBONE-175: the same runs over /runs, and their events on GET /events
   do
     local ev = root .. "/runs.sse"

@@ -219,7 +219,8 @@ at a time, because the worker waits for each answer.
   collects it. `run_timeout_ms` is wall clock from `exec`.
 - `notifications/cancelled` naming an `exec` request cancels that run, even
   after its reply went or while the reply is still held. Naming a `wait`
-  that is in flight, it ends that wait at once and the run goes on.
+  that is in flight, it ends that wait at once and the run goes on (over HTTP
+  the wait is answered when the run or its `wait_ms` ends).
 - **The caller.** Every run names who asked for it: `caller` in each reply, in
   each `show_required_actions` entry, on its OTLP span, and as the `account` of
   every invocation log row the run writes. On serve it comes from the bearer,
@@ -230,7 +231,12 @@ at a time, because the worker waits for each answer.
   serve's own token and a stdio server act for the local principal; start a
   stdio server with `BOGGART_PRINCIPAL=agent:<name>` to give that client an
   identity of its own. On serve, run ids are not used again after a restart,
-  and a `notifications/cancelled` reaches only its own caller's requests.
+  and a `notifications/cancelled` reaches only its own client's requests: the
+  same caller, the same token and the same `Mcp-Session-Id`, the header
+  `initialize` answers with, which a client sends back with every request.
+  Clients that share a token and send no session may use the same request id at
+  the same time. A cancel for such an id stops nothing; `cancel` with the
+  `run_id` does. `DELETE` on the endpoint is 405: a session holds nothing else.
 - serve offers code mode on `POST /mcp/code` (below).
 
 ## 3. `POST /mcp` on `boggart serve` (BTEAM-58)

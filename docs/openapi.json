@@ -1691,6 +1691,28 @@
       }
     },
     "/mcp": {
+      "delete": {
+        "operationId": "delete_mcp",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "MCP: a session is not ended by its client (405, as the transport allows)",
+        "tags": [
+          "mcp"
+        ]
+      },
       "get": {
         "operationId": "get_mcp",
         "responses": {
@@ -1776,6 +1798,28 @@
       }
     },
     "/mcp/code": {
+      "delete": {
+        "operationId": "delete_mcp_code",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "MCP: a session is not ended by its client (405, as the transport allows)",
+        "tags": [
+          "mcp"
+        ]
+      },
       "post": {
         "operationId": "post_mcp_code",
         "responses": {

@@ -19,6 +19,8 @@
 --   shapes    a failed run's error.data.result_shapes has the keys and types
 --             of what its tool calls returned, never the values (BBONE-128)
 --   cancelled notifications/cancelled on an exec request cancels its run (BBONE-125)
+--   shared    over HTTP, a cancel from one of two clients that share a token
+--             never stops the other's run
 --   profile   --profile code is the code-mode surface; an unknown one is refused
 --   stdio     over a pipe, a run goes on between calls (BBONE-124), and a
 --             notifications/cancelled reaches an exec while it holds its reply
@@ -292,6 +294,80 @@ do
   ok(w.error and tostring(w.error.message):find("user stopped it", 1, true), "cancelled: with the reason")
   S.dispatch({ jsonrpc = "2.0", method = "notifications/cancelled", params = { requestId = "never-sent" } }, ctx)
   ok(true, "cancelled: an unknown request id is ignored")
+end
+
+-- shared token -----------------------------------------------------------------
+-- Two clients of one serve, each counting its requests from 1. serve sets the
+-- caller and the session on the context for each request (lua/control.lua).
+do
+  local h = S.context({ code_mode = true, config_allow = false, transport = "http" })
+  local SLOW = "return tools.call('_sleep', { ms = 60000 })"
+  local function as(who, msg)
+    h.caller, h.client_session = { principal = who.principal, token = who.token }, who.session
+    msg.jsonrpc = "2.0"
+    return S.dispatch(msg, h)
+  end
+  local function exec(who, id)
+    local r = as(who, { id = id, method = "tools/call", params = { name = "exec",
+      arguments = { program = SLOW, intent = "shared", wait_ms = 0 } } })
+    return r.result.structuredContent.run_id
+  end
+  local function cancel(who, id) as(who, { method = "notifications/cancelled", params = { requestId = id } }) end
+  local function status(run) return h.code.runs[run].status end
+  local function stop(who, run)
+    as(who, { id = "stop " .. run, method = "tools/call", params = { name = "cancel", arguments = { run_id = run } } })
+  end
+
+  local a, b = { token = "tok_1", session = "aaaa" }, { token = "tok_1", session = "bbbb" }
+  local ra, rb = exec(a, 5), exec(b, 5)
+  cancel(a, 5)
+  eq(status(ra), "cancelled", "shared: a client's cancel stops its own run")
+  eq(status(rb), "running", "shared: and not the one another session started under that id")
+  cancel(b, 5)
+  eq(status(rb), "cancelled", "shared: which its own client can still stop")
+
+  -- two tokens of one principal
+  local p, r = { principal = "agent:x", token = "tok_1" }, { principal = "agent:x", token = "tok_2" }
+  local rp, rr = exec(p, 6), exec(r, 6)
+  cancel(p, 6)
+  eq(status(rp) .. " " .. status(rr), "cancelled running", "shared: a principal's tokens are two clients")
+  stop(r, rr)
+
+  -- no session to tell them apart: the id names nobody, the run id still does
+  local n, m = { token = "tok_3" }, { token = "tok_3" }
+  local rn = exec(n, 7)
+  cancel(n, 7)
+  eq(status(rn), "cancelled", "shared: a client that sends no session cancels its request")
+  local r1, r2 = exec(n, 8), exec(m, 8)
+  cancel(n, 8)
+  eq(status(r1) .. " " .. status(r2), "running running", "shared: an id two of them use stops neither run")
+  stop(n, r1)
+  eq(status(r1) .. " " .. status(r2), "cancelled running", "shared: cancel with a run id stops that one")
+  cancel(n, 8)
+  eq(status(r2), "running", "shared: a cancel that comes late does not reach the other")
+  stop(m, r2)
+  -- another's wait under the id, held off the loop
+  local r3, r4 = exec(n, 9), exec(m, 10)
+  local msg = { id = 9, method = "tools/call", params = { name = "wait", arguments = { run_id = r4, wait_ms = 30000 } } }
+  local held, sent = as(m, msg), nil
+  ok(require("mcpcode").http_hold(h, msg, held, function(x) sent = x end), "shared: a wait is held")
+  cancel(m, 9)
+  eq(status(r3), "running", "shared: giving up a wait does not stop the run of that number")
+  stop(m, r4)
+  ok(sent ~= nil and next(h.code.held_waits) == nil, "shared: the wait is answered and forgotten")
+  cancel(n, 9)
+  eq(status(r3), "cancelled", "shared: and the exec can be cancelled again")
+  -- a session header that is no session counts as none
+  local odd = exec({ token = "tok_4", session = ("x"):rep(5000) }, 11)
+  cancel({ token = "tok_4" }, 11)
+  eq(status(odd), "cancelled", "shared: a header out of bounds is ignored")
+  -- the record of ids goes with the runs
+  h.code.runs, h.code.order = {}, {}
+  local last = exec(n, 12)
+  local left = 0
+  for _ in pairs(h.code.by_request) do left = left + 1 end
+  eq(left, 1, "shared: ids are forgotten with their runs")
+  stop(n, last)
 end
 
 -- profile ---------------------------------------------------------------------

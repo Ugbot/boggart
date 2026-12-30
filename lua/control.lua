@@ -1307,6 +1307,7 @@ end
 -- One code-mode POST: answered at once, or held while its run goes on.
 local function mcp_code_post(req, ctx)
   ctx.caller = require("approvals").decider(req)   -- whose run an exec starts (lua/mcpcode.lua)
+  ctx.client_session = req.headers and req.headers["mcp-session-id"] or nil   -- and which of their clients asks
   -- a client in a server pane works where it was started, not where we were
   local pane = M.panes and M.panes.code:of(req.token_id)
   ctx.workspace = pane and pane.cwd or nil
@@ -1319,12 +1320,20 @@ local function mcp_code_post(req, ctx)
       pcall(reply.send, reply, 200, json.encode(held), { content_type = "application/json" })
     end) then return "defer" end
   end
-  return 200, json.encode(r), { content_type = "application/json" }
+  local hd = { content_type = "application/json" }
+  if type(r.result) == "table" and r.result.protocolVersion then hd.mcp_session_id = serve.token(16) end   -- initialize
+  return 200, json.encode(r), hd
 end
 
 M.route("POST", "/mcp/code", function(req)
   return mcp_code_post(req, mcp_code_context())
 end, "MCP code mode (Streamable HTTP): exec, wait, cancel, end_task, show_required_actions")
+
+for _, path in ipairs({ "/mcp/code", "/mcp" }) do
+  M.route("DELETE", path, function()
+    return err(405, "an MCP session here holds nothing to end; a run ends with end_task or cancel")
+  end, "MCP: a session is not ended by its client (405, as the transport allows)")
+end
 
 -- those runs, listed, read and stopped: GET /runs, GET /runs/:id,
 -- POST /runs/:id/cancel (BBONE-175)

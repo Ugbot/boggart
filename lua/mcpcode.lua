@@ -137,7 +137,7 @@ local function state(ctx)
   -- stdio server has one client, which knows when it ended.
   ctx.code = ctx.code or { tag = ctx.transport == "http" and require("evidence").id("t"):sub(3, 10) .. "-" or "",
                            runs = {}, order = {}, seq = 0, tasks = 0, task_log = {},
-                           by_request = {}, interrupted = {} }
+                           by_request = {}, interrupted = {}, held_waits = {} }
   return ctx.code
 end
 
@@ -324,10 +324,30 @@ local function caller_of(ctx)
 end
 
 -- JSON-RPC ids are numbers or strings; 5 and "5" are different requests, and
--- so is the 5 of another caller.
+-- so is the 5 of another client. Over HTTP a client is its caller, its token
+-- and the session it was given at initialize: two that share a token count
+-- their requests from the same number.
 local function request_key(ctx, id)
   if id == nil then return nil end
-  return caller_of(ctx).id .. " " .. type(id) .. ":" .. tostring(id)
+  local by, s = caller_of(ctx), ctx.client_session
+  if type(s) ~= "string" or #s > 128 or not s:find("^[\33-\126]+$") then s = "-" end
+  return table.concat({ by.id, tostring(by.token), s, type(id) .. ":" .. tostring(id) }, " ")
+end
+
+-- by_request[key] is the runs that exec requests under this id started. One is
+-- the rule. A client that sends no session (the newer protocol has none) can
+-- share its ids with another, so over HTTP an id stays with every run that was
+-- under way, or had just ended, when it came again: a cancel for it then names
+-- nobody (M.cancel_request).
+M.SHARED_ID_MS = 60000
+local function note_request(ctx, st, key, run)
+  local ids = {}
+  for _, id in ipairs(ctx.transport == "http" and st.by_request[key] or {}) do
+    local r = st.runs[id]
+    if r and (not terminal(r) or now_ms() - (r.ended_ms or 0) < M.SHARED_ID_MS) then ids[#ids + 1] = id end
+  end
+  ids[#ids + 1] = run.id
+  st.by_request[key] = ids
 end
 
 -- Forget the oldest finished runs past KEEP_DONE, so a long session's memory
@@ -359,8 +379,10 @@ local function trim(st)
   for task_id in pairs(st.task_log) do
     if not live[task_id] then st.task_log[task_id] = nil end
   end
-  for k, id in pairs(st.by_request) do
-    if not st.runs[id] then st.by_request[k] = nil end
+  for k, ids in pairs(st.by_request) do
+    local known = false
+    for _, id in ipairs(ids) do known = known or st.runs[id] ~= nil end
+    if not known then st.by_request[k] = nil end
   end
 end
 
@@ -674,7 +696,7 @@ local exec = {
     local st = state(ctx)
     local run = start(ctx, st, a)
     local key = request_key(ctx, env.request_id)
-    if key then st.by_request[key] = run.id end
+    if key then note_request(ctx, st, key, run) end
     -- On serve's loop the run is an actor the loop already turns, and the
     -- reply is held off the loop instead (M.http_hold).
     if not env.inline then pump(st, run, clamp(a.wait_ms, 0, M.MAX_WAIT_MS, M.DEFAULT_WAIT_MS), key) end
@@ -827,7 +849,8 @@ M.TOOLS = { exec, wait, cancel, end_task, show_required_actions }
 -- notifications/cancelled (BBONE-125). The request it names is an exec (its
 -- run is cancelled, whether the reply already went or is still being held)
 -- or a wait still in flight (that wait answers now; the run goes on). An id
--- this server never saw is ignored, as the protocol asks.
+-- this server never saw is ignored, as the protocol asks, and so is one that
+-- two clients are using: `cancel` with the run's own id stops the right one.
 function M.cancel_request(ctx, request_id, reason)
   local st = ctx.code
   local key = request_key(ctx, request_id)
@@ -835,7 +858,9 @@ function M.cancel_request(ctx, request_id, reason)
   -- only pump reads this, and serve holds a reply off the loop instead: kept
   -- there it would grow by one for every id a client cares to name
   if ctx.transport ~= "http" then st.interrupted[key] = true end
-  local run = st.runs[st.by_request[key] or ""]
+  local ids = st.by_request[key]
+  if not ids or #ids ~= 1 or st.held_waits[key] then return false end
+  local run = st.runs[ids[1]]
   if not run then return false end
   return stop(run, "cancelled", { kind = "cancelled", status = 499,
     message = "cancelled by the client (notifications/cancelled" .. (type(reason) == "string" and reason ~= ""
@@ -888,9 +913,15 @@ function M.http_hold(ctx, msg, r, send)
   if terminal(run) then refresh(); return false end
   local uv = require("uv")
   local sub, parked, timer, sent = nil, nil, nil, false
+  local wkey = name == "wait" and request_key(ctx, msg.id) or nil
+  if wkey then st.held_waits[wkey] = (st.held_waits[wkey] or 0) + 1 end
   local function finish()
     if sent then return end
     sent = true
+    if wkey then
+      local left = st.held_waits[wkey] - 1
+      st.held_waits[wkey] = left > 0 and left or nil
+    end
     if parked then pcall(bog.events.off, parked); parked = nil end
     if sub then pcall(bog.events.off, sub); sub = nil end
     if timer then pcall(uv.timer_stop, timer); pcall(uv.close, timer); timer = nil end

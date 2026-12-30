@@ -69,7 +69,8 @@
  * The handler is called as handler(req) and returns either
  *   status:number, body:string, headers:table   -- an ordinary response
  *     (headers: content_type, and optionally location, cache_control,
- *     content_type_options; a value holding CR or LF is dropped)
+ *     content_type_options, mcp_session_id; a value holding CR or LF is
+ *     dropped)
  * or the string "stream"                        -- keep it open as SSE
  * or the string "defer"                         -- answer later (below)
  * or "websocket", fn                            -- RFC 6455 upgrade (below)
@@ -1149,7 +1150,8 @@ static void handle_request(Conn *c, Req *r) {
      * CR or LF would split the response, so it is dropped, not sanitised. */
     static const struct { const char *field, *name; } allowed[] = {
       { "location", "Location" }, { "cache_control", "Cache-Control" },
-      { "content_type_options", "X-Content-Type-Options" } };
+      { "content_type_options", "X-Content-Type-Options" },
+      { "mcp_session_id", "Mcp-Session-Id" } };
     size_t used = 0;
     for (size_t i = 0; i < sizeof allowed / sizeof allowed[0]; i++) {
       lua_getfield(L, -1, allowed[i].field);
