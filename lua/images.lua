@@ -112,7 +112,7 @@ function M.gc(max, keep)
         files[#files + 1] = { name = name, path = path, mtime = mtime or 0, size = size or 0 }
         res.bytes = res.bytes + (size or 0)
       end
-    elseif #name == 68 and name:match("^%x+%.tmp$") then
+    elseif #(name:match("^(%x+)%.[%d%.]*tmp$") or "") == 64 then
       local kind, mtime = sys.stat(path)
       if kind == "file" and now - (mtime or now) >= M.TMP_STALE_S then os.remove(path) end
     end
@@ -159,8 +159,11 @@ local function claim_fresh(sha)
 end
 
 -- store(bytes) -> sha, media_type | nil, code, why: the bytes in the store,
--- with no claim to them (pack keeps a transcript's own images this way)
-local function store(data)
+-- with no claim to them (pack keeps a transcript's own images this way).
+-- may_yield: the caller lets other actors run while the file is written, so
+-- the write goes to the threadpool when there is an actor to wait in.
+local store_seq = 0
+local function store(data, may_yield)
   if type(data) ~= "string" then return nil, "validation", "no image bytes" end
   if #data > M.MAX then return nil, "too_large", "image is over 5 MB (" .. #data .. " bytes)" end
   local mt = M.media_type(data)
@@ -172,10 +175,14 @@ local function store(data)
   pcall(sys.chmod, dir, 448)   -- 0700, by a syscall: this runs on the serve loop
   local path = dir .. "/" .. sha
   if sys.stat(path) ~= "file" then
-    local f = io.open(path .. ".tmp", "wb")
-    if not f then return nil, "capability", "cannot write " .. path end
-    f:write(data); f:close()
-    os.rename(path .. ".tmp", path)
+    -- a name of its own: two actors may be writing the same image
+    store_seq = store_seq + 1
+    local tmp = path .. "." .. require("uv").os_getpid() .. "." .. store_seq .. ".tmp"
+    local function write() return sys.work("write_file", tmp, data) end
+    local okw
+    if may_yield then okw = write() else okw = require("work").atomic(write) end
+    if not okw then os.remove(tmp); return nil, "capability", "cannot write " .. path end
+    os.rename(tmp, path)
     -- the store only grows here, so this is where it is held to its cap
     pcall(M.gc, M.store_max(), sha)
   else
@@ -184,10 +191,10 @@ local function store(data)
   return sha, mt
 end
 
--- put(bytes) -> sha, media_type | nil, code, why. The next marker naming the
--- sha may be claimed by whichever session it reaches first.
-function M.put(data)
-  local sha, mt, why = store(data)
+-- put(bytes, may_yield?) -> sha, media_type | nil, code, why. The next marker
+-- naming the sha may be claimed by whichever session it reaches first.
+function M.put(data, may_yield)
+  local sha, mt, why = store(data, may_yield)
   if sha then mark_fresh(sha) end
   return sha, mt, why
 end

@@ -120,9 +120,13 @@ function M.store_at(dir, items, parent)
     seq = seq + 1
     local fname = string.format("%d-%d-%s", os.time(), seq, it.name)
     local path = dir .. "/" .. fname
-    local f, why = io.open(path, "wb")
-    if not f then return nil, "cannot write " .. path .. ": " .. tostring(why) end
-    f:write(it.data); f:close()
+    -- on the threadpool from a scheduler actor (lua/work.lua), so a large file
+    -- on a slow disk does not hold the serve loop; inline anywhere else
+    local okw, why = sys.work("write_file", path, it.data)
+    if not okw then
+      M.remove(out); os.remove(path)
+      return nil, "cannot write " .. tostring(why)
+    end
     local kind = M.image_type(it.data) and "image" or (is_text(it.data) and "text" or "binary")
     out[#out + 1] = { name = it.name, path = path, bytes = #it.data, kind = kind,
       media_type = M.image_type(it.data), data = it.data }
@@ -141,7 +145,7 @@ function M.text(prompt, stored, room, heading)
     if a.kind == "image" then
       -- under 5 MB it rides on this message as an image block (BBENCH-29)
       local I = require("images")
-      local sha, mt = I.put(a.data)
+      local sha, mt = I.put(a.data, true)
       parts[#parts + 1] = head .. ": an image (" .. a.media_type .. ")"
         .. (sha and ("\n" .. I.marker(sha, mt, a.bytes)) or "; read it to see it")
     elseif a.kind == "binary" then

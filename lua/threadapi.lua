@@ -2109,56 +2109,67 @@ local function routes(C)
       local okr, rcode, rwhy = require("threadrefs").check(text, row.id)
       if not okr then return err(rcode == "not_found" and 404 or 400, rcode, rwhy) end
     end
-    -- files on the prompt (BMUX-219): stored under the thread, named to the model
-    local stored
-    if b.attachments ~= nil then
-      if type(text) ~= "string" then return err(400, "bad_request", "a prompt needs a non-empty `text`") end
-      local A = require("threadattach")
-      local items, st, code, why = A.check(b.attachments)
-      if not items then return err(st, code, why) end
-      if #items > 0 then
-        if not text:find("%S") then text = "See the attached files." end
-        local saved, swhy = A.store(row.id, items)
-        if not saved then return err(500, "internal", swhy) end
-        stored = saved
-        text = A.text(text, saved, M.TEXT_MAX - #text)
-        record(row.id, "thread:attachments", { thread_id = row.id, attachments = A.views(saved) })
-      end
-    end
-    if delivery and active[row.id] then
-      -- a follow-up while a turn is active (BMUX-196)
-      if type(text) ~= "string" or not text:find("%S") then
-        return err(400, "bad_request", "a prompt needs a non-empty `text`")
-      end
-      if #text > M.TEXT_MAX then return err(413, "too_large", "prompt too large") end
-      if K().is_child(row) then
-        return err(409, "child_thread", "thread " .. row.id .. " is a child; its parent's turn drives it")
-      end
-      local approvals = b.approvals or "park"
-      if approvals ~= "park" and approvals ~= "headless" then
-        return err(400, "bad_request", "`approvals` must be park or headless")
-      end
-      if delivery == "steer" then
-        local okS = steer(row, text)
-        if okS then
-          return ok({ accepted = true, delivery = "steer", thread_id = row.id, turn = turn_view(active[row.id]) }, 202)
+    local function send(stored)
+      if delivery and active[row.id] then
+        -- a follow-up while a turn is active (BMUX-196)
+        if type(text) ~= "string" or not text:find("%S") then
+          return err(400, "bad_request", "a prompt needs a non-empty `text`")
         end
-        -- the turn is still queued: nothing to steer yet, so it waits its turn
+        if #text > M.TEXT_MAX then return err(413, "too_large", "prompt too large") end
+        if K().is_child(row) then
+          return err(409, "child_thread", "thread " .. row.id .. " is a child; its parent's turn drives it")
+        end
+        local approvals = b.approvals or "park"
+        if approvals ~= "park" and approvals ~= "headless" then
+          return err(400, "bad_request", "`approvals` must be park or headless")
+        end
+        if delivery == "steer" then
+          local okS = steer(row, text)
+          if okS then
+            return ok({ accepted = true, delivery = "steer", thread_id = row.id, turn = turn_view(active[row.id]) }, 202)
+          end
+          -- the turn is still queued: nothing to steer yet, so it waits its turn
+        end
+        local it = fu_push(row.id, text, approvals)
+        if not it then return err(429, "queue_full", "thread " .. row.id .. " already holds " .. M.QUEUE_MAX .. " follow-ups") end
+        return ok({ accepted = true, delivery = "queue", thread_id = row.id, item = fu_view(it),
+          queue = arr(fu_list(row.id)) }, 202)
       end
-      local it = fu_push(row.id, text, approvals)
-      if not it then return err(429, "queue_full", "thread " .. row.id .. " already holds " .. M.QUEUE_MAX .. " follow-ups") end
-      return ok({ accepted = true, delivery = "queue", thread_id = row.id, item = fu_view(it),
-        queue = arr(fu_list(row.id)) }, 202)
-    end
-    local st2, body2, h2 = M.prompt_thread(row, text, { approvals = b.approvals })
-    if stored and st2 == 202 and type(body2) == "string" then
-      local okd, dec = pcall(json.decode, body2)
-      if okd and type(dec) == "table" then
-        dec.attachments = require("threadattach").views(stored)
-        body2 = json.encode(dec)
+      local st2, body2, h2 = M.prompt_thread(row, text, { approvals = b.approvals })
+      if stored and st2 == 202 and type(body2) == "string" then
+        local okd, dec = pcall(json.decode, body2)
+        if okd and type(dec) == "table" then
+          dec.attachments = require("threadattach").views(stored)
+          body2 = json.encode(dec)
+        end
       end
+      return st2, body2, h2
     end
-    return st2, body2, h2
+    if b.attachments == nil then return send() end
+    -- files on the prompt (BMUX-219): stored under the thread, named to the model
+    if type(text) ~= "string" then return err(400, "bad_request", "a prompt needs a non-empty `text`") end
+    local A = require("threadattach")
+    local items, st, code, why = A.check(b.attachments)
+    if not items then return err(st, code, why) end
+    if #items == 0 then return send() end
+    if not text:find("%S") then text = "See the attached files." end
+    -- up to 5 MB goes to disk, so the route waits for it off the loop (BMUX-300)
+    return offloop(req, "prompt", function()
+      local saved, swhy = A.store(row.id, items)
+      if not saved then return err(500, "internal", swhy) end
+      text = A.text(text, saved, M.TEXT_MAX - #text)
+      -- the thread as it is now: other requests ran while the files were written
+      local cur, n1, n2, n3 = load(raw)
+      if not cur then A.remove(saved); return n1, n2, n3 end
+      row = cur
+      local s1, b1, h1 = send(saved)
+      if s1 == 202 then
+        record(row.id, "thread:attachments", { thread_id = row.id, attachments = A.views(saved) })
+      else
+        A.remove(saved)   -- a refused prompt keeps no files
+      end
+      return s1, b1, h1
+    end)
   end, "run a turn in the thread's worktree: {text, approvals?=park|headless, seed?, delivery?=queue|steer, "
     .. "attachments?=[{name, content|content_base64}]} -> 202 "
     .. "{turn}; 409 while one is active unless delivery is given: queue holds it for the next turn, steer folds "

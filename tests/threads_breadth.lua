@@ -130,6 +130,33 @@ local result_ok, err = xpcall(function()
   eq(crc, 0, "thread prompt --attach [" .. F.oneline(cout1) .. "]")
   idle(C.id)
   ck(request_with("GAMMA from the CLI") ~= nil, "the CLI's attachment reached the model")
+  -- a prompt that is refused keeps no files
+  local adir = bhome .. "/threads/" .. C.id .. "/attachments"
+  local kept = #(sys.listdir(adir) or {})
+  s = F.http("POST", "/threads/" .. C.id .. "/prompt", { text = "no", approvals = "sometimes",
+    attachments = { { name = "refused.txt", content = "never sent" } } })
+  eq(s, 400, "a prompt with attachments and a bad `approvals` is 400")
+  eq(#(sys.listdir(adir) or {}), kept, "and its file is not kept")
+  -- the files are written on the threadpool: other actors run meanwhile (BMUX-300)
+  local wout, wcode = F.eval([[
+    local sched = require("sched")
+    local A, I = require("threadattach"), require("images")
+    local png = require("b64").decode("]] .. b64 .. [[")
+    local order, stored, text = {}, nil, nil
+    sched.add("t:store", coroutine.create(function()
+      stored = assert(A.store_at((bog.userdir or ".") .. "/att", { { name = "a.txt", data = ("x"):rep(1024 * 1024) } }))
+      order[#order + 1] = "stored"
+      text = A.text("look", { { name = "x.png", path = "/x.png", bytes = #png, kind = "image", media_type = "image/png", data = png } })
+      order[#order + 1] = "image"
+    end))
+    sched.add("t:other", coroutine.create(function()
+      order[#order + 1] = "other"; coroutine.yield(); order[#order + 1] = "other again"
+    end))
+    sched.run()
+    assert(order[1] == "other", "the other actor ran first: " .. table.concat(order, ", "))
+    assert(sys.stat(stored[1].path) == "file" and text:find("image/png", 1, true), "both were written")
+    print("off the loop ok")]])
+  ck(wcode == 0 and tostring(wout):find("off the loop ok", 1, true), "attachments are written off the loop [" .. F.oneline(wout) .. "]")
   local many = {}
   for i = 1, 9 do many[i] = { name = "f" .. i .. ".txt", content = "x" } end
   s = F.http("POST", "/threads/" .. C.id .. "/prompt", { text = "many", attachments = many })
