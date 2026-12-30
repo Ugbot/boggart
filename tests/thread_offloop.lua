@@ -66,22 +66,23 @@ local function start_request(method, path, body)
   end
   args[#args + 1] = "http://localhost" .. path
   local pipe = uv.new_pipe(false)
-  local code_text, done = "", false
-  local h = uv.spawn("curl", { args = args, stdio = { nil, pipe, nil } }, function()
-    done = true
-  end)
+  local code_text, exited, eof = "", false, false
+  -- over when curl has gone and what it printed is all read, in either order
+  local function done() return exited and eof end
+  local h = uv.spawn("curl", { args = args, stdio = { nil, pipe, nil } }, function() exited = true end)
   assert(h, "curl did not start")
   children[#children + 1] = h
-  uv.read_start(pipe, function(_, data) if data then code_text = code_text .. data end end)
+  uv.read_start(pipe, function(_, data)
+    if data then code_text = code_text .. data else eof = true end
+  end)
   return function(limit_ms)
-    drive(limit_ms or 60000, function() return done end)
+    drive(limit_ms or 60000, done)
     pcall(uv.read_stop, pipe); pcall(uv.close, pipe)
-    drive(200, function() return false end)
     local text = F.read(out) or ""
     os.remove(out)
     local okj, dec = pcall(json.decode, text)
     return tonumber(code_text), okj and dec or text
-  end, function() return done end
+  end, done
 end
 local function request(method, path, body, limit_ms)
   return (start_request(method, path, body))(limit_ms)
