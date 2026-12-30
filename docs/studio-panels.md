@@ -1,6 +1,7 @@
 # boggart-studio -- panels, splits and terminals
 
-**Status: design, drafted 2026-09-05.** A spec, not an implementation. It builds
+**Status: design, drafted 2026-09-05, and largely built since.** Sections marked
+"Built" describe the code; the rest is the design as it was written. It builds
 on the layout code that already ships (`studio/data/core/rootview.lua`,
 `studio/data/core/commands/root.lua`, `studio/data/shell/`) and names the real
 API rather than inventing one.

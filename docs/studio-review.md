@@ -1,5 +1,10 @@
 # boggart-studio — review & improvement backlog
 
+**Historical: a review from before the shell became the window.** The
+AGENT / EDIT / FLEET / BMUX shell is now the default, `BOGGART_STUDIO_SHELL` and
+`core/workspaces.lua` no longer exist, and most of the starred items are fixed.
+File and line numbers are those of the review.
+
 A full review pass over boggart-studio (SDL/C host + lite-xl-derived Lua UI + the
 agent surfaces), grounded in the source. Findings are ranked; each is written to
 be actionable. Effort = S/M/L, Impact = High/Med/Low. Tickets are opened for the
