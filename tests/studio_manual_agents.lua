@@ -104,11 +104,14 @@ local ok,err=xpcall(function()
     repeat frame();if check()then return end until system.get_time()>deadline
     error('manual agent deadline')
   end
+  -- A shell with no line editor (dash) prints its prompt after what was typed
+  -- ahead of it, so a command's output can start on the prompt's own line.
   local function line(view,wanted)
     view:sync(true)
     for y=1,view.history_rows+view.rows do
       local text={};for _,cell in ipairs(view:visible_row(y).cells)do text[#text+1]=cell.text end
-      if table.concat(text):gsub('%s+$','')==wanted then return true end
+      local shown=table.concat(text):gsub('%s+$','')
+      if shown==wanted or shown=='$ '..wanted then return true end
     end
   end
   local function named(name)
