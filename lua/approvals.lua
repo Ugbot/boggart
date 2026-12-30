@@ -289,7 +289,9 @@ local function fleet_items()
     if type(rec.request) == "table" and rec.request.id ~= nil and not ENDED[rec.state] then
       local id = fleet_id(rec)
       out[id] = { rec = rec, item = {
-        id = id, source = "fleet", thread_id = nn(thread_of_session(rec.session_id)),
+        id = id, source = "fleet",
+        -- the thread it was launched on until (and unless) its session names one
+        thread_id = nn(thread_of_session(rec.session_id) or rec.thread_id),
         agent_id = rec.id, agent = rec.name, tool = rec.request.name, summary = rec.request.summary,
         diff = type(rec.request.diff) == "table" and rec.request.diff or json.null,
         why = json.null, created = rec.request.created or rec.reported_at or json.null,

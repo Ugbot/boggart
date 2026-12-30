@@ -58,8 +58,8 @@ ask parked in the serve that answers it; elsewhere they are refused the same way
   `ok: false` and the reason.
 - `source: "fleet"`: a Fleet agent (`fleet.lua` roster, bmux-launched agents
   included) waiting for approval. The decision goes to the agent's own
-  `approve` capability; `thread_id` is set when the agent's session belongs to
-  a thread. A structured Claude Code row (`POST /fleet/launch` with
+  `approve` capability; `thread_id` is the thread the agent's session belongs
+  to, or the one it was launched on while it has reported no session. A structured Claude Code row (`POST /fleet/launch` with
   `structured: true`, BMUX-334) runs with `--permission-prompt-tool stdio`:
   each tool call its permission mode does not already allow is listed here,
   oldest first, with the edit's hunk in `diff` for Edit/Write/MultiEdit, and

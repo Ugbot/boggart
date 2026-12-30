@@ -68,6 +68,18 @@ local ok,why=xpcall(function()
     ck(serve_item.id~=fleet_item.id,'distinct ids')
     eq(serve_item.thread_id,'t_aaaa','the serve ask carries its thread')
     eq(fleet_item.thread_id,json.null,'the fleet agent has no thread (no session)')
+    -- launched on a thread, its session not reported yet (BMUX-352)
+    local A=require 'approvals'
+    local function fleet_thread()for _,it in ipairs(A.list())do if it.id==fleet_item.id then return it.thread_id end end end
+    agent.thread_id='thr-launched'
+    eq(fleet_thread(),'thr-launched','an agent launched on a thread shows it before it reports a session')
+    local ta=require 'threadapi';local of=ta.thread_of_session
+    ta.thread_of_session=function(sid)if sid=='sess-9' then return 'thr-session' end;return of(sid)end
+    agent.session_id='sess-9'
+    eq(fleet_thread(),'thr-session','its session says which once reported')
+    agent.session_id='sess-unknown'
+    eq(fleet_thread(),'thr-launched','a session no thread has leaves the one it was launched on')
+    ta.thread_of_session=of;agent.thread_id,agent.session_id=nil,nil
     ck(serve_item.thread_id~=fleet_item.thread_id,'distinct thread ids')
     eq(fleet_item.agent_id,agent.id,'the fleet item names its agent')
     eq(serve_item.tool,'write','tool');eq(fleet_item.tool,'write','fleet tool')
