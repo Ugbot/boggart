@@ -526,7 +526,10 @@ local function start_local(o)
     pcall(uv.fs_rmdir, dir)
     return nil, "could not start the in-process serve: " .. tostring(url)
   end
-  local loop = require("serveloop").start({ control = control, actor = "serve:cli" })
+  -- the user's MCP servers are for turns: connected before the first one, not
+  -- for a list or a diff (BMUX-354)
+  local loop = require("serveloop").start({ control = control, actor = "serve:cli",
+    before_first_turn = bog.mode == "thread" and function() bog.try(bog.mcphost.load) end or nil })
   local conn = new_conn({ socket = sock, where = "in-process", in_process = true })
   conn.close = function()
     loop:stop("shutdown")

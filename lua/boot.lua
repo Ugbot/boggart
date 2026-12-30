@@ -2196,7 +2196,9 @@ end
 -- else, so a CI step's processes are exactly the manifest's. `boggart
 -- export` only reads the server configuration; it connects nothing.
 -- An extension mode is scripted unless it registered with mcp = true.
-local SCRIPTED_MCP = { tracker = true, story = true, models = true, config = true, mcpconfig = true,
+-- `boggart thread` is a client; when it runs a turn itself it loads them then
+-- (threadcli.start_local).
+local SCRIPTED_MCP = { tracker = true, thread = true, story = true, models = true, config = true, mcpconfig = true,
   extension = not (bog.extension_mode and bog.modes.get(bog.extension_mode).mcp) }
 if bog.mode ~= "eval" and bog.mode ~= "embedded" and bog.mode ~= "bmux" and bog.mode ~= "mcp"
    and bog.mode ~= "ssh" and bog.mode ~= "connect" and bog.mode ~= "servetokens" and bog.mode ~= "service"

@@ -94,7 +94,7 @@ write_file(root .. "/script.json", json.encode({
   { drip = { parts = { "safe \27]0;ow", "ned\7text \27[2", "Jdone\27[31m!\n", "tail \27[" }, gap = 0.3 } },
   { hang = true },                -- a turn left running, for 409 turn_active and cancel
 }))
-local srv = io.popen(string.format("python3 %q %q 170 %q",
+local srv = io.popen(string.format("python3 %q %q 1500 %q",
   cwd .. "/tests/fixtures/http/messages_server.py", root .. "/requests.jsonl", root .. "/script.json"), "r")
 local mport = tonumber(srv:read("l"))
 ck(mport ~= nil, "stand-in server started")
@@ -159,6 +159,14 @@ local result_ok, err = xpcall(function()
     "boggart --help lists the thread verb")
 
   -- ---- 1. in-process ----------------------------------------------------------------
+  -- BMUX-354: only a turn needs the user's MCP servers; no other verb loads them
+  sys.mkdir_p(root .. "/bh/lua")
+  local mcp_mark = root .. "/bh/mcp_loaded"
+  write_file(root .. "/bh/lua/mcp_servers.lua",
+    string.format("local f = io.open(%q, 'w'); if f then f:close() end\n"
+      .. "return { { name = 'clitools', command = 'python3', args = { %q } } }\n", mcp_mark, cwd .. "/tests/mock_mcp.py"))
+  cli("--help")
+  eq(sys.stat(mcp_mark), nil, "--help loads no MCP servers")
   rc, j, out = cli_json("list", LOCAL)
   eq(rc, 0, "in-process list")
   ck(out:find('"threads":[]', 1, true), "--json keeps an empty array as [] [" .. oneline(out) .. "]")
@@ -170,8 +178,12 @@ local result_ok, err = xpcall(function()
   ck(type(A.id) == "string" and A.id:match("^t_"), "new returns the thread")
   ck(type(A.diff) == "table" and A.diff.files == 0 and A.diff.added == 0, "a new thread has a zero diff at once")
   ck(A.repo == repo or A.repo == "/private" .. repo, "the repo defaults to the cwd [" .. tostring(A.repo) .. "]")
+  eq(sys.stat(mcp_mark), nil, "nor do list, show and new")
   rc, out, e = cli("prompt " .. A.id .. " write hello please", LOCAL)
   eq(rc, 0, "in-process prompt [" .. oneline(e) .. "]")
+  ck(sys.stat(mcp_mark) ~= nil, "a turn run in this process does")
+  ck((read_file(root .. "/requests.jsonl") or ""):find("mcp__clitools__", 1, true), "... and the model is offered their tools")
+  os.remove(root .. "/bh/lua/mcp_servers.lua")
   ck(out:find("made hello", 1, true), "the turn's text streams to stdout [" .. oneline(out) .. "]")
   ck(e:find("[tool] write", 1, true), "the tool call is shown on stderr")
   ck(not out:find("»", 1, true), "no REPL tool line in the CLI's stdout")

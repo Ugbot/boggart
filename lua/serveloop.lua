@@ -35,7 +35,8 @@ M.seconds = seconds
 
 -- start(opts) -> handle. opts.control: the control module (required).
 -- opts.triggers: the triggers module, for workflow occasions (serve mode);
--- without it serve:workflow occasions are not taken. opts.actor: the actor id
+-- without it serve:workflow occasions are not taken. opts.before_first_turn:
+-- called once, in the first job's actor, before it. opts.actor: the actor id
 -- (default "serve"). handle:stop() ends the loop the way SIGTERM and POST
 -- /shutdown do: a parked or running turn is cancelled, not waited on.
 -- handle.queue is the pending job list; handle:done() says the actor ended.
@@ -136,6 +137,8 @@ function M.start(opts)
         local turn_actor = "serve:turn:" .. tostring(job.id)
         bog.sched.add(turn_actor, coroutine.create(function()
           turn.okr, turn.res = bog.try(function()
+            local first = opts.before_first_turn
+            if first then opts.before_first_turn = nil; first() end
             if job.replay then return M.replay(job) end
             if job.workflow_job then
               local handle, why = assert(triggers and triggers.workflows, "this process runs no workflows"):execute(job.workflow_job)
