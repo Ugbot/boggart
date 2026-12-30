@@ -820,9 +820,15 @@ if SEP == "/" then
   local function killed_add(label, fn)
     local before = #(slurp(dd .. "/ran") or "")
     local path, branch = dd .. "/wt-" .. label, "boggart/" .. label
-    uv.os_setenv("BOGGART_GIT_TIMEOUT_S", "3")
-    local added, why = fn(path, branch)
-    uv.os_unsetenv("BOGGART_GIT_TIMEOUT_S")
+    local added, why
+    -- the deadline has to fall in the hook's sleep: on a busy machine git may
+    -- not have got that far in three seconds, so it is given longer
+    for _, limit in ipairs({ "3", "12", "40" }) do
+      uv.os_setenv("BOGGART_GIT_TIMEOUT_S", limit)
+      added, why = fn(path, branch)
+      uv.os_unsetenv("BOGGART_GIT_TIMEOUT_S")
+      if added or #(slurp(dd .. "/ran") or "") > before then break end
+    end
     ok(not added, label .. ": the add fails (" .. tostring(why) .. ")")
     ok(#(slurp(dd .. "/ran") or "") > before, label .. ": git had made the worktree by then")
     ok(sys.stat(path) == nil, label .. ": its directory is gone")
@@ -832,7 +838,7 @@ if SEP == "/" then
   killed_add("direct", function(p, b) return ship.worktree_open(R, p, "HEAD", b) end)
   killed_add("actor", function(p, b)
     local saved, res = ship.TIMEOUT_S, nil
-    ship.TIMEOUT_S = 3
+    ship.TIMEOUT_S = tonumber(uv.os_getenv("BOGGART_GIT_TIMEOUT_S"))
     sched.add("gitws-add", coroutine.create(function()
       res = table.pack(ship.offloop(ship.worktree_open, R, p, "HEAD", b))
     end))
