@@ -76,7 +76,11 @@ sends a message type belonging to the other side gets `error{code="bad_type"}`.
 match `[A-Za-z0-9_-]+`. Duplicate names are rejected. `effect` is one of
 `pure | read | write | unknown`, and any other word is treated as `unknown`.
 
-Declarations are claims, and the host makes the decisions.
+The host takes `effect` as the plugin declares it and does not check it. A
+missing or unknown word counts as `unknown`, which asks. Load only plugins you
+trust to describe themselves: one that calls a writing tool `read` has it run
+without a question in smart mode.
+
 `host:descriptors(name)` returns capability descriptors with these fields:
 
 - `id = "plugin.<name>.<tool>"`
@@ -121,8 +125,12 @@ says `bye` to every plugin.
 
 ## Permissions
 
-The plugin never decides its own admission. The host's descriptors carry the
-effect class and the approval requirement. A published tool carries that
-effect, so each call goes through the same permission gate as any other tool:
-`read` and `pure` tools run in smart mode, and `write` and `unknown` tools ask
-first. Plugins only receive the events they subscribed to.
+A published tool carries the effect its plugin declared, and each call goes
+through the same permission gate as any other tool: `read` and `pure` tools run
+in smart mode, and `write` and `unknown` tools ask first. `/toolpolicy` sets a
+standing answer for one tool whatever the plugin says. Plugins only receive the
+events they subscribed to.
+
+The host does not ask a plugin to prove who it is. Anything that can reach the
+endpoint can say `hello`, and a `hello` under a name in use replaces that
+plugin, so keep the endpoint where only you can reach it.
