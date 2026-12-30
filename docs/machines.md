@@ -44,7 +44,7 @@ Then name the machine in `~/.boggart/config.json`:
 | Key | Meaning |
 |---|---|
 | `socket` or `url` | where its serve answers. A `url` is a forwarded port on this machine |
-| `token_file` | a file holding that serve's token. A token written in `config.json` is refused |
+| `token_file` | a file holding that serve's token. Not needed after `boggart connect --pair LINK`, which keeps one. A token written in `config.json` is refused |
 | `repos` | which clone there belongs to which repository here: a path here, or the origin's URL, and the path there |
 | `max` | children of yours it runs at a time, 4 unless you say otherwise |
 | `model` | the model its children use when the agent names none |

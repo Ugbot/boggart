@@ -143,6 +143,8 @@ function M.open(m)
     if not f then return nil, "cannot read the token file " .. m.token_file end
     token = (f:read("l") or ""):match("^%s*(%S+)%s*$"); f:close()
     if not token then return nil, "the token file " .. m.token_file .. " holds no token" end
+  elseif m.tcp then
+    token = require("threadcli").url_token(m.tcp.host, m.tcp.port) -- from `boggart connect --pair`
   end
   return require("threadcli").new_conn({ socket = m.socket, tcp = m.tcp, token = token, where = m.name })
 end
