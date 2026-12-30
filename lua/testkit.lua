@@ -12,6 +12,16 @@
 -- callback. A case that never comes back fails when the file's time is up, by name.
 local uv = require("uv")
 
+-- time_left(limit, keep) -> seconds a runner's limit still allows, less the share of it
+-- (two seconds at least, of a limit that has them) kept to write a report in.
+-- TEST_ENDS_NS is when the runner stops this program: what starting it took is gone
+-- already, which on a busy machine is most of a short limit.
+local function time_left(limit, keep)
+  local ends = tonumber(os.getenv("TEST_ENDS_NS") or "")
+  local left = ends and (ends - uv.hrtime()) / 1e9 or limit
+  return math.max(0.05, math.min(limit, left) - math.max(limit * keep, math.min(2, limit / 4)))
+end
+
 local M = { MAX_SHOWN = 200 }
 
 -- A value as short text for a failure: keys in order, long ones cut.
@@ -178,7 +188,7 @@ function M.new()
     end
     -- of a runner's limit, some is kept to write the report in
     local limit = tonumber(os.getenv("TEST_TIMEOUT") or "")
-    limit = opts.timeout_s or limit and limit * 0.9 or require("testrun.dsl").SIZES[opts.size or "medium"]
+    limit = opts.timeout_s or limit and time_left(limit, 0.1) or require("testrun.dsl").SIZES[opts.size or "medium"]
     local ends = uv.hrtime() + limit * 1e9
     local list = {}
     for _, c in ipairs(cases) do
@@ -224,7 +234,7 @@ end
 function M.run_files(files, tags)
   local proc, junit, util = require("proc"), require("testrun.junit"), require("util")
   local base, results, bad = uv.os_environ(), {}, false
-  local ends = uv.hrtime() + (tonumber(base.TEST_TIMEOUT) or 300) * 0.95e9
+  local ends = uv.hrtime() + time_left(tonumber(base.TEST_TIMEOUT) or 300, 0.05) * 1e9
   local dir = assert(uv.fs_mkdtemp((base.TEST_TMPDIR or sys.tmpdir()):gsub("/+$", "") .. "/testkit-XXXXXX"))
   for i, file in ipairs(files) do
     local function add(r) r.file = file results[#results + 1] = r bad = bad or r.status == "fail" end
@@ -236,6 +246,7 @@ function M.run_files(files, tags)
     env.TESTKIT_TAGS = tags and #tags > 0 and table.concat(tags, ",") or nil
     local left = (ends - uv.hrtime()) / 1e9
     env.TEST_TIMEOUT = string.format("%.2f", left)
+    env.TEST_ENDS_NS = string.format("%d", math.floor(ends))   -- by the machine's monotonic clock
     if left <= 0 then add({ id = "(exit code)", status = "fail", message = "not run: the suite's time was over", ms = 0 })
     else
       local t0 = uv.hrtime()

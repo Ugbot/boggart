@@ -31,6 +31,7 @@ end
 uv.os_unsetenv("TEST_RANDOM_SEED")
 uv.os_unsetenv("TESTKIT_TAGS")
 uv.os_unsetenv("TEST_TIMEOUT")
+uv.os_unsetenv("TEST_ENDS_NS")
 
 -- ---- 1. checks ---------------------------------------------------------------------------------
 local loop = {}
@@ -127,6 +128,11 @@ end)
 sizes.small = small
 ok(code == 1 and has(by.hangs.message, "timed out after 0.") and has(by.hangs.message, "'await'"), "one that never comes back is named at its size's limit, with where it waits: " .. by.hangs.message)
 ok(has(by["spins politely"].message, "not run: the file's 0.6 s were over"), "and the rest of the file is not run: " .. by["spins politely"].message)
+uv.os_setenv("TEST_TIMEOUT", "20")
+uv.os_setenv("TEST_ENDS_NS", tostring(uv.hrtime() + 3000000000)) -- 17 of the 20 seconds went on starting
+code, by = kit(function(t) t.it("hangs", function() t.await(function() end) end) end)
+uv.os_unsetenv("TEST_TIMEOUT"); uv.os_unsetenv("TEST_ENDS_NS")
+ok(code == 1 and has(by.hangs.message, "timed out after ") and tonumber(by.hangs.message:match("timed out after ([%d.]+)")) <= 1, "a program that started late names it before the runner stops it: " .. tostring(by.hangs.message))
 
 -- ---- 4. insulate, order -------------------------------------------------------------------------------
 rawset(_G, "TESTKIT_G", "before")
@@ -181,7 +187,7 @@ if sys.caps().shell_kind ~= "cmd" then
   for _, x in ipairs(v.tests) do t[x.id] = x end
   local bad = t["tests/fixtures/testkit/fails.lua::a file: fails on purpose"]
   ok(bad and bad.status == "fail" and has(bad.message, "a sum: got 2, want 3"), "the verdict has the case and why: " .. json.encode(bad or v.tests))
-  v, s, why = run('suite "k" { adapter = "boggart", files = "tests/fixtures/testkit/hangs.lua", size = "small" }', { timeout_mult = 0.1 })
+  v, s, why = run('suite "k" { adapter = "boggart", files = "tests/fixtures/testkit/hangs.lua", size = "small" }', { timeout_mult = 0.25 })
   ok(v.status == "fail" and has(json.encode(v.tests), "waits for ever") and has(json.encode(v.tests), "timed out after"),
     "a case that hangs is named before the suite's time is up: " .. why .. json.encode(v.tests))
   v, s, why = run('suite "k" { adapter = "boggart", files = { "tests/fixtures/testkit/pl*.lua" } }')

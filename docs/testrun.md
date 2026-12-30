@@ -450,6 +450,7 @@ The environment is the one `testrun.env.build` gives (above), with the adapter's
 | `TEST_REPORT`, `XML_OUTPUT_FILE` | `<step>/report/junit.xml` |
 | `TEST_RANDOM_SEED` | the run's seed |
 | `TEST_TIMEOUT` | the step's time limit in seconds |
+| `TEST_ENDS_NS` | when that time is up, by the machine's monotonic clock (`uv.hrtime()`), so a program that was slow to start knows what it has left |
 | `TEST_PREMATURE_EXIT_FILE` | `<step>/report/premature_exit` |
 | `TEST_UNDECLARED_OUTPUTS_DIR` | `<step>/out` |
 | `SOURCE_DATE_EPOCH` | `opts.source_date_epoch`, default `315532800` (1980-01-01) |

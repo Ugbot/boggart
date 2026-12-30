@@ -76,7 +76,7 @@ M.PROBE_TIMEOUT = 30
 M.RESERVED = {
   HOME = true, TMPDIR = true, TEST_TMPDIR = true, XDG_CONFIG_HOME = true, XDG_CACHE_HOME = true,
   XDG_DATA_HOME = true, XDG_STATE_HOME = true, USERPROFILE = true, TMP = true, TEMP = true,
-  LOCALAPPDATA = true, TEST_REPORT = true, XML_OUTPUT_FILE = true, TEST_RANDOM_SEED = true, TEST_TIMEOUT = true,
+  LOCALAPPDATA = true, TEST_REPORT = true, XML_OUTPUT_FILE = true, TEST_RANDOM_SEED = true, TEST_TIMEOUT = true, TEST_ENDS_NS = true,
   TEST_PREMATURE_EXIT_FILE = true, TEST_UNDECLARED_OUTPUTS_DIR = true, BOGGART_RUN_MARKER = true,
   GIT_CONFIG_NOSYSTEM = true,
 }
@@ -367,6 +367,9 @@ local function start_step(ctx, kind, step, parent)
   local group = ctx.cgroups and ctx.cgroups:step(pids)
   r.pids_held = group and group.pids
   argv = box.wrap(argv)
+  -- when its time is up, on the clock every process here shares: a program that
+  -- was slow to start has less than TEST_TIMEOUT left. Not in the digest above.
+  env.TEST_ENDS_NS = string.format("%d", uv.hrtime() + math.floor(r.timeout_s * 1e9))
   local h = proc.start{
     argv = group and group.wrap(argv) or argv, cwd = ctx.plan.root, env = env,
     timeout_s = r.timeout_s, grace_s = ctx.grace,
