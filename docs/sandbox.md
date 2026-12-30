@@ -131,8 +131,7 @@ On Linux, `loopback` needs the TCP ports it may use, in
 `BOGGART_SANDBOX_PORTS` (`8080,5432`) or `jail.set{ ports = }`: Landlock
 checks the port, not the address. Without ports the default there is `deny`,
 and an explicit `loopback` is refused before anything runs.
-Unix-domain sockets are not network here: they are files, and the write rules
-decide which can be created.
+Unix sockets are not part of this policy: see [Unix sockets](#unix-sockets).
 
 A program whose connection is stopped reports an ordinary network error, so a
 failed command whose output looks like one gets a line naming the policy and
@@ -142,6 +141,75 @@ child's commands too, on a worker thread or not: in an unattended run
 
 Fetches the agent makes itself (`web_fetch`) are not jailed commands; they
 follow the egress policy in [egress.md](egress.md).
+
+### Boggart's own serve
+
+A command an agent runs is the same user as you. If it could read a serve's
+token, or reach a serve that asks for none, it could answer its own approvals,
+change a thread's mode and lift its own sandbox. In every mode but `off` it is
+kept from acting as the owner:
+
+| | macOS | Linux |
+|---|---|---|
+| the token files (`serve/` in the data directory, a `BOGGART_SERVE_TOKEN_FILE` elsewhere, the token files of [your other machines](machines.md)) | not read or written, and not reached by moving a folder they are in | not read, unless they lie in a folder the command may write in |
+| `BOGGART_SERVE_TOKEN`, and a pane's own tokens | taken out of the command's environment | the same |
+| the TCP port of the serve that runs the agent | refused under every network policy | refused with `deny` and `loopback`; with `allow` it connects, and is asked for the token |
+| that serve's Unix socket | refused | connects on most kernels ([below](#unix-sockets)), and is answered 401 |
+| any other serve's Unix socket | refused outside the workspace and the temp dirs; answered 401 where it connects | answered 401 |
+
+On a Unix socket the serve asks the system about the program that connected. One
+in a sandbox the serve itself is not in needs a [scoped token](serve-threads-api.md),
+and gets what that token allows. So `boggart thread`, `boggart ctl` and `boggart
+connect` do not work as you from an agent's sandboxed shell; they say why. An
+agent does not need them: it has tools for spawning, worktrees and the rest.
+
+What this does not hold:
+
+- **With the sandbox off nothing here is held.** That is the default of an
+  interactive session, and of every run where there is no backend: a command can
+  then read the token and act as you.
+- On Linux before 7.1 a command that can reach your `systemd` or a Docker daemon
+  through its socket has it run a program outside the sandbox, and that program
+  can do all of this. `BOGGART_SANDBOX_SOCKETS=none` closes it ([Unix
+  sockets](#unix-sockets)).
+- A data directory inside a folder commands may write in (the workspace is your
+  home folder, or `BOGGART_SANDBOX_WRITE` names it) is not hidden on Linux.
+- A token given in `BOGGART_SERVE_TOKEN` or on a command line is in the serve's
+  own process, where macOS shows it to every program of the same user. Use a
+  token file; `boggart service` does.
+- With the network policy `allow`, or a port in `BOGGART_SANDBOX_PORTS`, a
+  command can still reach other services of yours, among them an `ssh` server
+  that takes a key from your agent.
+
+### Unix sockets
+
+A program behind a Unix socket works outside the sandbox, whoever asks it: a
+Docker daemon starts containers, a `tmux` server or the user's `systemd` starts
+commands. So a command connects only to
+
+- the sockets in its workspace, in `BOGGART_SANDBOX_WRITE` and in the temp dirs,
+  where its own are, but not to those of `tmux`, `screen`, Emacs and VS Code
+  there
+- on macOS, the system's name lookup and log
+- those the person running it names: `BOGGART_SANDBOX_SOCKETS=/var/run/docker.sock`
+  (`:`-separated, a folder means all in it)
+
+`BOGGART_SANDBOX_SOCKETS=none` allows no Unix socket at all, not even one of the
+command's own. Some test suites and build daemons need theirs.
+
+macOS holds this. On Linux it depends on the kernel:
+
+| Landlock ABI (`boggart doctor`) | held |
+|---|---|
+| 9 (Linux 7.1) and later | all of it, and a command's own sockets work wherever they are. The names in the temp dirs above are not told apart |
+| 6 to 8 (Linux 6.12 to 7.0) | abstract sockets only |
+| below 6 | none |
+
+`boggart doctor` says so where a socket's path is not held. There
+`systemd-run --user touch FILE` writes a file the sandbox would refuse, and so
+does a container started through Docker. On such a kernel
+set `BOGGART_SANDBOX_SOCKETS=none`, which every kernel with a backend holds, or
+run as a user with no such socket.
 
 ### A thread's own sandbox
 
@@ -175,9 +243,8 @@ as `read-only` without a network.
 
 `GET /threads/:id` (`sandbox`, `effective_sandbox`), `boggart thread show` and
 `boggart thread mode` say what a thread has. An agent cannot change it from its
-own shell: `thread mode --sandbox` is refused there. That is no wall by itself.
-A command that can reach the serve's port and read its token file can call the
-API as its owner, so give a thread that must not `--sandbox-network deny`.
+own shell: `thread mode --sandbox` is refused there, and the sandbox keeps its
+commands from the serve's token ([above](#boggarts-own-serve)).
 
 Like the rest of this page it is about commands. The file tools (`write`,
 `edit`, `apply_patch`) follow the thread's permission mode, so a thread that is
@@ -217,7 +284,7 @@ applied the agent stays stopped with the reason.
 
 Highest first:
 
-1. `jail.set{ mode =, network =, write_roots = }` from a front end
+1. `jail.set{ mode =, network =, write_roots =, sockets = }` from a front end
 2. `--sandbox <mode>` and `--sandbox-network <policy>` on the command line
 3. `BOGGART_SANDBOX`, `BOGGART_SANDBOX_NETWORK`
 4. the default: `workspace-write` + `loopback` for unattended runs (`serve`,
@@ -254,6 +321,11 @@ the program and everything it starts, and not the agent process. The profile:
 | `fallback` | `refuse` \| `none`: what to do with no backend | `refuse` |
 | `ports` | TCP ports `loopback` allows (1..65535) | any on macOS; required on Linux |
 | `read_roots` | Linux only: the trees it may read and run from | everywhere |
+| `hide` | absolute paths: no read, write or connection. On Linux reads only, and not in a write root | none |
+| `sockets` | absolute paths of Unix sockets, or folders of them, it may connect to besides those in `write_roots` | none |
+| `no_sockets` | `true`/`false`: no Unix socket at all | `false` |
+| `deny_ports` | TCP ports it may not connect to; on Linux not with `allow` | none |
+| `env_drop` | variable names the program does not get | none |
 
 Exit codes: 2 for a bad invocation or profile (an unknown field is
 `jail: unknown profile field '<name>'`: a typo in a policy must not become a
@@ -279,7 +351,8 @@ secret reads and IP networking. A `deny default` profile would have to list
 every service, sysctl and framework a shell and a compiler touch, and the
 first one it missed would be a build failing for no visible reason. The jail
 is about keeping a command's effects inside the workspace, which is about
-writes and the network.
+writes and the network. It also refuses `open` and Apple events (`osascript`
+telling another program what to do), which have a program outside do the work.
 
 On Linux the limits are the kernel's, and the jail states them rather than
 papering over them:
@@ -287,7 +360,10 @@ papering over them:
 - Landlock is an allow-list. It cannot take one path out of a tree it allows,
   so `read_deny` is not enforced; `--print` says so. A profile that must hold
   reads gives `read_roots` (and must list the system trees a program needs:
-  `/usr`, `/lib`, `/etc`...). `/proc` and `/dev` stay readable with it.
+  `/usr`, `/lib`, `/etc`...). `/proc` and `/dev` stay readable with it. `hide`
+  is held by allowing everything beside the hidden path instead: a file put
+  straight into a folder above it (`~` for `~/.boggart/serve`) while a command
+  runs cannot be read by that command, only by the next.
 - Writes: the write roots, `$TMPDIR`, `/tmp`, `/var/tmp`, `/dev/shm`, the XDG
   cache dir, and `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/tty`,
   `/dev/pts`. A refused write is `EACCES` ("Permission denied").
@@ -308,12 +384,12 @@ papering over them:
   which connects by itself. Landlock matches ports, not addresses: a listed
   port is reachable on any host. Without ABI 4 or without ports it is exit 2,
   `jail: loopback needs landlock abi>=4 and ports`.
-- Unix sockets are not held: a command can connect to any the user can, an
-  abstract one included, whatever the network policy. Where the program behind
-  one starts things for whoever asks (the user's `systemd`, by
-  `systemd-run --user`; a Docker daemon), what it starts is outside the
-  sandbox. On a machine with such a socket the jail stops mistakes, not a
-  command that means to get out: run as a user without one, or in a container.
+- Unix sockets are held as far as the kernel can: [Unix sockets](#unix-sockets).
+- A command in the jail is marked, so that a serve on a socket can tell it from
+  you: its hard limit for POSIX message queues is one byte below yours
+  (`Max msgqueue size` in `/proc/PID/limits`). It cannot raise it again. Where
+  that limit is 0 already the jail refuses (exit 125), and a program that has a
+  lower one than the serve for another reason is taken for a sandboxed one.
 - Landlock holds what files contain and where they are, not their mode, times
   or extended attributes: a command can still `chmod` or `touch` a file of the
   user's outside the write roots, which macOS refuses. It can also signal the

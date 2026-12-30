@@ -1041,18 +1041,29 @@ M.SECRETS = { "**/.env", "**/.env.*", "**/id_rsa", "**/id_ed25519", "**/id_ecdsa
               "**/.config/gcloud/credentials.db", "**/.config/gcloud/access_tokens.db",
               "**/.config/gcloud/application_default_credentials.json",
               "**/.config/gcloud/legacy_credentials/**", "**/.azure/accessTokens.json",
-              "**/.azure/msal_token_cache.*" }
+              "**/.azure/msal_token_cache.*",
+              -- the tokens of a serve's owner (lua/control.lua)
+              "**/.boggart/serve/**" }
 
 local function is_path_tool(name) return M.PATH_TOOLS[name] == true end
 
 -- is_credential(path) -> true when a path names a file the credential guard
 -- protects (M.SECRETS). Front ends use it too: a file it names is never read
 -- to show anyone (acp's diff, for one).
+local serve_of = {}
 local function names_secret(path)
   for _, pat in ipairs(M.SECRETS) do
     if M.glob(pat, path, true) then return true end
   end
-  return false
+  -- the same folder of a data directory that is not ~/.boggart, or is a link
+  local home = rawget(_G, "bog") and bog.userdir
+  if type(home) ~= "string" then return path == os.getenv("BOGGART_SERVE_TOKEN_FILE") end
+  if serve_of.home ~= home then
+    serve_of = { home = home, dir = home .. "/serve/", real = (require("uv").fs_realpath(home) or home) .. "/serve/" }
+  end
+  local at = path .. "/"
+  return at:sub(1, #serve_of.dir) == serve_of.dir or at:sub(1, #serve_of.real) == serve_of.real
+    or path == os.getenv("BOGGART_SERVE_TOKEN_FILE")
 end
 -- ws, when given, is where a relative path is taken from (a thread's
 -- worktree); without it, the process's cwd.

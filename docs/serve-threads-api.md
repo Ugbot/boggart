@@ -46,7 +46,8 @@ breaking change gets a new version string, documented here.
   log names the file instead. `BOGGART_SERVE_PRINT_TOKEN=1` prints it anyway.
   `boggart thread` sends that token only to the same loopback host and port
   (docs/thread-cli.md). On a unix socket the socket's directory permissions are the
-  auth.
+  auth, except for a caller in the OS sandbox an agent's commands run in, which
+  gets 401 without a scoped token ([sandbox.md](sandbox.md#boggarts-own-serve)).
 - Scoped, revocable tokens (BMUX-217). `boggart serve pair [--scope read|write]
   [--ttl S] [--label T] [--url U]` prints a one-time link,
   `http://host:port/#pair=<code>` (the code is in the fragment, which never

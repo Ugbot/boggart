@@ -680,6 +680,8 @@ static void print_core_help(void) {
         "                             and sys.exec (as --sandbox; docs/sandbox.md)\n"
         "  BOGGART_SANDBOX_NETWORK    allow | loopback | deny (as --sandbox-network)\n"
         "  BOGGART_SANDBOX_WRITE      extra writable dirs, ':'-separated\n"
+        "  BOGGART_SANDBOX_SOCKETS    Unix sockets a command may connect to besides\n"
+        "                             its own, ':'-separated, or none\n"
         " the fleet\n"
         "  BOGGART_MAX_AGENTS         fan-out cap (default 16)\n"
         "  BOGGART_AUTO_DISPATCH      1: route matching requests to a specialist\n"

@@ -45,6 +45,9 @@
  *     signed_hook (optional, BTEAM-12): fn(req) -> true. Asked only for a
  *     POST /hooks/<name> that carries no valid bearer; a true answer lets it
  *     through as req.scope "hook" (a signed webhook, verified by its HMAC).
+ *     owner_dir (optional, with socket=): the folder the owner's tokens are in.
+ *     A peer in a sandbox this process is not in is then not let in as the
+ *     owner: it needs a scoped token (src/ljail.c boggart_jail_peer).
  *     req.headers holds the request's headers by lowercased name, minus
  *     Authorization, Proxy-Authorization and Cookie.
  *   srv:port()                  the bound port (0 asks the OS to choose)
@@ -110,6 +113,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <uv.h>
+#include "ljail.h"
 #ifndef _WIN32
 #include <errno.h>
 #include <fcntl.h>
@@ -146,6 +150,7 @@ struct Conn {
   int        is_stream;  /* upgraded to SSE: kept open, fed by broadcast */
   char channel[129];     /* empty = global events; otherwise exact private tag */
   int        closing;
+  int        outsider;   /* a peer in a sandbox: needs a token of its own */
   Conn      *next;       /* server's connection list */
   size_t queued_bytes;
   Reply     *reply;      /* this request's reply handle until it is answered */
@@ -187,6 +192,7 @@ struct Server {
   char socket_path[256];
   char lock_path[256];int lock_fd;uint64_t lock_dev,lock_ino;
   uint64_t socket_dev, socket_ino;
+  char owner_dir[1024]; /* on a Unix socket: a sandboxed peer is not the owner */
   size_t body_limit;
   size_t ws_max;
   uint64_t ws_next;
@@ -993,8 +999,9 @@ static void handle_request(Conn *c, Req *r) {
    *
    * A unix socket has no token: whoever can open it is its owner. One shown
    * there anyway is a scoped token, and is held to its scope: a revoked one
-   * is refused, not taken for the owner. */
-  if (s->token || (r->auth && strncasecmp(r->auth, "bearer ", 7) == 0 && s->verify_ref != LUA_NOREF)) {
+   * is refused, not taken for the owner. A command in the sandbox can open it
+   * too, being the same user, and is not its owner (boggart_jail_peer). */
+  if (s->token || c->outsider || (r->auth && strncasecmp(r->auth, "bearer ", 7) == 0 && s->verify_ref != LUA_NOREF)) {
     const char *got = r->auth;
     const char *bearer = NULL;
     if (got) {
@@ -1053,8 +1060,10 @@ static void handle_request(Conn *c, Req *r) {
        * under that mount and nothing else (every route still answers 401). */
       if (!scoped_ok && public_read(s, r)) authenticated=0;
       else if (!scoped_ok) {
+        static const char SANDBOXED[] = "unauthorized: a sandboxed command is not this server's owner\n";
         free(query_token);
-        respond(c, 401, "text/plain; charset=utf-8", "unauthorized\n", 13, NULL);
+        if (c->outsider) respond(c, 401, "text/plain; charset=utf-8", SANDBOXED, sizeof SANDBOXED - 1, NULL);
+        else respond(c, 401, "text/plain; charset=utf-8", "unauthorized\n", 13, NULL);
         return;
       }
     }
@@ -1252,6 +1261,7 @@ static void on_connection(uv_stream_t *server, int status) {
     gid_t gid;if(getpeereid(fd,&uid,&gid))uid=(uid_t)-1;
 #endif
     if(uid!=geteuid()){conn_close(c);return;}
+    if(s->owner_dir[0])c->outsider=boggart_jail_peer(fd,s->owner_dir);
     /* Small UDS defaults (8KiB on macOS) turn snapshots into one short read
      * per client loop turn. Grow both directions, never shrink an existing
      * larger buffer. This is a best-effort hint, independent of queue caps. */
@@ -1352,6 +1362,11 @@ static int l_listen(lua_State *L) {
   if(path_len>=sizeof pathbuf || strlen(path)!=path_len)return luaL_error(L,"invalid socket path");
   memcpy(pathbuf,path,path_len+1);lua_pop(L,1);
 
+  lua_getfield(L,1,"owner_dir");size_t dir_len=0;const char *dir=luaL_optlstring(L,-1,"",&dir_len);
+  char dirbuf[1024];
+  if(dir_len>=sizeof dirbuf || strlen(dir)!=dir_len)return luaL_error(L,"invalid owner directory");
+  memcpy(dirbuf,dir,dir_len+1);lua_pop(L,1);
+
   lua_getfield(L, 1, "host");
   const char *host = luaL_optstring(L, -1, "127.0.0.1");
   char hostbuf[128];
@@ -1426,6 +1441,7 @@ static int l_listen(lua_State *L) {
   owner->native=s;s->lock_fd=-1;lua_rawgeti(L,LUA_REGISTRYINDEX,LUA_RIDX_MAINTHREAD);s->L=lua_tothread(L,-1);lua_pop(L,1);
   s->handler_ref=LUA_NOREF;s->verify_ref=LUA_NOREF;s->signed_ref=LUA_NOREF;s->loop=loop;s->body_limit=(size_t)body_limit;s->ws_max=(size_t)ws_max;
   s->unix_socket=pathbuf[0]!=0;memcpy(s->socket_path,pathbuf,strlen(pathbuf)+1);
+  memcpy(s->owner_dir,dirbuf,dir_len+1);
   s->next=servers;servers=s;
   lua_pushvalue(L,handler_index);s->handler_ref=luaL_ref(L,LUA_REGISTRYINDEX);
   s->verify_ref=LUA_NOREF;

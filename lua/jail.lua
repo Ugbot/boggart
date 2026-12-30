@@ -16,7 +16,8 @@
 -- Settings, highest first:
 --   jail.set{...}            a front end's choice for this process
 --   --sandbox / --sandbox-network on the command line (boggart.sandbox ...)
---   BOGGART_SANDBOX / BOGGART_SANDBOX_NETWORK / BOGGART_SANDBOX_WRITE
+--   BOGGART_SANDBOX / BOGGART_SANDBOX_NETWORK / BOGGART_SANDBOX_WRITE /
+--   BOGGART_SANDBOX_SOCKETS
 --   the default: workspace-write + loopback for unattended runs (serve, -p,
 --   --headless, build) where this build has a jail backend; off otherwise, so
 --   an interactive session behaves as it always did.
@@ -140,6 +141,7 @@ function M.carry(own)
   if not s then return { refused = tostring(why) } end
   s = M.held(s, own, "thread")
   s.limit = M.narrow(M.floor(), own)
+  s.guard = M.guard()
   return s
 end
 function M.inherit(t)
@@ -209,7 +211,7 @@ function M.process_settings()
   if h then
     if h.refused then return nil, h.refused end
     return { mode = h.mode, network = h.network, write_roots = h.write_roots or {},
-      ports = h.ports or {}, source = h.source }
+      ports = h.ports or {}, sockets = h.sockets or {}, no_sockets = h.no_sockets, source = h.source }
   end
   local o = M.override or {}
   local B = rawget(_G, "boggart") or {}
@@ -250,7 +252,19 @@ function M.process_settings()
   local roots = {}
   for _, r in ipairs(o.write_roots or {}) do roots[#roots + 1] = r end
   for _, r in ipairs(split_paths(os.getenv("BOGGART_SANDBOX_WRITE"))) do roots[#roots + 1] = r end
-  return { mode = mode, network = network, write_roots = roots, ports = ports, source = source }
+  local sockets = {}
+  for _, p in ipairs(o.sockets or {}) do sockets[#sockets + 1] = p end
+  -- "none" is no Unix socket at all, which is what a kernel that cannot tell
+  -- one from another by its path (Linux before 7.1) can hold
+  local no_sockets = o.no_sockets or os.getenv("BOGGART_SANDBOX_SOCKETS") == "none" or nil
+  for _, p in ipairs(no_sockets and {} or split_paths(os.getenv("BOGGART_SANDBOX_SOCKETS"))) do
+    if p:sub(1, 1) ~= "/" then
+      return nil, string.format("sandbox: BOGGART_SANDBOX_SOCKETS has %q, not an absolute path", p)
+    end
+    sockets[#sockets + 1] = p
+  end
+  return { mode = mode, network = network, write_roots = roots, ports = ports, sockets = sockets,
+    no_sockets = no_sockets, source = source }
 end
 
 local function read_first_line(path)
@@ -289,6 +303,35 @@ function M.git_roots(root)
   return out
 end
 
+-- guard() -> { hide =, ports = }: what makes a client the owner of a serve, and
+-- so what no command is let near in any mode but off. A command that can read
+-- the token, or reach a serve that asks for none, can answer its own approvals
+-- and lift its own sandbox. hide is the folder a serve keeps its tokens in, a
+-- token file kept elsewhere (this serve's, another machine's) and this serve's
+-- own socket; ports is the TCP port this serve listens on.
+function M.guard()
+  if M.inherited then return M.inherited.guard or {} end
+  local g = { hide = {}, ports = {} }
+  local function hide(p) if type(p) == "string" and p:sub(1, 1) == "/" then g.hide[#g.hide + 1] = p end end
+  local home = rawget(_G, "bog") and bog.userdir
+  if home then hide(home .. "/serve") end
+  local tf = os.getenv("BOGGART_SERVE_TOKEN_FILE")
+  hide(tf and tf ~= "" and require("perm").normalise(tf, require("uv").cwd()) or nil)
+  if home then
+    local okm, list = pcall(function() return (require("machines").load()) end)
+    for _, m in pairs(okm and list or {}) do hide(m.token_file) end
+  end
+  local control = package.loaded.control
+  local at = type(control) == "table" and control.listening and control.listening()
+  if at then hide(at.socket); g.ports[1] = at.port end
+  return g
+end
+-- The environment of whatever is started: never the token a serve was given in
+-- its own. A command the model runs has no use for the pane it is in either,
+-- whose token gets it a program run by the server (lua/bmux/codetokens.lua).
+M.ENV_DROP = { "BOGGART_SERVE_TOKEN" }
+M.ENV_DROP_COMMAND = { "BOGGART_SERVE_TOKEN", "BOGGART_PANE_TOKEN", "BOGGART_AGENT_EVENT_TOKEN" }
+
 -- profile(settings, root) -> the JSON-ready profile for src/ljail.c.
 function M.profile(s, root)
   local writes = {}
@@ -309,6 +352,10 @@ function M.profile(s, root)
     network = s.network,
   }
   if s.network == "loopback" and s.ports and #s.ports > 0 then prof.ports = s.ports end
+  local guard = M.guard()
+  prof.hide, prof.deny_ports, prof.env_drop = guard.hide, guard.ports, M.ENV_DROP
+  if s.sockets and #s.sockets > 0 then prof.sockets = s.sockets end
+  prof.no_sockets = s.no_sockets
   return prof
 end
 
@@ -340,6 +387,7 @@ function M.wrap(spec, root, also)
   for k, v in pairs(t) do out[k] = v end
   out.cmd = nil
   local prof = M.profile(s, root)
+  prof.env_drop = M.ENV_DROP_COMMAND
   -- the jail reads TMPDIR from the command's environment; one of its own there
   -- does not take away the temp dir every other command has
   if prof.tmp and t.env then prof.write_roots[#prof.write_roots + 1] = sys.tmpdir() end
@@ -405,7 +453,8 @@ function M.policy(sb, root)
     return nil, "sandbox: write_roots must be a list of absolute paths"
   end
   local prof = M.profile({ mode = mode, network = network,
-    write_roots = sb.write_roots == nil and s.write_roots or {}, ports = ports },
+    write_roots = sb.write_roots == nil and s.write_roots or {}, ports = ports,
+    sockets = s.sockets, no_sockets = s.no_sockets },
     sb.write_roots == nil and root or nil)
   if sb.write_roots ~= nil then
     for _, r in ipairs(sb.write_roots) do
@@ -488,11 +537,11 @@ function M.explain(info)
   local where = info.mode == "read-only" and "nothing may be written"
     or ("writes are limited to " .. tostring(info.root or "the workspace") .. " and the temp dir")
   local reads = M.backend() == "landlock" and "network beyond the policy is refused too."
-    or "reads of credential files and network beyond the policy are refused too."
+    or "reads of credential files, network beyond the policy and Unix sockets outside the workspace are refused too."
   return string.format("sandbox (%s, network %s) refused an operation: %s; %s %s",
     info.mode, info.network, where, reads, M.SWITCH[info.source]
-      or "The person running this can allow more with BOGGART_SANDBOX_WRITE=/folder, --sandbox-network (or "
-        .. "BOGGART_SANDBOX_PORTS) or --sandbox.")
+      or "The person running this can allow more with BOGGART_SANDBOX_WRITE=/folder, "
+        .. "BOGGART_SANDBOX_SOCKETS=/socket, --sandbox-network (or BOGGART_SANDBOX_PORTS) or --sandbox.")
 end
 
 -- denial(info, r) -> the line above, true | the network note | nil: what the

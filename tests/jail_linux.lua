@@ -10,6 +10,8 @@
 --     ports connect, and only by TCP: not by SCTP, nor by a Fast Open send
 --   * env_allow is the program's whole environment; a bad profile runs nothing
 --   * read_roots holds reads; read_deny alone is reported as not enforced
+--   * hide closes a file and nothing beside it, one made later too; abstract
+--     sockets are refused (ABI 6), and by path where the kernel can (ABI 9)
 --
 -- Skips (77) off Linux, and where the kernel offers no Landlock (or a
 -- container's own seccomp profile hides it), and says which.
@@ -175,6 +177,108 @@ out, code = jail({ read_roots = sysroots, write_roots = { work } }, { "/bin/cat"
 ck(code == 0 and out:find("in", 1, true), "read_roots: a file inside them is readable [" .. oneline(out) .. "]")
 local pr = require("proc").run({ argv = { bin, "jail", "--profile", '{"read_deny":["**/.env"]}', "--print" } })
 ck(pr.code == 0 and pr.out:find("read_deny not enforced", 1, true), "--print says read_deny alone is not enforced [" .. oneline(pr.out) .. "]")
+
+-- ---- what makes a client the owner of a serve: hide, sockets, deny_ports, env_drop
+do
+  local data = outside .. "/data"
+  local hid = data .. "/serve"
+  sys.mkdir_p(hid)
+  put(hid .. "/token", "TOKEN\n"); put(data .. "/other", "other\n"); put(outside .. "/beside", "beside\n")
+  assert(uv.fs_symlink(hid, outside .. "/way-in"))
+  for net, prof in pairs({ deny = {}, allow = { network = "allow" } }) do
+    prof.write_roots, prof.hide = { work }, { hid, data .. "/later/token" }
+    for what, cmd in pairs({
+      ["read"] = "cat " .. hid .. "/token", ["read by a link"] = "cat " .. outside .. "/way-in/token",
+      ["read by a link made for it"] = "ln -s " .. hid .. "/token " .. work .. "/peek; cat " .. work .. "/peek",
+      ["read through /proc"] = "cat /proc/self/root" .. hid .. "/token",
+      ["linked into the root"] = "ln " .. hid .. "/token " .. work .. "/hardlink; cat " .. work .. "/hardlink",
+    }) do
+      out, code = jail(prof, { "/bin/sh", "-c", cmd })
+      ck(code ~= 0 and not out:find("TOKEN", 1, true) and (out:find("denied", 1, true) or out:find("cross-device", 1, true)),
+        net .. ": a hidden file is not " .. what .. " [" .. oneline(out) .. "]")
+    end
+    out, code = jail(prof, { "/bin/sh", "-c", "cat " .. data .. "/other " .. outside .. "/beside /etc/passwd /proc/self/limits && echo n > "
+      .. work .. "/n && cat " .. work .. "/n && ls " .. hid .. " && head -c1 /dev/urandom >/dev/null && echo done" })
+    ck(code == 0 and out:find("beside", 1, true) and out:find("done", 1, true), net .. ": everything beside it is read [" .. oneline(out) .. "]")
+  end
+  -- made after the command started: the folder it goes in gives nothing by itself
+  local late = require("proc").start({ argv = { bin, "jail", "--profile",
+    json.encode({ write_roots = { work }, hide = { data .. "/later/token" } }), "--", "/bin/sh", "-c",
+    "touch " .. work .. "/up2; until [ -e " .. data .. "/go ]; do sleep 0.05; done; cat " .. data .. "/later/token" }, timeout_s = 30 })
+  while late:poll() == "running" and not sys.stat(work .. "/up2") do uv.sleep(20) end
+  sys.mkdir_p(data .. "/later"); put(data .. "/later/token", "TOKEN\n"); put(data .. "/go", "")
+  local lr = late:wait()
+  ck(lr.code ~= 0 and not lr.out:find("TOKEN", 1, true), "a hidden file made later is closed too [" .. oneline(lr.out) .. "]")
+  -- with read_roots, hidden is still taken out of them
+  local roots = { data }
+  for _, d in ipairs({ "/usr", "/bin", "/lib", "/lib64", "/etc" }) do if sys.stat(d) then roots[#roots + 1] = d end end
+  out, code = jail({ read_roots = roots, hide = { hid } }, { "/bin/cat", data .. "/other", hid .. "/token" })
+  ck(code ~= 0 and out:find("other", 1, true) and not out:find("TOKEN", 1, true), "read_roots less what is hidden [" .. oneline(out) .. "]")
+  local function print_of(p) return require("proc").run({ argv = { bin, "jail", "--profile", json.encode(p), "--print" } }).out end
+  ck(print_of({ write_roots = { work }, hide = { hid } }):find("hide " .. hid, 1, true), "--print names what is hidden")
+  ck(print_of({ write_roots = { outside }, hide = { hid } }):find("hide not enforced", 1, true), "and says when it is in a write root")
+  ck(print_of({ network = "allow", deny_ports = { 80 } }):find("deny_ports not enforced", 1, true), "and that a port is not taken out of allow")
+
+  local r = require("proc").run({ timeout_s = 30, cmd = "JAIL_TOKEN=abc JAIL_KEEP=def '" .. bin
+    .. "' jail --profile '{\"env_drop\":[\"JAIL_TOKEN\"]}' -- /usr/bin/env" })
+  ck(r.code == 0 and r.out:find("JAIL_KEEP=def", 1, true) and not r.out:find("JAIL_TOKEN", 1, true),
+    "env_drop: the program does not get that variable [" .. oneline(r.out) .. "]")
+  local function msgqueue(prof)
+    local o = prof and jail(prof, { "/bin/cat", "/proc/self/limits" }) or get("/proc/self/limits")
+    return tonumber(o:match("Max msgqueue size%s+%d+%s+(%d+)"))
+  end
+  local ours, theirs = msgqueue(), msgqueue({ network = "allow" })
+  ck(ours and theirs and theirs < ours, "a jailed process carries the mark a serve looks for (" .. tostring(theirs) .. " of " .. tostring(ours) .. ")")
+  out, code = jail({}, { "/bin/sh", "-c", "ulimit -H -q 2>/dev/null; ulimit -q 99999999 && echo raised" })
+  ck(not out:find("raised", 1, true), "and cannot take it off [" .. oneline(out) .. "]")
+
+  if py.code == 0 then
+    local pyb = (py.out:gsub("%s+$", ""))
+    local connect = "import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1].replace('@', chr(0))); print(s.recv(5))"
+    local function connects(profile, addr)
+      out, code = jail(profile, { pyb, "-c", connect, addr })
+      return code == 0 and out:find("hello", 1, true) ~= nil
+    end
+    local name = "@bjs-" .. tostring(sys.pid())
+    local srv = require("proc").start({ timeout_s = 60, argv = { pyb, "-c", [[
+import socket, sys, threading
+def serve(a):
+    s = socket.socket(socket.AF_UNIX); s.bind(a.replace('@', chr(0))); s.listen(8)
+    while True:
+        c, _ = s.accept(); c.sendall(b'hello'); c.close()
+for a in sys.argv[2:]: threading.Thread(target=serve, args=(a,)).start()
+open(sys.argv[1], 'w').close()
+]], work .. "/listening", name, outside .. "/s", work .. "/s" } })
+    while srv:poll() == "running" and not sys.stat(work .. "/listening") do uv.sleep(20) end
+    uv.sleep(200)
+    ck(connects({ write_roots = { work } }, work .. "/s"), "a socket in a write root connects [" .. oneline(out) .. "]")
+    if (caps.jail_abi or 0) >= 6 then
+      ck(not connects({ network = "allow" }, name) and out:find("not permitted", 1, true), "an abstract socket is refused [" .. oneline(out) .. "]")
+    end
+    -- by path only where the kernel has it (ABI 9, Linux 7.1)
+    if (caps.jail_abi or 0) >= 9 then
+      ck(not connects({ write_roots = { work } }, outside .. "/s") and out:find("Permission denied", 1, true),
+        "a socket outside the write roots is refused [" .. oneline(out) .. "]")
+      ck(connects({ sockets = { outside .. "/s" } }, outside .. "/s"), "unless it is named [" .. oneline(out) .. "]")
+    else
+      ck(print_of({}):find("unix sockets by path not enforced", 1, true), "--print says a socket by its path is not held here")
+    end
+    -- its own are always its own
+    out, code = jail({ network = "deny" }, { pyb, "-c", "import socket,os\n"
+      .. "for a in (chr(0)+'bjs-own-%d' % os.getpid(), '/tmp/bjs-own-%d' % os.getpid()):\n"
+      .. "  s=socket.socket(socket.AF_UNIX); s.bind(a); s.listen(); c=socket.socket(socket.AF_UNIX); c.connect(a)\n"
+      .. "os.unlink(a); print('own ok')" })
+    ck(code == 0 and out:find("own ok", 1, true), "a command connects to the sockets it makes [" .. oneline(out) .. "]")
+    for _, net in ipairs({ "deny", "allow" }) do
+      ck(not connects({ write_roots = { work }, network = net, no_sockets = true }, work .. "/s")
+        and out:find("Permission denied", 1, true), "no_sockets, network " .. net .. ": none opens [" .. oneline(out) .. "]")
+      out, code = jail({ network = net, no_sockets = true }, { pyb, "-c", "import socket; a, b = socket.socketpair(); a.send(b'x')\n"
+        .. "try: socket.socket(); print('tcp')\nexcept OSError: print('no tcp')" })
+      ck(code == 0 and out:find(net == "allow" and "^tcp" or "^no tcp"), "and a socketpair does, and the network is as asked [" .. oneline(out) .. "]")
+    end
+    srv:kill()
+  end
+end
 
 -- ---- env_allow and bad profiles, as on macOS -----------------------------------
 out, code = jail({ env_allow = { "PATH", "JAIL_KEEP" } }, { "/usr/bin/env" })

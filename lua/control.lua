@@ -1617,6 +1617,8 @@ function M.start(opts)
   M.starting=true
   local srv, why = serve.listen{
     host = host, port = port, socket=opts.socket, token = token, profile=opts.profile,
+    -- a socket's peer is its owner unless it is in the sandbox (src/ljail.c)
+    owner_dir = opts.socket and bog.userdir and (require("uv").fs_realpath(bog.userdir) or bog.userdir) .. "/serve" or nil,
     -- scoped, revocable tokens and pairing codes (BMUX-217); their hashes live
     -- in $BOGGART_HOME/serve/tokens.json. A socket needs no token, but one
     -- that is shown there still says whose request it is and what it may do.
@@ -1642,6 +1644,7 @@ function M.start(opts)
   if not srv then M.starting=false;return nil, why end
   local url = opts.socket and 'http://localhost' or string.format("http://%s:%d", host, srv:port())
   M.revoked, M.served_url = nil, url
+  M.socket_path = opts.socket and (opts.socket:sub(1, 1) == "/" and opts.socket or uv_cwd() .. "/" .. opts.socket) or nil
   -- Before any request is answered (the handler still refuses with 503 while
   -- M.starting is set), so an extension can add its routes or mounts and know
   -- they exist for the first request. The payload carries live objects, not
@@ -1738,6 +1741,7 @@ function M.start(opts)
       code_client=function(entry, pid) return M.fleet ~= nil and M.fleet:code_client(entry, pid) end,
       code_ended=function(id) if M.stop_caller_runs then M.stop_caller_runs(id) end end}
     M.panes = panes
+    M.fleet.pane_socket = panes and panes.socket
     if not panes then bog.events.emit("serve:panes_unavailable", { error = tostring(perr) }) end
   end
   -- presets.json is read on every GET /models, so an edit (by hand, or an
@@ -1780,7 +1784,7 @@ function M.stop()
   if M.token_looks then M.token_looks:close(); M.token_looks = nil end
   M.server:stop()
   M.server, client_token, client_context = nil, nil, nil
-  M.stopping, M.served_url = false, nil
+  M.stopping, M.served_url, M.socket_path = false, nil, nil
   bog.events.emit("serve:stopped", {})
   return true
 end
@@ -1799,6 +1803,10 @@ end
 -- Trusted host-only retrieval; never exposed by routes or event payloads.
 function M.client_token() return client_token end
 function M.credential_file() return token_file end
+-- where this process listens, for the sandbox to keep commands away from
+function M.listening()
+  return M.server and { port = M.server:port(), socket = M.socket_path } or nil
+end
 
 function M.url()
   if not M.server then return nil end

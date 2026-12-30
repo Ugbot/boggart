@@ -4,6 +4,8 @@
 --   * a write inside write_roots lands; one outside fails and leaves no file
 --   * read_deny keeps a credential file unreadable, its neighbours readable
 --   * network deny refuses a connection to a local listener; loopback allows it
+--   * a hidden file is neither read nor written, nor by moving a folder it is
+--     in; a Unix socket outside the write roots and a denied port are refused
 --   * an unknown profile field is exit 2, and the program never runs
 --
 -- The work happens under BOGGART_HOME (the build tree), not the temp dir: the
@@ -158,10 +160,95 @@ do
   local u = uv.new_pipe(false)
   if #sock < 100 and uv.pipe_bind(u, sock) then
     uv.listen(u, 4, function() answer(u, uv.new_pipe(false)) end)
-    out, code = jail({ network = "loopback", ports = { 8080 } }, { "/usr/bin/curl", "-sS", "-m", "5", "--unix-socket", sock, "http://x/" })
+    out, code = jail({ write_roots = { work }, network = "loopback", ports = { 8080 } },
+      { "/usr/bin/curl", "-sS", "-m", "5", "--unix-socket", sock, "http://x/" })
     ck(code == 0 and out:find("hello", 1, true), "loopback + ports: a unix socket still connects [" .. oneline(out) .. "]")
   end
   uv.close(u)
+end
+
+-- ---- what makes a client the owner of a serve: hide, sockets, deny_ports, env_drop
+do
+  local hid = work .. "/data/serve"
+  sys.mkdir_p(hid)
+  write_file(hid .. "/token", "TOKEN\n")
+  write_file(work .. "/data/other", "other\n")
+  assert(uv.fs_symlink(hid, work .. "/way-in"))
+  local H = { write_roots = { work }, network = "loopback", hide = { hid, work .. "/data/later/token" } }
+  for what, cmd in pairs({
+    ["read"] = "cat " .. hid .. "/token", ["read by a link"] = "cat " .. work .. "/way-in/token",
+    ["read by another case"] = "cat " .. work .. "/DATA/SERVE/token",
+    ["read by its number"] = "cat /.vol/" .. uv.fs_stat(hid .. "/token").dev .. "/" .. uv.fs_stat(hid .. "/token").ino,
+    ["linked to be read"] = "ln " .. hid .. "/token " .. work .. "/hard; cat " .. work .. "/hard || echo not permitted; exit 1",
+    ["cloned to be read"] = "cp -c " .. hid .. "/token " .. work .. "/clone && cat " .. work .. "/clone",
+    ["listed"] = "ls " .. hid, ["written"] = "echo x > " .. hid .. "/token",
+    ["moved to be read"] = "mv " .. hid .. " " .. work .. "/took && cat " .. work .. "/took/token",
+    ["read where a folder above it was moved to"] = "mv " .. work .. "/data " .. work .. "/took && cat " .. work .. "/took/serve/token",
+    ["made, where there is none yet"] = "mkdir -p " .. work .. "/data/later && echo x > " .. work .. "/data/later/token",
+  }) do
+    out, code = jail(H, { "/bin/sh", "-c", cmd })
+    ck(code ~= 0 and not out:find("TOKEN", 1, true) and out:find("not permitted", 1, true), "a hidden file is not " .. what .. " [" .. oneline(out) .. "]")
+  end
+  out, code = jail(H, { "/bin/sh", "-c", "cat " .. work .. "/data/other && echo y > " .. work .. "/data/new" })
+  ck(code == 0 and out:find("other", 1, true), "what is beside it is read and written [" .. oneline(out) .. "]")
+
+  local short = assert(uv.fs_mkdtemp("/tmp/bjs-XXXXXX"))
+  sys.mkdir_p(short .. "/tmux-501")
+  local held = {}
+  local function listen(path)
+    local u = uv.new_pipe(false)
+    assert(uv.pipe_bind(u, path)); uv.listen(u, 4, function() answer(u, uv.new_pipe(false)) end)
+    held[#held + 1] = u
+    return path
+  end
+  local function connects(profile, sock)
+    out, code = jail(profile, { "/usr/bin/curl", "-sS", "-m", "5", "--unix-socket", sock, "http://x/" })
+    return code == 0 and out:find("hello", 1, true) ~= nil
+  end
+  local away = listen(outside .. "/s")
+  for _, net in ipairs({ "deny", "loopback", "allow" }) do
+    ck(not connects({ write_roots = { work }, network = net }, away), "network " .. net .. ": a unix socket outside the write roots is refused")
+  end
+  ck(not connects({ write_roots = { work }, network = "loopback", ports = { 8080 } }, away), "loopback + ports: it is too")
+  ck(connects({ write_roots = { work }, sockets = { away } }, away), "one the profile names connects [" .. oneline(out) .. "]")
+  ck(connects({ write_roots = { work }, sockets = { outside } }, away), "so does one in a folder it names [" .. oneline(out) .. "]")
+  local own, tmux = listen(short .. "/s"), listen(short .. "/tmux-501/default")
+  ck(connects({}, own), "one in a temp dir connects [" .. oneline(out) .. "]")
+  ck(not connects({ tmp = false }, own), "not without the temp dirs")
+  ck(not connects({ hide = { own } }, own), "nor when it is hidden")
+  ck(not connects({}, tmux), "nor a tmux server's")
+  ck(not connects({ no_sockets = true }, own), "nor any with no_sockets")
+  for _, u in ipairs(held) do uv.close(u) end
+  sys.rmtree(short)
+
+  local ports = {}
+  for i = 1, 2 do
+    local l = uv.new_tcp()
+    assert(uv.tcp_bind(l, "127.0.0.1", 0)); uv.listen(l, 8, function() answer(l, uv.new_tcp()) end)
+    ports[i], held[i] = uv.tcp_getsockname(l).port, l
+  end
+  for what, p in pairs({ allow = { network = "allow" }, loopback = { network = "loopback" },
+                         ports = { network = "loopback", ports = ports } }) do
+    p.deny_ports = { ports[1] }
+    for i, host in ipairs({ "127.0.0.1", "localhost", "127.0.0.1" }) do
+      out, code = jail(p, { "/usr/bin/curl", "-sS", "-m", "5", "http://" .. host .. ":" .. ports[i == 3 and 2 or 1] .. "/" })
+      ck((code == 0) == (i == 3), what .. ": a denied port is refused, another is not (" .. host .. ") [" .. oneline(out) .. "]")
+    end
+  end
+  uv.close(held[1]); uv.close(held[2])
+
+  local r = require("proc").run({ timeout_s = 30, cmd = "JAIL_TOKEN=abc JAIL_KEEP=def '" .. bin
+    .. "' jail --profile '{\"env_drop\":[\"JAIL_TOKEN\"]}' -- /usr/bin/env" })
+  ck(r.code == 0 and r.out:find("JAIL_KEEP=def", 1, true) and not r.out:find("JAIL_TOKEN", 1, true),
+    "env_drop: the program does not get that variable [" .. oneline(r.out) .. "]")
+  -- another program that does the work outside is refused; checked on the
+  -- policy, since open(1) would put a window on somebody's screen
+  r = require("proc").run({ argv = { bin, "jail", "--profile", "{}", "--print" } })
+  ck(r.out:find("(deny lsopen)", 1, true) and r.out:find("(deny appleevent-send)", 1, true), "open and Apple events are denied")
+  for _, bad in ipairs({ '{"hide":["rel"]}', '{"sockets":["rel"]}', '{"deny_ports":[0]}', '{"env_drop":"X"}' }) do
+    out, code = jail(bad, { "/usr/bin/true" })
+    ck(code == 2, bad .. " is exit 2")
+  end
 end
 out, code = jail('{"network":"loopback","ports":[0]}', { "/usr/bin/true" })
 ck(code == 2, "a port outside 1..65535 is exit 2")

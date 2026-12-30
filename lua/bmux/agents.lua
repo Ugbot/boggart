@@ -471,6 +471,8 @@ function Host:_launch(b)
     local prof,info=require('jail').policy(sb,jcwd)
     if not prof and info then undo();return fail(400,tostring(info))end
     if prof then
+      -- its hooks report to this server over the pane socket, with the pane's token
+      if self.pane_socket then prof.sockets=prof.sockets and {table.unpack(prof.sockets)}or {};table.insert(prof.sockets,self.pane_socket)end
       local argv={command}
       if b.provider=='boggart'then
         argv={'/usr/bin/env','BOGGART_SANDBOX='..info.mode,'BOGGART_SANDBOX_NETWORK='..info.network}

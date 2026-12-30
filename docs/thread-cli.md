@@ -45,7 +45,9 @@ serve, and picks the serve in this order:
 `--local` forces in-process mode even when a serve is running. A configured
 serve (1 or 2) that does not answer is an error (exit 6). The CLI does not fall
 back to in-process mode, because it would then work on a different process's
-state from the one you named.
+state from the one you named. Neither does it in an agent's
+[sandbox](sandbox.md#boggarts-own-serve), which keeps the token files from it: it
+says so and exits 2.
 
 In-process mode lasts only as long as the command. A turn runs to its end
 before the command returns, so `--detach` needs a running serve. A first read

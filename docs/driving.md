@@ -67,7 +67,8 @@ deliver).
 `--socket PATH`. On TCP every route wants a bearer token. A serve that made its
 own token writes it to `$BOGGART_HOME/serve/<port>.token` (0600) while it runs;
 `BOGGART_SERVE_TOKEN` sets one instead. A socket needs none: whoever can open
-it is let in.
+it is let in, except a command in an agent's
+[sandbox](sandbox.md#boggarts-own-serve).
 
 ```sh
 curl -H "Authorization: Bearer $(cat "$BOGGART_HOME/serve/$PORT.token")" \

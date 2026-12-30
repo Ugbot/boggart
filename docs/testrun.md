@@ -1129,8 +1129,9 @@ reason:
   tries one before the first step rather than trust the platform's name;
 - Landlock holds TCP by port and not by address, so `localhost` cannot be held on Linux. With `required` that is infra;
 - Landlock has no way to take a path away from a tree it allows, so the credential files stay readable on Linux;
-- Unix sockets are files and stay open under `none`: a step can still ask a local daemon (an ssh agent, a container
-  engine) to do something for it;
+- Unix sockets stay open under `none` on Linux before 7.1, but for abstract ones: a step can still ask a local daemon
+  (an ssh agent, a container engine) to do something for it. macOS and later kernels refuse those outside the step's
+  own folders ([sandbox.md](sandbox.md#unix-sockets));
 - on macOS a program with the setuid bit (`ps`, `sudo`) does not start in a sandbox;
 - Windows has none.
 

@@ -285,7 +285,11 @@ function M.doctor()
   do
     local okc, caps = pcall(sys.caps)
     caps = okc and type(caps) == "table" and caps or {}
-    if caps.jail == "landlock" then line("jail: landlock abi " .. tostring(caps.jail_abi or "?"))
+    if caps.jail == "landlock" then
+      line("jail: landlock abi " .. tostring(caps.jail_abi or "?"))
+      if (tonumber(caps.jail_abi) or 0) < 9 and os.getenv("BOGGART_SANDBOX_SOCKETS") ~= "none" then
+        line("  a sandboxed command can connect to Docker's or systemd's socket; BOGGART_SANDBOX_SOCKETS=none stops it")
+      end
     elseif caps.jail then line("jail: " .. tostring(caps.jail))
     else line("jail: unavailable") end
   end

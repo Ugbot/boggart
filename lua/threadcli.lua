@@ -320,16 +320,20 @@ end
 -- bare token) and the host it is bound to (<port>.host beside it; nil for a
 -- serve that predates it).
 local function first_word(path)
-  local f = io.open(path, "r")
-  if not f then return nil end
+  local f, _, errno = io.open(path, "r")
+  if not f then return nil, errno == 1 or errno == 13 end -- EPERM, EACCES
   local s = f:read("l"); f:close()
   return s and s:match("^%s*(%S+)%s*$")
 end
 local function read_token_file(path)
-  local tok = first_word(path)
-  if not tok then return nil end
+  local tok, refused = first_word(path)
+  if not tok then return nil, nil, refused end
   return tok, first_word((path:gsub("%.token$", ".host")))
 end
+-- The sandbox an agent's commands run in keeps the owner's token from them
+-- (jail.guard). Said here, or the command would go on to run in this process.
+local SANDBOXED = "this command runs in an agent's sandbox, which keeps a serve's token from it: "
+  .. "it cannot act as the owner"
 
 local function is_loopback(h)
   return h == "::1" or (type(h) == "string" and h:match("^127%.%d+%.%d+%.%d+$") ~= nil)
@@ -468,7 +472,8 @@ local function find_serve(o)
   if not bog.userdir then return nil end
   local dir = bog.userdir .. "/serve"
   local found = {}
-  local h = uv.fs_scandir(dir)
+  local h, _, errname = uv.fs_scandir(dir)
+  local refused = errname == "EPERM" or errname == "EACCES"
   while h do
     local name = uv.fs_scandir_next(h)
     if not name then break end
@@ -480,7 +485,8 @@ local function find_serve(o)
   end
   table.sort(found, function(a, b) return a.mtime > b.mtime end)
   for _, f in ipairs(found) do
-    local tok, bound = read_token_file(dir .. "/" .. f.port .. ".token")
+    local tok, bound, no = read_token_file(dir .. "/" .. f.port .. ".token")
+    refused = refused or no
     local lhost = local_host_for(bound)
     if tok and f.port and lhost then
       local c = new_conn({ tcp = { host = lhost, port = f.port }, token = tok,
@@ -489,6 +495,7 @@ local function find_serve(o)
       if status == 200 then return c end
     end
   end
+  if refused then return nil, SANDBOXED end
   return nil
 end
 
