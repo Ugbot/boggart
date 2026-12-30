@@ -264,6 +264,15 @@ seconds at most, none for the focused pane. It uses `osascript` on macOS and
 `notify-send` where that is on `PATH`; `BOGGART_NOTIFY=off` turns it off (ctest
 sets this for every test). Studio's approval announcement uses the same sink.
 
+An approval or a question parked in the inbox by a thread or a serve job is
+announced later, once: after ten seconds with no answer (BBONE-147), so an ask
+somebody is already answering interrupts nobody. Several that come due together
+are one notice. It goes to the same OS sink, and to every client of `GET
+/events` as `inbox:waiting {title, body, count, open: "inbox", id?,
+thread_id?}`: a web page subscribes with `?topics=inbox:*` and shows it with the
+browser's own `Notification`. It opens the inbox and nothing else; no notice
+carries a decision or a way to make one.
+
 A client that knows the person has seen an agent somewhere the server cannot
 observe marks it read with `POST /fleet/seen` (`{"agent_ids": [...]}`, or
 `{"all": true}` for mark-all-read; `FleetClient:mark_seen`). It answers the ids

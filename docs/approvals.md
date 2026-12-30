@@ -233,6 +233,9 @@ by `?`: the model wrote what it quotes, and the card must read as what will run.
 
 ## Events
 
+An ask still unanswered after ten seconds goes out once as an OS notification
+and as `inbox:waiting` ([bmux-ctui](bmux-ctui.md)).
+
 On the bus, and so on `GET /events`: `approval:new {id, thread_id?, item}`
 once per item, and `approval:resolved {id, decision, reason, outcome,
 thread_id?, decided_by?}` once per item, whether it was answered, expired, cancelled or

@@ -144,6 +144,27 @@ status,body=post{all=true}
 assert(status==200 and #body.seen==0,'marking again is a no-op')
 assert(post{}==400 and post{all=true,agent_ids={front.id}}==400 and post('nope')==400,'malformed seen bodies are refused')
 
+-- An inbox ask (BBONE-147): announced once, after ten seconds unanswered, and
+-- never with a way to answer it
+do
+  local at,items,desk,web=0,{},{},{}
+  local box=Notifier.inbox{sink=function(m)desk[#desk+1]=m end,emit=function(m)web[#web+1]=m end,
+    items=function()return items end,clock=function()return at end}
+  items={{id='perm:1',thread_id='t_1',what='approval',summary='rm\27[31m -rf build'}}
+  assert(box:check()==10000 and #desk==0,'not at once')
+  at=9999;assert(box:check()==1 and #desk==0)
+  at=10000;assert(box:check()==nil and #desk==1 and #web==1,'after ten seconds')
+  assert(desk[1].title=='boggart waits for approval'and desk[1].body=='rm [31m -rf build',desk[1].title..desk[1].body)
+  assert(web[1].open=='inbox'and web[1].id=='perm:1'and web[1].thread_id=='t_1'and not web[1].decisions,'it opens the inbox, nothing more')
+  at=60000;box:check();assert(#desk==1,'once')
+  items={{id='perm:2',what='approval',summary='a'}};box:check();items={};at=75000;box:check()
+  assert(#desk==1 and next(box.seen)==nil,'answered in time: none, and nothing is kept')
+  items={{id='perm:3',what='approval'},{id='q:1',what='answer',summary='which?'},{id='perm:4',what='approval'}}
+  box:check();at=90000;box:check()
+  assert(#desk==2 and desk[2].count==3 and desk[2].body=='3 asks in the inbox','several at once are one notice')
+  box:close()
+end
+
 -- The same over the real socket: bmux.client names itself and reports
 if package.config:sub(1,1)~='\\'then
   local uv=require 'uv';local control=require 'control';local Layout=require 'bmux.client'
@@ -165,7 +186,7 @@ if package.config:sub(1,1)~='\\'then
     await(function()return done end,'focus refusal');return status
   end
   local ok,err=xpcall(function()
-    assert(control.start{socket=socket,notify_sink=function(m)got[#got+1]=m end})
+    assert(control.start{socket=socket,notify_sink=function(m)got[#got+1]=m end,notify_inbox_after=0.3})
     local reg3=control.fleet.registry
     c=Layout.new{socket=socket};admin=require('terminal.client').new{socket=socket}
     good(function(cb)c:start(cb)end)
@@ -194,6 +215,17 @@ if package.config:sub(1,1)~='\\'then
     assert(refused{host_id='other',client_id=c.client_id,focused=true}==409,'another host is refused')
     assert(refused{host_id=c.host_id,client_id='nobody-here',focused=true}==409,'an unattached client is refused')
     assert(c.status=='live')
+    -- a real parked ask of this serve: the desktop sink and the event stream
+    got={};local perm=require 'perm'
+    local heard={};local h=bog.events.on('inbox:waiting',function(_,d)heard[#heard+1]=d end)
+    local quick=perm.request('bash',{command='true'});quick.serve_job=1;local quick_id=perm.track(quick)
+    local ask=perm.request('bash',{command='make release'});ask.serve_job=2
+    require('approvals').decide(quick_id,'deny')
+    local ask_id=perm.track(ask)
+    await(function()return #got>0 end,'the unanswered ask is announced')
+    assert(#got==1 and #heard==1 and got[1].id==ask_id and got[1].body:find('make release',1,true),'only the one left waiting')
+    assert(perm.pending[ask_id].decision==nil,'the notice decides nothing')
+    require('approvals').decide(ask_id,'deny');bog.events.off(h)
   end,debug.traceback)
   if c then c:close()end;if admin then admin:close()end;control.stop();uv.run('nowait')
   uv.fs_unlink(socket);uv.fs_rmdir(dir)

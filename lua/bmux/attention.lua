@@ -41,6 +41,12 @@ function M.install(control, opts)
   -- run in no set order, so the notifier also asks is_focused itself
   self.registry:watch('attention', function() self:clear_focused() end)
   self.notifier:observe(self.registry)
+  -- an inbox ask nobody has answered after a while: the desktop, and every
+  -- client of GET /events (a browser page shows it with its own Notification)
+  if bog and bog.events then
+    self.inbox = require('notifier').inbox { sink = opts.sink, after = opts.inbox_after,
+      emit = function(n) bog.events.emit('inbox:waiting', n) end }:observe(bog.events)
+  end
   require('bmux.server').on_changed = function() self:clear_focused() end
   return self
 end
@@ -90,6 +96,7 @@ end
 
 function A:close()
   self.registry:watch('attention', nil); self.notifier:close()
+  if self.inbox then self.inbox:close(); self.inbox = nil end
   local server = require('bmux.server')
   if server.on_changed then server.on_changed = nil end
 end

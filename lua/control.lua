@@ -1606,7 +1606,7 @@ function M.start(opts)
   require('roster').install(M,M.fleet.registry)
   -- OS notifications when an agent starts needing you, and attention cleared
   -- once its pane is in front of you (BMUX-42); BOGGART_NOTIFY=off silences
-  M.attention=require('bmux.attention').install(M,{sink=opts.notify_sink or require('notifier').default_sink()})
+  M.attention=require('bmux.attention').install(M,{sink=opts.notify_sink or require('notifier').default_sink(),inbox_after=opts.notify_inbox_after})
   if opts.session then M.journal=require('bmux.journal').new(M,opts.session)end
   M.starting=false
   M.cancelled, M.running_job = {}, nil

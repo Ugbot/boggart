@@ -110,6 +110,97 @@ function N:close()
   if self.registry then self.registry:watch('notifier', nil); self.registry = nil end
 end
 
+-- ---- inbox asks nobody has answered (BBONE-147) --------------------------------
+-- An approval or question parked by this serve (a thread's turn, a plain serve
+-- job) or left by one that stopped. Whoever is at a client answers it in
+-- seconds, so it is announced only once it has waited M.INBOX_AFTER seconds,
+-- and once. The notice says that something waits; it carries no decision and
+-- no way to make one. A Fleet agent's own ask has the edge above instead.
+M.INBOX_AFTER = 10
+M.INBOX_EVENTS = { 'approval:new', 'approval:resolved', 'question:asked', 'question:resolved' }
+local I = {}; I.__index = I
+
+-- inbox_items() -> { {id, thread_id?, what, agent?, summary}, ... }
+function M.inbox_items()
+  local out = {}
+  local function str(v) return type(v) == 'string' and v or nil end
+  for _, it in ipairs(require('approvals').parked()) do
+    out[#out + 1] = { id = it.id, thread_id = str(it.child_thread_id) or str(it.thread_id), what = 'approval',
+      agent = str(it.agent), summary = str(it.summary) or str(it.tool) }
+  end
+  for _, q in ipairs(require('questions').list()) do
+    out[#out + 1] = { id = q.id, thread_id = str(q.thread_id), what = 'answer', summary = str(q.prompt) }
+  end
+  return out
+end
+
+-- inbox{sink=fn(n), emit=fn(n), items=fn, after=seconds, clock=fn()->ms} ->
+-- watcher. sink is the desktop; emit is every client of the event stream.
+function M.inbox(opts)
+  opts = opts or {}
+  local uv = require('uv')
+  return setmetatable({ sink = opts.sink, emit = opts.emit, items = opts.items or M.inbox_items,
+    after = (opts.after or M.INBOX_AFTER) * 1000, clock = opts.clock or uv.now, seen = {}, handles = {} }, I)
+end
+
+-- check() -> ms until the next ask is due, or nil. Announces what is due now:
+-- one ask by name, several at once as one count, never one notice each.
+function I:check()
+  local now, present, due, wait = self.clock(), {}, {}, nil
+  for _, it in ipairs(self.items()) do
+    present[it.id] = true
+    local st = self.seen[it.id]
+    if not st then st = { at = now }; self.seen[it.id] = st end
+    if not st.told then
+      local left = st.at + self.after - now
+      if left <= 0 then st.told = true; due[#due + 1] = it
+      elseif not wait or left < wait then wait = left end
+    end
+  end
+  for id in pairs(self.seen) do if not present[id] then self.seen[id] = nil end end
+  if #due > 0 then
+    local n
+    if #due == 1 then
+      local it = due[1]
+      n = { title = clean((it.agent or 'boggart') .. ' waits for ' .. (it.what == 'answer' and 'an answer' or 'approval'), 120),
+        body = clean(it.summary, 400), id = it.id, thread_id = it.thread_id }
+    else
+      n = { title = 'boggart waits for you', body = #due .. ' asks in the inbox' }
+    end
+    n.count, n.open = #due, 'inbox'
+    if self.sink then pcall(self.sink, n) end
+    if self.emit then pcall(self.emit, n) end
+  end
+  return wait
+end
+
+-- look again now, and when the next ask is due
+function I:arm()
+  if self.closed then return end
+  local ok, wait = pcall(self.check, self)
+  if self.timer then self.timer:stop() end
+  if not ok or not wait then return end
+  local uv = require('uv')
+  if not self.timer then self.timer = uv.new_timer(); uv.unref(self.timer) end
+  self.timer:start(math.ceil(wait), 0, function() self:arm() end)
+end
+
+function I:observe(events)
+  self.events = events
+  for _, name in ipairs(M.INBOX_EVENTS) do
+    self.handles[#self.handles + 1] = events.on(name, function() self:arm() end,
+      { desc = 'notifier: unanswered inbox asks', source = 'notifier.lua' })
+  end
+  self:arm()
+  return self
+end
+function I:close()
+  if self.closed then return end
+  self.closed = true
+  for _, h in ipairs(self.handles) do pcall(self.events.off, h) end
+  if self.timer then self.timer:stop(); self.timer:close(); self.timer = nil end
+end
+
 local function spawn(file, args)
   local okuv, uv = pcall(require, 'uv')
   if not okuv then return end
