@@ -163,10 +163,50 @@ local n0 = calls()
 local r0 = Mdl{ noun = "lengthen", action = "run", n = 3 }
 iserr(r0, "it cannot answer for the author")
 has(r0, "has not answered yet", "and is told so")
+has(r0, "Name plan L2 in the question", "and how to ask")
 ok(calls() == n0, "nothing was asked of a model")
 bog.session.messages[2] = { role = "assistant", content = "Shall I?" }
 bog.session.messages[3] = { role = "user", content = { { type = "tool_result", tool_use_id = "x", content = "yes" } } }
 iserr(Mdl{ noun = "lengthen", action = "run", n = 3 }, "a tool result is not an answer")
+-- a message that answers something else, or says something else, is not the yes
+do
+  local function after(asked, reply)
+    bog.session = { id = "conv1", messages = { { role = "user", content = "make chapter 3 longer" },
+      { role = "assistant", content = asked and { { type = "text", text = asked } } or { { type = "tool_use", id = "t", name = "story", input = {} } } },
+      { role = "user", content = reply } } }
+    return Mdl{ noun = "lengthen", action = "run", n = 3 }
+  end
+  local ASK = "Plan L2 adds 300 words for about 6 model calls. Shall I write it?"
+  for _, no in ipairs{ "no", "not yet", "wait", "what does passage 2 do?", "ok?", "ok, first fix the title of chapter two",
+      "yes, but more of Ada", "thanks", "2", "L1", "yes, write chapter 4", "go to chapter 5", "the lamp is brass",
+      "[The turn stopped early. Carry on.]", "I'm good, thanks", "all good for now", "it is fine as it is", "looks good as it is", "start again", "yes " .. ("yes "):rep(200) } do
+    local r = after(ASK, no)
+    iserr(r, "not a yes: " .. no:sub(1, 40))
+    has(r, "is not a yes to plan L2", "and the reason: " .. no:sub(1, 40))
+  end
+  for _, asked in ipairs{ "The title has a typo. Shall I fix it?", "Plan L20 is ready. Shall I write it?", false } do
+    local r = after(asked, "yes")
+    iserr(r, "a yes to something else: " .. tostring(asked))
+    has(r, "was not asked about plan L2", "and the reason: " .. tostring(asked))
+  end
+  -- two messages in a row: the second does not answer the question
+  bog.session.messages[2].content = ASK
+  bog.session.messages[4] = { role = "user", content = "yes" }
+  iserr(Mdl{ noun = "lengthen", action = "run", n = 3 }, "the question was answered with something else already")
+  -- a yes given before the plan was made is for another one
+  bog.session = { id = "conv9", messages = { { role = "user", content = "longer" }, { role = "assistant", content = "Plan L3 of the other book?" },
+    { role = "user", content = "yes" } } }
+  has(Mdl{ noun = "lengthen", action = "plan", n = 3, add = 300 }, "Plan L3", "a plan made under that yes")
+  has(Mdl{ noun = "lengthen", action = "run", n = 3 }, "has not answered yet", "does not have it")
+  -- what does count, up to the run's own argument check: nothing is written here
+  for _, yes in ipairs{ "yes", "Yes, please.", "ok go ahead", "Go for it!", "sounds good", "Looks good to me, thanks", "OK great", "L3", "l3", "yes, L3", "do it", "Let’s go",
+      "yes, write chapter 3", "yes, only 1 and 3", "ja, bitte", "sí", "👍" } do
+    bog.session = { id = "conv9", messages = { { role = "user", content = "hello" }, { role = "assistant", content = "Hello." },
+      { role = "user", content = "longer" }, { role = "assistant", content = "Write plan L3?" }, { role = "user", content = yes } } }
+    has(Mdl{ noun = "lengthen", action = "run", n = 3, max_calls = 2 }, "max_calls= must be at least", "a yes: " .. yes)
+  end
+  n0 = n0 + 1   -- the plan made here
+end
 bog.session = { id = "conv2", messages = { { role = "user", content = "hello" } } }
 iserr(Mdl{ noun = "lengthen", action = "run", n = 3 }, "another conversation has not seen the plan")
 bog.session = nil
@@ -175,7 +215,7 @@ iserr(Mdl{ noun = "lengthen", action = "keep", n = 3 }, "the model cannot keep a
 ok(calls() == n0 and file() == before, "still nothing written")
 
 -- ---- written span by span; the limit stops it, and it goes on ------------------------------------------------------------
-bog.session = { id = "conv2", messages = { { role = "user", content = "hello" }, { role = "assistant", content = "The plan: ..." },
+bog.session = { id = "conv2", messages = { { role = "user", content = "hello" }, { role = "assistant", content = "Plan L3: ... Write it?" },
   { role = "user", content = "yes, go on" } } }
 iserr(Mdl{ noun = "lengthen", action = "run", n = 3, max_calls = 2 }, "a limit too small for one passage is refused")
 -- a spawned agent's "user" is the agent that spawned it, not a person
@@ -281,7 +321,7 @@ has(c1, "Continuity:", "and the detectors were run")
 -- a new finding is named; one that was there before the plan is not this chapter's doing
 local fresh = "New " .. filler(99, "quietly")
 PLAN = function() return J{ after = "A6", kind = "beat", beat = "The rain gets into the hay.", lines = { "He moves it." }, words = 100, why = "work" } end
-has(A{ noun = "lengthen", action = "plan", n = 3, add = 100 }, "Plan L3", "a finished chapter can be planned again")
+has(A{ noun = "lengthen", action = "plan", n = 3, add = 100 }, "Plan L4", "a finished chapter can be planned again")
 A{ noun = "lengthen", action = "run", n = 3 }
 CANON = function(u) return u:find("quietly", 1, true) and 'CONTRADICTS F1: "New quietly"' or "NO" end
 local k2 = A{ noun = "lengthen", action = "keep", n = 3 }

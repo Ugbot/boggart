@@ -534,8 +534,12 @@ no second way to change the text:
 2. The plan is shown with the words each passage gains and **what it costs**:
    words, the usual number of model calls, and the number a run stops at
    (`max_calls=` sets less). Nothing is written before a yes. `lengthen run` by
-   the model is refused until the author has said something after they were
-   shown the plan; the author's own `/story lengthen run` is that yes.
+   the model is refused until the author has said yes to this plan: their last
+   message is a plain yes ("yes, go on", "ok, write it") or the plan's id
+   ("L2", which works in any language), and what the model said just before it
+   names the plan. Another subject, a question, a no or a yes with a change in
+   it is not that yes; the refusal says why, and the model asks again. The
+   author's own `/story lengthen run` needs no question.
 3. `lengthen run n=3 [items=1,3]` writes each passage with `edit run
    op=lengthen`: the paragraph it follows stays as it is, the new ones are
    checked and wait as edits. A try is started only when the limit has room for

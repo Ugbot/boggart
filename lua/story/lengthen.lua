@@ -21,8 +21,9 @@
 -- shown. A planned beat changes nothing in the world: it has no deltas.
 --
 -- Nothing is written before a yes. The plan says what it costs first; the
--- model's `run` is refused until a person has said something since they saw
--- it. A person's own /story lengthen run is that yes.
+-- model's `run` is refused until a person has said yes to it: a message that
+-- reads as one, right after the model named the plan to them. A person's own
+-- /story lengthen run is that yes.
 --
 -- <book>/.boggart/story/lengthen.json keeps the last plan of each chapter.
 -- Where each passage stands is read from the edits themselves (tagged with the
@@ -139,8 +140,21 @@ local function standing(b, plan)
 end
 
 -- ---- the yes -------------------------------------------------------------------------------------------------
--- What a person last said in the conversation this call belongs to. A spawned
--- agent's user messages come from another agent, and a shell has none: nil.
+-- The text of one message; "" for one that only carries tool calls or results.
+local function said(m)
+  if type(m) ~= "table" then return "" end
+  if type(m.content) == "string" then return m.content end
+  local parts = {}
+  for _, b in ipairs(type(m.content) == "table" and m.content or {}) do
+    if type(b) == "table" and b.type == "text" then parts[#parts + 1] = tostring(b.text or "") end
+  end
+  return table.concat(parts, " ")
+end
+
+-- What a person last said in the conversation this call belongs to, its text,
+-- and what the model said to them just before it ("" when nothing, or when
+-- they spoke twice). A spawned agent's user messages come from another agent,
+-- and a shell has none: nil.
 local function person()
   local sess = bog.active_session and bog.active_session() or bog.session
   local id = bog.sched and bog.sched.current and bog.sched.current()
@@ -151,17 +165,52 @@ local function person()
   -- a compacted conversation opens with a summary that repeats the request
   text = require("api").compaction_request(text)
   if not text then return nil end
-  return { s = tostring(sess.id or ""), i = i, h = an.hash(text:sub(1, 400)) }
+  local before = ""
+  for k = i - 1, 1, -1 do
+    local m = sess.messages[k]
+    local t = said(m)
+    if t:find("%S") then before = m.role == "assistant" and t or ""; break end
+  end
+  return { s = tostring(sess.id or ""), i = i, h = an.hash(text:sub(1, 400)), q = an.hash(before) }, text, before
 end
 
-local function same_conversation(plan, now)
-  return type(plan.asked) == "table" and plan.asked.s == now.s
+local function set(s) local t = {}; for w in s:gmatch("%S+") do t[w] = true end return t end
+local YES = set("y yes yeah yep yup ok okay k sure go do start run write proceed continue begin carry agree agreed approve "
+  .. "approved lgtm absolutely definitely certainly oui si sí sim ja da tak 👍 ✅")
+-- "fine" and "good" are here and not above: "it is fine", "I'm good" can be a no
+local BESIDE = set("a ahead all and bitte both chapter course fine for good great i it item items just lengthen lets looks me n of "
+  .. "on only passage passages perfect plan please sounds story thank thanks that the them then these this those to with you")
+
+-- Does this message say yes to the plan, and nothing else? Every word has to be
+-- one a plain yes is made of, so "ok, first fix the title" is not one. The
+-- plan's id alone is a yes in any language.
+local function is_yes(text, plan)
+  if #text > 400 or text:find("?", 1, true) then return false end
+  local low = text:gsub("’", "'"):lower():gsub("'", ""):gsub("[%p%c]", " ")
+  local yes, last = false, nil
+  for w in low:gmatch("%S+") do
+    local num = tonumber(w:match("^%d+$"))
+    if num then
+      if (last == "chapter" or last == "n") and num ~= plan.n then return false end
+    elseif w == plan.id:lower() or YES[w] or (w == "good" and (last == "sounds" or last == "looks")) then yes = true
+    elseif not BESIDE[w] then return false end
+    last = w
+  end
+  return yes
 end
 
--- Has a person said something since they were shown the plan?
-local function answered(plan, now)
-  if not same_conversation(plan, now) then return false end
-  return now.h ~= plan.asked.h or now.i > plan.asked.i
+-- unanswered(plan) -> nil when the person's last message is a yes to this plan,
+-- else why it is not
+local function unanswered(plan, now, text, before)
+  local a = type(plan.asked) == "table" and plan.asked or {}
+  -- the message the plan was made under came before it
+  if a.s == now.s and a.h == now.h and now.i <= (tonumber(a.i) or 0) and (a.q == nil or a.q == now.q) then
+    return "the author has not answered yet"
+  end
+  if not before:find("%f[%w]" .. plan.id .. "%f[%W]") then
+    return "the author was not asked about plan " .. plan.id .. " just before they last spoke"
+  end
+  if not is_yes(text, plan) then return "the author's last message is not a yes to plan " .. plan.id end
 end
 
 -- ---- the chapter, as the planner sees it -----------------------------------------------------------------------
@@ -457,7 +506,8 @@ local function start_text(plan, author)
   if author then
     return string.format("Start it: /story lengthen run n=%d   without one: /story lengthen drop n=%d items=2", plan.n, plan.n)
   end
-  return string.format("Show the author this plan and its cost, and ask. After their yes: story lengthen run n=%d", plan.n)
+  return string.format("Show the author this plan and its cost, and ask. Name plan %s in the question. After a plain yes (or %s): "
+    .. "story lengthen run n=%d. If they want something else, plan again.", plan.id, plan.id, plan.n)
 end
 
 local function lengthen_plan(a)
@@ -535,13 +585,13 @@ local function lengthen_run(a)
   local only, oe = pick_items(plan, a.items)
   if oe then return E(oe) end
   if not a._author then
-    local now = person()
+    local now, text, before = person()
     if not now then
       return E("only the author starts this from here: /story lengthen run n=" .. plan.n)
     end
-    if not answered(plan, now) then
-      if not same_conversation(plan, now) then plan.asked = now; save_state(b, s) end
-      return E("the author has not answered yet, so nothing was written.\n" .. plan_text(b, plan) .. "\n" .. start_text(plan, false))
+    local why = unanswered(plan, now, text, before)
+    if why then
+      return E(why .. ", so nothing was written.\n" .. plan_text(b, plan) .. "\n" .. start_text(plan, false))
     end
   end
   local todo, skipped = {}, {}
@@ -741,7 +791,7 @@ M.ACTIONS = { lengthen = { plan = lengthen_plan, run = lengthen_run, show = leng
 M.DEFAULT = { lengthen = "show" }
 M.DESCRIPTION = "A LONGER CHAPTER (\"make chapter 3 longer\"): lengthen plan n=3 [target=4000 words in all | add=800 | by=30%] "
   .. "[text= what the author wants more of] (which paragraphs gain what: added beats, words each, and the cost; writes no "
-  .. "prose). Show the author the plan and its cost and wait for their answer; then lengthen run n= [items=1,3] [max_calls=] "
+  .. "prose). Show the author the plan by its id with its cost and wait for their yes; then lengthen run n= [items=1,3] [max_calls=] "
   .. "writes each passage as an edit (checked, pending; stopped or out of calls, run goes on where it was) | lengthen show n= "
   .. "(how far against the target) | lengthen drop n= items= (leave a planned passage out) | lengthen check n= (reads the kept "
   .. "passages back, new continuity findings). The author keeps or drops what is written: /story lengthen keep|drop n= items=."
