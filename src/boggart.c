@@ -621,7 +621,7 @@ static void print_core_help(void) {
         "      --safe                 start with no overlay Lua and no extensions (also\n"
         "                             BOGGART_SAFE=1); doctor says when it is on\n"
         "      --background           run at background OS priority (also\n"
-        "                             BOGGART_BACKGROUND=1); /perf says which\n"
+        "                             BOGGART_LOW_PRIORITY=1); /perf says which\n"
         "      --port <n>             serve: port to listen on (0 = pick one)\n"
         "      --host <addr>          serve: bind address (loopback unless a token is set)\n"
         "      --token <secret>       serve: require this bearer token\n"

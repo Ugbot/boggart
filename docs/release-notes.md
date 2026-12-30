@@ -19,6 +19,10 @@ fresh install does and does not do: [first-run.md](first-run.md).
   ([testrun.md](testrun.md)).
 - **An OS jail** for commands on macOS and Linux ([sandbox.md](sandbox.md)).
 
+Changed: `BOGGART_BACKGROUND` is only the terminal's background now, `light` or
+`dark`. To run at low OS priority set `BOGGART_LOW_PRIORITY=1`, or pass
+`--background` as before.
+
 Upgrading: the store is copied to `$BOGGART_HOME/snapshots` and then migrated
 on the first start. Sessions, memory and skills carry over. Going back needs
 that copy: `boggart store snapshots`, then `boggart store restore NAME`.

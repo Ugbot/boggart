@@ -1,7 +1,7 @@
 -- priority.lua -- background mode: run this boggart at a lower OS scheduling
 -- priority (uv_os_setpriority), so indexing, imports or a long unattended run
 -- give way to whatever the person at the machine is doing (perf plan T4-8,
--- BSWARM-90). `boggart --background` or BOGGART_BACKGROUND=1 turns it on at
+-- BSWARM-90). `boggart --background` or BOGGART_LOW_PRIORITY=1 turns it on at
 -- start-up; /perf says which mode the process is in.
 local M = {}
 
@@ -31,7 +31,7 @@ end
 
 local function wanted(flag)
   if flag then return true end
-  local v = os.getenv("BOGGART_BACKGROUND")
+  local v = os.getenv("BOGGART_LOW_PRIORITY")
   return v ~= nil and v ~= "" and v ~= "0"
 end
 

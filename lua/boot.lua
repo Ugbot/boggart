@@ -120,7 +120,7 @@ if not bog.safe_mode then
   end)
 end
 
--- `--background` / BOGGART_BACKGROUND: lower the OS priority before any real
+-- `--background` / BOGGART_LOW_PRIORITY: lower the OS priority before any real
 -- work starts (lua/priority.lua).
 require("priority").startup((rawget(_G, "boggart") or {}).background)
 
