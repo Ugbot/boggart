@@ -160,8 +160,11 @@ kept from acting as the owner:
 On a Unix socket the serve asks the system about the program that connected. One
 in a sandbox the serve itself is not in needs a [scoped token](serve-threads-api.md),
 and gets what that token allows. So `boggart thread`, `boggart ctl` and `boggart
-connect` do not work as you from an agent's sandboxed shell; they say why. An
-agent does not need them: it has tools for spawning, worktrees and the rest.
+connect` do not work as you from an agent's sandboxed shell. Most often they stop
+at the data directory, "is not writable", which there is the sandbox and not its
+permissions; where they may write in it they say that the token is kept from
+them. An agent does not need them: it has tools for spawning, worktrees and the
+rest.
 
 What this does not hold:
 
