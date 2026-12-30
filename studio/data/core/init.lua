@@ -965,6 +965,8 @@ end
 
 function core.on_event(type, ...)
   local did_keymap = false
+  -- talk mode: a key or a click, wherever it goes, stops the reply being read
+  local hush = core.talking and core.talking:before_input(type, ...)
   if type == "textinput" then
     core.root_view:on_text_input(...)
   elseif type == "keypressed" then
@@ -1015,6 +1017,7 @@ function core.on_event(type, ...)
   elseif type == "quit" then
     core.quit()
   end
+  if hush then hush() end
   return did_keymap
 end
 

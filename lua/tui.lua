@@ -604,6 +604,7 @@ local function toggle_voice(st)
       .. " -- run `/voice download` or set BOGGART_WHISPER_MODEL")
     return
   end
+  voice.stop()   -- a recogniser that ended by itself left its microphone open
   -- Anchor the dictated span at the cursor; the box keeps taking keystrokes.
   st.voice = { active = true, start = st.box.cursor, len = 0 }
   -- the saved microphone and language (/voice device, /voice language)
@@ -621,7 +622,7 @@ local function toggle_voice(st)
     st.voice.len = st.box:replace_span(st.voice.start, st.voice.len, clean)
     if kind == "final" then                 -- VAD auto-stop: apply, then tear the mic down
       st.voice = nil
-      if voice.listening() then voice.stop() end
+      voice.stop()                          -- always: listening() is already false, the mic still open
     end
     draw(st)
   end })

@@ -2006,6 +2006,8 @@ list(APPEND BOGGART_LUA_SUITES toolroute)
 list(APPEND BOGGART_LUA_SUITES toolsearch)
 list(APPEND BOGGART_LUA_SUITES toolsearch_eval)
 list(APPEND BOGGART_LUA_SUITES speak)
+# talk: a person's words apart from the reply being read aloud (BVOICE-15)
+list(APPEND BOGGART_LUA_SUITES talk)
 list(APPEND BOGGART_LUA_SUITES imagegen)
 list(APPEND BOGGART_LUA_SUITES ladder_sites)
 list(APPEND BOGGART_LUA_SUITES harden)
@@ -2111,6 +2113,8 @@ list(APPEND BOGGART_LUA_SUITES story_cut)
 list(APPEND BOGGART_LUA_SUITES story_dialogue)
 # story_play: play a planned scene as one character; canon only by proposal (BSTORY-9)
 list(APPEND BOGGART_LUA_SUITES story_play)
+# story_talk: what was agreed in a spoken conversation, as proposals (BVOICE-15)
+list(APPEND BOGGART_LUA_SUITES story_talk)
 # story_edit: paragraph anchors, edit/lengthen span ops with model constraints, detectors (BSTORY-2)
 list(APPEND BOGGART_LUA_SUITES story_edit)
 # story_lengthen: a longer chapter: the plan and its cost, passages as span edits, stop and go on, continuity
@@ -3204,7 +3208,7 @@ set_tests_properties(bmux_ctl_layout PROPERTIES TIMEOUT 120)
 set_tests_properties(ctl_fleet PROPERTIES TIMEOUT 300)
 set_tests_properties(bmux_fleet_remove PROPERTIES TIMEOUT 300) # above its 60 s hang bounds
 
-set(_pane_suites studio_ghostty_import studio_terminal_image studio_terminal_inline_images studio_terminal_prompts studio_terminal_select studio_title studio_paste_attach studio_mcp_servers studio_mcp_asks studio_library_actions studio_roles studio_packs studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_box_glyphs studio_terminal_ligatures studio_attention studio_text_blend studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_dictation studio_voice_settings studio_bmux studio_bmux_tree studio_bmux_layout studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard studio_fleet_board)
+set(_pane_suites studio_ghostty_import studio_terminal_image studio_terminal_inline_images studio_terminal_prompts studio_terminal_select studio_title studio_paste_attach studio_mcp_servers studio_mcp_asks studio_library_actions studio_roles studio_packs studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_box_glyphs studio_terminal_ligatures studio_attention studio_text_blend studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_dictation studio_talk studio_voice_settings studio_bmux studio_bmux_tree studio_bmux_layout studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard studio_fleet_board)
 set(_pane_suites_tail studio_bmux_sidebar studio_chooser studio_present_probe studio_transport_shutdown studio_project_scan studio_onboarding studio_chat_find studio_review_find studio_typing studio_thread_mru studio_thread_store studio_thread_popout
   studio_chat_images studio_composer_markdown studio_agent_panes studio_layout studio_worker_panes studio_service_url studio_story
   studio_tracker_mcp)

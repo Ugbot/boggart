@@ -724,7 +724,9 @@ function AgentView:submit(text, shown)
   -- With Read aloud on, the reply is spoken as it streams: open the reading
   -- now, before turn:start, so speak.lua knows this turn already has one.
   local spk = speak_mod()
-  self.read_token = spk and spk.settings().enabled and spk.stream_begin() or nil
+  -- In talk mode it is read whatever that setting says (core/talk.lua).
+  if self.talk then self.talk:asked(ue, shown or text, self.by_hand) end
+  self.read_token = spk and (self.talk or spk.settings().enabled) and spk.stream_begin() or nil
 
   local fn = function()
     local extra, role_rec, agent_rec = {}, nil, nil
@@ -887,6 +889,7 @@ function AgentView:submit(text, shown)
     end
     -- Always ends the read-aloud stream the turn opened, failed or not.
     self:auto_read()
+    if self.talk then self.talk:answered() end
     self.busy, self.status, self.pending = false, "idle", nil
     self:clear_announce()
     self.turn_id = nil
@@ -977,7 +980,9 @@ function AgentView:maybe_capture_question()
   -- No reply on screen to hang them on (a resumed session): the card.
   choose.present_after_turn(rec, function(decision, r)
     local reply = choose.format_user_reply(r, decision)
+    self.by_hand = true
     if reply then self:submit(reply) end
+    self.by_hand = nil
   end)
 end
 
@@ -986,7 +991,9 @@ function AgentView:pick_choice(e, k)
   local rec = e.choices
   if not rec or self.busy then return end
   local reply = choose.format_user_reply(rec, { index = k })
+  self.by_hand = true
   if reply then self:submit(reply) end
+  self.by_hand = nil
 end
 
 
@@ -994,8 +1001,11 @@ end
 function AgentView:send()
   -- Sending ends dictation: the recognised text is already in the composer, so
   -- just close the mic and forget the span before the input is read/cleared.
-  if voice and voice.listening and voice.listening() then voice.stop() end
-  self.voice = nil
+  -- Talk mode keeps an open mic that has heard nothing yet.
+  if not (self.talk and self.voice and self.voice.len == 0 and not self.voice.taken) then
+    if voice and voice.listening and voice.listening() then voice.stop() end
+    self.voice = nil
+  end
   -- A pending choose menu claims the composer: submitting text while it is up is
   -- the user's typed answer, handed to the parked turn via choose.decide, not a
   -- new turn (unless after_turn -- then it starts the next turn). Checked before
@@ -1047,7 +1057,12 @@ function AgentView:send()
     self:push("error", "could not store the attachments: " .. tostring(shown))
     return
   end
-  if self:submit(full, shown) then
+  -- the person's own words, for talk mode: a prompt a recipe, an automation or
+  -- another program sends is not
+  self.by_hand = not self.canned
+  local went = self:submit(full, shown)
+  self.by_hand = nil
+  if went then
     self.sent_chips = nil
   elseif stored then
     self:restore_attachments(stored)
@@ -1061,7 +1076,9 @@ function AgentView:send_prompt(text)
   text = tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", "")
   if text == "" then return end
   self:set_input(text)
+  self.canned = true
   self:send()
+  self.canned = nil
 end
 
 -- Run a `/command` and capture io.write/print into a system transcript entry,
@@ -1342,7 +1359,8 @@ end
 -- "Speak and/or type." The mic button (or agent:voice-toggle) starts dictation;
 -- recognised text is inserted at the caret as a tracked span that each streamed
 -- partial rewrites in place -- so text typed before and after it stays put and
--- the composer remains editable. Nothing is ever auto-sent.
+-- the composer remains editable. Dictation never sends anything; talk mode,
+-- which is off until somebody turns it on, does (core/talk.lua).
 --
 -- The span is kept as a byte offset into the whole composer text (lines joined
 -- by "\n"), not as a line/column, because the user keeps typing while partials
@@ -1460,32 +1478,61 @@ function AgentView:voice_stop_apply()
   if voice and voice.listening and voice.listening() then
     local final, lost = voice.stop()
     local v = self.voice
-    if v then self:voice_replace_span((final or ""):gsub("^%s+", "")) end
+    if v then
+      final = (final or ""):gsub("^%s+", "")
+      if self.talk then final = self.talk:mine(final, "stop") end
+      self:voice_replace_span(final)
+    end
     -- Audio the recogniser could not keep up with is gone; say so once.
     if lost and not (v and v.lost_said) then
       self:push("system", string.format("voice: %.1f s of audio was not transcribed", lost))
     end
+  elseif self.voice then
+    voice.stop()   -- the recogniser ended by itself; the microphone has not
   end
   self.voice = nil
 end
 
-function AgentView:voice_toggle()
+-- Can this build listen here? Says why not in the chat.
+function AgentView:voice_ready()
   if not (voice and voice.built and voice.built()) then
     self:push("system", "voice input is not built (configure with -DBOGGART_VOICE=ON)")
-    core.redraw = true; return
+    core.redraw = true; return false
   end
-  if voice.listening() then self:voice_stop_apply(); return end
   if not voice.available() then
     self:push("system", "no whisper model at " .. (voice.model_path() or "?")
       .. " -- run `/voice download` or set BOGGART_WHISPER_MODEL")
-    core.redraw = true; return
+    core.redraw = true; return false
   end
+  return true
+end
+
+function AgentView:voice_toggle()
+  if self.talk then self.talk:stop(); return end   -- the mic button closes the mic
+  if voice and voice.listening and voice.listening() then self:voice_stop_apply(); return end
+  if not self:voice_ready() then return end
   self:set_edit_mode("insert")               -- dictating is composing
-  self.voice = { active = true, pos = flat_offset(self.lines, self.cy, self.cx), len = 0,
-                 text = "", snap = table.concat(self.lines, "\n") }
+  local ok, err = self:voice_open()
+  if not ok then self:push("error", "voice: " .. tostring(err)) end
+  core.redraw = true
+end
+
+-- Put the span, still empty, at the caret.
+function AgentView:voice_anchor()
+  local v = self.voice
+  v.pos, v.len, v.text = flat_offset(self.lines, self.cy, self.cx), 0, ""
+  v.snap = table.concat(self.lines, "\n")
+end
+
+-- Open the microphone; what it hears is written at the caret. opts go to
+-- voice.start (talk mode ends an utterance at a pause). -> true | nil, err
+function AgentView:voice_open(opts)
+  self.voice = { active = true }
+  self:voice_anchor()
   local view = self
+  opts = opts or {}
   -- the saved microphone and language (/voice device, /voice language)
-  local ok, err = voice.start(require("voiceprefs").start_opts{ on_event = function(kind, text)
+  opts.on_event = function(kind, text)
     if not (view.voice and view.voice.active) then return end
     if kind == "notice" then                -- a message for the user, not transcript
       view.voice.lost_said = true
@@ -1494,31 +1541,43 @@ function AgentView:voice_toggle()
     end
     -- whisper prepends a space per segment; drop it so dictation composes with
     -- the user's own spacing instead of doubling it.
-    view:voice_replace_span((text or ""):gsub("^%s+", ""))
+    text = (text or ""):gsub("^%s+", "")
+    local talk = view.talk
+    if talk then text = talk:mine(text, kind) end
+    -- nothing said and nothing to take back: leave the composer alone
+    if not (talk and text == "" and view.voice.len == 0) then view:voice_replace_span(text) end
     if kind == "final" then                 -- VAD auto-stop: apply, then tear the mic down
+      local v = view.voice
       view.voice = nil
-      if voice.listening() then voice.stop() end
+      -- always: the recogniser has ended by itself, so listening() is already
+      -- false, but the microphone stays open until it is closed
+      voice.stop()
+      if talk then talk:utterance(v) end
     end
-  end })
+  end
+  -- a recogniser that ended by itself left its microphone open
+  if not voice.listening() then voice.stop() end
+  local ok, err = voice.start(require("voiceprefs").start_opts(opts))
   if not ok then
     self.voice = nil
-    self:push("error", "voice: " .. tostring(err))
-    core.redraw = true
-    return
+    return nil, err
   end
   -- Pump luv while listening so partials arrive every frame even when the
   -- scheduler is idle (no active turn -- the always-on pump only steps uv when
   -- there are actors). The thread exits the moment listening stops.
   local ok_uv, uv = pcall(require, "uv")
-  if ok_uv and uv then
+  if ok_uv and uv and not self.voice_pump then
+    self.voice_pump = true
     core.add_thread(function()
       while voice.listening() do
         pcall(uv.run, "nowait")
         coroutine.yield(0)
       end
+      self.voice_pump = nil
     end)
   end
   core.redraw = true
+  return true
 end
 
 -- Push-to-talk: with /voice ptt on, holding space dictates and releasing it
@@ -1612,14 +1671,19 @@ function AgentView:voice_download_tick()
   return false
 end
 
--- /voice [toggle|start|stop|ptt|status|download] -- same surface as the cTUI.
+-- /voice [toggle|start|stop|ptt|status|download] -- same surface as the cTUI,
+-- plus talk and keep (core/talk.lua), which only Studio has.
 function AgentView:voice_command(rest)
   rest = (rest or ""):gsub("^%s+", ""):gsub("%s+$", "")
   local function listening() return voice and voice.listening and voice.listening() end
   if rest == "" or rest == "toggle" then self:voice_toggle()
   elseif rest == "start" then if not listening() then self:voice_toggle() end
-  elseif rest == "stop" then self:voice_stop_apply()
+  elseif rest == "stop" then
+    if self.talk then self.talk:stop() else self:voice_stop_apply() end
+  elseif rest == "talk" then require("core.talk").toggle(self)
+  elseif rest == "keep" then require("core.talk").keep_now(self)
   elseif rest == "ptt" then
+    if self.talk then self.talk:stop() end   -- space cannot both type and talk
     if self.ptt then
       self:ptt_release()
       self.ptt = nil
@@ -3745,7 +3809,7 @@ function AgentView:composer_items()
     if speaking then
       items[#items + 1] = { label = "\u{1F507} Stop reading", command = "agent:speak-stop",
         tone = style.warn or style.accent }
-    else
+    elseif not self.talk then
       local on = spk.settings().enabled
       items[#items + 1] = { label = on and "\u{1F50A} Read aloud: on" or "\u{1F508} Read aloud: off",
         command = "agent:speak-toggle", tone = on and style.accent or nil, dim = not on }
@@ -3754,6 +3818,9 @@ function AgentView:composer_items()
   -- The mic appears only when this binary was built with voice; otherwise the
   -- affordance would toggle nothing. Recording state reads red.
   if voice and voice.built and voice.built() then
+    items[#items + 1] = require("core.talk").item(self)
+  end
+  if voice and voice.built and voice.built() and not self.talk then
     local on = self:voice_listening()
     items[#items + 1] = {
       -- "Dictate", not "speak": Read aloud sits beside it, and two buttons

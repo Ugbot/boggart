@@ -222,6 +222,43 @@ core.add_thread(function()
     L.disable("acme.review")
     bog.userdir = home
     lib:load_packs()
+
+    -- 8. talk: the composer's pill off, listening, reading, and with typed words
+    -- waiting. A silent stand-in is the microphone, and nothing is read out.
+    local Talk, spk, real_voice, real_say = require "core.talk", require "speak", rawget(_G, "voice"), nil
+    real_say = spk.say_command
+    spk.say_command = function() return nil, "no speaker in the audit" end
+    local listening, emit = false, nil
+    rawset(_G, "voice", { built = function() return true end, available = function() return true end,
+      listening = function() return listening end, stop = function() listening = false; return "" end,
+      start = function(o) listening, emit = true, o.on_event; return true end })
+    core.window_focused = true
+    v = studio.open_agent()
+    v.entries = {}
+    v:push("user", "where does the story start?")
+    v:push("assistant", "At the lighthouse, I think, on the last night the lamp was lit. Or would you rather open in the harbour?")
+    local function pill(name, label)
+      frame(3)
+      shot(name)
+      check_overlaps(name)
+      check(hits_named(label) == 1, name .. ": no '" .. label .. "' button")
+    end
+    pill("talk-off", "\u{1F4AC} Talk")
+    check(hits_named("\u{1F3A4} Dictate") == 1, "talk-off: dictation is still there")
+    command.perform("agent:talk-toggle")
+    v.talk.aloud = true
+    pill("talk-reading", "\u{25CF} Talk: reading")
+    v.talk.aloud = false
+    v:set_input("A typed note: ")
+    pill("talk-typed", "\u{25CF} Talk: Enter sends")
+    v:set_input("")
+    emit("partial", " in the harbour, the morning after")
+    pill("talk-listening", "\u{25CF} Talk: listening")
+    v:set_input("")
+    command.perform("agent:talk-toggle")
+    check(not listening and not core.talking, "talk: the microphone is not closed")
+    rawset(_G, "voice", real_voice)
+    spk.say_command = real_say
   end)
   check(ok, "audit raised: " .. tostring(err))
 

@@ -146,12 +146,15 @@ end
 
 -- The /voice subcommands that are settings, shared by both front ends.
 -- Returns the text to show, or nil when `rest` is not one of these.
-M.USAGE = "/voice [toggle|start|stop|ptt|status|devices|device <name|n|default>|source <mic|system>|language <code|auto|default>|download [cancel]]"
+M.USAGE = "/voice [toggle|start|stop|ptt|talk|keep|status|devices|device <name|n|default>|source <mic|system>|language <code|auto|default>|download [cancel]]"
 
 function M.command(rest)
   rest = tostring(rest or ""):gsub("^%s+", ""):gsub("%s+$", "")
   local sub, arg = rest:match("^(%S*)%s*(.*)$")
   if sub == "status" then return M.status_text() end
+  if sub == "talk" or sub == "keep" then
+    return "voice: talking and hearing the answer is in Studio's chat (docs/voice-talk.md)"
+  end
   if sub == "devices" then return M.devices_text() end
   if sub == "device" then
     if arg == "" then return "voice: microphone " .. (M.settings().device or "system default") end

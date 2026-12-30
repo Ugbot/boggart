@@ -801,6 +801,11 @@ command.add(nil, {
     local v = studio.open_agent()
     if v and v.voice_toggle then v:voice_toggle() end
   end,
+  -- Talk mode (core/talk.lua): speak, and hear the answer.
+  ["agent:talk-toggle"] = function()
+    local v = studio.open_agent()
+    if v then require("core.talk").toggle(v) end
+  end,
 
   -- ---- approval -----------------------------------------------------------
   ["agent:toggle-approval"] = function()

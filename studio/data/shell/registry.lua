@@ -221,6 +221,8 @@ M.tree = {
     { "Edit panel\u{2026}",     "studio:edit-panel" },
     M.SEP,
     { "Voice input (toggle)", "agent:voice-toggle" },
+    { "Talk (speak, and hear the answer)", "agent:talk-toggle",
+      state = function() return require("core").talking ~= nil end },
     -- Read aloud is per project (lua/speak.lua); the row shows its state.
     { "Read replies aloud", "agent:speak-toggle",
       state = function()
