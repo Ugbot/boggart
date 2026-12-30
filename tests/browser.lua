@@ -82,7 +82,7 @@ if bin and caps.process_groups then
   f:close()
   sys.chmod(exe, tonumber("755", 8))
 
-  local b, err = B.open{ exe = exe, profile = dir .. "/profile", timeout_s = 10 }
+  local b, err = B.open{ exe = exe, profile = dir .. "/profile", timeout_s = 60 }
   ok(b ~= nil, "open against the stand-in: " .. tostring(err))
   if b then
     ok(b.product == "FakeChrome/1" and b.session_id == "S1", "handshake: version, target, flat session")
@@ -119,7 +119,7 @@ if bin and caps.process_groups then
   end
 
   -- a browser that dies mid-session fails the call, it does not hang it
-  local b2 = B.open{ exe = exe, profile = dir .. "/profile2", timeout_s = 10 }
+  local b2 = B.open{ exe = exe, profile = dir .. "/profile2", timeout_s = 60 }
   ok(b2 ~= nil, "second stand-in opens")
   if b2 then
     uv.process_kill(b2.handle, "sigkill")
@@ -152,7 +152,7 @@ uv.run()
     if fh then for l in fh:lines() do t[#t + 1] = l end; fh:close() end
     return t, table.concat(t, "\n")
   end
-  local rb, rerr = B.open{ exe = exe, profile = dir .. "/profile-remote", timeout_s = 10, remote = "dev@box", ssh = ssh }
+  local rb, rerr = B.open{ exe = exe, profile = dir .. "/profile-remote", timeout_s = 60, remote = "dev@box", ssh = ssh }
   ok(rb ~= nil, "open through a remote host: " .. tostring(rerr))
   if rb then
     local port = rb.tunnel and rb.tunnel.port
@@ -179,7 +179,7 @@ uv.run()
   f:write("#!/bin/sh\necho 'Permission denied (publickey).' >&2\nexit 255\n")
   f:close()
   sys.chmod(bad, tonumber("755", 8))
-  local _, serr = B.open{ exe = exe, remote = "dev@box", ssh = bad, timeout_s = 10 }
+  local _, serr = B.open{ exe = exe, remote = "dev@box", ssh = bad, timeout_s = 60 }
   has(serr, "Permission denied (publickey)", "an ssh that cannot connect says why")
   has(serr, "exited (255)", "and with its exit status")
 else

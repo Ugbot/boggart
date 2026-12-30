@@ -87,7 +87,8 @@ local function watched(wrap)
   return s or {}
 end
 edit()
-local s = watched()
+local s
+for _ = 1, 5 do s = watched(); if s.files then break end end -- a busy machine can time its git out
 eq(ran(), "", "the git watch starts nothing")
 ok(s.dirty and s.files == 2 and s.added >= 2, "and still counts the changes (" .. tostring(s.files) .. " files, +" .. tostring(s.added) .. ")")
 

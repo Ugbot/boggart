@@ -227,9 +227,10 @@ function M.tunnel(host, opts)
     if port_open(port, 1) then return t end
     wait(function() return t.dead end, 0.1)
   end
+  local ended = t.dead and t.code -- read before it is stopped, or that reads as its own exit
   M.untunnel(t)
   local why = table.concat(t.err):gsub("%s+$", "")
-  return nil, "ssh -D to " .. host .. (t.code and (" exited (" .. tostring(t.code) .. ")") or " did not open its proxy in time")
+  return nil, "ssh -D to " .. host .. (ended and (" exited (" .. tostring(ended) .. ")") or " did not open its proxy in time")
     .. (why ~= "" and (": " .. why) or "")
 end
 

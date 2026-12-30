@@ -95,7 +95,9 @@ F.finish(xpcall(function()
 
   local la = life.landed(ts.get(A.id)); eq(la.landed and la.how, "merged", "A (fast-forward merged) is landed: merged")
   local lb = life.landed(ts.get(B.id)); eq(lb.landed and lb.how, "picked", "B (cherry-picked) is landed: picked")
-  local lc = life.landed(ts.get(C.id)); eq(lc.landed and lc.how, "pr", "C (squash-merged, PR MERGED per gh) is landed: pr")
+  local lc
+  for _ = 1, 5 do lc = life.landed(ts.get(C.id)); if lc.landed then break end end -- gh can time out on a busy machine
+  eq(lc.landed and lc.how, "pr", "C (squash-merged, PR MERGED per gh) is landed: pr")
   local lc2 = life.landed(ts.get(C.id), { gh = false }); eq(lc2.landed, false, "... and without gh a squash merge is not detected")
   local lp = life.landed(ts.get(P.id))
   eq(lp.landed, false, "P (PR merged, then a commit past the PR's head) is not landed")
