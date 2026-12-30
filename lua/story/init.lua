@@ -30,12 +30,14 @@
 --   story.detect  plot-hole detectors on the model, remedies as proposals
 --   story.dialogue per-character dialogue: who says what, who sounds alike, voice data
 --   story.play    play a planned scene as one character, the model the rest (docs/story-play.md)
+--   story.markdown a chapter's Markdown as blocks and runs, for the export
+--   story.export  the book as an EPUB or a Word file
 --   story.core    the `story` tool itself: nouns, dispatch, schema
 --   story.view    what /story prints
 --   story.cli     `boggart story ...`
 local M = {}
 
-M.PARTS = { "book", "index", "style", "lint", "sets", "slop", "baseline", "decode", "stylecmd", "draft", "model", "world", "canon", "passes", "dialogue", "edit", "lengthen", "detect", "play", "core", "view", "cli" }
+M.PARTS = { "book", "index", "style", "lint", "sets", "slop", "baseline", "decode", "stylecmd", "draft", "model", "world", "canon", "passes", "dialogue", "edit", "lengthen", "detect", "play", "markdown", "export", "core", "view", "cli" }
 
 function M.register() return require("story.core").register() end
 function M.command(args, width, opts) return require("story.view").command(args, width, opts) end

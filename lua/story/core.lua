@@ -468,8 +468,11 @@ local function draft_run(a)
 end
 
 -- ---- dispatch -----------------------------------------------------------------------------------
+-- the book as one file for other people: EPUB and Word (lua/story/export.lua)
+local sxp = require("story.export")
 M.ACTIONS = {
-  book = { init = book_init, get = book_get, list = book_list, reindex = book_reindex, check_layout = check_layout },
+  book = { init = book_init, get = book_get, list = book_list, reindex = book_reindex, check_layout = check_layout,
+           export = sxp.export },
   asset = { list = asset_list },
   search = { query = search },
   character = { list = character_list, get = character_get },
@@ -630,6 +633,7 @@ M.tool = {
 M.tool.description = M.tool.description .. " " .. sw.DESCRIPTION .. " " .. sg.DESCRIPTION .. " " .. sk.DESCRIPTION
   .. " " .. scn.DESCRIPTION .. " " .. sps.DESCRIPTION .. " " .. sdl.DESCRIPTION .. " " .. sed.DESCRIPTION .. " " .. sln.DESCRIPTION
   .. " " .. sdt.DESCRIPTION .. " " .. sst.DESCRIPTION .. " " .. sbn.DESCRIPTION .. " " .. sx.DESCRIPTION .. " " .. spl.DESCRIPTION
+  .. " " .. sxp.DESCRIPTION
 for k, v in pairs(sst.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
@@ -645,7 +649,7 @@ end
 for k, v in pairs(sps.PROPS) do
   if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
 end
-for _, props in ipairs({ sdl.PROPS, sed.PROPS, sln.PROPS, sdt.PROPS, sbn.PROPS, sx.PROPS, spl.PROPS }) do
+for _, props in ipairs({ sdl.PROPS, sed.PROPS, sln.PROPS, sdt.PROPS, sbn.PROPS, sx.PROPS, spl.PROPS, sxp.PROPS }) do
   for k, v in pairs(props) do
     if not M.tool.input_schema.properties[k] then M.tool.input_schema.properties[k] = v end
   end

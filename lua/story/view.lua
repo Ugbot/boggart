@@ -597,6 +597,7 @@ M.HELP = table.concat({
   "                                amount, how far that got. Then /story lengthen run|keep|drop n=<n> [items=1,3]",
   "/story <noun> <action> k=v ...  any story tool call, e.g.",
   "    /story book init path=~/novel      /story book check_layout",
+  "    /story book export format=epub     /story book export format=docx to=~/Desktop author=\"...\"",
   "    /story search query=\"red door\"    /story character get name=vera",
   "    /story chapter get n=7             /story style check n=7",
   "    /story kb status                   /story kb search query=\"red door\" layers=notes,canon",

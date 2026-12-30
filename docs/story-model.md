@@ -632,10 +632,40 @@ Everything arrives as proposals, confirmed in bulk by category. The Six's
 LOCKED memory rows and the quiet move's truth/knowledge ledger (`07-…`) map
 straight onto facts and knowledge.
 
+### 8. Export
+
+`story book export format=epub|docx` writes the manuscript as one file for
+people who do not read Markdown (`lua/story/export.lua`,
+`lua/story/markdown.lua`, `tests/story_export.lua`). It goes to the book's
+`build/`, or for the author to `to=` a file or directory. `chapters=1-5,7`
+takes a part. Title, author and language come from the manifest (`"title"`,
+`"author"`, `"language": "en-GB"`), or from `title=`, `author=`, `lang=`.
+
+- **What goes in:** each chapter the manifest names, in its preferred variant,
+  as typed: headings, scene breaks, emphasis, block quotes, list items, code,
+  links, hard line breaks and footnotes (`[^1]` with `[^1]: ...`, and
+  `^[inline]`). Quotation marks are not changed. Lines of dialogue that open
+  with an em or en dash are paragraphs of their own; a line that opens with a
+  hyphen is a list item, as in Markdown.
+- **What stays out:** `drop_sections`, and in any book the sections headed
+  Tension map, Canon flags, Style audit or Meta; HTML comments, paragraph
+  anchors and YAML headers; pictures; files without a chapter number. The
+  answer names each, so nothing is lost quietly. Plans, proposals and notes
+  are never read.
+- **EPUB 3:** a title page, a table of contents, one part for each chapter,
+  footnotes as pop-up notes. The identifier comes from the title and author, so
+  a later export is the same book to a reading app.
+- **Word:** real styles (Title, Heading 1 for a chapter, which starts a page,
+  Body Text, Quote, Scene Break) and real footnotes.
+
+Both are zip files of XML parts, stored without compression. The test unpacks
+them, parses every part and follows every reference. They have not been run
+through `epubcheck` or opened in Word.
+
 ## How it surfaces
 
 - **One `story` tool** with these nouns:
-  - `book`, `chapter`, `scene`, `beat`, `line`
+  - `book` (`book export` for an EPUB or a Word file), `chapter`, `scene`, `beat`, `line`
   - `thread`, `entity`, `fact`, `event`, `knows`
   - `promise`, `proposal`, `finding`, `rule`, `invariant`
   - `interview`, `draft`, `edit`, `lengthen`, `extract`, `search`

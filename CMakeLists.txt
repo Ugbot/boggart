@@ -2095,6 +2095,8 @@ list(APPEND BOGGART_LUA_SUITES story_play)
 list(APPEND BOGGART_LUA_SUITES story_edit)
 # story_lengthen: a longer chapter: the plan and its cost, passages as span edits, stop and go on, continuity
 list(APPEND BOGGART_LUA_SUITES story_lengthen)
+# story_export: the book as an EPUB and a Word file: the text whole and escaped, working material out, valid parts
+list(APPEND BOGGART_LUA_SUITES story_export)
 # story_extract: one anchor store, anchored extraction after writes, diff vs plan and canon, import (BSTORY-4)
 list(APPEND BOGGART_LUA_SUITES story_extract)
 list(APPEND BOGGART_LUA_SUITES voice_build)

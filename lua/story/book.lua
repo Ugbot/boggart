@@ -17,7 +17,8 @@
 --     "payoffs": "plot/payoffs.md", "outline": ["plot/act_*.md"],
 --     "style": ".boggart/style.lua", "povs": ["vera"],
 --     "drop_sections": ["Canon flags", "Tension map"], "target_words": 110000,
---     "narration": "close third person, past tense" }
+--     "narration": "close third person, past tense",
+--     "author": "...", "language": "en-GB" }          -- for `book export`
 --
 -- Chapter files: `number` (a Lua pattern with one capture, applied to the file
 -- name without .md) yields the chapter number -- or a name looked up in
@@ -310,10 +311,12 @@ function M.drop_sections(text, sections)
   return table.concat(out, "\n")
 end
 
--- A paragraph that is only a scene break: ***, * * *, ---, #, ~, or the asterism.
+-- A line or paragraph that is only a scene break: ***, * * *, ---, ___, #, ~
+-- (one or more of these two), or the asterism.
 function M.is_break(text)
-  local s = tostring(text or ""):gsub("\u{2042}", "*")
-  return s:find("[%*%-_#~]") ~= nil and s:find("[^%*%-_#~%s]") == nil
+  local s = tostring(text or ""):gsub("%s+", "")
+  return s:find("^#+$") ~= nil or s:find("^~+$") ~= nil or s:find("^%*%*%*+$") ~= nil or s:find("^%-%-%-+$") ~= nil
+    or s:find("^___+$") ~= nil or s == "\u{2042}"
 end
 
 -- Words of prose: heading lines and horizontal rules are not the story.
