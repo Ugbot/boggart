@@ -27,7 +27,7 @@ carries all of it between machines over HTTP. Team artifacts and the
 | team secrets, sealed per member on sync | `lua/teamsecrets.lua`, `src/lauth.c` | `tests/team_secrets.lua`, `tests/teamhub.lua` | BTEAM-75 done |
 | handoffs, and handoffs between machines | `lua/handoff.lua` | `tests/handoff.lua`, `tests/team_handoffs.lua` | BTEAM-20 done, BTEAM-78 |
 | the hub: `/team` routes, invitations, watermark sync | `lua/teamhub.lua` | `tests/teamhub.lua`, `tests/teamhub_drill.lua` | BTEAM-22 done |
-| a role and its skills shared with one team, seen by its members only | the [team quickstart](#team-quickstart-a-shared-role) | `tests/team_roles_drill.lua` | BTEAM-77 (two processes; two real machines not run) |
+| a role and its skills shared with one team, seen by its members only | the [team quickstart](#team-quickstart-a-shared-role) | `tests/team_roles_drill.lua` | BTEAM-77 done, on two machines on 2026-12-30 |
 | session shares and followers | `lua/teamhub.lua` | `tests/teamhub.lua` | BTEAM-31 done |
 | a share read along with, live, in bmux and Studio | `lua/teamhub.lua`, `lua/readalong.lua` | `tests/team_readalong.lua`, `tests/bmux_ctui_follow.lua`, `tests/studio_readalong.lua` | BTEAM-32 done |
 | signed skill packs | `lua/skillpack.lua`, `lua/packcli.lua` | `tests/skillpack.lua` | BTEAM-18 done |
@@ -260,7 +260,8 @@ during a push; `tests/teamhub.lua` (section 4c) joins with local edits.
 
 Two machines, two teams. Ana is in `eng` and `ops`; bo is invited into `eng`
 only and sees `eng`'s role and skills, not `ops`' and not ana's own.
-`tests/team_roles_drill.lua` runs these steps.
+`tests/team_roles_drill.lua` runs these steps, with bo's machine over ssh when
+`BOGGART_DRILL_SECOND="HOST PATH-TO-BOGGART"` is set.
 
 1. Ana, in the repository, with a skill body such as
    `{"description": "...", "instructions": "...", "tools": ["read"]}`:
