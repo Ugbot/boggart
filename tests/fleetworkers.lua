@@ -74,6 +74,15 @@ assert(child.control_result.error=='stale worker runtime')
 for id=103,115 do assert(mirror:apply{update(id,id,'exited')})end
 assert(#registry.order==4 and registry.agents[child.id]==child,'finished history yields to new rows, live workers never evict')
 local count=0;for _ in pairs(mirror.children)do count=count+1 end;assert(count<=3)
+-- a finished worker a person removed (lua/bmux/fleetremove.lua) is not listed
+-- again by a later report, even after rows were evicted
+do
+  local gone;for _,rec in ipairs(registry:records())do if rec.session_id==115 then gone=rec end end
+  gone.removed=true;assert(registry:remove(gone.id,gone.generation))
+  registry.evictions=registry.evictions+1
+  assert(mirror:apply{update(115,115,'exited')})
+  for _,rec in ipairs(registry:records())do assert(rec.session_id~=115,'a removed worker came back')end
+end
 mirror:unreachable('channel lost');assert(child.state=='unreachable' and not child.capabilities.stop and child.capabilities.focus)
 mirror:close('parent exited');assert(child.state=='stopped')
 mirror:close('pane closed',true);assert(not child.capabilities.focus)

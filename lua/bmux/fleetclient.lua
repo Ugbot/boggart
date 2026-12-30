@@ -230,6 +230,25 @@ function Client:mark_seen(ids,callback)
     callback(nil,seen)
   end)
 end
+-- Remove ended agents from the server's Fleet (POST /fleet/remove): ids is a
+-- list of agent ids, or nil for every one that has ended. Safe to repeat, so
+-- not sequence-checked. callback(problem|nil, {removed, kept}).
+function Client:remove(ids,callback)
+  callback=callback or function()end
+  if self.closed then callback(problem('Fleet client closed'));return end
+  if ids~=nil and (type(ids)~='table'or #ids==0)then callback(problem('agent ids required'));return end
+  return self.transport:request('POST','/fleet/remove',ids and {agent_ids=ids}or {stopped=true},function(why,value)
+    if self.closed then return end
+    if why then
+      if why.response and label(why.response.error,1024)then why.message=why.response.error end
+      callback(why);return
+    end
+    if type(value)~='table'or type(value.removed)~='table'or type(value.kept)~='table'then
+      callback(problem('Invalid Fleet remove answer','protocol'));return
+    end
+    callback(nil,value)
+  end)
+end
 function Client:retry(callback)
   callback=callback or function()end
   if self.closed or self.busy or not self.pending then callback(problem('No uncertain Fleet command to retry'));return end

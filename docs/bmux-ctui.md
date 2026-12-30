@@ -164,6 +164,8 @@ provider's published capabilities:
 | `a` / `r` | Approve / reject the exact observed request; the change or command it asks to run is drawn under the list |
 | `v` | Read the whole request (j/k scroll, `q` back) |
 | `x`, then `y` | Stop the process or cancel the selected worker |
+| `x`, then `y`, on a stopped row | Remove it from Fleet, with its pane; it does not come back after a restart |
+| `X`, then `y` | Remove every stopped agent |
 | `e` | Resume a saved agent under its id after a server restart (BMUX-335) |
 | `d` | Diff the agent's uncommitted work in its cwd (j/k scroll, `q` back) |
 | `c` | Commit everything in the agent's cwd: a message, then `y` (Boggart-Agent trailer) |

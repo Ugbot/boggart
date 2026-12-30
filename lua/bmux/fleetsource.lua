@@ -42,6 +42,8 @@ function Source:update()
     if Client.resumes_thread(wire)then row.capabilities.resume=self.client:can_command()end
     if wire.request then row.request={id=wire.request.id,kind=wire.request.kind,name=wire.request.name,summary=wire.request.summary,
       diff=wire.request.diff,input_preview=wire.request.input_preview}end
+    -- not a sequence-checked command, so it does not wait for one
+    row.capabilities.remove=self.client.live and wire.capabilities.remove or false
     if wire.control_result then
       row.control_result={id=wire.control_result.id,accepted=wire.control_result.accepted,error=wire.control_result.error}
     end

@@ -385,7 +385,7 @@ static int completion(int argc,char **argv,int i) {
   static const char verbs[]="health agents run notify terminals send-text send-keys read-screen screenshot wait-for completion "
     "tree new-workspace select-workspace rename-workspace close-workspace new-surface select-surface rename-surface "
     "close-surface new-split attach focus-pane zoom-pane swap-pane move-view resize-split close-view rename-view balance launch browser "
-    "prompt interrupt approve stop sessions";
+    "prompt interrupt approve stop remove sessions";
   static const char keys[]="Enter Escape Tab BSpace Space Up Down Left Right Home End PageUp PageDown Insert Delete "
     "F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 C-c C-d C-z C-l";
   if(!strcmp(argv[i],"bash")) {
@@ -410,6 +410,7 @@ static int completion(int argc,char **argv,int i) {
       "    wait-for) COMPREPLY=($(compgen -W '-t --timeout --interval --regex --prompt --since' -- \"$cur\"));;\n"
       "    terminals|agents) COMPREPLY=($(compgen -W '--offset --limit' -- \"$cur\"));;\n"
       "    prompt|interrupt|stop) COMPREPLY=($(compgen -W '--timeout' -- \"$cur\"));;\n"
+      "    remove) COMPREPLY=($(compgen -W '--timeout --stopped' -- \"$cur\"));;\n"
       "    approve) COMPREPLY=($(compgen -W '--timeout --pending --request approve reject' -- \"$cur\"));;\n"
       "    sessions) COMPREPLY=($(compgen -W '--limit' -- \"$cur\"));;\n"
       "    run) COMPREPLY=($(compgen -W '--best-effort --provider --name --' -- \"$cur\"));;\n"
@@ -445,6 +446,7 @@ static int completion(int argc,char **argv,int i) {
       "    wait-for) compadd -- -t --timeout --interval --regex --prompt --since;;\n"
       "    terminals|agents) compadd -- --offset --limit;;\n"
       "    prompt|interrupt|stop) compadd -- --timeout;;\n"
+      "    remove) compadd -- --timeout --stopped;;\n"
       "    approve) compadd -- --timeout --pending --request approve reject;;\n"
       "    sessions) compadd -- --limit;;\n"
       "    run) compadd -- --best-effort --provider --name --;;\n"

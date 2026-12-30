@@ -135,6 +135,15 @@ function Registry:release(entry)
   self:_context_ended(entry)
   self:_changed(entry,'released')
 end
+-- forget(entry): drop an ended terminal from the registry, as reserve does
+-- when it needs the room. False, and nothing done, while its process runs.
+function Registry:forget(entry)
+  if self.entries[entry.id]~=entry then return false end
+  if entry.term and not entry.frozen and not self:status(entry).process_exited then return false end
+  self:release(entry);self.entries[entry.id]=nil
+  for i,id in ipairs(self.order)do if id==entry.id then table.remove(self.order,i);break end end
+  return true
+end
 function Registry:reserve(cost,exclude)
   if cost>self.max_cells then return false end
   local index=1

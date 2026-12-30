@@ -21,7 +21,7 @@ end
 local sections={};local open_uis=setmetatable({},{__mode='k'})
 -- keys the modal already answers in Fleet mode; a section taking one would
 -- either never fire or shadow a built-in action
-local reserved={j=1,k=1,q=1,y=1,u=1,['!']=1,n=1,R=1,t=1,Enter=1,p=1,i=1,a=1,r=1,x=1,e=1,d=1,c=1,P=1,Y=1,v=1,m=1}
+local reserved={j=1,k=1,q=1,y=1,u=1,['!']=1,n=1,R=1,t=1,Enter=1,p=1,i=1,a=1,r=1,x=1,X=1,o=1,e=1,d=1,c=1,P=1,Y=1,v=1,m=1}
 local function ordered()
   local out={};for _,s in pairs(sections)do out[#out+1]=s end
   table.sort(out,function(a,b)if a.order~=b.order then return a.order<b.order end;return a.name<b.name end)
@@ -409,6 +409,20 @@ function UI:jump_attention(focus)
   if focus and row.capabilities.focus then self:focus(row.remote_id,row.generation)end
   return row
 end
+-- remove ended rows for good: ids, or nil for every one the server lists
+function UI:remove(ids,text)
+  self.confirm={text=text..' (y confirms, Escape cancels)',run=function()
+    self.confirm=nil
+    self.client:remove(ids,function(why,result)
+      if self.closed then return end
+      if why then self:note('Remove failed: '..why.message);return end
+      local kept=result.kept[1]
+      self:note('Removed '..#result.removed..(#result.removed==1 and ' agent'or ' agents')
+        ..(kept and '; '..#result.kept..' kept: '..tostring(kept.error)or '')
+        ..(result.unsaved and '; not saved: '..tostring(result.unsaved)or ''))
+    end)
+  end}
+end
 function UI:actions(row)
   local out={{key='n',text='New agent',run=function()self:open('launch')end},
     {key='R',text='Refresh',run=function()self:refresh()end}}
@@ -425,6 +439,12 @@ function UI:actions(row)
         if not ok then self:note(s.name..' failed: '..tostring(why))end
       end}
     end
+  end
+  local over=0;for _,r in ipairs(self:rows())do if r.capabilities.remove then over=over+1 end end
+  if over>0 then
+    out[#out+1]={key='X',text='Remove all stopped ('..over..')',run=function()
+      self:remove(nil,'Remove every stopped agent and its pane?')
+    end}
   end
   if not row then return out end
   local _,team=self:team(row)
@@ -472,6 +492,11 @@ function UI:actions(row)
     end}
   end
   if row.request then out[#out+1]={key='v',text='View request',run=function()if valid()and row.request then self:view_request(row)end end}end
+  if row.capabilities.remove then
+    out[#out+1]={key='x',text='Remove',run=function()
+      if valid()then self:remove({id},'Remove '..row.name..' and its pane?')end
+    end}
+  end
   -- diff, commit, push and pull request in the agent's own cwd, run by the server
   -- (BMUX-158): only for the server's own agents (not a roster row from the
   -- serve session, the scheduler or another host)

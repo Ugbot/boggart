@@ -49,12 +49,12 @@ local ok_run,failure=xpcall(function()
   -- the help names every verb the completion offers, the Fleet's among them
   local help=ok('--help')
   local verbs=ok('completion bash'):match("compgen %-W '(health[^']*)'")
-  for _,v in ipairs{'launch','prompt','interrupt','approve','stop','sessions'}do
+  for _,v in ipairs{'launch','prompt','interrupt','approve','stop','remove','sessions'}do
     assert((' '..tostring(verbs)..' '):find(' '..v..' ',1,true),'completion offers '..v)
   end
   for v in verbs:gmatch('%S+')do assert(help:find('%f[%w-]'..v:gsub('%-','%%-')..'%f[^%w-]'),'help lists '..v)end
   for _,bad in ipairs{'prompt','prompt w1','approve w1 approve','approve w1 --pending maybe','approve w1 --pending --request x reject',
-    'stop','interrupt a b','sessions --limit x'}do
+    'stop','remove','remove w1 --stopped','interrupt a b','sessions --limit x'}do
     assert(ctl(bad)==2,bad..' is a usage error')
   end
 

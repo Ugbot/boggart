@@ -83,6 +83,11 @@ local function record(r)
     if v.since~=nil then need(int(v.since,0),'invalid Fleet wait');out.wait.since=v.since end
     if v.reason~=nil then out.wait.reason=text(v.reason,64)end
   end
+  need(r.capabilities.remove==nil or type(r.capabilities.remove)=='boolean','invalid Fleet capability')
+  if r.capabilities.remove==true then
+    need(out.state=='exited'or out.state=='failed'or out.state=='stopped','a running agent cannot be removed')
+    out.capabilities.remove=true
+  end
   if r.request~=nil then
     local v=object(r.request);need(v.kind=='approval','unsupported Fleet request')
     out.request={id=text(v.id,128),kind=v.kind,name=text(v.name,256,true),summary=text(v.summary,2048,true)}

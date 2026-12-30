@@ -251,6 +251,19 @@ so agents launched with literal `cmd`/`args` have no recipe and `resume` is 409
 `saved agent has no resume recipe`. A running agent is 409 `agent is running`,
 and a stale generation is 409 as for any action.
 
+**Removing ended agents.** An ended agent stays in Fleet, and in the saved
+session, until someone removes it. `POST /fleet/remove {agent_ids: [...]}` takes
+those out, `{stopped: true}` every one that has ended (`exited`, `failed` or
+`stopped`). The answer is `{removed: [ids], kept: [{agent_id, error}]}`. A
+running agent is always kept, and so is one that was told to stop and whose
+process has not gone yet (`agent is still stopping`). With the row go the panes
+that showed it, the terminal it ran in and its finished workers; its
+conversation and its thread stay. The session is saved before the answer, so a
+restart does not bring the row back; if it cannot be saved the answer says why
+in `unsaved`. The request can be repeated and has no command sequence. A row
+that can be removed carries the `remove` capability. In the cTUI's Fleet the
+keys are `x` and `X`, in a script `boggart ctl remove AGENT|--stopped`.
+
 Only a saved session persists: a serve started with `--bmux-session <name>`
 (or a named bmux session) writes the checkpoint a restart reads. A TCP serve
 without a session name, and agents started through an ephemeral control,

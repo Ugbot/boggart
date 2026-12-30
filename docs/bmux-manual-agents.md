@@ -441,6 +441,7 @@ boggart ctl prompt w1 "fix the test"        # '-' reads stdin
 boggart ctl interrupt w1                    # end the turn
 boggart ctl approve w1 --pending reject     # the request it waits on, or --request ID; approve|reject
 boggart ctl stop w1                         # end the agent
+boggart ctl remove w1                       # take an ended agent out of Fleet; --stopped takes them all
 boggart ctl sessions --limit 5              # stored conversations, newest first
 ```
 
@@ -451,7 +452,8 @@ when there is no such agent, the agent refuses, or nothing is heard within
 `--timeout` ms (default 10000), and 2 on a usage error. `prompt` also waits
 that long for an agent that has only just been launched; `approve` waits for a
 request only when `--timeout` is given. `approve --pending` prints the request
-it decided on.
+it decided on. `remove` takes the name of an ended agent, never of a running
+one, and prints what it removed and what it kept.
 
 The Fleet takes 128 command clients and keeps each one's last receipt, so all
 `ctl` commands on one socket are one client. Its id and sequence are kept in

@@ -33,6 +33,7 @@ void bctl_fleet_usage(void) {
   fputs("       boggart ctl [--socket SERVE] prompt [--timeout MS] AGENT TEXT|-\n"
         "       boggart ctl [--socket SERVE] interrupt|stop [--timeout MS] AGENT\n"
         "       boggart ctl [--socket SERVE] approve [--timeout MS] AGENT --pending|--request ID approve|reject\n"
+        "       boggart ctl [--socket SERVE] remove [--timeout MS] AGENT|--stopped\n"
         "       boggart ctl [--socket SERVE] sessions [--limit N]\n"
         "         AGENT is a Fleet agent's id, or its name when one live agent has it\n",stderr);
 }
@@ -279,6 +280,51 @@ static int act(const char *socket,const char *action,const options *o) {
     print(receipt);cJSON_Delete(receipt);return code;
   }
 }
+/* remove (POST /fleet/remove): take one ended agent, or every one, out of
+ * Fleet. By name it is the one ended agent of that name: a live one is only
+ * looked for to say why nothing was done. Waits for a stopped agent whose
+ * process is still going away. */
+static int remove_ended(const char *socket,const char *agent,uint64_t end) {
+  char text[256],reason[256];cJSON *body=cJSON_CreateObject();
+  if(!agent)cJSON_AddBoolToObject(body,"stopped",1);
+  else {
+    cJSON *fleet=get(socket,"/fleet","Fleet read");if(!fleet){cJSON_Delete(body);return 1;}
+    cJSON *row=by_id(fleet,agent),*other;int live=0,gone=0;
+    if(!row)cJSON_ArrayForEach(other,cJSON_GetObjectItemCaseSensitive(fleet,"agents")) {
+      if(!str(other,"id") || !str(other,"name") || strcmp(str(other,"name"),agent))continue;
+      if(ended(other)){gone++;row=other;}else live++;
+    }
+    if(!row || gone>1) {
+      if(gone>1)fprintf(stderr,"bmux: %d stopped agents are named %s: use an id, or --stopped for all\n",gone,clean(agent,text));
+      else fprintf(stderr,live ? "bmux: agent %s is running; stop it first\n" : "bmux: unknown agent %s\n",clean(agent,text));
+      cJSON_Delete(fleet);cJSON_Delete(body);return 1;
+    }
+    cJSON *ids=cJSON_AddArrayToObject(body,"agent_ids");cJSON_AddItemToArray(ids,cJSON_CreateString(str(row,"id")));
+    cJSON_Delete(fleet);
+  }
+  cJSON *all=cJSON_CreateArray(),*answer=NULL;int stopping;
+  do {
+    cJSON_Delete(answer);answer=NULL;
+    bctl_response out={0};out.limit=FLEET_LIMIT;
+    int status=bctl_request(socket,"POST","/fleet/remove",body,30000L,&out);
+    if(status==200 && out.data)answer=cJSON_ParseWithLength(out.data,out.length);
+    if(!answer)failed("remove",status,&out);
+    free(out.data);if(!answer)break;
+    cJSON *id,*row;stopping=0;
+    cJSON_ArrayForEach(id,cJSON_GetObjectItemCaseSensitive(answer,"removed"))cJSON_AddItemToArray(all,cJSON_Duplicate(id,1));
+    cJSON_ArrayForEach(row,cJSON_GetObjectItemCaseSensitive(answer,"kept"))
+      if(str(row,"error") && !strcmp(str(row,"error"),"agent is still stopping"))stopping=1;
+    if(!stopping || uv_hrtime()>=end)break;
+    uv_sleep(POLL_MS);
+  } while(1);
+  cJSON_Delete(body);if(!answer){cJSON_Delete(all);return 1;}
+  cJSON_ReplaceItemInObjectCaseSensitive(answer,"removed",all);
+  cJSON *row;int kept=0;
+  cJSON_ArrayForEach(row,cJSON_GetObjectItemCaseSensitive(answer,"kept")) {
+    kept=1;fprintf(stderr,"bmux: %s was kept: %s\n",clean(str(row,"agent_id"),text),clean(str(row,"error"),reason));
+  }
+  print(answer);cJSON_Delete(answer);return kept;
+}
 static char *read_text(void) {
   char *text=malloc(PROMPT_LIMIT+2);if(!text)return NULL;
   size_t n=fread(text,1,PROMPT_LIMIT+1,stdin);
@@ -286,8 +332,8 @@ static char *read_text(void) {
   text[n]=0;return text;
 }
 int bctl_fleet_verb(const char *socket,const char *verb,int argc,char **argv,int i) {
-  int prompt=!strcmp(verb,"prompt"),approve=!strcmp(verb,"approve"),sessions=!strcmp(verb,"sessions");
-  if(!prompt && !approve && !sessions && strcmp(verb,"interrupt") && strcmp(verb,"stop"))return -1;
+  int prompt=!strcmp(verb,"prompt"),approve=!strcmp(verb,"approve"),sessions=!strcmp(verb,"sessions"),removing=!strcmp(verb,"remove"),all=0;
+  if(!prompt && !approve && !sessions && !removing && strcmp(verb,"interrupt") && strcmp(verb,"stop"))return -1;
   options o={0};o.timeout=10000;o.wait=prompt;long limit=20;const char *positional[2];int count=0,literal=0;
   while(i<argc) {
     const char *a=argv[i++];
@@ -299,6 +345,7 @@ int bctl_fleet_verb(const char *socket,const char *verb,int argc,char **argv,int
       if(timeout){o.timeout=n;o.wait=1;}else limit=n;
       i++;
     }
+    else if(!literal && removing && !strcmp(a,"--stopped"))all=1;
     else if(!literal && approve && !strcmp(a,"--pending"))o.pending=1;
     else if(!literal && approve && !strcmp(a,"--request")){if(i>=argc)return usage();o.request=argv[i++];}
     else if(!literal && !strcmp(a,"--"))literal=1;
@@ -306,7 +353,7 @@ int bctl_fleet_verb(const char *socket,const char *verb,int argc,char **argv,int
     else if(count<2)positional[count++]=a;
     else return usage();
   }
-  if(count!=(sessions ? 0 : prompt || approve ? 2 : 1))return usage();
+  if(count!=(sessions || all ? 0 : prompt || approve ? 2 : 1))return usage();
   if(approve) {
     o.decision=positional[1];
     if(o.pending==(o.request!=NULL) || (strcmp(o.decision,"approve") && strcmp(o.decision,"reject")))return usage();
@@ -319,6 +366,7 @@ int bctl_fleet_verb(const char *socket,const char *verb,int argc,char **argv,int
     cJSON *list=get(socket,path,"session list");if(!list)return 1;
     print(list);cJSON_Delete(list);return 0;
   }
+  if(removing)return remove_ended(socket,all ? NULL : positional[0],uv_hrtime()+(uint64_t)o.timeout*1000000u);
   o.agent=positional[0];char *owned=NULL;
   if(prompt) {
     o.text=positional[1];

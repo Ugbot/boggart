@@ -220,6 +220,7 @@ function Host:_record(rec)
   if type(rec.wait)=='table'then
     out.wait={kind=safe(rec.wait.kind,32),since=Shape.integer(rec.wait.since,0)and rec.wait.since or nil,reason=safe(rec.wait.reason,64)}
   end
+  if require('bmux.fleetremove').offered(self.registry,rec)then out.capabilities.remove=true end
   if type(rec.request)=='table'then
     out.request=self:_ask(rec.request,Ask.PREVIEW)
   end

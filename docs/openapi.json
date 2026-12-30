@@ -513,6 +513,30 @@
         ]
       }
     },
+    "/fleet/remove": {
+      "post": {
+        "operationId": "post_fleet_remove",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "remove ended Fleet agents, their panes and their saved rows: {agent_ids=[...]} or {stopped=true} -> {removed=[ids], kept=[{agent_id, error}], unsaved?}; a running agent is always kept",
+        "tags": [
+          "fleet"
+        ]
+      }
+    },
     "/fleet/seen": {
       "post": {
         "operationId": "post_fleet_seen",

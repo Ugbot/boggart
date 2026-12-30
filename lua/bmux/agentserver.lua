@@ -56,6 +56,32 @@ function M.install(control)
     for _,id in ipairs(ids)do if host.registry:seen(id)then seen[#seen+1]=id end end
     return response({seen=#seen>0 and seen or json.array})
   end,'mark Fleet agents read: {agent_ids=[...]} or {all=true} -> {seen=[ids that were unread]}')
+  -- Take ended agents out of the roster and out of the saved session
+  -- (lua/bmux/fleetremove.lua). Asking twice is harmless, so it is not
+  -- sequence-checked; the check that nothing runs is made here, at the time.
+  route('POST','/fleet/remove',function(host,req)
+    local text=req.body or ''
+    if #text>65536 or not text:match('^%s*{')then return response(nil,{status=400,message='bounded Fleet remove object required'})end
+    local parsed,body=pcall(json.decode,text)
+    if not parsed or type(body)~='table'then return response(nil,{status=400,message='invalid Fleet remove JSON'})end
+    local ids=body.agent_ids
+    if body.stopped==true then
+      if ids~=nil then return response(nil,{status=400,message='remove takes agent_ids or stopped, not both'})end
+    elseif type(ids)~='table'or #ids==0 or #ids>1024 then
+      return response(nil,{status=400,message='remove needs agent_ids (1..1024) or stopped=true'})
+    end
+    for _,id in ipairs(ids or {})do
+      if type(id)~='string'or #id>256 then return response(nil,{status=400,message='agent_ids are strings'})end
+    end
+    local journal=control.journal
+    if journal and journal.recovering then return response(nil,{status=409,message='Layout edits are paused during checkpoint recovery'})end
+    local result,why=require('bmux.fleetremove').remove(host,control.layout,ids)
+    -- saved at once: a server that dies now must not bring the rows back
+    if result and journal and not journal:flush()then
+      result.unsaved=tostring(journal.error or 'the session is not being saved'):sub(1,512)
+    end
+    return response(result,why)
+  end,'remove ended Fleet agents, their panes and their saved rows: {agent_ids=[...]} or {stopped=true} -> {removed=[ids], kept=[{agent_id, error}], unsaved?}; a running agent is always kept')
   -- An agent running in a process of its own with no pane here (Studio's
   -- embedded agent view, BMUX-162) joins this Fleet as an attached agent:
   -- the pane socket's attach/sync/detach (lua/manualfleet.lua), keyed by its

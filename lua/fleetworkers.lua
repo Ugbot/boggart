@@ -9,7 +9,8 @@ end
 function Mirror:prune()
   if self.evictions==self.registry.evictions then return end
   self.evictions=self.registry.evictions
-  for ref,rec in pairs(self.children)do if self.registry.agents[rec.id]~=rec then self.children[ref]=nil end end
+  -- a row a person removed stays known here, or the next report would list it again
+  for ref,rec in pairs(self.children)do if self.registry.agents[rec.id]~=rec and not rec.removed then self.children[ref]=nil end end
 end
 function Mirror:apply(updates,results)
   self:prune()
