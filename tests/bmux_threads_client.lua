@@ -53,9 +53,10 @@ local ok, err = xpcall(function()
   write_file(repo .. '/a.txt', 'one\n')
   sh(G .. 'add -A'); sh(G .. 'commit -q -m init')
   sh(G .. 'remote add origin ' .. q(origin)); sh(G .. 'push -q -u origin main'); sh(G .. 'remote set-head origin main')
-  -- a fake gh: records its argv, prints a PR URL
+  -- a fake gh: records the argv of the call that opens the PR (the serve may be
+  -- looking a PR up at the same moment), prints a PR URL
   local ghlog = dir .. '/gh.log'
-  write_file(dir .. '/gh', '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done > ' .. q(ghlog)
+  write_file(dir .. '/gh', '#!/bin/sh\n[ "$2" = create ] && for a in "$@"; do printf "%s\\n" "$a"; done > ' .. q(ghlog)
     .. '\necho "Creating pull request"\necho "https://github.com/o/r/pull/7"\n')
   sh('chmod 755 ' .. q(dir .. '/gh'))
   assert(uv.fs_mkdir(dir .. '/home', 448))

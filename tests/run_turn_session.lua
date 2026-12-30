@@ -70,11 +70,12 @@ eq(new_row and #new_row.messages, 2, "the second conversation's turn saved into 
 
 -- A session held to skills or a role that no longer exist does not run at all:
 -- without its record it would be offered every tool.
-for what, set in pairs({ skill = function(s) s.skills = { "no-such-skill" } end,
-                         role = function(s) s.role = "no-such-role" end }) do
+for _, what in ipairs({ "skill", "role", "skill" }) do
   bog.new_session()
   S = bog.active_session()
-  set(S)
+  -- a new conversation keeps the role and skills the person chose
+  S.role = what == "role" and "no-such-role" or nil
+  S.skills = what == "skill" and { "no-such-skill" } or nil
   local ran = false
   bog.api.run_on = function(...) ran = true; return stub(...) end
   ok, err = pcall(bog.api.run_turn, "do it", nil)
