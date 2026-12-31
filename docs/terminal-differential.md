@@ -105,7 +105,7 @@ rule from the one first recorded; check it with the oracle before acting on it.
 
 ## State on 2026-12-31
 
-299 cases: 172 conformance, 7 sessions, 120 fuzz. 270 match the oracle exactly,
+317 cases: 190 conformance, 7 sessions, 120 fuzz. 288 match the oracle exactly,
 including every conformance case and all seven recorded sessions (vim twice,
 less, tmux, htop, fzf 0.77.0, Claude Code 2.1.358). 29 diverge and are recorded,
 all of them fuzz streams, and all of them for one reason: DEL (below).
@@ -169,32 +169,42 @@ own pen:
 | CNL and CPL return to the left margin, as CR does | `cnl_cpl_left_margin` |
 | At column 0 a mark joins nothing, even with a pending wrap that CBT carried there | `cbt_to_column_0_joins_nothing` |
 
-The one class left:
+A sixth pass fuzzed 180,000 fresh streams of the live generator and settled what
+they found. The function is the one in Ghostty's source that has the rule:
 
-| Cause | Cases |
-| --- | --- |
-| DEL (0x7f) in ground state: Ghostty prints it as a cell, native ignores it (as xterm does) | all 29 recorded |
-
-Every recorded stream matches once its DEL bytes are removed
-(`minimize_divergence.py --all --strip-del`), and a trial build that prints
-DEL in ground matched all 244 cases of the corpus of the day. The core ignores
-DEL on purpose, as xterm does (decided 2026-12-28), so these 29 recorded
-differences are deliberate and stay in the record.
-
-One more difference is a decision: OSC 8 URIs. Ghostty keeps any non-empty string,
-native accepts only RFC 3986 URIs (BMUX-17's validation), as in 8x3
-`OSC 8;;h BEL x`.
-
-Fresh seeds of the live generator find a few rules that are still open. On
-2026-12-31, 6 of 15,000 fresh streams (seeds 31122026 to 31122029) diverged, for
-these four reasons. None is in the corpus:
-
-| Difference | Streams | Example (columns x rows, stream) |
+| Rule now matching Ghostty | Ghostty function | Conformance case |
 | --- | --- | --- |
-| Lines that move inside side margins (LF, IL, DL, SU, SD) and take half of a wide glyph across a margin: the half outside becomes a blank that keeps its own style and link in Ghostty, and one with the pen's background here | 3 | 8x3 `CSI 31m ZZ日 CSI m CSI ?69h CSI 4s CSI 1;4H CSI L` |
-| ED 22 on the alternate screen: Ghostty puts the text in that screen's scrollback, native keeps none for it | 1 | 6x3 `CSI ?47h ab CSI 22J` |
-| XTRESTORE of mode 1049 on an alternate screen entered by mode 47: Ghostty goes back to the primary screen, native stays | 1 | 6x3 `CSI ?47h CSI ?1049s CSI ?1049r` |
-| ECH on a wide glyph in column 0, with a spacer head above it that belonged to a glyph IL has moved away: native clears the spacer head, Ghostty keeps it | 1 | 8x3 `CSI 2;8H 日 CSI 3;1H CSI L 日 CSI 3;1H CSI X` |
+| Lines that move inside side margins and take half of a wide glyph along: both halves become blanks that keep their own style, link and protection. A spacer head at the right edge stays only while its row is outside the move | `Terminal.rowWillBeShifted` | `margin_*` |
+| A print, ECH or DCH in columns 0 and 1 clears the spacer head above only when its row really continues that one. Rows now know that (`continued`), and lose it when they are moved or cleared | `Screen.splitCellBoundary`, `Terminal.printWrap`, `Screen.cursorResetWrap` | `ech_keeps_stray_spacer_head`, `dch_keeps_stray_spacer_head`, `ech_after_el_clears_spacer_head` |
+| `CSI 3 J` on the alternate screen leaves the primary screen's scrollback alone | `Terminal.eraseDisplay` | `alt_ed_scrollback_keeps_primary` |
+| The clear that comes with `CSI ? 1047 l`, and with `CSI ? 1049 h` on a screen already shown, ends a pending wrap, as ED 2 does | `Terminal.switchScreenMode` | `alt_1049_again_ends_pending_wrap`, `alt_1047_reset_ends_pending_wrap`, `alt_1049_carries_pending_wrap` |
+| An ED that spares protected cells keeps the soft wrap of the rows it empties | `Screen.clearRows` | `ed_protected_keeps_wrap`, `ed_above_protected_keeps_wrap`, `ed_home_protected_ends_wrap` |
+| A glyph that widens keeps a pending wrap that CBT carried to it | `Terminal.print` | `widen_keeps_carried_pending_wrap` |
+
+The last 50,000 of those streams (seeds 31125001 to 31125020, 2,500 each) ran on
+the core as it is now and found nothing but the decisions below, which the live
+generator does not make.
+
+## Differences that are decisions
+
+The recorded class is DEL (0x7f) in ground state: Ghostty prints it as a cell,
+native ignores it, as xterm does. It is behind all 29 entries. Every recorded
+stream matches once its DEL bytes are removed (`minimize_divergence.py --all
+--strip-del`), and a trial build that prints DEL in ground matched all 244 cases
+of the corpus of the day. The core ignores DEL on purpose (decided 2026-12-28), so
+these entries stay in the record.
+
+The others are not in the corpus. The live generator leaves them out, or every
+search would end on them:
+
+| Difference | Why it stays |
+| --- | --- |
+| OSC 8 URIs: Ghostty keeps any non-empty string, native only RFC 3986 URIs, as in 8x3 `OSC 8;;h BEL x` | BMUX-17's validation |
+| `CSI 22 J` on the alternate screen: Ghostty's `PageList.scrollClear` puts the text in that screen's scrollback, native keeps none | That screen is made with no scrollback, and `Terminal.index` says of such rows that they are never visible and are pruned later. Nobody could scroll to them |
+| `CSI ? 1049 r` on an alternate screen that `CSI ? 47 h` or `1047 h` entered: Ghostty goes back to the primary screen, native stays | Ghostty keeps one flag for each mode number, so it restores a 1049 that was never set. The three numbers show one screen; xterm keeps one state for them, and so does native |
+| The background of a first `CSI ? 1049 h`: Ghostty clears with the pen the alternate screen had when it was last left, native without a background | The colour is some other program's. A program that sets none would start on it |
+| ECH that starts on the second half of a wide glyph protected by SPA: Ghostty erases the glyph, native leaves protected text whole | A TODO in `Terminal.eraseChars` says its own result "isn't actually correct" with protected cells |
+| A wide glyph that wraps from right of the side margins into a region two columns wide: Ghostty still goes by the edge it had before the wrap, so the next glyph is printed outside the region | xterm looks at the margins again after a wrap, and so does native |
 
 ## esctest and vttest
 
@@ -256,5 +266,3 @@ The gate also requires parse throughput at least Ghostty's. The native core is a
   become empty; no other recorded stream diverges.
 - **DECCOLM** (modes 3 and 40, 80/132 columns): Ghostty has it and the core does
   not. It resizes the grid, which here belongs to the host's layout.
-- **Four rules a fresh fuzz found** (the table above): wide glyphs across a side
-  margin, ED 22 and mode 1049 on the alternate screen, and a stray spacer head.

@@ -185,7 +185,9 @@ SDK profile, while string helpers retain Unicode 16.0.0. Mode 2027 defaults on a
 supports DECSET/DECRST and `CSI ? 2027 $ p` queries (1 = set, 2 = reset). RIS
 restores the default. Width effects can grow or shrink an existing cell. A wide
 glyph at the last column writes a spacer head before wrapping; a one-column
-terminal writes a blank. Disabled autowrap ignores a wide glyph that cannot fit.
+terminal writes a blank. The row it wraps onto is marked as the continuation, and
+breaking the glyph there clears the spacer head only while that mark stands: lines
+that move or are cleared lose it. Disabled autowrap ignores a wide glyph that cannot fit.
 Resize and reflow are covered in [terminal-resize.md](terminal-resize.md) (BMUX-20).
 
 Mode 2026 (synchronized output) is tracked as `terminal.SYNC`; attachment
