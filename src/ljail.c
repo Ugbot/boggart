@@ -94,6 +94,7 @@
 #if defined(__APPLE__)
 #include <sandbox.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #elif defined(__linux__)
 #include <dirent.h>
@@ -953,8 +954,10 @@ static int landlock_apply(const profile *p) {
 /* Is the process at the other end of a Unix socket in a sandbox that this one
  * is not in? Whoever can open a serve's socket is taken for its owner, and a
  * command in the jail runs as the same user. macOS: may it write owner_dir, the
- * folder the owner's tokens are kept in. Linux: the mark above. A process that
- * has gone or cannot be asked about counts as sandboxed. */
+ * folder the owner's tokens are kept in. It is made when it is not there yet:
+ * nobody may write a path that does not exist, this process included, and then
+ * the two could not be told apart. Linux: the mark above. A process that has
+ * gone or cannot be asked about counts as sandboxed. */
 #if defined(__APPLE__)
 /* in libSystem, and in no header */
 extern int sandbox_check(pid_t pid, const char *operation, int type, ...);
@@ -966,6 +969,7 @@ int boggart_jail_peer(int fd, const char *owner_dir) {
   pid_t pid = 0;
   socklen_t len = sizeof pid;
   if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) != 0 || pid <= 0) return 1;
+  if (mkdir(owner_dir, 0700) != 0 && errno != EEXIST) return 1;
   int how = SANDBOX_FILTER_PATH | SANDBOX_CHECK_NO_REPORT;
   if (sandbox_check(pid, "file-write-data", how, owner_dir) == 0) return 0;
   return sandbox_check(getpid(), "file-write-data", how, owner_dir) == 0;
