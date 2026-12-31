@@ -39,6 +39,7 @@
 #include "lauxlib.h"
 #include "bogassert.h"
 #include "ldb.h"
+#include "lauth.h"    /* boggart_auth_store_closing */
 
 #define API_TYPE_DB "boggart.db"
 
@@ -487,6 +488,9 @@ static int l_close(lua_State *L) {
   sqlite3 *h = c->h;
   c->h = NULL;
   cache_clear(c);
+#ifndef __wasi__   /* the step core has no credentials, and no lauth.c */
+  boggart_auth_store_closing(h);   /* src/lauth.c may have it for the credential registry */
+#endif
   int rc = sqlite3_close(h);
   if (rc == SQLITE_OK) { lua_pushboolean(L, 1); return 1; }
   /* Something still holds a statement (one of ours in flight, or another C

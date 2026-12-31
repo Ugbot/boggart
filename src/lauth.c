@@ -1090,7 +1090,38 @@ static const char *env_key_for(const char *provider) {
  * gated by tool permissions (lua/perm.lua), which is where a write to the store
  * should be gated. Defence in depth, not a wall.
  */
-static sqlite3 *g_store;   /* borrowed from the Lua store; never closed here */
+/* This thread's own store connection, borrowed from its Lua state and never
+ * closed here. One per thread, because a connection must not be used by two
+ * threads (SQLITE_THREADSAFE=2) and because its owner closes it: an agent's
+ * turn runs on a worker with a store of its own, and one pointer for the whole
+ * process was left on the connection of whichever worker opened last, in use
+ * by the others and freed when that worker ended. */
+static BOG_TLS sqlite3 *g_store;
+/* Where the store is, for a thread that has none open: it reads the registry
+ * through a connection of its own for that one question. Under g_mu; set by
+ * the first thread to bind, and changed only by it. */
+static char *g_store_path;
+static uv_thread_t g_store_path_by;
+
+/* The registry to ask: this thread's connection, or one opened for the
+ * question, which the caller closes (*opened). NULL when no store was ever
+ * bound, or it cannot be opened. */
+static sqlite3 *registry(sqlite3 **opened) {
+  *opened = NULL;
+  if (g_store) return g_store;
+  if (!g_store_path) return NULL;
+  sqlite3 *h = NULL;
+  if (sqlite3_open_v2(g_store_path, &h, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+    sqlite3_close(h);
+    return NULL;
+  }
+  sqlite3_busy_timeout(h, 1000);
+  *opened = h;
+  return h;
+}
+
+/* A connection is about to be closed, on the thread that owns it (src/ldb.c). */
+void boggart_auth_store_closing(sqlite3 *h) { if (g_store == h) g_store = NULL; }
 
 /* The host part of a URL, lowercased, without scheme, port or path. */
 static void host_of(const char *url, char *out, size_t n) {
@@ -1113,10 +1144,12 @@ static void host_of(const char *url, char *out, size_t n) {
  * additional check, and its absence must not break a configuration that worked
  * before the catalog existed. */
 static int slot_registered_for_host(const char *slot, const char *host) {
-  if (!g_store || !slot || !*slot || !host || !*host) return 1;
+  if (!slot || !*slot || !host || !*host) return 1;
+  sqlite3 *opened, *db = registry(&opened);
+  if (!db) return 1;
   sqlite3_stmt *st = NULL;
   const char *sql = "SELECT url FROM providers WHERE key_slot = ?";
-  if (sqlite3_prepare_v2(g_store, sql, -1, &st, NULL) != SQLITE_OK) return 1;
+  if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK) { sqlite3_close(opened); return 1; }
   sqlite3_bind_text(st, 1, slot, -1, SQLITE_TRANSIENT);
   int found = 0, any = 0;
   while (sqlite3_step(st) == SQLITE_ROW) {
@@ -1127,6 +1160,7 @@ static int slot_registered_for_host(const char *slot, const char *host) {
     if (h[0] && strcmp(h, host) == 0) { found = 1; break; }
   }
   sqlite3_finalize(st);
+  sqlite3_close(opened);
   /* A slot nothing registers is not yet catalogued -- treat it as the caller's
    * own arrangement rather than refusing a setup the catalog has no opinion on.
    * A slot that IS registered, for other hosts only, is a genuine mismatch. */
@@ -1148,7 +1182,7 @@ static int slot_registered_for_host(const char *slot, const char *host) {
  * A loopback or numeric address stays "local" and keeps LOCAL_API_KEY. */
 static const char *named_endpoint_key(const char *provider, const char *url, const char *wire) {
   const char *base = getenv("ANTHROPIC_BASE_URL");
-  if (!base || !*base || !g_store) return NULL;
+  if (!base || !*base) return NULL;
   char p[AUTH_NAME_MAX];
   provider_of(base, p, sizeof(p));
   if (strcmp(p, provider) != 0 || strcmp(p, "local") == 0) return NULL;
@@ -1164,9 +1198,13 @@ static const char *named_endpoint_key(const char *provider, const char *url, con
 
   char host[256];
   host_of(base, host, sizeof(host));
+  sqlite3 *opened, *db = registry(&opened);
+  if (!db) return NULL;
   sqlite3_stmt *st = NULL;
-  if (sqlite3_prepare_v2(g_store, "SELECT name, key_slot, url FROM providers", -1, &st, NULL) != SQLITE_OK)
+  if (sqlite3_prepare_v2(db, "SELECT name, key_slot, url FROM providers", -1, &st, NULL) != SQLITE_OK) {
+    sqlite3_close(opened);
     return NULL;
+  }
   int rows = 0, known = 0, rc;
   while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
     rows++;
@@ -1180,6 +1218,7 @@ static const char *named_endpoint_key(const char *provider, const char *url, con
         || (h[0] && (strcmp(h, host) == 0 || strcmp(rp, provider) == 0))) { known = 1; break; }
   }
   sqlite3_finalize(st);
+  sqlite3_close(opened);
   if (known || rows == 0 || rc != SQLITE_DONE) return NULL;
   return env_key_for("anthropic");
 }
@@ -1204,12 +1243,20 @@ static int l_slot_allowed(lua_State *L) {
   return 1;
 }
 
-/* auth.bind_store(db) -- hand C the store so the registry can be consulted.
- * Called once from lua/store.lua on open. */
+/* auth.bind_store(db) -- hand C this thread's store so the registry can be
+ * consulted. Called from lua/store.lua on open, in the main state and in every
+ * worker that opens the store. */
 static int l_bind_store(lua_State *L) {
   sqlite3 *h = lua_isnoneornil(L, 1) ? NULL : boggart_db_handle(L, 1);
+  const char *file = h ? sqlite3_db_filename(h, "main") : NULL;
+  uv_thread_t self = uv_thread_self();
   AUTH_LOCK();
   g_store = h;
+  if (!g_store_path || uv_thread_equal(&self, &g_store_path_by)) {
+    free(g_store_path);
+    g_store_path = file && *file ? strdup(file) : NULL;   /* none for a store in memory */
+    g_store_path_by = self;
+  }
   AUTH_UNLOCK();
   lua_pushboolean(L, 1);
   return 1;

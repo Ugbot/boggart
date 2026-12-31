@@ -1838,6 +1838,8 @@ list(APPEND BOGGART_LUA_SUITES cut_reply)
 list(APPEND BOGGART_LUA_SUITES responses_reasoning)
 list(APPEND BOGGART_LUA_SUITES jwriter)
 list(APPEND BOGGART_LUA_SUITES worker)
+# the credential registry is asked through each thread's own store connection
+list(APPEND BOGGART_LUA_SUITES auth_store_threads)
 # BSWARM-94: per-thread observation rings, drained by the journal writer
 list(APPEND BOGGART_LUA_SUITES obsring)
 # BSWARM-95: actor lifecycle (init/tick/stop) and a jobs pool on lworker
