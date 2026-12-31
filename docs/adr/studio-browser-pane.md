@@ -82,11 +82,11 @@ output, with a second run:
 | CPU scrolling: serve, Chrome, Studio | 7.8, 34, 25 % | 10, 87, 61 % |
 | memory of Studio, at rest and animating | 96, 154 MB | 167, 270 MB |
 
-CPU is of one core. Scrolling follows the view's own limit of 40 steps a second;
-the reason for that limit is below. With a second viewer that reads nothing, the
-first keeps its 60 pictures a second and the serve grows by about 6 MB; the serve
-holds one picture for each viewer and drops the ones between. No pictures are
-made for a pane that is hidden, also when the page animates.
+CPU is of one core. Scrolling follows the view's own limit of 40 steps a second.
+With a second viewer that reads nothing, the first keeps its 60 pictures a second
+and the serve grows by about 6 MB; the serve holds one picture for each viewer
+and drops the ones between. No pictures are made for a pane that is hidden, also
+when the page animates.
 
 A busy machine shows. At a load of about 110 the medians were 28 and 33 ms at one
 pixel a point and 71 and 47 ms at two, and one phase of the animation at two
@@ -115,10 +115,11 @@ agent works on it. It is not a browser to live in:
 - **Not tried.** Drag and drop within a page, screen readers over the picture
   (the text view shows the accessibility tree), and Windows. Studio was measured
   with SDL's software renderer, not on a GPU.
-- **Records.** The serve records every control request, about 11 KB each, kept
-  without an end. The view therefore sends at most 20 pointer moves and 40 steps
-  of a drag or the wheel a second. The record has the size of a request and never
-  what was typed.
+- **Records.** The serve records control requests, about 11 KB each, kept without
+  an end. For this input one record stands for half a minute of it, with the
+  number of requests that came since the last. A record has the size of a request
+  and never what was typed. The view sends at most 20 pointer moves and 40 steps
+  of a drag or the wheel a second.
 
 ## What would change this
 

@@ -77,9 +77,14 @@ end
 -- already encoded as JSON hides its keys from evidence's key-based redaction.
 -- So a sensitive route's response is handed to the client past the record:
 -- the record holds only the status and a "withheld" marker.
+-- opts.burst_s: for a route a client calls many times a second (a hand on a
+-- page). One record then stands for what the same token sends to the same path in
+-- that many seconds, and the next one says how many came since (`unrecorded`).
+-- Token and scope are still checked for every request.
 function M.route(method, pattern, fn, desc, opts)
+  opts = type(opts) == "table" and opts or {}
   M.routes[#M.routes + 1] = { method = method:upper(), pattern = "^" .. pattern .. "$", fn = fn,
-    desc = desc, sensitive = type(opts) == "table" and opts.sensitive == true or nil }
+    desc = desc, sensitive = opts.sensitive == true or nil, burst_s = opts.burst_s }
   return M
 end
 
@@ -228,6 +233,9 @@ local deferred=require("trigger_authority")
 -- request; dispatch names a slot per call and reads it back, so two sensitive
 -- calls in flight at once (a handler that yields) never see each other's.
 local withheld, withheld_seq = {}, 0
+-- bursts[token and path] = { till =, more = }: a recorded call that stands for
+-- the ones after it (burst_s)
+local bursts = {}
 invocation.bind(route_registry, function(id)
   local r=route_by_id[id]
   return r and {id=id,version="1",effect=r.method=="GET" and "read" or "write"}
@@ -348,6 +356,18 @@ local function dispatch(req)
         if scoped_client and M.mode_changing(req) then
           return err(403,"scoped authority-changing control is unsupported")
         end
+        -- a token bound to a principal acts as it, not as the serve's person
+        local P=require("principals")
+        local acts_as=req.token_id and P.resolve("token",req.token_id)
+        local burst_key, burst, now
+        if r.burst_s and not scoped_client then
+          burst_key, now = tostring(req.token_id) .. " " .. r.method .. " " .. req.path, require("uv").hrtime() / 1e9
+          burst = bursts[burst_key]
+          if burst and now < burst.till then
+            burst.more = burst.more + 1
+            return P.with(acts_as, r.fn, req, table.unpack(caps))
+          end
+        end
         local id="control:"..r.method..":"..r.pattern:sub(2,-2)
         route_by_id[id]=r
         local slot, slot_id = {}, nil
@@ -358,17 +378,20 @@ local function dispatch(req)
         end
         local route_was = M.in_route
         M.in_route = r.method .. " " .. r.pattern:sub(2, -2)
-        -- a token bound to a principal acts as it, not as the serve's person
-        local P=require("principals")
-        local okc,result,why=pcall(P.with,req.token_id and P.resolve("token",req.token_id),
+        local okc,result,why=pcall(P.with,acts_as,
           invocation.call,client_context,id,{req=req,captures=caps,slot=slot_id},{registry=route_registry,
-          observed_input={method=req.method,path=req.path,bytes=req.body and #req.body or 0}})
+          observed_input={method=req.method,path=req.path,bytes=req.body and #req.body or 0,
+            unrecorded=burst and burst.more>0 and burst.more or nil}})
         M.in_route = route_was
         if slot_id then withheld[slot_id] = nil end
         if not okc then error(result, 0) end
         local held=slot.res
         if why then return err(why.code=="permission_error" and 403 or 500,why.message) end
         if held then result=held end
+        if burst_key then
+          for k,b in pairs(bursts) do if b.till<=now then bursts[k]=nil end end
+          if type(result[1])~="number" or result[1]<400 then bursts[burst_key]={till=now+r.burst_s,more=0} end
+        end
         return table.unpack(result,1,result.n)
       end
     end

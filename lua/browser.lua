@@ -1155,7 +1155,7 @@ function M.install(C)
     return "defer"
   end, "a person's hands on the page: {events: [{kind, value}]}, 1 to 64 in order. mouse {action: move|press|release|wheel, x, y, button, "
     .. "buttons, clicks, dx, dy, modifiers}, key {action, key, text, modifiers, unshifted, base_layout, command}, paste and compose (text), "
-    .. "size {width, height, scale}, dialog {accept, text}")
+    .. "size {width, height, scale}, dialog {accept, text}", { burst_s = 30 })
   C.route("POST", "/browser/([%w_.-]+)/(%a+)", function(req, session, action)
     local a = body(req)
     if not a then return respond(400, not_an_object) end

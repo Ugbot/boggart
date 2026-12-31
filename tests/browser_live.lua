@@ -308,26 +308,28 @@ local ok,failure=xpcall(function()
     local quiet,qd=serve('quiet');local k=connect(quiet);local heard={}
     local MARK,SHOWN='zqTypedSecretqz','zqSessionqz'
     local events=k.client:request('GET','/events',nil,function()end,function(_,raw)heard[#heard+1]=raw end)
-    k.post('/browser/p/open',{url='http://fake/'})
-    k.post('/browser/'..SHOWN..'/info') -- a request's path is kept: what the search has to find
-    local viewer=k.watch()
     local answers={}
     local function types(want,...)
       local v,status=k.input(...);assert(status==want,tostring(status)..' '..json.encode(v));answers[#answers+1]=json.encode(v)
     end
-    local press={key='text',action='press',unshifted=122,base_layout=122}
+    -- the refused ones first: one that is accepted is the only record of the
+    -- next half minute, and one that is refused always has its own
+    types(404,{kind='paste',value=MARK})
+    k.post('/browser/p/open',{url='http://fake/'})
+    k.post('/browser/'..SHOWN..'/info') -- a request's path is kept: what the search has to find
+    local viewer=k.watch()
+    types(400,{kind='key',value={key='text',action='press',unshifted=122,base_layout=122,command=MARK}})
+    types(400,{kind='key',value={key=MARK,action='press'}});types(400,{kind='key',value={key='text',action=MARK,text=MARK}})
+    types(400,{kind=MARK,value=MARK});types(400,{kind='paste',value=MARK},{kind='size',value=MARK})
+    types(400,{kind='mouse',value={action='press',x=1,y=1,button=MARK}})
     types(200,{kind='key',value={key='text',action='press',unshifted=122,base_layout=122,text=MARK}})
     types(200,{kind='paste',value=MARK});types(200,{kind='compose',value=MARK})
     assert(k.eval('has('..MARK..')')==true,'the page got it')
     k.eval('ask(sure?)');types(200,{kind='dialog',value={accept=true,text=MARK}})
-    press.command=MARK;types(400,{kind='key',value=press})
-    types(400,{kind='key',value={key=MARK,action='press'}});types(400,{kind='key',value={key='text',action=MARK,text=MARK}})
-    types(400,{kind=MARK,value=MARK});types(400,{kind='paste',value=MARK},{kind='size',value=MARK})
-    types(400,{kind='mouse',value={action='press',x=1,y=1,button=MARK}})
     types(502,{kind='paste',value='REFUSED '..MARK})
     local raw;k.client:request('POST','/browser/p/input',{events=MARK},function(_,_,status)raw=status end)
     await(function()return raw end);assert(raw==400)
-    k.post('/browser/p/close');types(404,{kind='paste',value=MARK})
+    k.post('/browser/p/close')
     await(function()return viewer.ended end,'the viewer to end')
     events:cancel();qd:kill('sigterm');qd:wait()
     for what,text in pairs{answers=table.concat(answers),events=table.concat(heard),output=qd:result().out,

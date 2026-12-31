@@ -554,6 +554,29 @@ do
   ok(not table.concat(recorded):find("only-for",1,true),"no secret in the recorded results")
   bog.events.off(rec)
 end
+-- a route a client calls many times a second: one record for a burst from one
+-- token to one path, and none of what decides who may call it is skipped
+do
+  local ran,answer=0,200
+  S.route("POST","/hand/(%w+)",function(_,what)ran=ran+1;return answer,'{"on":"'..what..'"}',{}end,"test",{burst_s=0.3})
+  local seen={}
+  local rec=bog.events.on("tool:before",function(_,ev)local a=ev.args or ev.input;if a and a.path then seen[#seen+1]=a end end)
+  local function send(what,more)
+    local req={method="POST",path="/hand/"..what,authenticated=true,body="{}"}
+    for k,v in pairs(more or {})do req[k]=v end
+    return S.dispatch(req)
+  end
+  for _=1,20 do local st,body=send("a");eq(st,200,"each is answered");eq(body,'{"on":"a"}',"by its handler")end
+  eq(ran,20,"every one ran");eq(#seen,1,"one record for twenty");eq(seen[1].unrecorded,nil,"the first has nothing before it")
+  send("b");eq(#seen,2,"another path has its own record")
+  send("a",{token_id="tok_other",scope="write"});eq(#seen,3,"and so has another token")
+  eq((send("a",{scope="read"})),403,"a read-only token is refused in the middle of a burst")
+  eq((send("a",{authenticated=false})),401,"and so is none");eq(ran,22,"without the handler")
+  require("uv").sleep(400);send("a");eq(#seen,4,"a later one is recorded again")
+  eq(seen[4].unrecorded,19,"with how many came since the last record")
+  require("uv").sleep(400);answer=400;send("a");send("a");eq(#seen,6,"a refused call stands for nothing but itself")
+  bog.events.off(rec)
+end
 eq(status("/health",""),200,"explicit trusted local profile")
 eq(status("/health","-H 'Origin: null'"),403,"trusted local still validates browser origin")
 S.stop()

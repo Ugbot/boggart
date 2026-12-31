@@ -173,9 +173,10 @@ pane's code mode.
 
 What somebody types may be a password. The serve's record of the request has its
 method, path and size, not its body, and an error names what is accepted without
-repeating what was sent. Each request leaves such a record, about 11 KB in the
-store, so a client should not send one for every movement of a mouse: Studio
-sends at most 20 a second for a pointer that moves and 40 for a drag or the wheel.
+repeating what was sent. A hand on a page makes many requests, so one record
+stands for what a token sends to a session in half a minute, and the next one says
+how many came in between; a refused request always has its own. Studio sends at
+most 20 a second for a pointer that moves and 40 for a drag or the wheel.
 
 ## The browser pane
 
