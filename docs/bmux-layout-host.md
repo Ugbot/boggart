@@ -86,16 +86,20 @@ All commands include `host_id`, `revision` and `op`. Optional fields below use
 | `surface_select` | workspace/surface IDs | Select within workspace |
 | `surface_rename` | workspace/surface IDs, `title` | Change title |
 | `surface_remove` | workspace/surface IDs | Drop surface references; select first remaining surface if needed |
-| `view_add` | scope, `pane_id`, `view` | Add/select a tab |
+| `view_add` | scope, `pane_id`, `view`, `focus?` | Add/select a tab |
 | `view_close` | scope, `pane_id`, `view_id?` | Close named or active tab; collapse empty pane into sibling, retaining one final empty pane |
 | `view_move` | scope, `pane_id`, `view_id`, `target_pane_id`, `index?` | Move/reorder a tab and follow it |
-| `pane_split` | scope, `pane_id`, `direction`, `view?` | Split with an empty pane or referenced view |
+| `pane_split` | scope, `pane_id`, `direction`, `view?`, `ratio?`, `focus?` | Split with an empty pane or referenced view |
 | `pane_focus` | scope, `pane_id`, `view_id?` | Select pane and optionally one of its tabs |
 | `view_rename` | scope, `pane_id`, `view_id?`, `title` | Retitle the named or active tab (the terminal is untouched) |
 | `pane_swap` | scope, `pane_id`, `target_pane_id` | Exchange contents and follow the moved selection |
 | `pane_zoom` | scope, `pane_id` | Toggle zoom, or zoom a different pane |
 | `split_resize` | scope, `split_id`, `ratio` | Set split ratio in `[0.01, 0.99]` |
 | `balance` | scope | Reset all split ratios to `0.5` |
+
+`ratio` is the first child's share of a new split, as in `split_resize`. `focus:
+false` leaves the focus where it was, for something that opens beside a person
+who is typing.
 
 Named closure preserves background-tab selection and does not focus the tab
 before removing it. Directions are `left`, `right`, `up` and `down`. An explicit tab index is

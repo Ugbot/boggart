@@ -1725,11 +1725,12 @@ function M.start(opts)
     if sock and sock:sub(1,1) ~= "/" then sock = uv_cwd() .. "/" .. sock end
     local panes, perr = require('bmux.panes').new{terminals=terminals,
       serve_socket=sock, serve_url=not sock and url or nil,
-      -- a Fleet launch's own terminal is listed already (BMUX-337)
+      layout=function() return M.layout end,
+      -- a Fleet launch's own terminal is listed already (BMUX-337): by which id
       owned=function(entry)
         local fleet = M.fleet
         if not fleet then return false end
-        for _, s in pairs(fleet.sessions) do if s.entry == entry then return true end end
+        for _, s in pairs(fleet.sessions) do if s.entry == entry then return s.rec.id end end
         return false
       end,
       jailed=function(entry)

@@ -566,6 +566,7 @@ add_library(boggart_core OBJECT
   src/bctl_term.c
   src/bctl_layout.c
   src/bctl_browser.c
+  src/bctl_team.c
   src/bctl_fleet.c
   src/ljail.c
   src/bogcrash.c
@@ -3097,6 +3098,8 @@ list(APPEND BOGGART_BMUX_SUITES bmux_fleet_client)
 list(APPEND BOGGART_BMUX_SUITES bmux_fleet_source)
 # BMUX-337: a provider CLI started in a pane without the wrapper is listed
 list(APPEND BOGGART_BMUX_SUITES bmux_fleet_discover)
+# bmux_team_panes: the tmux an agent team's lead is given, over a real serve
+list(APPEND BOGGART_BMUX_SUITES bmux_team_panes)
 # mcp_pane: an MCP client in a server pane, its code-mode token and its end (BBONE-176)
 list(APPEND BOGGART_BMUX_SUITES mcp_pane)
 list(APPEND BOGGART_BMUX_SUITES agent_channel_watch)
@@ -3231,6 +3234,7 @@ set_tests_properties(process_e2e PROPERTIES TIMEOUT 400)
 set_tests_properties(bmux_server_ctl PROPERTIES TIMEOUT 180)
 set_tests_properties(bmux_ctl_terminal PROPERTIES TIMEOUT 90)
 set_tests_properties(bmux_ctl_layout PROPERTIES TIMEOUT 120)
+set_tests_properties(bmux_team_panes PROPERTIES TIMEOUT 180)
 set_tests_properties(ctl_fleet PROPERTIES TIMEOUT 300)
 set_tests_properties(bmux_fleet_remove PROPERTIES TIMEOUT 300) # above its 60 s hang bounds
 

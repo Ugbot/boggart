@@ -207,6 +207,8 @@ id, and `parent_id`, that TUI's thread id, the same field a swarm row in the
 roster carries, and `tail`, the transcript lines above (at most 8 lines of 256
 bytes, display-safe; the TUI sends 6 of 160). `tests/bmux_agent_team.lua`
 covers the whole path; `tests/fleetworkers.lua` the tail's shape and bounds.
+A Claude Code lead's teammates get panes another way:
+[a Claude Code team in panes](bmux-manual-agents.md#a-claude-code-team-in-panes-bmux-57).
 
 ### One attention state per agent (BMUX-41)
 

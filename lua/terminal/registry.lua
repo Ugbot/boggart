@@ -31,11 +31,12 @@ function M.new(opts)
   registry.attachments=require('terminal.attachments').new(registry,opts.attachments)
   return registry
 end
--- Trusted host hook (BMUX-179): env(entry) returns NAME=value strings added
+-- Trusted host hook (BMUX-179): env(entry, pane) returns NAME=value strings added
 -- to every non-control terminal this registry opens; names lists every name it
 -- may set, so a client-supplied env cannot pre-empt or forge one. ended(entry),
 -- when given, runs once a terminal it decorated is released or fails to start.
--- It takes no lifecycle observer slot.
+-- It takes no lifecycle observer slot. pane is what this server's own code
+-- opened the terminal with (bootstrap.pane): an agent team's lead or member.
 function Registry:pane_context(context)
   assert(context==nil or type(context)=='table' and type(context.env)=='function' and type(context.names)=='table'
     and (context.ended==nil or type(context.ended)=='function'),'invalid pane context')
@@ -157,7 +158,7 @@ function Registry:reserve(cost,exclude)
 end
 function Registry:open(opts,bootstrap)
   if self.closed then return failure(503,'terminal registry stopped')end
-  assert(bootstrap==nil or type(bootstrap)=='table' and only(bootstrap,{control=true})
+  assert(bootstrap==nil or type(bootstrap)=='table' and only(bootstrap,{control=true,pane=true})
     and type(bootstrap.control)=='boolean','invalid trusted terminal bootstrap')
   if opts==nil then opts={}end
   if type(opts)~='table' or not only(opts,{cmd=true,args=true,cwd=true,env=true,cols=true,rows=true,history=true})then return failure(400,'invalid terminal options')end
@@ -189,7 +190,7 @@ function Registry:open(opts,bootstrap)
   if context then
     -- The values are secrets for the child only: never stored on the entry,
     -- never returned by status(), never logged.
-    local ok,extra=pcall(context.env,entry)
+    local ok,extra=pcall(context.env,entry,bootstrap and bootstrap.pane)
     entry.context=context
     if ok and type(extra)=='table'then
       local copy={};for i=1,#env do copy[i]=env[i]end

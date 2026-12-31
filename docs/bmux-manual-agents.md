@@ -261,6 +261,56 @@ provider wrappers (the PATH shims) are a Studio feature and are not installed
 in server panes; use `boggart ctl run` explicitly, or install a persistent set
 once with `boggart ctl hooks setup` (below).
 
+## A Claude Code team in panes (BMUX-57)
+
+Claude Code can work as a team: a lead starts teammates, each a Claude Code of
+its own, and gives each a pane when it runs inside tmux. In a server pane it
+gets bmux panes instead:
+
+```sh
+boggart ctl run --teams --provider claude -- claude       # in a server pane
+boggart ctl launch --split right --teams --provider claude -- claude   # from anywhere
+```
+
+The first teammate opens to the right of the lead with 70% of the width, and
+the next ones below it at equal heights. The focus stays where you are. Each
+teammate is listed in Fleet under its lead, with its exit status and a **Stop**.
+A teammate that ends well closes its pane; one that fails leaves it open so you
+can read why. When the lead quits, it closes its team's panes.
+
+Without `--teams` nothing changes, and Claude Code runs teammates inside its
+own screen or not at all. Teams are an experimental feature of Claude Code:
+`--teams` turns it on for that one process
+(`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`). Every teammate is a full session
+that spends as one.
+
+How it works: `--teams` puts a `tmux` first on the lead's PATH, with `TMUX` and
+`TMUX_PANE` set. It is `boggart ctl tmux`, and the server answers it over the
+pane's private socket (`lua/bmux/teampanes.lua`) for the commands a team uses:
+`split-window`, `respawn-pane`, `kill-pane`, `list-panes`, `select-pane -T`,
+`select-layout`, `resize-pane`, `display-message`, `show-options` and
+`set-option`. A command about anything else, such as `tmux new-session -d -s
+app` or `tmux send-keys -t app`, runs the tmux you have installed.
+
+What a lead may do through it:
+
+- It names only its own pane and those its team opened, at most 16 at a time.
+  It cannot close or replace its own. A teammate has no team of its own.
+- It cannot type into a pane. The questions on its own screen and on a
+  teammate's are for you.
+- The programs it opens run as you, outside of any sandbox, as they do with
+  tmux. So a lead in a sandbox gets no team, and a sandboxed command of an
+  unsandboxed lead is refused.
+- A teammate is not given the serve's address, and nor is a lead started with
+  `ctl run`: with it they could answer approvals meant for you. An agent the
+  lead starts itself does not lead the team either.
+
+A Studio pane that no server owns has no layout to open panes in: `--teams`
+says so there and starts the program without them.
+`tests/bmux_team_panes.lua` sends the commands Claude Code 2.1.358 sends, over
+a real serve. That version was also run as the lead of two teammates, with a
+stand-in for the model.
+
 ## A Boggart TUI started by hand (BMUX-162)
 
 A `boggart --tui` that Fleet launched has its own agent channel. One a person
@@ -403,6 +453,7 @@ boggart ctl new-workspace --title build     # prints the new workspace id
 boggart ctl new-split right                 # prints the new pane id
 boggart ctl launch -p 2 --name tests -- /bin/sh   # JSON: agent_id, terminal_id, pane_id, ...
 boggart ctl launch --split down --provider boggart  # a Boggart TUI beside the focused pane
+boggart ctl launch --split right --teams --provider claude -- claude   # a Claude Code whose teammates get panes
 boggart ctl attach -p 1 --terminal ID       # show an existing terminal (or --agent ID, --browser SESSION [--url URL])
 boggart ctl new-surface --title logs        # prints the new surface id
 boggart ctl focus-pane -p 1                 # zoom-pane, swap-pane TARGET, balance

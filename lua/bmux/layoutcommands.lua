@@ -15,6 +15,7 @@ local validators = {
   direction=function(s) return s=='left' or s=='right' or s=='up' or s=='down' end,
   ratio=function(n) return type(n)=='number' and n>=0.01 and n<=0.99 end,
   view=function(v) return type(v)=='table' end,
+  boolean=function(v) return type(v)=='boolean' end,
 }
 local schemas = {
   workspace_create={title='title'}, workspace_select={workspace_id='id'},
@@ -23,9 +24,9 @@ local schemas = {
   surface_select={workspace_id='id',surface_id='id'},
   surface_rename={workspace_id='id',surface_id='id',title='title'},
   surface_remove={workspace_id='id',surface_id='id'},
-  view_add={pane_id='integer',view='view'}, view_close={pane_id='integer',view_id='id?'},
+  view_add={pane_id='integer',view='view',focus='boolean?'}, view_close={pane_id='integer',view_id='id?'},
   view_move={pane_id='integer',view_id='id',target_pane_id='integer',index='integer?'},
-  pane_split={pane_id='integer',direction='direction',view='view?'},
+  pane_split={pane_id='integer',direction='direction',view='view?',ratio='ratio?',focus='boolean?'},
   pane_focus={pane_id='integer',view_id='id?'},
   view_rename={pane_id='integer',view_id='id?',title='title'},
   pane_swap={pane_id='integer',target_pane_id='integer'},
@@ -160,7 +161,11 @@ local function pane_effect(host, c, surface, node, depth)
   end
   if c.op=='pane_split' then
     if not room(host,'panes') or depth>=host.limits.depth then return failure(413,'layout split capacity reached') end
-    return function(tree) tree:find_node(c.pane_id):split(c.direction,fresh_view()) end
+    return function(tree)
+      local node=tree:find_node(c.pane_id)
+      node:split(c.direction,fresh_view())
+      if c.ratio then node:set_divider(c.ratio) end
+    end
   end
   local view = node.active_view
   if c.view_id then
@@ -206,7 +211,10 @@ function M.prepare(host, c)
     host:_activate(surface)
     local was_zoomed=surface.tree.zoomed and surface.tree.id==c.pane_id
     surface.tree:unzoom()
+    local focused=host._focused
     effect(surface.tree)
+    -- something opened beside a person must not take their typing
+    if c.focus==false and focused then host._focused=focused end
     if c.op=='pane_zoom' and not was_zoomed then surface.tree:toggle_zoom() end
     host:_finish(surface)
   end

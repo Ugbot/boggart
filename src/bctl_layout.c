@@ -28,7 +28,7 @@ void bctl_layout_usage(void) {
         "       boggart ctl [--socket SERVE] move-view [SCOPE] [--view V] [--index N] TARGET_PANE\n"
         "       boggart ctl [--socket SERVE] resize-split [-w WS] [-s SURFACE] SPLIT RATIO\n"
         "       boggart ctl [--socket SERVE] close-view|rename-view [SCOPE] [--view V] [TITLE]\n"
-        "       boggart ctl [--socket SERVE] launch [SCOPE] [--split DIR|--no-view] [--provider P] [--name N]\n"
+        "       boggart ctl [--socket SERVE] launch [SCOPE] [--split DIR|--no-view] [--teams] [--provider P] [--name N]\n"
         "                  [--cwd DIR] [--cols N] [--rows N] [--history N] [NAME] [-- COMMAND [ARG...]]\n"
         "         SCOPE is [-w WS] [-s SURFACE] [-p PANE]; each defaults to the one this runs in, else the\n"
         "         selected or focused one\n",stderr);
@@ -74,7 +74,7 @@ static int valid_terminal(const char *id) {
 }
 typedef struct {
   const char *workspace,*surface,*view,*title,*terminal,*agent,*browser,*url,*split,*provider,*name,*cwd;
-  long pane,cols,rows,history,index;int json,no_view;
+  long pane,cols,rows,history,index;int json,no_view,teams;
   const char *positional[4];int count;char **command;int command_count;
 } options;
 /* What a command acts on, resolved against one snapshot. */
@@ -303,6 +303,7 @@ static int launch(const char *socket,const options *o) {
   cJSON_AddStringToObject(body,"provider",provider);
   if(o->name)cJSON_AddStringToObject(body,"name",o->name);
   if(o->cwd)cJSON_AddStringToObject(body,"cwd",o->cwd);
+  if(o->teams)cJSON_AddTrueToObject(body,"teams");
   if(o->cols)cJSON_AddNumberToObject(body,"cols",(double)o->cols);
   if(o->rows)cJSON_AddNumberToObject(body,"rows",(double)o->rows);
   if(o->history>=0)cJSON_AddNumberToObject(body,"history",(double)o->history);
@@ -366,6 +367,7 @@ int bctl_layout_verb(const char *socket,const char *verb,int argc,char **argv,in
     }
     else if(!strcmp(a,"--json"))o.json=1;
     else if(!strcmp(a,"--no-view"))o.no_view=1;
+    else if(!strcmp(a,"--teams"))o.teams=1;
     else if(o.count<4)o.positional[o.count++]=a;
     else return usage();
   }

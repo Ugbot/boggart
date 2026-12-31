@@ -91,6 +91,20 @@ function Service:revoke(id)
     entry.finished=true;entry.lease=false;entry.event_token=false;entry.events:invalidate('registration retired')
   end end
 end
+-- stopped(terminal, why): the server is ending the program a terminal runs, so
+-- its wrapped agent stopped; nothing is unknown about it
+function Service:stopped(terminal,why)
+  for _,entry in pairs(self.entries)do
+    local rec=entry.rec
+    if not entry.managed and not entry.attached and not entry.finished and rec.terminal_id==terminal.id
+      and rec.terminal_generation==terminal.generation and self.registry.agents[rec.id]==rec then
+      entry.finished=true;entry.lease=false;entry.event_token=false;entry.events:invalidate('stopped')
+      self.registry:update(rec.id,rec.generation,{state='stopped',activity=why})
+      self.registry:retire(rec.id,rec.generation,'stopped')
+    end
+  end
+  self:_changed()
+end
 function Service:expire()
   for id,pane in pairs(self.panes)do if not alive(pane)then self:revoke(id)end end
   local now=self.clock()
@@ -129,18 +143,31 @@ function Service:handle(req)
   if req.path=='/bmux/agents/register' then
     if not label(body.provider,128) or not label(body.name,256) or body.cwd~=nil and not label(body.cwd,4096)then return answer(400,{error='invalid agent metadata'})end
     self:expire()
-    local created,rec=pcall(self.registry.register,self.registry,{provider=body.provider,name=body.name,cwd=body.cwd or pane.cwd})
+    -- a teammate is listed under its lead (lua/bmux/teampanes.lua)
+    local created,rec=pcall(self.registry.register,self.registry,{provider=body.provider,name=body.name,cwd=body.cwd or pane.cwd,
+      parent=self.registry.agents[pane.member_of]and pane.member_of or nil})
     if not created then return answer(503,{error='Fleet capacity reached'})end
     if self.panes[pane.id]~=pane then self.registry:retire(rec.id,rec.generation,'unreachable');return answer(403,{error='pane is closed'})end
     rec.manual=true;rec.pane_id=pane.id
     -- a server pane names its terminal, so a client can focus the pane by id
     if pane.terminal then rec.terminal_id=pane.terminal.id;rec.terminal_generation=pane.terminal.generation end
     local entry=self:observe(rec,pane);entry.managed=false;entry.lease=self.token(24)
-    self.registry:bind(rec.id,rec.generation,{focus=pane.focus,evictable_history=true})
+    self.registry:bind(rec.id,rec.generation,{focus=pane.focus,stop=pane.stop,evictable_history=true})
     self.registry:update(rec.id,rec.generation,{state='starting',activity='starting wrapped process'})
-    return answer(201,{agent_id=rec.id,lease=entry.lease,event_token=entry.event_token})
+    local team,why
+    if body.teams==true then
+      if req.sandboxed then why='a sandboxed program opens no panes'
+      elseif not pane.lead then why='only a pane of `boggart serve` holds a team'
+      else team,why=pane.lead(rec,function()return not entry.finished and self.registry.agents[rec.id]==rec end)end
+    end
+    return answer(201,{agent_id=rec.id,lease=entry.lease,event_token=entry.event_token,team=team or nil,no_team=not team and why or nil})
   end
   if req.path=='/bmux/agents/attach' then return self:_attach(pane,body)end
+  -- the `tmux` of the agent that leads this pane's team (lua/bmux/teampanes.lua)
+  if req.path=='/bmux/team/tmux' then
+    if not pane.team then return answer(403,{error='no agent in this pane leads a team'})end
+    return answer(pane.team:handle(body,req.sandboxed))
+  end
   -- a token for this server's code mode (lua/bmux/codetokens.lua): only a
   -- server's pane has one to give
   if req.path=='/bmux/code-token' and pane.code_token then

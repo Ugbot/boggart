@@ -17,6 +17,10 @@ void bctl_layout_usage(void);
 /* Browser verbs over the serve socket (BMUX-50); -1 when verb is not "browser". */
 int bctl_browser_verb(const char *socket,const char *verb,int argc,char **argv,int i);
 void bctl_browser_usage(void);
+/* `tmux` for an agent team's lead (bctl_team.c); argv[-1] is the verb's own. */
+int bctl_tmux(char **argv);
+/* Is this value of TMUX the team's of the pane whose socket this is? */
+int bctl_team_tmux(const char *value,const char *socket);
 /* Fleet verbs over the serve socket (BMUX-39); -1 when verb is not one of them. */
 int bctl_fleet_verb(const char *socket,const char *verb,int argc,char **argv,int i);
 void bctl_fleet_usage(void);

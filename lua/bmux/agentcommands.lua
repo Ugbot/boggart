@@ -7,7 +7,7 @@ local function object(t)return type(t)=='table'and getmetatable(t)==nil end
 local function only(t,keys)for k in pairs(t)do if not keys[k]then return false end end;return true end
 local envelope={host_id=true,client_id=true,command_seq=true}
 local launch={provider=true,name=true,cmd=true,args=true,cwd=true,cols=true,rows=true,history=true,resume_id=true,structured=true,mode=true,
-  worktree=true,model=true,effort=true,thread_id=true,title=true,sandbox=true}
+  worktree=true,model=true,effort=true,thread_id=true,title=true,sandbox=true,teams=true}
 local worktree_keys={base=true,branch=true,repo=true}
 -- The OS jail an agent's terminal runs in (lua/jail.lua M.policy keys): an
 -- unknown key or value is refused, so a misspelt policy never launches as a
@@ -65,6 +65,11 @@ function M.validate(route,b)
       local okb,why=M.sandbox(b.sandbox);if not okb then return nil,why end
       if b.structured~=nil then return nil,'a structured agent takes its own mode, not a sandbox'end
       if b.resume_id~=nil then return nil,'a resumed agent keeps the sandbox it was launched with'end
+    end
+    -- the lead of an agent team, whose teammates get panes (lua/bmux/teampanes.lua)
+    if b.teams~=nil then
+      if b.teams~=true or b.provider~='claude'then return nil,'teams must be true, for a claude agent'end
+      if b.sandbox~=nil or b.structured~=nil then return nil,'an agent that opens panes is neither sandboxed nor structured'end
     end
     -- a structured foreign agent (BMUX-182): claude or codex through its JSON
     -- interface, no terminal and no literal argv

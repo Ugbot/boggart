@@ -136,11 +136,13 @@ static const char *command_file(const char *command,char resolved[4096]) {
 }
 /* What a wrapped agent is not given. The serve's API can answer parked
  * approvals, so a pane's address for it stays with the pane's own shell;
- * the agent's identity is set afresh (or not at all). `ctl run` needs only the
- * pane context, which stays. */
+ * the agent's identity is set afresh (or not at all), and an agent that a
+ * team's lead starts does not lead the team. `ctl run` needs only the pane
+ * context, which stays. */
 #ifndef _WIN32
 static const char *const withheld[]={"BOGGART_AGENT_ID","BOGGART_AGENT_EVENT_TOKEN","BOGGART_AGENT_PROVIDER",
-  "BOGGART_SERVE_SOCKET","BOGGART_SERVE_URL","BOGGART_SERVE_TOKEN","BOGGART_SERVE_TOKEN_FILE"};
+  "BOGGART_SERVE_SOCKET","BOGGART_SERVE_URL","BOGGART_SERVE_TOKEN","BOGGART_SERVE_TOKEN_FILE",
+  "BOGGART_TEAM_TOKEN","BOGGART_TEAM_BIN"};
 #define WITHHELD (sizeof withheld/sizeof *withheld)
 #endif
 static int unregistered(char **argv) {
@@ -154,46 +156,84 @@ static int unregistered(char **argv) {
   (void)argv;return 125;
 #endif
 }
-static char **event_environment(char *identity,char *token,char *provider) {
+/* environ without what is withheld, and with the `added` NAME=value strings in
+ * the place of any it has. */
+static char **event_environment(const wrapper *w,char **added,size_t adds) {
 #ifndef _WIN32
   extern char **environ;size_t count=0;while(environ[count])count++;
-  if(count>SIZE_MAX/sizeof(char *)-4)return NULL;
-  char **env=malloc((count+4)*sizeof *env);if(!env)return NULL;
-  size_t n=0;
+  if(count>SIZE_MAX/sizeof(char *)-adds-1)return NULL;
+  char **env=malloc((count+adds+1)*sizeof *env);if(!env)return NULL;
+  size_t n=0;int team=bctl_team_tmux(getenv("TMUX"),w->socket);
   for(size_t i=0;i<count;i++) {
-    int keep=1;
+    int keep=!(team && (!strncmp(environ[i],"TMUX=",5) || !strncmp(environ[i],"TMUX_PANE=",10)));
+    for(size_t k=0;k<adds && keep;k++) {
+      size_t length=strcspn(added[k],"=")+1;
+      if(!strncmp(environ[i],added[k],length))keep=0;
+    }
     for(size_t k=0;k<WITHHELD && keep;k++) {
       size_t length=strlen(withheld[k]);
       if(!strncmp(environ[i],withheld[k],length) && environ[i][length]=='=')keep=0;
     }
     if(keep)env[n++]=environ[i];
   }
-  env[n++]=identity;env[n++]=token;env[n++]=provider;env[n]=NULL;return env;
+  for(size_t k=0;k<adds;k++)env[n++]=added[k];
+  env[n]=NULL;return env;
 #else
-  (void)identity;(void)token;(void)provider;return NULL;
+  (void)w;(void)added;(void)adds;return NULL;
 #endif
 }
-static int run(wrapper *w,const char *provider,const char *name,char **argv,int best_effort) {
+/* What the lead of a team is started with: the team's own `tmux` before any
+ * other, and the variables that say it runs inside one. */
+#define TEAM_ENV 6
+static size_t team_environment(cJSON *team,const char *provider,char *env[TEAM_ENV]) {
+  static const struct {const char *name,*field;} from[]={{"TMUX","tmux"},{"TMUX_PANE","pane"},
+    {"BOGGART_TEAM_TOKEN","token"},{"BOGGART_TEAM_BIN","bin"}};
+  size_t n=0;const char *path=getenv("PATH"),*bin=NULL;
+  for(size_t k=0;k<sizeof from/sizeof *from;k++) {
+    cJSON *value=cJSON_GetObjectItemCaseSensitive(team,from[k].field);
+    if(!cJSON_IsString(value))goto fail;
+    size_t size=strlen(from[k].name)+strlen(value->valuestring)+2;
+    if(!(env[n]=malloc(size)))goto fail;
+    snprintf(env[n++],size,"%s=%s",from[k].name,value->valuestring);bin=value->valuestring;
+  }
+  if(!path)path="/usr/bin:/bin";
+  size_t size=strlen(bin)+strlen(path)+7;if(!(env[n]=malloc(size)))goto fail;
+  snprintf(env[n++],size,"PATH=%s:%s",bin,path);
+  static const char on[]="CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1";
+  if(!strcmp(provider,"claude")){if(!(env[n]=malloc(sizeof on)))goto fail;memcpy(env[n++],on,sizeof on);}
+  return n;
+fail:
+  while(n)free(env[--n]);
+  return 0;
+}
+static int run(wrapper *w,const char *provider,const char *name,char **argv,int best_effort,int teams) {
   cJSON *body=context(w);if(!body)return best_effort ? unregistered(argv) : 125;
   cJSON_AddStringToObject(body,"provider",provider);cJSON_AddStringToObject(body,"name",name);
   char cwd[4096];size_t size=sizeof cwd;if(!uv_cwd(cwd,&size))cJSON_AddStringToObject(body,"cwd",cwd);
+  if(teams)cJSON_AddTrueToObject(body,"teams");
   response out={0};int status=request(w->socket,"/bmux/agents/register",body,&out);cJSON_Delete(body);
   cJSON *result=out.data ? cJSON_ParseWithLength(out.data,out.length) : NULL;
   int valid=status==201 && result && copy_field(result,"agent_id",w->agent,sizeof w->agent) && copy_field(result,"lease",w->lease,sizeof w->lease);
   if(valid)copy_field(result,"event_token",w->event_token,sizeof w->event_token);
+  char identity[192],event_token[160],provider_env[160];
+  char *added[3+TEAM_ENV]={identity,event_token,provider_env};size_t adds=3;
+  if(valid && teams) {
+    adds+=team_environment(cJSON_GetObjectItemCaseSensitive(result,"team"),provider,added+3);
+    cJSON *why=cJSON_GetObjectItemCaseSensitive(result,"no_team");
+    if(adds==3)fprintf(stderr,"bmux: no panes for a team: %s; starting without them\n",cJSON_IsString(why) ? why->valuestring : "this server has none");
+  }
   cJSON_Delete(result);free(out.data);
   if(!valid){if(best_effort)return unregistered(argv);fputs("bmux: agent registration unavailable\n",stderr);return 125;}
   if(uv_loop_init(&w->loop)){w->exit_status=127;report(w,"/bmux/agents/finish",1);return 127;}
   uv_stdio_container_t stdio[3]={0};for(int i=0;i<3;i++){stdio[i].flags=UV_INHERIT_FD;stdio[i].data.fd=i;}
   char resolved[4096];uv_process_options_t opts={0};opts.file=command_file(argv[0],resolved);opts.args=argv;opts.stdio=stdio;opts.stdio_count=3;opts.exit_cb=exited;
-  char identity[192],event_token[160],provider_env[160];
   snprintf(identity,sizeof identity,"BOGGART_AGENT_ID=%s",w->agent);
   snprintf(event_token,sizeof event_token,"BOGGART_AGENT_EVENT_TOKEN=%s",w->event_token);
   snprintf(provider_env,sizeof provider_env,"BOGGART_AGENT_PROVIDER=%s",provider);
-  char **env=event_environment(identity,event_token,provider_env);opts.env=env;
+  char **env=event_environment(w,added,adds);opts.env=env;
   w->process.data=w;
   int error=!env ? UV_ENOMEM : opts.file ? uv_spawn(&w->loop,&w->process,&opts) : UV_ENOENT;
-  free(env);
+  free(env);while(adds>3)free(added[--adds]);
   if(error) {
     fprintf(stderr,"bmux: launch failed: %s\n",uv_strerror(error));w->exit_status=127;
     if(w->process.type==UV_PROCESS)uv_close((uv_handle_t *)&w->process,NULL);
@@ -262,16 +302,17 @@ static int usage(void) {
   fputs("usage: boggart ctl [--socket PATH] health|agents\n"
         "       boggart ctl [--socket PATH] agents [--offset N] [--limit N]\n"
         "       boggart ctl [--socket PATH] notify --provider NAME [JSON] < hook.json\n"
-        "       boggart ctl [--socket PATH] run [--best-effort] [--provider NAME] [--name LABEL] -- COMMAND [ARG...]\n"
+        "       boggart ctl [--socket PATH] run [--best-effort] [--teams] [--provider NAME] [--name LABEL] -- COMMAND [ARG...]\n"
         "       boggart ctl hooks setup|remove [--dir DIR]   agent wrappers for shells Studio did not start\n",stderr);
   bctl_terminal_usage();bctl_layout_usage();bctl_fleet_usage();bctl_browser_usage();return 2;
 }
 static int run_command(wrapper *w,int argc,char **argv,int i) {
-  const char *provider="custom",*name=NULL;int best_effort=0;
+  const char *provider="custom",*name=NULL;int best_effort=0,teams=0;
   while(i<argc && strcmp(argv[i],"--")) {
     if(!strcmp(argv[i],"--provider") && i+1<argc){provider=argv[i+1];i+=2;}
     else if(!strcmp(argv[i],"--name") && i+1<argc){name=argv[i+1];i+=2;}
     else if(!strcmp(argv[i],"--best-effort")){best_effort=1;i++;}
+    else if(!strcmp(argv[i],"--teams")){teams=1;i++;}
     else break;
   }
   if(i>=argc || strcmp(argv[i],"--") || ++i>=argc || argc-i>1024 || !*provider || strlen(provider)>128)return usage();
@@ -282,7 +323,7 @@ static int run_command(wrapper *w,int argc,char **argv,int i) {
     fputs("bmux: private control socket or pane context unavailable\n",stderr);return 125;
   }
   if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK){if(best_effort)return unregistered(&argv[i]);return 125;}
-  int code=run(w,provider,name,&argv[i],best_effort);curl_global_cleanup();return code;
+  int code=run(w,provider,name,&argv[i],best_effort,teams);curl_global_cleanup();return code;
 }
 int boggart_ctl_main(int argc,char **argv) {
   wrapper w={0};w.socket=getenv("BOGGART_SOCKET");w.pane=getenv("BOGGART_PANE_ID");w.token=getenv("BOGGART_PANE_TOKEN");
@@ -290,6 +331,10 @@ int boggart_ctl_main(int argc,char **argv) {
   if(argc>1 && !strcmp(argv[0],"--socket")){w.socket=serve=argv[1];i=2;}
   if(i>=argc)return usage();const char *verb=argv[i++];
   if(!strcmp(verb,"--help") || !strcmp(verb,"-h") || !strcmp(verb,"help")){usage();return 0;}
+  if(!strcmp(verb,"tmux")) {
+    if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK)return 1;
+    int code=bctl_tmux(&argv[i]);curl_global_cleanup();return code;
+  }
   /* Terminal verbs talk to the serve that owns the terminals, not the pane
    * socket: --socket names that serve for them. */
   if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK)return 1;

@@ -101,7 +101,8 @@ function Host:_git_idle()
   if not self.git or self.server:clients(self.channel)>0 or uv.now()-self.asked<M.GIT_IDLE_MS then return end
   self.git:close();self.git=nil;self.dirty=true
 end
-function Host:_session(rec)return self.sessions[rec.id]or self.sessions[rec.parent]end
+-- a worker shares its TUI's; a teammate in a pane of its own (rec.manual) does not
+function Host:_session(rec)return self.sessions[rec.id]or not rec.manual and self.sessions[rec.parent]or nil end
 -- Is process `pid` the client this server started in `entry` with its code mode
 -- registered? One that client starts in the same pane is not.
 function Host:code_client(entry,pid)
@@ -226,7 +227,9 @@ function Host:_record(rec)
   elseif rec.manual and type(rec.terminal_id)=='string' and Shape.integer(rec.terminal_generation,1) and not rec.retired then
     -- a wrapped agent in a server pane (BMUX-179): clients focus its terminal;
     -- no control capability comes with it
+    -- but the Stop of a teammate, whose terminal this server opened
     out.terminal_id=rec.terminal_id;out.terminal_generation=rec.terminal_generation
+    if rec.capabilities.stop then out.capabilities.stop=true end
   elseif not rec.fleet_remote and self.registry.agents[rec.id]~=rec then
     -- a row a source lists (registry:set_source) whose owner takes commands
     -- (BBONE-205): it offers what its row says it can do and the owner can
@@ -516,7 +519,8 @@ function Host:_launch(b)
     cwd=cwd or uv.cwd(),session_id=session_id,thread_id=thread and thread.id,branch=thread and thread.branch,model=model,
     identity=identity})
   if not registered then undo();return fail(503,'Fleet capacity reached')end
-  local record,why=self.terminals:open({cmd=command,args=args,cwd=cwd,cols=b.cols,rows=b.rows,history=b.history},{control=b.provider=='boggart'})
+  local record,why=self.terminals:open({cmd=command,args=args,cwd=cwd,cols=b.cols,rows=b.rows,history=b.history},{control=b.provider=='boggart',
+    pane=b.teams and {lead=rec,alive=function()return not ended[rec.state]and not rec.retired end}or nil})
   if not record then self.registry:retire(rec.id,rec.generation,'failed',why.message);undo();return nil,why end
   local entry=assert(self.terminals:find(record.id,record.generation))
   -- sandbox_ask: what was asked for, so a restart or a resume asks for it again
@@ -592,7 +596,8 @@ function Host:_command(b,by)
   end
   local s=self:_session(rec)
   -- an attached TUI is not this server's process, but it offered its control
-  if not rec.attached and (not s or not (s.entry or s.structured)) then return fail(403,'agent execution is not owned by this server')end
+  local member=rec.manual and b.action=='stop'and rec.capabilities.stop
+  if not rec.attached and not member and (not s or not (s.entry or s.structured)) then return fail(403,'agent execution is not owned by this server')end
   if rec.attached and b.action=='stop'then return fail(409,'unsupported by an attached agent')end
   if s and s.structured and b.action=='approve'and not s.structured:can_approve()then return fail(409,'unsupported by provider')end
   if s and s.entry then self:_refresh(s)end

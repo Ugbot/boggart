@@ -166,6 +166,10 @@ agent reports becomes the thread's `session_id`. A second launch on a thread
 whose agent is live here returns that agent with `reused=true`. A launch that
 made its worktree discards it again when the process cannot be started.
 
+`teams: true`, for a `claude` launch with no `sandbox`, gives its teammates
+panes ([a Claude Code team in panes](bmux-manual-agents.md#a-claude-code-team-in-panes-bmux-57)).
+Each is a row whose `parent` is the lead and whose only control is `stop`.
+
 Controls add `agent_id`, `generation`, `action` and these action fields.
 `agent_id` may also be `thread:<thread id>`: that thread's newest agent on
 this server (BMUX-143), the same agent across relaunches and restarts.

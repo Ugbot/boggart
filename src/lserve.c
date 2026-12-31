@@ -48,6 +48,8 @@
  *     owner_dir (optional, with socket=): the folder the owner's tokens are in.
  *     A peer in a sandbox this process is not in is then not let in as the
  *     owner: it needs a scoped token (src/ljail.c boggart_jail_peer).
+ *     sandbox_dir (optional, with socket=): asks the same of a peer, but only
+ *     says so: its requests have req.sandboxed, and the handler decides.
  *     req.headers holds the request's headers by lowercased name, minus
  *     Authorization, Proxy-Authorization and Cookie.
  *   srv:port()                  the bound port (0 asks the OS to choose)
@@ -151,6 +153,7 @@ struct Conn {
   char channel[129];     /* empty = global events; otherwise exact private tag */
   int        closing;
   int        outsider;   /* a peer in a sandbox: needs a token of its own */
+  int        sandboxed;  /* the same, for a handler that decides itself */
   Conn      *next;       /* server's connection list */
   size_t queued_bytes;
   Reply     *reply;      /* this request's reply handle until it is answered */
@@ -193,6 +196,7 @@ struct Server {
   char lock_path[256];int lock_fd;uint64_t lock_dev,lock_ino;
   uint64_t socket_dev, socket_ino;
   char owner_dir[1024]; /* on a Unix socket: a sandboxed peer is not the owner */
+  int  tell_sandbox;    /* the peer is let in all the same, as req.sandboxed */
   size_t body_limit;
   size_t ws_max;
   uint64_t ws_next;
@@ -909,6 +913,7 @@ static void push_headers(lua_State *L, Req *r) {
 static void push_request(lua_State *L, Conn *c, Req *r, int authenticated) {
   lua_newtable(L);
   lua_pushboolean(L, authenticated); lua_setfield(L, -2, "authenticated");
+  if (c->sandboxed) { lua_pushboolean(L, 1); lua_setfield(L, -2, "sandboxed"); }
   if (ws_is_upgrade(r)) { lua_pushliteral(L, "websocket"); lua_setfield(L, -2, "upgrade"); }
   lua_pushstring(L, r->host); lua_setfield(L, -2, "host");
   if (r->origin) { lua_pushstring(L, r->origin); lua_setfield(L, -2, "origin"); }
@@ -1261,7 +1266,10 @@ static void on_connection(uv_stream_t *server, int status) {
     gid_t gid;if(getpeereid(fd,&uid,&gid))uid=(uid_t)-1;
 #endif
     if(uid!=geteuid()){conn_close(c);return;}
-    if(s->owner_dir[0])c->outsider=boggart_jail_peer(fd,s->owner_dir);
+    if(s->owner_dir[0]) {
+      int sandboxed=boggart_jail_peer(fd,s->owner_dir);
+      if(s->tell_sandbox)c->sandboxed=sandboxed;else c->outsider=sandboxed;
+    }
     /* Small UDS defaults (8KiB on macOS) turn snapshots into one short read
      * per client loop turn. Grow both directions, never shrink an existing
      * larger buffer. This is a best-effort hint, independent of queue caps. */
@@ -1362,7 +1370,9 @@ static int l_listen(lua_State *L) {
   if(path_len>=sizeof pathbuf || strlen(path)!=path_len)return luaL_error(L,"invalid socket path");
   memcpy(pathbuf,path,path_len+1);lua_pop(L,1);
 
-  lua_getfield(L,1,"owner_dir");size_t dir_len=0;const char *dir=luaL_optlstring(L,-1,"",&dir_len);
+  lua_getfield(L,1,"owner_dir");int tell_sandbox=lua_isnil(L,-1);
+  if(tell_sandbox){lua_pop(L,1);lua_getfield(L,1,"sandbox_dir");}
+  size_t dir_len=0;const char *dir=luaL_optlstring(L,-1,"",&dir_len);
   char dirbuf[1024];
   if(dir_len>=sizeof dirbuf || strlen(dir)!=dir_len)return luaL_error(L,"invalid owner directory");
   memcpy(dirbuf,dir,dir_len+1);lua_pop(L,1);
@@ -1441,7 +1451,7 @@ static int l_listen(lua_State *L) {
   owner->native=s;s->lock_fd=-1;lua_rawgeti(L,LUA_REGISTRYINDEX,LUA_RIDX_MAINTHREAD);s->L=lua_tothread(L,-1);lua_pop(L,1);
   s->handler_ref=LUA_NOREF;s->verify_ref=LUA_NOREF;s->signed_ref=LUA_NOREF;s->loop=loop;s->body_limit=(size_t)body_limit;s->ws_max=(size_t)ws_max;
   s->unix_socket=pathbuf[0]!=0;memcpy(s->socket_path,pathbuf,strlen(pathbuf)+1);
-  memcpy(s->owner_dir,dirbuf,dir_len+1);
+  memcpy(s->owner_dir,dirbuf,dir_len+1);s->tell_sandbox=tell_sandbox;
   s->next=servers;servers=s;
   lua_pushvalue(L,handler_index);s->handler_ref=luaL_ref(L,LUA_REGISTRYINDEX);
   s->verify_ref=LUA_NOREF;
