@@ -294,9 +294,29 @@ do
     "-- ", "2.39.5", "" }, "\n") }))
   ck(out:find("^Applied patch to 5 file"), "a whole mail from git applies: " .. out)
   eq(util.read_file("src/a.txt"), (A:gsub("two", "TWO")), "its edit")
+  ck(out:find("the mode of src/a.txt (100755), run.sh (100755)", 1, true), "and it says which modes it left alone: " .. out)
   eq(util.read_file("src/moved.txt"), B, "its rename"); eq(util.read_file("src/empty.txt"), "", "its empty file")
   ck(not exists("src/gone.txt"), "its deletion")
   eq(util.read_file('src/caf\195\169 "x".txt'), "cr\195\168me\n", "and a name git had to quote is the name")
+end
+
+-- ---- a mode, and what a deletion says was in the file -------------------------------
+do
+  local out = tostring(bog.tools.run("apply_patch", { patch = "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n" }))
+  ck(out:find("changes only the mode of run.sh (100755)", 1, true), "a patch that only changes a mode says so: " .. out)
+  local function gone(body)
+    util.write_file("src/old.txt", body)
+    return tostring(bog.tools.run("apply_patch", { patch = "diff --git a/src/old.txt b/src/old.txt\ndeleted file mode 100644\n"
+      .. "--- a/src/old.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-one\n-two\n" }))
+  end
+  for _, other in ipairs({ "one\ntwo\nthree\n", "one\n", "three\n", "" }) do
+    out = gone(other)
+    ck(out:find("nothing was applied", 1, true) and out:find("something other than what the patch removes", 1, true)
+      and exists("src/old.txt"), "a file that holds something else is not deleted: " .. out)
+  end
+  out = gone("one\ntwo\n")
+  ck(out:find("deleted src/old.txt", 1, true) and not exists("src/old.txt"), "the one the patch removes is: " .. out)
+  ck(gone("one\r\ntwo\r\n"):find("deleted", 1, true), "with other line ends too")
 end
 
 -- ---- text that is not UTF-8 ---------------------------------------------------

@@ -7,11 +7,11 @@
 -- to the command and everything it starts, so a write outside the workspace
 -- or a connection to the network fails in the kernel whatever the text said.
 --
--- Those two runners are wrapped, and so is a verify command (lua/verify_cmd.lua):
--- it runs the tests and makefiles the agent has just edited. proc.run is also
--- how trusted internals (git probes, the test runner, MCP stdio) start
--- programs, and those must keep the agent's full reach, so the wrap is applied
--- by the caller, never inside proc.
+-- Those two runners are wrapped, and so is every step of a test run, a verify
+-- command among them (lua/testrun/confine.lua): it runs the tests and makefiles
+-- the agent has just edited. proc.run is also how trusted internals (git probes)
+-- start programs, and those keep the process's full reach, so the wrap is
+-- applied by the caller, never inside proc.
 --
 -- Settings, highest first:
 --   jail.set{...}            a front end's choice for this process

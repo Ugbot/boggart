@@ -367,6 +367,9 @@ local function tool_apply_patch(a)
         or "updated ") .. c.dest
     end
   end
+  if files.modes then
+    lines[#lines + 1] = "left as it was, for chmod: the mode of " .. table.concat(files.modes, ", ")
+  end
   return string.format("Applied patch to %d file(s):\n%s%s", #changes, table.concat(lines, "\n"),
     table.concat(notes))
 end
@@ -1542,18 +1545,19 @@ M.tools_dir = tools_dir
 -- consulted whenever a project tool fails, and shelling out to git on every
 -- failure would be silly.
 local revs = {}
+local REV_NS = 60 * 1000000000      -- how long that answer is good for: a serve runs for days
 local function git_rev()
   local root = M.project_root()
   local r = require("proc").run({ cmd = "git rev-parse --short HEAD", cwd = root, timeout_s = 10 })
   local rev = r.code == 0 and (r.out or ""):match("^%s*(%w+)%s*$") or nil
-  revs[root] = rev or false
+  revs[root] = { rev = rev, at = require("uv").hrtime() }
   return rev
 end
 
 function M.current_rev()
-  local rev = revs[M.project_root()]
-  if rev == nil then return git_rev() end
-  return rev or nil
+  local known = revs[M.project_root()]
+  if not known or require("uv").hrtime() - known.at >= REV_NS then return git_rev() end
+  return known.rev
 end
 
 -- Was this tool learned against a different revision of the repository?

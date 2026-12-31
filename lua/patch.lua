@@ -285,8 +285,11 @@ local function parse_unified(text)
       f.index = true
       f.old_id, f.new_id = line:match("^index (%x+)%.%.(%x+)")
       i = i + 1
-    elseif f and line:match("^new mode %d%d%d%d%d%d$") then f.new_mode = true; i = i + 1
-    elseif f and line:match("^new file mode") then f.kind = "add"; i = i + 1
+    elseif f and line:match("^new mode %d%d%d%d%d%d$") then f.new_mode = line:match("%d+"); i = i + 1
+    elseif f and line:match("^new file mode") then
+      f.kind = "add"
+      if line:match("100755") then f.new_mode = "100755" end
+      i = i + 1
     elseif f and line:match("^deleted file mode") then f.kind = "delete"; i = i + 1
     elseif line:match("^@@") then
       if not f then return nil, "patch line " .. i .. ": hunk before any file header" end
@@ -325,7 +328,7 @@ local function parse_unified(text)
       i = i + 1   -- preamble and other git metadata
     end
   end
-  local out = {}
+  local out, modes = {}, {}
   for _, x in ipairs(files) do
     if not x.path and x.git_b then x.path = x.git_b end
     if not x.path then return nil, "a file in the patch has no path" end
@@ -333,7 +336,8 @@ local function parse_unified(text)
       local whole, why = whole_without_hunks(x)
       if not whole then return nil, why end
     end
-    -- a change of mode alone changes nothing this tool can apply
+    -- a file's mode is not changed here: whoever applies the patch says so
+    if x.new_mode then modes[#modes + 1] = (x.move_to or x.path) .. " (" .. x.new_mode .. ")" end
     if x.kind == "add" then
       x.add_lines, x.add_eol = {}, true
       for _, ch in ipairs(x.chunks) do
@@ -345,7 +349,11 @@ local function parse_unified(text)
       out[#out + 1] = x
     end
   end
+  if #out == 0 and #modes > 0 then
+    return nil, "the patch changes only the mode of " .. table.concat(modes, ", ") .. ", which is chmod's to do"
+  end
   if #out == 0 then return nil, "no file changes found in the patch" end
+  out.modes = #modes > 0 and modes or nil
   return out
 end
 
@@ -513,6 +521,10 @@ function M.plan(files, opts)
     elseif f.kind == "delete" then
       local old = read(path)
       if not old then return nil, "cannot delete " .. f.path .. ": it does not exist" end
+      -- what a diff removes with a file is all that was in it
+      if f.chunks and #f.chunks > 0 and apply_chunks(old, f.chunks, f.path) ~= "" then
+        return nil, "cannot delete " .. f.path .. ": it holds something other than what the patch removes"
+      end
       changes[#changes + 1] = { kind = "delete", path = path, old = old }
     else
       local old = read(path)
