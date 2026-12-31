@@ -274,7 +274,8 @@ end
 -- The child's row is what tells how it ended (threadkids), here or on another
 -- machine, so nothing waits for mail that a restart would lose.
 local function agent(D, input, host, on_start)
-  host.parent_thread, host.mailbox = D.id, false
+  host.parent_thread, host.mailbox, host.perm_base = D.id, false, D.spec.perm_base
+  input.model = input.model or D.spec.model
   -- more agents than the process allows: another one ending makes room
   local th, till = require("thread"), os.time() + input.deadline_s
   while th.at_capacity() do
@@ -286,6 +287,8 @@ local function agent(D, input, host, on_start)
   if not (okj and type(r) == "table" and type(r.thread) == "string") then
     return nil, (line(tostring(out), 600):gsub("^Tool error: ", ""))
   end
+  -- in time: only when its turn is over is it asked whether anybody judges it
+  if D.spec.perm_base and host.rec then host.rec.host_judges = true end
   if on_start then on_start(r) end
   till = os.time() + input.deadline_s + M.GRACE_S
   local stopped
@@ -434,7 +437,7 @@ local function verify(D)
   if cmd and not g.split.verify then GS().update(D.id, function(x) x.split.verify = cmd end) end
   local head, t0 = sha(ig.cwd, "HEAD"), os.time()
   local ok, out, info = false, "the merged tree has no test command to find", nil
-  if cmd then ok, out, info = VC.run(cmd, M.VERIFY_S, { cwd = ig.cwd }) end
+  if cmd then ok, out, info = (D.spec.verify_run or VC.run)(cmd, M.VERIFY_S, { cwd = ig.cwd }) end
   out = clean(tostring(out or ""))
   if #out > M.OUTPUT_MAX then out = "[...]\n" .. out:sub(-M.OUTPUT_MAX):gsub("^[\x80-\xBF]+", "") end
   set_integration(D.id, { commit = head, verify = { command = cmd or "(none)", ok = ok == true,
@@ -509,7 +512,11 @@ local function lane(D, name)
       end
     elseif t.state == "accepted" and not t.integrated then
       local ok, why, conflicts = merge(D, t)
-      if ok then set(id, name, { integrated = true }); return end
+      if ok then
+        t = set(id, name, { integrated = true })
+        if D.spec.on_merge then pcall(D.spec.on_merge, t, GS().get(id).split.integration) end
+        return
+      end
       if not conflicts then set(id, name, { state = "failed", why = why }); return end
       local ig = GS().get(id).split.integration
       if not again("conflict", why .. ": " .. table.concat(conflicts, ", "), { start = ig.commit, base = ig.commit,
@@ -576,7 +583,14 @@ end
 -- run(spec, limit_hit) -> the same result goal.run gives. spec.goal_id names a
 -- stored goal; without one spec is a request (check) and is stored first.
 -- limit_hit() -> "deadline" | "budget_usd" | nil. Called by goal.run, inside
--- an actor.
+-- an actor. For a host that runs a goal itself (lua/build.lua), spec may have:
+--   perm_base   the fixed permissions of every worker and reviewer (thread.new_agent).
+--               The host answers for their work then: the tests the checkout
+--               declares are not run on what each of them hands in
+--   model       the model of each agent that has none of its own
+--   verify_run  (cmd, timeout_s, {cwd}) -> ok, out, info in place of verify_cmd.run,
+--               for a command that is the host's own and needs no admission
+--   on_merge    (task, integration), called when a task's work is in
 function M.run(spec, limit_hit)
   local id = spec.goal_id
   if not id then
@@ -603,7 +617,7 @@ function M.run(spec, limit_hit)
       end
       return v == true, why, by
     end or nil }
-  local D = { id = id, lanes = {}, seq = 1, context = context }
+  local D = { id = id, lanes = {}, seq = 1, context = context, spec = spec }
   live[id] = D
   local detach = GS().attach(id, nil, { tasks = true })
   local _done <close> = setmetatable({}, { __close = function()
