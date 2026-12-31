@@ -20,7 +20,9 @@ local ck, eq = F.ck, F.eq
 local result_ok, err = xpcall(function()
   F.start_model({
     { tool_use = { id = "toolu_out", name = "bash",
-      input = { command = "printf 'first-line\\n'; sleep 0.6; printf 'second-line\\n'; exit 3" } } },
+      -- the second line waits until the first has been seen
+      input = { command = "printf 'first-line\\n'; n=0; while [ ! -e " .. F.q(F.root .. "/seen") .. " ] && [ $n -lt 600 ]; do "
+        .. "sleep 0.1; n=$((n+1)); done; printf 'second-line\\n'; exit 3" } } },
     { text = "ran it" },
   })
   if not F.start_serve() then return end
@@ -53,6 +55,9 @@ local result_ok, err = xpcall(function()
   local s, b = F.http("POST", "/threads", { repo = F.repo, title = "Out", prompt = "run it", mode = "auto" })
   eq(s, 201, "POST /threads with a prompt [" .. F.oneline(json.encode(b)) .. "]")
   local id = type(b) == "table" and b.thread and b.thread.id
+  ck(F.wait_for(function() return (F.read(own_bus.out) or ""):find("first-line", 1, true) and (F.read(own_bus.out) or ""):find("event: tool:output", 1, true) end),
+    "the first line is on the bus while the command runs")
+  F.write(F.root .. "/seen", "")
   local done = F.wait_for(function()
     local s2, b2 = F.http("GET", "/threads/" .. tostring(id))
     return s2 == 200 and b2.thread.state ~= "running" and #(b2.thread.recent_turns or {}) > 0
