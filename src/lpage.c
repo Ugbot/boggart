@@ -1089,10 +1089,12 @@ void lpage_clear_history(lpage_screen *s) {
   for (size_t i=0;i<s->history_count;i++) free_row(s,old_row(s,i));
   group_drop(s,s->history_count); s->history_count=s->history_head=0; lp_geometry_trim(s);
 }
+/* These set what a row knows about itself, so they leave a cleared row's blanks
+ * unwritten. */
 void lpage_wrap(lpage_screen *s, size_t y, bool wrapped) {
   if (y < s->rows) {
-    row *r = at(s, y); r->view.wrapped = wrapped; row_changed(s,r);
-    if (!wrapped) r->cells[s->columns - 1].flags &= (uint8_t)~LP_CELL_WIDE_HEAD;
+    row *r = peek(s, y); r->view.wrapped = wrapped; row_changed(s,r);
+    if (!wrapped && r->used == s->columns) r->cells[s->columns - 1].flags &= (uint8_t)~LP_CELL_WIDE_HEAD;
   }
 }
 void lpage_continue(lpage_screen *s, size_t y, bool continued) { if (y < s->rows) peek(s, y)->view.continued = continued; }
@@ -1111,7 +1113,7 @@ void lpage_split(lpage_screen *s, size_t y, size_t x) {
 }
 void lpage_mark(lpage_screen *s, size_t y, uint8_t mark) {
   if (y < s->rows && mark <= LP_MARK_OUTPUT) {
-    row *r = at(s, y);
+    row *r = peek(s, y);
     if (r->view.mark != mark) { r->view.mark = mark; row_changed(s,r); }
   }
 }

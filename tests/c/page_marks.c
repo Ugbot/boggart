@@ -213,8 +213,23 @@ static void randomized(void) {
   }
 }
 
+/* A cleared row's blanks are written when it is next read. Its flags can be set
+ * before that and must not bring old cells back. */
+static void cleared_row(void) {
+  lpage_screen *s=lpage_create(4,2,0); CHECK(s);
+  lpage_cell head={0,0,0,1,LP_CELL_WIDE_HEAD,0};
+  lpage_wrap(s,0,true);
+  CHECK(lpage_put(s,0,0,(lpage_cell){'x',0,0,1,0,0}) && lpage_put(s,0,3,head));
+  CHECK(lpage_clear(s,0,0,4,0));
+  lpage_wrap(s,0,false); lpage_mark(s,0,LP_MARK_OUTPUT);
+  const lpage_row *r=lpage_visible(s,0); CHECK(r->mark==LP_MARK_OUTPUT && !r->wrapped);
+  for (size_t x=0;x<4;x++) CHECK(!r->cells[x].codepoint && !r->cells[x].flags && r->cells[x].width==1);
+  lpage_wrap(s,0,true); CHECK(lpage_put(s,0,3,head)); CHECK(lpage_get(s,0,3)->flags&LP_CELL_WIDE_HEAD);
+  lpage_wrap(s,0,false); CHECK(!lpage_get(s,0,3)->flags);
+  lpage_destroy(s);
+}
 int main(void) {
-  storage(); terminal_marks(); erase_marks(); randomized();
+  storage(); cleared_row(); terminal_marks(); erase_marks(); randomized();
   puts("page_marks: row marks through history, height, reflow, screen clears and 10000 randomized writes/resizes passed");
   return 0;
 }
