@@ -1,7 +1,7 @@
 {
-  "plain": { "min_mbps": 3.5 },
-  "dense-sgr": { "min_mbps": 4.0 },
-  "unicode": { "min_mbps": 3.5 },
-  "scroll": { "min_mbps": 3.0 },
-  "alt-screen": { "min_mbps": 1.5 }
+  "plain": { "min_mbps": 230.0 },
+  "dense-sgr": { "min_mbps": 60.0 },
+  "unicode": { "min_mbps": 29.0 },
+  "scroll": { "min_mbps": 125.0 },
+  "alt-screen": { "min_mbps": 27.0 }
 }

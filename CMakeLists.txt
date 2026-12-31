@@ -1618,22 +1618,24 @@ add_executable(terminal_unicode_test tests/c/terminal_unicode.c)
 target_link_libraries(terminal_unicode_test PRIVATE boggart_vt)
 add_test(NAME terminal_unicode COMMAND terminal_unicode_test)
 
-# Headless native parse/grid throughput. The conservative CI floors are derived
-# from a recorded native baseline and intentionally allow a 5-7x slowdown
-# before failing; they catch regressions without treating shared-runner noise
-# as a product performance target.
-# x86_64 has floors of its own, from a 2013 Mac Pro: the others are taken from
-# Apple Silicon and left that machine less than a factor of two, which other
-# work on its shared cores alone uses up.
-set(_termbench_budgets tools/termbench/ci-budgets.json)
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-  set(_termbench_budgets tools/termbench/ci-budgets-x86_64.json)
+# Headless native parse/grid throughput. The floors are about 0.6 of what the
+# slowest machine of the landing gate reaches, so that losing half the speed fails
+# there: a 2013 Mac Pro for x86_64, Apple Silicon for the rest. docs/termbench.md
+# has the measurements. A machine nobody measured, such as a hosted CI runner,
+# names a file of its own.
+set(BOGGART_TERMBENCH_BUDGETS "" CACHE STRING "Throughput floors, relative to the source tree (empty: by processor)")
+set(_termbench_budgets "${BOGGART_TERMBENCH_BUDGETS}")
+if(NOT _termbench_budgets)
+  set(_termbench_budgets tools/termbench/ci-budgets.json)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    set(_termbench_budgets tools/termbench/ci-budgets-x86_64.json)
+  endif()
 endif()
 add_custom_target(termbench
   COMMAND ${CMAKE_COMMAND} -E env
     BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/termbench-home
     $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tools/termbench.lua --
-      --bytes 1048576 --samples 5 --chunk 4096 --cols 80 --rows 24
+      --bytes 1048576 --samples 25 --chunk 4096 --cols 80 --rows 24
       --require-features
       --budgets ${CMAKE_CURRENT_SOURCE_DIR}/${_termbench_budgets}
       --output ${CMAKE_CURRENT_BINARY_DIR}/termbench-ci-report.json
@@ -1653,7 +1655,7 @@ if(BOGGART_SANITIZER STREQUAL "none" AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
     --cols 80 --rows 24 --require-features --cpu-clock --budgets ${_termbench_budgets})
   add_test(NAME termbench_gate
     COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/termbench_gate
-      $<TARGET_FILE:boggart> ${_termbench_args} --samples 5
+      $<TARGET_FILE:boggart> ${_termbench_args} --samples 25
       --output ${CMAKE_CURRENT_BINARY_DIR}/termbench-gate-report.json
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   add_test(NAME termbench_gate_trips

@@ -241,27 +241,51 @@ and workload scope. Ghostty/cmux end-to-end PTY throughput must not be labelled
 a parser-only comparison.
 
 The `termbench` build target runs all five native scenarios with 1 MiB corpora,
-five timed samples, 4096-byte feeds and required feature coverage. It applies
+25 timed samples, 4096-byte feeds and required feature coverage. It applies
 [`tools/termbench/ci-budgets.json`](../tools/termbench/ci-budgets.json), or
 [`ci-budgets-x86_64.json`](../tools/termbench/ci-budgets-x86_64.json) on x86_64.
 The same run is the ctest `termbench_gate` (labels `gate;perf`, run serially),
 so the landing gate's ctest enforces the budgets. It adds `--cpu-clock`, which
 times process CPU instead of the wall clock: the parser is CPU-bound, and on a
 shared landing machine wall-clock throughput fell below the floors under load
-while CPU throughput did not. The report's `clock` field says which was used; its report goes to
+while CPU throughput did not. A floor is held against the fastest sample
+(`best_mbps`), not the median: other work on the machine only ever slows a
+sample down, and a slower parser slows them all. The report's `clock` field says which was used; its report goes to
 `build/termbench-gate-report.json`. `termbench_gate_trips` proves the gate can
 fail: `BOGGART_TERMBENCH_INJECT_DELAY_MS=N` adds N ms to every timed sample
 (`BOGGART_TERMBENCH_INJECT_SCENARIO=NAME` limits it to one scenario), and the
 test passes only when the run fails naming `scroll`. A slowed report records
 `injected_delay`. Both are registered only for non-Debug builds without a
-sanitizer, since the floors assume optimized code. The floors are about five to seven times below the
-recorded 2026-10-13 native C measurements in the development baseline below.
-The x86_64 floors are about five times below a quiet 2013 Mac Pro (Xeon
-E5-2697 v2, macOS 12, 2026-12-30: plain 18.5, dense-sgr 21.3, unicode 18.0,
-scroll 17.3, alt-screen 9.5 MB/s). The CPU clock does not hide other work there:
-two threads share a core, and busy neighbours halved the CPU throughput. All of
-them are a coarse guard against major throughput regressions, not a cmux or
-Ghostty parity claim. The target writes its machine-specific result to
+sanitizer, since the floors assume optimized code.
+
+A floor is about 0.6 of what the slowest machine of the landing gate reaches, so
+that a loss of half the speed fails there and a busy machine still passes. MB/s
+of CPU time on 2026-12-31, the lowest of the runs where there were several:
+
+| Scenario | M5 Max, load 150 | Floor, arm64 | 2013 Mac Pro, quiet | The same, beside a test suite | Floor, x86_64 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| plain | 1,157 | 700 | 383 | 344 | 230 |
+| dense-sgr | 297 | 180 | 89 | 90 | 60 |
+| unicode | 146 | 90 | 42 | 46 | 29 |
+| scroll | 634 | 400 | 209 | 184 | 125 |
+| alt-screen | 137 | 85 | 46 | 40 | 27 |
+
+The quiet column takes the slower of two Mac Pros (macOS 12) per scenario; the
+suite ran five tests at a time on one of them. Every figure is at least 1.45
+times its floor. On both kinds of machine, samples slowed to half the speed fail
+all five scenarios and samples slowed to 0.8 of it pass. On the Mac Pros the CPU
+clock does not hide other work: two threads share a core, and a busy neighbour
+halves the CPU throughput for as long as it stays. Beside the suite some medians
+of five samples came out at half (dense-sgr 45 for 90), because five samples of a
+parser this fast are over in 60 ms. That is why the gate takes 25 and looks at
+the fastest. A machine with every hardware thread busy throughout was not measured
+and may fail.
+
+Hosted CI runners apply
+[`ci-budgets-hosted.json`](../tools/termbench/ci-budgets-hosted.json) instead
+(`-DBOGGART_TERMBENCH_BUDGETS=...` at configure). Nobody has measured them, so
+their floors are the permissive ones from before the parser had its fast paths.
+None of the floors is a cmux or Ghostty parity claim. The target writes its machine-specific result to
 `build/termbench-ci-report.json`. The local reference capture from 2026-10-17
 is saved as [termbench CI Mac report](benchmarks/2026-10-17-termbench-ci-macos.json).
 

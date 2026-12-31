@@ -83,6 +83,21 @@ check(#r.corpus_sha256 == 64, "report identifies the measured corpus")
 rejects(function() runner.run(fake, { bytes = 100, samples = 1,
   scenario = "plain", clock = function() tick = tick + 1000000; return tick end,
   budgets = { plain = { min_mbps = 1e9 } } }) end, "budget regression fails")
+-- One sample in three left alone by the rest of the machine is enough to pass;
+-- a slowdown that is in every sample is not.
+local function uneven(...)
+  local costs, sample, open = { ... }, 0, false
+  return function()
+    if open then tick = tick + costs[sample] * 1000000 else sample = sample + 1 end
+    open = not open
+    return tick
+  end
+end
+local contended = runner.run(fake, { bytes = 100, samples = 3, scenario = "plain", clock = uneven(4, 1, 4),
+  budgets = { plain = { min_mbps = r.mbps * 0.9 } } }).results[1]
+check(contended.budget_passed and contended.best_mbps > contended.mbps * 3.9, "the fastest sample is held to the budget")
+rejects(function() runner.run(fake, { bytes = 100, samples = 3, scenario = "plain", clock = uneven(2, 2, 2),
+  budgets = { plain = { min_mbps = r.mbps * 0.9 } } }) end, "half the speed in every sample fails")
 -- The injected delay lands inside the timed region of the named scenario
 -- only, so a gate run with it fails on that scenario and no other (BMUX-12).
 local slept = 0
