@@ -449,9 +449,19 @@ static char *build_sbpl(const profile *p) {
   /* Writes: nowhere, then the roots. The last matching rule wins in SBPL. */
   sb_puts(&b, "(deny file-write*)\n(allow file-write*");
   for (int i = 0; i < p->n_write; i++) add_subpath(&b, p->write_roots[i]);
-  /* the devices every shell writes to; a tty for a command that opens one */
+  /* the devices every shell writes to; the terminal it runs in, by its name too;
+   * and terminals it opens itself: the kernel gives whoever opens /dev/ptmx an
+   * extension for the other end. The person's other terminals are not among them. */
   sb_puts(&b, " (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\")"
-              " (literal \"/dev/dtracehelper\") (subpath \"/dev/fd\") (regex #\"^/dev/ttys[0-9]+$\")");
+              " (literal \"/dev/dtracehelper\") (subpath \"/dev/fd\") (literal \"/dev/ptmx\")"
+              " (require-all (regex #\"^/dev/ttys[0-9]+$\") (extension \"com.apple.sandbox.pty\"))");
+  for (int fd = 0; fd < 3; fd++) {
+    const char *own = ttyname(fd);
+    if (!own) continue;
+    sb_puts(&b, " (literal ");
+    sb_quoted(&b, own);
+    sb_puts(&b, ")");
+  }
   if (p->tmp) add_tmp(&b, add_subpath);
   sb_puts(&b, ")\n");
   /* Secrets: after the write allow, so they cannot be written either. */

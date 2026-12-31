@@ -94,6 +94,10 @@ in `mcphost.list()`, `mcphost.servers()` (doctor, `/mcp`) and the `mcp` tool.
 | `workspace-write` | the workspace, its linked-worktree git metadata, the temp dirs, `/dev/null` and the tty |
 | `read-only` | nothing but `/dev/null` and the tty |
 
+"The tty" is the terminal the command runs in and, on macOS, any it opens itself, as `script`, `expect` and the tests of
+terminal programs do. Your other terminal windows cannot be written to. On Linux they can: Landlock allows `/dev/pts`
+as a whole.
+
 The workspace is the agent's own: a thread's worktree, else the project root,
 else the current directory. `bash`'s `cwd` argument only says where a command
 starts. It never changes what is writable: from a subdirectory the whole

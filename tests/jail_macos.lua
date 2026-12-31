@@ -69,6 +69,28 @@ ck(code ~= 0 and sys.stat(outside .. "/rel.txt") == nil, "'../' out of the root 
 -- /dev/null stays writable: every shell redirects to it
 out, code = jail(P, { "/bin/sh", "-c", "echo x > /dev/null && echo fine" })
 ck(code == 0 and out:find("fine", 1, true), "/dev/null is writable [" .. oneline(out) .. "]")
+-- ---- terminals ---------------------------------------------------------------
+-- a program may open one of its own (script, expect, a test of a terminal
+-- program) and write to the one it runs in, but not to the person's others
+do
+  out, code = jail(P, { "/usr/bin/script", "-q", "/dev/null", "/bin/sh", "-c", "echo to-my-tty > $(tty) && tty" })
+  ck(code == 0 and out:find("to-my-tty", 1, true) and out:find("/dev/ttys%d"), "a sandboxed program opens a terminal [" .. oneline(out) .. "]")
+  local at = work .. "/theirs"
+  local prof = "'" .. json.encode(P) .. "'"
+  -- another terminal, with a jailed command in it that writes to it by name, open until told
+  os.execute(string.format("(/usr/bin/script -q /dev/null /bin/sh -c '\"$0\" jail --profile \"$1\" -- /bin/sh -c \"echo x > $(tty)\"; "
+    .. "echo $? > \"$2.own\"; tty > \"$2.tmp\"; mv \"$2.tmp\" \"$2\"; n=0; while [ -e \"$2\" ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done' "
+    .. "'%s' %s '%s' </dev/null >/dev/null 2>&1 &)", bin, prof, at))
+  for _ = 1, 200 do if sys.stat(at) then break end; uv.sleep(50) end
+  local theirs = (require("util").read_file(at) or ""):match("/dev/ttys%d+")
+  ck(theirs ~= nil, "another terminal is open")
+  ck((require("util").read_file(at .. ".own") or ""):match("%d+") == "0", "a jailed command writes to the terminal it runs in, by its name")
+  if theirs then
+    out, code = jail(P, { "/bin/sh", "-c", "echo x > " .. theirs })
+    ck(code ~= 0 and out:find("Operation not permitted", 1, true), "and not to another one [" .. oneline(out) .. "]")
+  end
+  os.remove(at)
+end
 -- tmp=false (read-only mode) keeps the temp dirs closed as well
 local tmpdir = os.getenv("TMPDIR") or "/tmp"
 local probe_tmp = tmpdir:gsub("/+$", "") .. "/jail-probe-" .. tostring(sys.pid())
