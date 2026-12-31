@@ -86,6 +86,9 @@ refs and the same answers:
 |---|---|
 | `GET /browser` | `{sessions: [{session, product, remote}], available}` |
 | `POST /browser/<session>/<action>` | body = the tool's arguments; answers `{ok, text, ...}` |
+| `GET /browser/events` | which sessions changed, as they change |
+| `POST /browser/<session>/frames` | [the page as pictures](#the-page-as-pictures), a stream |
+| `POST /browser/<session>/input` | a person's pointer, wheel and keys |
 
 `text` is exactly what the agent's tool returns; the other fields are the same
 answer structured (`url`/`title`, `snapshot`, `value`, `entries`, `requests`,
@@ -110,6 +113,60 @@ boggart ctl browser close
 
 Read-only tokens can list sessions but not drive them (every `POST` needs a
 write token).
+
+## The page as pictures
+
+A pane that shows the page itself reads it from the same serve
+(`lua/browserlive.lua`). It is the page the agent drives, not a second one:
+headless Chrome draws it anyway and hands the pictures over (`Page.startScreencast`).
+
+`POST /browser/<session>/frames` answers with an event stream that lasts as long
+as somebody reads it. The body may give `{width, height, scale}`. Each message is
+one of:
+
+| message | |
+|---|---|
+| `{seq, width, height, scale, format: "jpeg", data}` | the page as it is now: `width` and `height` in points, `data` base64, `scale` pixels to a point |
+| `{watching, dialog}` | the first message |
+| `{dialog: {type, message, default}}`, `{dialog: false}` | the page asks something (`alert`, `confirm`, `prompt`, `beforeunload`), or has its answer |
+| `{problem}` | the page cannot be shown |
+| `{closed: true}` | the session ended; the stream ends too |
+
+What it costs:
+
+- Nobody watching: Chrome makes no pictures, and none is kept.
+- A page at rest sends none. (A blinking text cursor is a change, twice a second.)
+- One picture is on its way to each viewer. The next goes when the socket has
+  taken all of the last, and it is then the newest; those between are dropped.
+  When every viewer is behind, Chrome is not told that its pictures were taken
+  and stops making them. A viewer that takes nothing for 30 seconds is let go.
+- A picture too large for a client (3.5 MB) is made again at a lower JPEG quality.
+- At most 16 viewers of one session.
+
+**One page, one size.** The page has the size the last viewer to ask gave it. A
+viewer asks when its pane opens, when the pane changes size and when somebody
+uses it; every other viewer shows the same picture smaller or larger. The page
+keeps that size when nobody is watching, so an agent's work is not laid out anew
+under it. `scale` is 2 on a Retina screen: text is then drawn with twice the
+pixels, not enlarged. Above 8.5 million pixels (a 4K screen) `scale` is reduced.
+
+`POST /browser/<session>/input` takes `{events: [{kind, value}]}`, 1 to 64 in the
+order they happened and at most 64 KiB of text:
+
+| kind | value |
+|---|---|
+| `mouse` | `{action, x, y, button, buttons, clicks, modifiers}`; `action` is `move`, `press`, `release` or `wheel` (with `dx`, `dy`); positions in points of the page |
+| `key` | `{action, key, text, modifiers, unshifted, base_layout, command}`, as terminal input has it; `command` names an editing command (`selectAll`, `undo`, ...) |
+| `paste` | text, put in at the cursor |
+| `compose` | what an input method is composing; `paste` commits it |
+| `size` | `{width, height, scale}` |
+| `dialog` | `{accept, text}`: the answer to the page's question |
+
+All of a request is checked before any of it reaches the page. It is answered
+when the page has taken every event, or after a quarter of a second when the page
+is busy, so a client that waits for the answer before it sends more goes no faster
+than the page. Both routes are `POST`, as powerful as `click` and `snapshot`, and a
+read-only token gets neither.
 
 ## The browser pane
 

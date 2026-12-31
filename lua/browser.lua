@@ -27,6 +27,7 @@
 --   b:eval(js)                           -> value | nil, err
 --   b:console{ clear=bool } / b:network{ clear=bool }  -> list of entries
 --   b:screenshot(path)                   -> path | nil, err
+--   b:post(method, params[, done])       -> true | nil, err   (sent, not waited for)
 --   b:close()
 --
 -- Element refs come from the last snapshot: e1, e2, ... name accessibility
@@ -39,6 +40,7 @@ local M = {}
 M.TIMEOUT_S = 30          -- one CDP call or one page load
 M.MAX_LOG = 500           -- console and network entries kept per browser
 M.MAX_TEXT = 200          -- longest name or value shown in a snapshot line
+M.MAX_DIALOG = 2000       -- longest message of an alert, confirm or prompt
 
 -- ---- finding a browser ------------------------------------------------------
 
@@ -107,6 +109,12 @@ local Browser = {}
 Browser.__index = Browser
 
 local seq = 0
+
+-- text from a page, on one line and no longer than most bytes
+local function brief(s, most)
+  s = tostring(s or ""):gsub("%c+", " ")
+  return #s > most and s:sub(1, (utf8.offset(s, 0, most + 1) or most + 1) - 1) .. "..." or s
+end
 
 local function push_capped(list, entry)
   list[#list + 1] = entry
@@ -212,24 +220,51 @@ function Browser:_event(msg)
   elseif m == "Page.loadEventFired" then self.arrivals = self.arrivals + 1
   elseif m == "Page.navigatedWithinDocument" and p.frameId == self.main_frame then
     self.same_document = self.same_document + 1
+  elseif m == "Page.screencastFrame" then
+    if self.live then self.live:frame(p) end
+  elseif m == "Page.javascriptDialogOpening" then
+    -- until somebody answers it the page runs nothing and answers no call
+    self.dialog = { type = p.type, message = brief(p.message, M.MAX_DIALOG), default = brief(p.defaultPrompt, M.MAX_DIALOG) }
+    if self.live then self.live:dialog(self.dialog) end
+  elseif m == "Page.javascriptDialogClosed" then
+    self.dialog = nil
+    if self.live then self.live:dialog(nil) end
   elseif m == "Target.detachedFromTarget" and p.sessionId == self.session_id then
     self.session_id = nil
   end
 end
 
+-- Messages end in a NUL. One can be megabytes long (a picture of the page) and
+-- comes in pieces of 64 KiB, so the pieces are kept apart until its end arrives
+-- and only what is new is searched.
 function Browser:_on_data(data)
-  self.buf = self.buf .. data
+  local from = 1
   while true do
-    local z = self.buf:find("\0", 1, true)
+    local z = data:find("\0", from, true)
     if not z then break end
-    local frame = self.buf:sub(1, z - 1)
-    self.buf = self.buf:sub(z + 1)
+    local frame = data:sub(from, z - 1)
+    from = z + 1
+    if #self.pieces > 0 then
+      self.pieces[#self.pieces + 1] = frame
+      frame, self.pieces = table.concat(self.pieces), {}
+    end
     local ok, msg = pcall(json.decode, frame)
     if ok and type(msg) == "table" then
-      if msg.id then self.replies[msg.id] = msg
+      local done = msg.id and self.calls[msg.id]
+      if done then self.calls[msg.id] = nil; done(msg)
+      elseif msg.id then self.replies[msg.id] = msg
       elseif msg.method then self:_event(msg) end
     end
   end
+  if from <= #data then self.pieces[#self.pieces + 1] = data:sub(from) end
+end
+
+-- Nothing more will be answered: say so to whoever posted, and to who watches.
+function Browser:_gone()
+  local calls = self.calls
+  self.calls, self.dialog = {}, nil
+  for _, done in pairs(calls) do done{ error = { message = "browser exited" } } end
+  if self.live then self.live:close() end
 end
 
 -- ---- routing a browser through a remote machine (BMUX-52) --------------------
@@ -345,8 +380,8 @@ function M.open(opts)
   args[#args + 1] = "about:blank"
 
   local self = setmetatable({
-    exe = exe, profile = profile, temp_profile = temp, buf = "", next_id = 0,
-    replies = {}, events = {}, console_log = {}, network_log = {}, net_by_id = {},
+    exe = exe, profile = profile, temp_profile = temp, pieces = {}, next_id = 0,
+    replies = {}, calls = {}, events = {}, console_log = {}, network_log = {}, net_by_id = {},
     refs = {}, arrivals = 0, same_document = 0, revision = 0, timeout_s = opts.timeout_s or M.TIMEOUT_S,
     tunnel = tunnel, remote = tunnel and opts.remote or nil,
   }, Browser)
@@ -357,6 +392,7 @@ function M.open(opts)
     stdio = { nil, nil, nil, self.to_browser, self.from_browser } }, function(code, signal)
     self.dead = true
     self.exit_code, self.exit_signal = code, signal
+    self:_gone()
     if self.name and M.on_change and M.sessions[self.name] == self then M.on_change(self.name, nil) end
   end)
   if not handle then
@@ -402,6 +438,7 @@ function Browser:_exited()
   return how
 end
 
+local function ignore() end
 function Browser:_send(method, params, session, timeout_s)
   if self.dead or self.closed then return nil, "browser is not running" end
   self.next_id = self.next_id + 1
@@ -414,6 +451,7 @@ function Browser:_send(method, params, session, timeout_s)
   local reply = self.replies[id]
   self.replies[id] = nil
   if not got or not reply then
+    self.calls[id] = ignore -- an answer that comes after all is not kept
     if self.dead or self.eof then return nil, method .. ": " .. self:_exited() end
     return nil, method .. ": no answer within " .. tostring(timeout_s or self.timeout_s) .. "s"
   end
@@ -430,6 +468,19 @@ function Browser:call_browser(method, params, timeout_s) return self:_send(metho
 function Browser:call(method, params, timeout_s)
   if not self.session_id then return nil, "the page is gone (its tab was closed)" end
   return self:_send(method, params, self.session_id, timeout_s)
+end
+
+-- post sends a command to the page and goes on. done(reply) gets the whole
+-- answer, { result = } or { error = { message = } }, on the loop: it must not
+-- wait. For what is sent many times a second (browserlive.lua).
+function Browser:post(method, params, done)
+  if self.dead or self.closed or self.eof then return nil, "browser is not running" end
+  if not self.session_id then return nil, "the page is gone (its tab was closed)" end
+  self.next_id = self.next_id + 1
+  self.calls[self.next_id] = done or ignore
+  uv.write(self.to_browser, json.encode{ id = self.next_id, method = method, params = params or {},
+    sessionId = self.session_id } .. "\0")
+  return true
 end
 
 function Browser:eval(expr)
@@ -666,8 +717,10 @@ function Browser:click(ref)
   local q = self:call("DOM.getContentQuads", { backendNodeId = id })
   local quad = q and q.quads and q.quads[1]
   if quad and #quad >= 8 then
-    local x = (quad[1] + quad[3] + quad[5] + quad[7]) / 4
-    local y = (quad[2] + quad[4] + quad[6] + quad[8]) / 4
+    -- a page drawn larger for a viewer's screen takes positions in its own pixels
+    local scale = self.size and self.size.scale or 1
+    local x = (quad[1] + quad[3] + quad[5] + quad[7]) / 4 * scale
+    local y = (quad[2] + quad[4] + quad[6] + quad[8]) / 4 * scale
     for _, kind in ipairs{ "mouseMoved", "mousePressed", "mouseReleased" } do
       local ok, merr = self:call("Input.dispatchMouseEvent", { type = kind, x = x, y = y,
         button = kind == "mouseMoved" and "none" or "left", clickCount = kind == "mouseMoved" and 0 or 1 })
@@ -789,6 +842,7 @@ function Browser:close()
     wait(function() return self.dead end, 2)
   end
   self.closed = true
+  self:_gone()
   if self.telling then self.telling:close(); self.telling = nil end
   for _, h in ipairs{ self.to_browser, self.from_browser, self.handle } do
     if h and not uv.is_closing(h) then pcall(uv.close, h) end
@@ -921,10 +975,11 @@ function act(a)
           .. "\ntitle: " .. tostring(res.title) }
     end
   elseif action == "info" then
+    local revision = b.revision
     res, rerr = b:info()
     if res then
       return { session = name, url = res.url, title = res.title, can_back = res.can_back,
-        can_forward = res.can_forward, text = "page: " .. tostring(res.url) .. "\ntitle: " .. tostring(res.title) }
+        can_forward = res.can_forward, revision = revision, text = "page: " .. tostring(res.url) .. "\ntitle: " .. tostring(res.title) }
     end
   elseif action == "snapshot" then
     if a.refs ~= nil and (type(a.refs) ~= "string" or #a.refs > 8 or not a.refs:match("^%l+$")) then
@@ -1026,7 +1081,7 @@ M.tool = {
 -- sessions an agent does and can watch what it did. A browser call waits on
 -- the page, so the route runs it on a scheduler coroutine and answers later
 -- (threadapi.offloop_route): the serve loop keeps serving meanwhile.
-local STATUS = { bad_request = 400, not_found = 404, browser = 502 }
+local STATUS = { bad_request = 400, not_found = 404, busy = 429, browser = 502 }
 
 local function respond(status, body)
   return status, json.encode(body), { content_type = "application/json" }
@@ -1058,13 +1113,52 @@ function M.install(C)
     table.sort(list, function(x, y) return x.session < y.session end)
     return respond(200, { sessions = #list == 0 and json.array or list, available = M.find() ~= nil })
   end, "browser sessions open in this process (BMUX-50)")
-  C.route("POST", "/browser/([%w_.-]+)/(%a+)", function(req, session, action)
-    local a = {}
-    if req.body and req.body ~= "" then
-      local okj, t = pcall(json.decode, req.body)
-      if not okj or type(t) ~= "table" then return respond(400, { error = "body must be a JSON object", code = "bad_request" }) end
-      a = t
+  local function body(req)
+    if not req.body or req.body == "" then return {} end
+    local okj, t = pcall(json.decode, req.body)
+    return okj and type(t) == "table" and t or nil
+  end
+  local not_an_object = { error = "body must be a JSON object", code = "bad_request" }
+  -- The page itself, for a pane that shows it and a person who uses it
+  -- (browserlive.lua). Both are POST: a token that may only read gets no more
+  -- of a page this way than it does from snapshot, which is nothing.
+  local function live(session)
+    local b = M.sessions[session]
+    if not b or b.dead or b.closed then
+      return nil, respond(404, { error = "no browser session " .. session, code = "not_found" })
     end
+    return require("browserlive").of(b)
+  end
+  C.route("POST", "/browser/([%w_.-]+)/frames", function(req, session)
+    local a = body(req)
+    if not a then return respond(400, not_an_object) end
+    local page, status, answer, opts = live(session)
+    if not page then return status, answer, opts end
+    if not C.server then return respond(503, { error = "no stream without a server", code = "browser" }) end
+    local channel, first, code = page:watch(C.server, a)
+    if not channel then return respond(STATUS[code], { error = first, code = code }) end
+    return "stream", channel, json.encode(first)
+  end, "SSE: the page as pictures, for as long as the stream is open: {seq, width, height, scale, format: \"jpeg\", data: base64} "
+    .. "for every change, the newest only when the reader is slow; also {dialog: {type, message, default}|false}, {problem} and {closed: true}. "
+    .. "Body {width, height, scale}, optional: set the page's size in points and the pixels per point")
+  C.route("POST", "/browser/([%w_.-]+)/input", function(req, session)
+    local a = body(req)
+    if not a then return respond(400, not_an_object) end
+    local page, status, answer, opts = live(session)
+    if not page then return status, answer, opts end
+    if type(req.reply) ~= "userdata" then return respond(503, { error = "no input without a server", code = "browser" }) end
+    local ok, err, code = page:input(a.events, function(n, why)
+      if n then pcall(req.reply.send, req.reply, respond(200, { ok = true, session = session, accepted = n }))
+      else pcall(req.reply.send, req.reply, respond(STATUS.browser, { error = why, code = "browser" })) end
+    end)
+    if not ok then return respond(STATUS[code], { error = err, code = code }) end
+    return "defer"
+  end, "a person's hands on the page: {events: [{kind, value}]}, 1 to 64 in order. mouse {action: move|press|release|wheel, x, y, button, "
+    .. "buttons, clicks, dx, dy, modifiers}, key {action, key, text, modifiers, unshifted, base_layout, command}, paste and compose (text), "
+    .. "size {width, height, scale}, dialog {accept, text}")
+  C.route("POST", "/browser/([%w_.-]+)/(%a+)", function(req, session, action)
+    local a = body(req)
+    if not a then return respond(400, not_an_object) end
     a.action, a.session = action, session
     if not ACTIONS[action] then
       return respond(404, { error = "unknown browser action " .. action, code = "bad_request" })

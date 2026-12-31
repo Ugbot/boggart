@@ -15,11 +15,94 @@ local function ax()
     { nodeId = "3", parentId = "1", role = { value = "heading" }, name = { value = heading or "At " .. entries[current].url }, childIds = {}, backendDOMNodeId = 8 },
     { nodeId = "4", parentId = "1", role = { value = "textbox" }, name = { value = "Name" }, value = { value = value }, childIds = {}, backendDOMNodeId = 9 } }
 end
+-- The page as pictures (lua/browserlive.lua), under Chrome's rules: one for the
+-- page as it is when a screencast starts, one for every change, and no more on
+-- their way than maxFramesInFlight; the newest that had to wait goes with the
+-- next acknowledgement, if the caller asked for that (sendLastFrame). With
+-- FAKE_BROWSER_OLD set it knows neither argument, as Chrome before them: three on
+-- their way, and what had to wait is lost.
+local OLD = os.getenv("FAKE_BROWSER_OLD") == "1"
+local cast, changes, casts, metrics = nil, 0, 0, {}
+-- real pictures (16 x 16 JPEGs), red and blue in turn, so a reader that draws them
+-- can tell one from the next; what follows the end mark is filler, to make one as
+-- large as a test needs
+local JPEG = "/9j/wAARCAAQABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2Jygg"
+  .. "kKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo"
+  .. "6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGR"
+  .. "omJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3"
+  .. "+Pn6/9sAQwAEBAQEBAQGBAQGCQYGBgkMCQkJCQwPDAwMDAwPEg8PDw8PDxISEhISEhISFRUVFRUVGRkZGRkcHBwcHBwcHBwc/9sAQwEEBQUHBwcMBwcMHRQQFB0dHR0dHR0dHR0dHR0dHR0dHR0dHR"
+  .. "0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0d/90ABAAB/9oADAMBAAIRAxEAPwDy"
+local RED, BLUE = "+iiiviT+oD//2QAA", "Oiiiv6GPgz//2QAA"
+local filler, held_answers = 0, nil
+local function picture()
+  cast.sent, cast.out = cast.sent + 1, cast.out + 1
+  local data = JPEG .. (cast.sent % 2 == 1 and RED or BLUE) .. ("A"):rep(filler * (cast.quality or 80) // 80 // 4 * 4)
+  send{ method = "Page.screencastFrame", sessionId = "S1", params = { sessionId = cast.sent, data = data,
+    metadata = { deviceWidth = metrics.width or 756, deviceHeight = metrics.height or 469, timestamp = changes } } }
+end
+local function changed()
+  changes = changes + 1
+  if not cast then return end
+  if cast.out < cast.most then picture() elseif cast.last then cast.owed = true end
+end
+-- what the page got, for a test to read: eval of "seen()"
+local seen = {}
+local function note(m) seen[#seen + 1] = { method = m.method, params = m.params } end
+local LIVE = {
+  ["Page.startScreencast"] = function(p)
+    if cast then return nil, "Screencast is already active" end
+    casts = casts + 1
+    cast = { sent = casts * 1000, out = 0, most = not OLD and p.maxFramesInFlight or 3, last = not OLD and p.sendLastFrame, quality = p.quality }
+    return {}, picture
+  end,
+  ["Page.stopScreencast"] = function() cast = nil; return {} end,
+  ["Page.screencastFrameAck"] = function(p)
+    if cast and p.sessionId > casts * 1000 then
+      cast.out = cast.out - 1
+      if cast.owed then cast.owed = nil; return {}, picture end
+    end
+    return {}
+  end,
+  ["Emulation.setDeviceMetricsOverride"] = function(p) metrics = p; return {}, changed end,
+  ["Input.dispatchKeyEvent"] = function() return {}, changed end,
+  ["Input.insertText"] = function() return {}, changed end,
+  ["Input.imeSetComposition"] = function() return {}, changed end,
+  ["Page.handleJavaScriptDialog"] = function()
+    return {}, function()
+      send{ method = "Page.javascriptDialogClosed", sessionId = "S1", params = { result = true } }
+      for _, answer in ipairs(held_answers or {}) do answer() end
+      held_answers = nil
+    end
+  end,
+}
+-- an eval of change(n), fill(bytes), ask(message) or seen() drives it
+local EVAL = {
+  ["^change%((%d+)%)$"] = function(n) for _ = 1, tonumber(n) do changed() end; return n end,
+  ["^fill%((%d+)%)$"] = function(n) filler = tonumber(n); changed(); return n end,
+  ["^ask%((.*)%)$"] = function(message)
+    held_answers = {}
+    send{ method = "Page.javascriptDialogOpening", sessionId = "S1", params = { type = "confirm", message = message, defaultPrompt = "" } }
+    return 1
+  end,
+  ["^seen%(%)$"] = function()
+    local out = { seen = seen, casting = cast ~= nil, changes = changes, casts = casts, sent = cast and cast.sent - casts * 1000 or 0,
+      waiting = cast and cast.owed == true or false, quality = cast and cast.quality }
+    seen = {}
+    return out
+  end,
+}
 local buf = ""
 local function handle(m)
   local p, sid = m.params or {}, m.sessionId
   local function reply(res) send{ id = m.id, result = res or {}, sessionId = sid } end
-  if m.method == "Browser.getVersion" then reply{ product = "FakeChrome/1" }
+  if LIVE[m.method] then
+    if m.method ~= "Page.screencastFrameAck" then note(m) end
+    local res, after = LIVE[m.method](p)
+    if not res then send{ id = m.id, error = { code = -32000, message = after } }; return end
+    if held_answers and m.method:match("^Input") then held_answers[#held_answers + 1] = function() reply(res) end; return end
+    reply(res)
+    if type(after) == "function" then after() end
+  elseif m.method == "Browser.getVersion" then reply{ product = "FakeChrome/1" }
   elseif m.method == "Target.createTarget" then reply{ targetId = "T1" }
   elseif m.method == "Target.attachToTarget" then
     if p.flatten ~= true then send{ id = m.id, error = { code = -32000, message = "flatten required" } }
@@ -65,6 +148,10 @@ local function handle(m)
       if binding then send{ method = "Runtime.bindingCalled", sessionId = sid, params = { name = binding, payload = "" } } end
     end)
   elseif m.method == "Runtime.evaluate" then
+    for pattern, run in pairs(EVAL) do
+      local arg = p.expression:match(pattern)
+      if arg then reply{ result = { type = "object", value = run(arg) } }; return end
+    end
     if p.expression == "throw" then reply{ result = { type = "object" }, exceptionDetails = { text = "Uncaught", exception = { description = "Error: boom" } } }
     elseif p.expression:find("location.href", 1, true) then reply{ result = { type = "object", value = { url = entries[current].url, title = "Fake" } } }
     else reply{ result = { type = "number", value = 42 } } end
@@ -74,6 +161,8 @@ local function handle(m)
     if p.backendNodeId ~= 7 then send{ id = m.id, error = { code = -32000, message = "wrong node " .. tostring(p.backendNodeId) } }
     else reply{ quads = { { 10, 20, 30, 20, 30, 40, 10, 40 } } } end
   elseif m.method == "Input.dispatchMouseEvent" then
+    note(m)
+    if held_answers then held_answers[#held_answers + 1] = function() reply() end; return end
     if p.type == "mouseReleased" then
       send{ method = "Runtime.consoleAPICalled", sessionId = sid, params = { type = "log", args = { { type = "string", value = "click at" }, { type = "number", value = p.x }, { type = "number", value = p.y } } } }
     end

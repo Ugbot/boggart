@@ -1196,6 +1196,10 @@ set_tests_properties(browser_ctl PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SO
 # beside itself and drives its page by element reference, in one run.
 add_test(NAME browser_split COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/browser_split $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/browser_split.lua)
 set_tests_properties(browser_split PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 600) # above its 90 s hang bounds
+# browser_live (BMUX-48, BMUX-49): the page as pictures and a person's pointer and
+# keys, over the /browser routes: a viewer that is slow, one that goes away, none.
+add_test(NAME browser_live COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/browser_live $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/browser_live.lua)
+set_tests_properties(browser_live PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 300)
 # teamhub: a serve as a team hub (invitations, per-principal keys, artifact
 # push/pull by watermark) and session shares with followers (BTEAM-22,
 # BTEAM-31); members and followers are other boggart processes.

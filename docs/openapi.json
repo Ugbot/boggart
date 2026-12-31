@@ -187,6 +187,74 @@
         ]
       }
     },
+    "/browser/{browser_id}/frames": {
+      "post": {
+        "operationId": "post_browser_browser_id_frames",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "browser_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "SSE: the page as pictures, for as long as the stream is open: {seq, width, height, scale, format: \"jpeg\", data: base64} for every change, the newest only when the reader is slow; also {dialog: {type, message, default}|false}, {problem} and {closed: true}. Body {width, height, scale}, optional: set the page's size in points and the pixels per point",
+        "tags": [
+          "browser"
+        ]
+      }
+    },
+    "/browser/{browser_id}/input": {
+      "post": {
+        "operationId": "post_browser_browser_id_input",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "browser_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "a person's hands on the page: {events: [{kind, value}]}, 1 to 64 in order. mouse {action: move|press|release|wheel, x, y, button, buttons, clicks, dx, dy, modifiers}, key {action, key, text, modifiers, unshifted, base_layout, command}, paste and compose (text), size {width, height, scale}, dialog {accept, text}",
+        "tags": [
+          "browser"
+        ]
+      }
+    },
     "/browser/{browser_id}/{verb}": {
       "post": {
         "operationId": "post_browser_browser_id_verb",
