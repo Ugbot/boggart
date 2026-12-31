@@ -29,7 +29,10 @@ static char *path_without(const char *bin) {
       memcpy(directory,path,n);directory[n]=0;
       skip=!stat(directory,&info) && info.st_dev==own.st_dev && info.st_ino==own.st_ino;
     }
-    if(!skip){if(used)out[used++]=':';memcpy(out+used,path,n);used+=n;}
+    if(!skip) {
+      if(used)out[used++]=':';
+      memcpy(out+used,path,n);used+=n;
+    }
     if(!end)break;path=end+1;
   }
   out[used]=0;return out;
