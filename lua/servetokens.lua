@@ -142,6 +142,7 @@ local function locked(fn, ...)
   if not res[1] then error(res[2], 0) end
   return table.unpack(res, 2, res.n)
 end
+M.locked = locked        -- lua/webpush.lua keeps its own file under the same lock
 -- a changer whose whole body holds the lock
 local function changes(name)
   local fn = M[name]

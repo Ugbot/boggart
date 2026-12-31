@@ -82,6 +82,8 @@ local function reply(desc, schema)
 end
 
 local THREAD_REF = { ["$ref"] = "#/components/schemas/Thread" }
+local PUSH_SUB = obj({ id = STR, label = STR, service = { type = "string", description = "the push service's host" },
+  created = INT, renewed = INT, last = obj({ at = INT, ok = BOOL, error = STR }) })
 
 -- Shapes for the routes a client starts with. Keyed "METHOD template".
 M.DETAIL = {
@@ -139,6 +141,18 @@ M.DETAIL = {
       obj({ request_id = STR, decision = STR, outcome = STR, scope = STR, rule_error = STR, decided_by = ANY_OBJ })),
       ["400"] = reply("a bad decision, or a scope the ask does not offer"), ["403"] = reply("always or block with a scoped token"),
       ["404"] = reply("no such pending ask in the thread"), ["409"] = reply("already decided") } },
+  ["POST /push/key"] = { responses = { ["200"] = reply("applicationServerKey, in base64url", obj({ key = STR })),
+    ["403"] = reply("a read-only or an agent's token"), ["503"] = reply("no key can be made here") } },
+  ["GET /push/subscriptions"] = { responses = { ["200"] = reply("the caller's own; an endpoint is never shown again",
+    obj({ subscriptions = { type = "array", items = PUSH_SUB } })) } },
+  ["POST /push/subscriptions"] = {
+    requestBody = body(obj({ endpoint = { type = "string", description = "https, on the default port" },
+      keys = obj({ p256dh = STR, auth = STR }, { "p256dh", "auth" }), label = STR }, { "endpoint", "keys" })),
+    responses = { ["201"] = reply("subscribed, or renewed", PUSH_SUB), ["400"] = reply("a bad endpoint or key"),
+      ["403"] = reply("a read-only or an agent's token"), ["409"] = reply("too many subscriptions") } },
+  ["POST /push/subscriptions/{subscription_id}/test"] = { responses = {
+    ["200"] = reply("the push service took it", obj({ sent = BOOL })), ["404"] = reply("no such subscription"),
+    ["429"] = reply("one was sent a moment ago"), ["502"] = reply("it did not; error says why") } },
   ["GET /threads/{thread_id}/history"] = {
     parameters = { { name = "before", ["in"] = "query", schema = INT }, { name = "limit", ["in"] = "query", schema = INT } } },
   ["POST /mcp"] = {

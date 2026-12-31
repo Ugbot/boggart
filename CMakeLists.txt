@@ -596,6 +596,7 @@ add_library(boggart_core OBJECT
   src/lmem.c
   src/lbus.c src/lbus_ipc.c
   src/lserve.c
+  src/lwebpush.c
   src/lvoice.c
   src/lstation.c
   src/lzmq.c src/bmsgpack.c
@@ -881,6 +882,7 @@ if(BOGGART_BUILD_APP AND SDL3_FOUND)
   src/lmem.c
   src/lbus.c src/lbus_ipc.c
   src/lserve.c
+  src/lwebpush.c
   src/lvoice.c
   src/lstation.c
   src/lzmq.c src/bmsgpack.c
@@ -3129,6 +3131,8 @@ list(APPEND BOGGART_BMUX_SUITES providerevents)
 list(APPEND BOGGART_BMUX_SUITES provider_notify)
 # bmux_notify: OS notification on a needs-you edge, debounced, silent while focused (BMUX-42)
 list(APPEND BOGGART_BMUX_SUITES bmux_notify)
+# webpush: subscriptions over HTTP, the push itself against a stand-in service
+list(APPEND BOGGART_BMUX_SUITES webpush)
 # inbox_link: bmux://inbox/<id> opens an ask and never answers it (BBONE-179)
 list(APPEND BOGGART_BMUX_SUITES inbox_link)
 # bmux_attention: one attention state per Fleet row, computed on the server (BMUX-41)
@@ -3431,6 +3435,15 @@ if(APPLE)
 endif()
 add_test(NAME auth_threads COMMAND auth_threads_test)
 
+# The RFC 8291 example, and the browser's side of a push for tests/webpush.lua.
+add_executable(webpush_test tests/c/webpush.c src/lwebpush.c)
+target_include_directories(webpush_test PRIVATE src ${VENDOR}/libuv/include)
+target_link_libraries(webpush_test PRIVATE uv_a lua_vendor)
+if(NOT WIN32)
+  target_link_libraries(webpush_test PRIVATE mbedcrypto)
+endif()
+add_test(NAME webpush_crypto COMMAND webpush_test)
+
 # BOG-8: always-on asserts trap at the call site with condition and file:line.
 if(NOT WIN32)
   add_executable(assert_trap_test tests/c/assert_trap.c)
@@ -3593,6 +3606,8 @@ set_tests_properties(testrun_adapter_ctest PROPERTIES TIMEOUT 300)
 find_program(BOGGART_TEST_NODE NAMES node nodejs)
 set_property(TEST wasm_core APPEND PROPERTY ENVIRONMENT
   "BOGGART_WASM_CORE=${BOGGART_WASM_CORE}" "BOGGART_TEST_NODE=${BOGGART_TEST_NODE}")
+# webpush opens what it is sent with the browser's side of the C test.
+set_property(TEST webpush APPEND PROPERTY ENVIRONMENT "BOGGART_WEBPUSH_TOOL=$<TARGET_FILE:webpush_test>")
 # testrun_infer runs `boggart test` on a clean CMake fixture with this build's cmake (BTEST-9).
 set_property(TEST testrun_infer testrun_demo_c APPEND PROPERTY ENVIRONMENT "BOGGART_TEST_CMAKE=${CMAKE_COMMAND}")
 set_tests_properties(testrun_infer testrun_demo_c PROPERTIES TIMEOUT 300)

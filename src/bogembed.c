@@ -35,6 +35,7 @@ int luaopen_boggart_station(lua_State *L); /* src/lstation.c: LLM Station ZMQ cl
 int luaopen_boggart_zmq(lua_State *L); /* src/lzmq.c: ZeroMQ sockets + msgpack */
 int luaopen_boggart_json(lua_State *L);
 int luaopen_boggart_hash(lua_State *L);
+int luaopen_boggart_webpush(lua_State *L); /* src/lwebpush.c: encrypt a Web Push message */
 int luaopen_boggart_terminal(lua_State *L);
 int luaopen_boggart_channel(lua_State *L);
 int luaopen_boggart_work(lua_State *L);     /* src/lwork.c: C work on the threadpool */
@@ -139,6 +140,7 @@ void boggart_open_libs(lua_State *L) {
   luaL_requiref(L, "voice", luaopen_boggart_voice, 0); lua_setglobal(L, "voice");
   luaL_requiref(L, "json_c", luaopen_boggart_json, 0); lua_pop(L, 1);
   luaL_requiref(L, "hash_c", luaopen_boggart_hash, 0); lua_pop(L, 1);   /* src/lhash.c: sha256 */
+  luaL_requiref(L, "webpush_c", luaopen_boggart_webpush, 0); lua_pop(L, 1); /* src/lwebpush.c */
   luaL_requiref(L, "fileview", luaopen_boggart_fileview, 0); lua_pop(L, 1);   /* src/lview.c: lazy file views */
   luaL_requiref(L, "work_c", luaopen_boggart_work, 0); lua_pop(L, 1);       /* src/lwork.c: sys.work's C side */
   luaL_requiref(L, "planner_c", luaopen_boggart_planner, 0); lua_pop(L, 1); /* src/lplanner.c */

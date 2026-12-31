@@ -48,6 +48,7 @@ Every C module in `src/`, why it is C, and what would be lost if it were not.
 |---|---|---|---|
 | `lauth.c` (routing) | the credential for the endpoint a request is **actually going to** | (2) the key must never be readable from Lua: Lua names a url, C picks the key | a fleet spanning two providers would send one's key to the other's host |
 | `lserve.c` | **inbound control plane**: TCP listen/accept, HTTP/1.1 framing, SSE pump, bind rule, token check | (1) Lua has no sockets; (2) the loopback-default and the constant-time token compare must not be editable | there would be no inbound at all — and an auth check the agent can rewrite is decoration |
+| `lwebpush.c` | the encryption of one Web Push message (RFC 8291) | (1) mbedTLS; (2) the key made for each message stays out of Lua | no push: its messages must be encrypted |
 | `lhttp.c` | outbound HTTP + SSE streaming (libcurl) | (1) TLS and sockets | no model calls |
 | `lsys.c` | fs, exec, paths, globs, process caps — **with the refusals in it** | (1) syscalls; (2) `rmtree` refusing `/`, `getenv` refusing secrets | the capability boundary would have a hole in exactly the places it matters |
 | `ldb.c` / `lrepo.c` | SQLite store; the semantic data API behind a vtable | (1) the C library; (3) every session write | slower, and the store's integrity rules become suggestions |

@@ -10,6 +10,8 @@ fresh install does and does not do: [first-run.md](first-run.md).
   and pull request from any client ([threads.md](threads.md)).
 - **One approval inbox** for every client, which survives a restart
   ([approvals.md](approvals.md)).
+- **Web Push**, off until a browser subscribes: a notification that something
+  waits for an answer, with the page closed ([web-push.md](web-push.md)).
 - **Learned workflows.** Repeated tasks can be mined into Lua, evaluated,
   promoted and rolled back. Nothing is promoted without passing its gates
   ([learning-promotion.md](learning-promotion.md)).

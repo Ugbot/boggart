@@ -184,6 +184,15 @@ function I:check()
   return wait
 end
 
+-- waiting() -> the items that were announced and are still unanswered
+function I:waiting()
+  local out = {}
+  for _, it in ipairs(self.items()) do
+    if self.seen[it.id] and self.seen[it.id].told then out[#out + 1] = it end
+  end
+  return out
+end
+
 -- look again now, and when the next ask is due
 function I:arm()
   if self.closed then return end

@@ -67,6 +67,7 @@ int luaopen_boggart_obs(lua_State *L);      /* src/obsring.c: per-thread observa
 int luaopen_boggart_frame(lua_State *L);    /* src/lframe.c: frame scheduling on uv_check */
 int luaopen_boggart_fileview(lua_State *L); /* src/lview.c: lazy file views */    /* src/lhash.c: SHA-256 in C */    /* src/ljson.c: JSON + UTF-8 in C (lua/json.lua uses it) */
 int luaopen_boggart_serve(lua_State *L); /* src/lserve.c: the inbound control surface (HTTP+SSE) */
+int luaopen_boggart_webpush(lua_State *L); /* src/lwebpush.c: encrypt a Web Push message */
 int luaopen_boggart_typesafe(lua_State *L); /* src/ltypesafe.c: TypeSafe System One codec (typed judge) */
 int luaopen_boggart_planner(lua_State *L);  /* src/lplanner.c: GOAP + HTN planner core */
 void boggart_voice_shutdown(void); /* src/lvoice.c: free the warm whisper ctx before exit */
@@ -500,6 +501,7 @@ static void register_boggart(lua_State *L, int argc, char **argv) {
   luaL_requiref(L, "json_c", luaopen_boggart_json, 0);
   lua_pop(L, 1);   /* package.loaded.json_c; lua/json.lua picks it up */
   luaL_requiref(L, "hash_c", luaopen_boggart_hash, 0); lua_pop(L, 1);   /* src/lhash.c: sha256 */
+  luaL_requiref(L, "webpush_c", luaopen_boggart_webpush, 0); lua_pop(L, 1); /* src/lwebpush.c: lua/webpush.lua uses it */
   luaL_requiref(L, "fileview", luaopen_boggart_fileview, 0); lua_pop(L, 1);   /* src/lview.c: lazy file views */
   luaL_requiref(L, "work_c", luaopen_boggart_work, 0); lua_pop(L, 1);       /* src/lwork.c: sys.work's C side */
   luaL_requiref(L, "planner_c", luaopen_boggart_planner, 0); lua_pop(L, 1); /* src/lplanner.c: lua/goap.lua + lua/htn.lua use it */

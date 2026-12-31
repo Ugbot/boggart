@@ -96,6 +96,7 @@ curl -H "Authorization: Bearer $(cat "$BOGGART_HOME/serve/$PORT.token")" \
 | `GET /threads/:id/events` | follow one |
 | `GET /approvals` | what is waiting for a yes |
 | `POST /approvals/:id` | answer it |
+| `POST /push/subscriptions` | tell a browser when something waits, its page closed or not; [web-push.md](web-push.md) |
 | `POST /mcp` | the MCP server, over HTTP |
 | `POST /pair` | swap a pairing code for a token of its own |
 

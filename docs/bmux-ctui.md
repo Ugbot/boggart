@@ -276,7 +276,8 @@ are one notice. It goes to the same OS sink, and to every client of `GET
 /events` as `inbox:waiting {title, body, count, open: "inbox", link, id?,
 thread_id?}`: a web page subscribes with `?topics=inbox:*` and shows it with the
 browser's own `Notification`. It opens the inbox and nothing else; no notice
-carries a decision or a way to make one.
+carries a decision or a way to make one. A browser whose page is closed can be
+told too, once it subscribes: [web-push.md](web-push.md).
 
 **The link.** A notice about one ask carries `bmux://inbox/<id>`, as the last
 line of the OS notification and as `link` in the event; one about several

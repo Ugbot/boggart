@@ -2491,6 +2491,344 @@
         ]
       }
     },
+    "/push/key": {
+      "post": {
+        "operationId": "post_push_key",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "key": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "applicationServerKey, in base64url"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "a read-only or an agent's token"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "no key can be made here"
+          }
+        },
+        "summary": "the public key a browser subscribes with (applicationServerKey), made on first use",
+        "tags": [
+          "push"
+        ]
+      }
+    },
+    "/push/subscriptions": {
+      "get": {
+        "operationId": "get_push_subscriptions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "subscriptions": {
+                      "items": {
+                        "properties": {
+                          "created": {
+                            "type": "integer"
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "last": {
+                            "properties": {
+                              "at": {
+                                "type": "integer"
+                              },
+                              "error": {
+                                "type": "string"
+                              },
+                              "ok": {
+                                "type": "boolean"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "renewed": {
+                            "type": "integer"
+                          },
+                          "service": {
+                            "description": "the push service's host",
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "the caller's own; an endpoint is never shown again"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "the browsers this token subscribed: id, label, push service, how the last message went",
+        "tags": [
+          "push"
+        ]
+      },
+      "post": {
+        "operationId": "post_push_subscriptions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "endpoint": {
+                    "description": "https, on the default port",
+                    "type": "string"
+                  },
+                  "keys": {
+                    "properties": {
+                      "auth": {
+                        "type": "string"
+                      },
+                      "p256dh": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "p256dh",
+                      "auth"
+                    ],
+                    "type": "object"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "endpoint",
+                  "keys"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "created": {
+                      "type": "integer"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "last": {
+                      "properties": {
+                        "at": {
+                          "type": "integer"
+                        },
+                        "error": {
+                          "type": "string"
+                        },
+                        "ok": {
+                          "type": "boolean"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "renewed": {
+                      "type": "integer"
+                    },
+                    "service": {
+                      "description": "the push service's host",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "subscribed, or renewed"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "a bad endpoint or key"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "a read-only or an agent's token"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "too many subscriptions"
+          }
+        },
+        "summary": "subscribe a browser: its PushSubscription {endpoint, keys: {p256dh, auth}} and label?; again to renew it",
+        "tags": [
+          "push"
+        ]
+      }
+    },
+    "/push/subscriptions/{subscription_id}": {
+      "delete": {
+        "operationId": "delete_push_subscriptions_subscription_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "subscription_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "unsubscribe a browser this token subscribed",
+        "tags": [
+          "push"
+        ]
+      }
+    },
+    "/push/subscriptions/{subscription_id}/test": {
+      "post": {
+        "operationId": "post_push_subscriptions_subscription_id_test",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "subscription_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "sent": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "the push service took it"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "no such subscription"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "one was sent a moment ago"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "it did not; error says why"
+          }
+        },
+        "summary": "send that browser a test message; answers once the push service took or refused it",
+        "tags": [
+          "push"
+        ]
+      }
+    },
     "/questions": {
       "get": {
         "operationId": "get_questions",
