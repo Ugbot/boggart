@@ -169,7 +169,7 @@ own pen:
 | CNL and CPL return to the left margin, as CR does | `cnl_cpl_left_margin` |
 | At column 0 a mark joins nothing, even with a pending wrap that CBT carried there | `cbt_to_column_0_joins_nothing` |
 
-A sixth pass fuzzed 180,000 fresh streams of the live generator and settled what
+A sixth pass fuzzed 215,000 fresh streams of the live generator and settled what
 they found. The function is the one in Ghostty's source that has the rule:
 
 | Rule now matching Ghostty | Ghostty function | Conformance case |
@@ -181,9 +181,9 @@ they found. The function is the one in Ghostty's source that has the rule:
 | An ED that spares protected cells keeps the soft wrap of the rows it empties | `Screen.clearRows` | `ed_protected_keeps_wrap`, `ed_above_protected_keeps_wrap`, `ed_home_protected_ends_wrap` |
 | A glyph that widens keeps a pending wrap that CBT carried to it | `Terminal.print` | `widen_keeps_carried_pending_wrap` |
 
-The last 50,000 of those streams (seeds 31125001 to 31125020, 2,500 each) ran on
-the core as it is now and found nothing but the decisions below, which the live
-generator does not make.
+The last 85,000 of those streams (seeds 31125001 to 31125020 and 31126001 to
+31126014, 2,500 each) found no difference. The live generator does not make the
+decisions below.
 
 ## Differences that are decisions
 

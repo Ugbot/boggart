@@ -352,7 +352,8 @@ backends ran interleaved under the same load.
 
 This was the slowest of three captures taken one after the other. The other two
 gave ratios of 1.30 and 1.34 (plain), 1.09 and 1.11 (dense-sgr), 1.18 and 1.20
-(unicode), 1.11 and 1.22 (scroll), 1.34 and 1.38 (alt-screen).
+(unicode), 1.11 and 1.22 (scroll), 1.34 and 1.38 (alt-screen). A capture later that
+day, after more fixes to the core, gave 1.26, 1.08, 1.16, 1.13 and 1.36.
 
 The [2026-12-22 capture](benchmarks/2026-12-22-parse-native-vs-ghostty.json) had
 the native core at 0.08, 0.26, 0.48, 0.10 and 0.24 of the SIMD build. The
