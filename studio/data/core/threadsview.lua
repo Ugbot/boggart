@@ -60,7 +60,7 @@ function ThreadsView:new(pinned)
   self.tab = "review"
   self.diffs = {}      -- [id] = {lines, index, data, loading, error, key}
   self.turns = {}      -- [id] = {list, loading, error}
-  self.cursor = {}     -- [id] = diff line index
+  self.diff_at = {}     -- [id] = diff line index
   self.turn_pick = {}  -- [id] = turn n shown in the timeline diff
   self.queues = {}     -- [id] = {items, loading, error, stamp} (BMUX-196)
   self.asks = {}       -- [id] = {items, loading, error, stamp} (BMUX-206)
@@ -154,7 +154,7 @@ function ThreadsView:load_diff(id, after)
       local was = d.lines
       d.error, d.data = nil, value
       d.lines, d.index = TV.diff_lines(value)
-      self.cursor[id] = ThreadsView.reanchor(was, d.lines, self.cursor[id])
+      self.diff_at[id] = ThreadsView.reanchor(was, d.lines, self.diff_at[id])
     end
     if d.again then d.again = false; return self:load_diff(id, after) end
     if after then after(why, value) end
@@ -597,7 +597,7 @@ end
 -- ---- BMUX-160 / BMUX-211: the cursor's file, hunk or line ---------------------
 function ThreadsView:set_cursor(i)
   local id = self.selected_id; if not id then return end
-  self.cursor[id] = i
+  self.diff_at[id] = i
   core.redraw = true
 end
 
@@ -605,10 +605,10 @@ function ThreadsView:at_cursor()
   local id = self.selected_id
   local d = id and self.diffs[id]
   if not d or not d.lines then return nil, "Load the diff first" end
-  local at = TV.line_at(d.lines, self.cursor[id] or 0)
+  local at = TV.line_at(d.lines, self.diff_at[id] or 0)
   if not at then return nil, "Click a file, a hunk or a line of the diff first" end
   -- which hunk was on the screen: the agent may edit before the Yes (BMUX-298)
-  at.expect = at.hunk and TV.hunk_expect(d.lines, self.cursor[id]) or nil
+  at.expect = at.hunk and TV.hunk_expect(d.lines, self.diff_at[id]) or nil
   return at
 end
 
@@ -856,7 +856,7 @@ function ThreadsView:draw_diff(d, rx, ry, rw, lh, id, cursor)
     common.draw_text(code, style.dim, "Loading the diff...", "left", rx, ry, rw, lh); return ry + lh
   end
   if d.error then common.draw_text(code, style.error, d.error, "left", rx, ry, rw, lh); ry = ry + lh end
-  local cur = cursor and self.cursor[id]
+  local cur = cursor and self.diff_at[id]
   for i, l in ipairs(d.lines or {}) do
     if cur == i then renderer.draw_rect(rx, ry, rw, lh, style.line_highlight) end
     local col = style[KIND_COLOR[l.kind] or "text"] or style.text

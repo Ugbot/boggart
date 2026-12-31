@@ -76,6 +76,9 @@ application.add_thread(function()
 
     -- #5657 (2): Remove on a dirty thread asks before discard=1
     tv = require('core.threadsview').open(row.id)
+    F.tick()
+    -- the pointer moves over it: a view's `cursor` is the pointer's shape there
+    require('core').root_view:on_mouse_moved(tv.position.x + tv.size.x / 2, tv.position.y + tv.size.y / 2, 1, 1)
     local cwd = F.thread(row.id).cwd
     F.write(cwd .. '/work.txt', 'unsaved work\n')
     local function yes_no(label)

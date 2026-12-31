@@ -93,7 +93,7 @@ application.add_thread(function()
         h = hit(function(it) return it.line == i end, 'diff line ' .. i)
       end
       F.click_rect(h)
-      assert(tv.cursor[t.id] == i, 'the click put the cursor on line ' .. i .. string.format(' hit %.0f,%.0f %.0fx%.0f view %.0f,%.0f %.0fx%.0f active %s',
+      assert(tv.diff_at[t.id] == i, 'the click put the cursor on line ' .. i .. string.format(' hit %.0f,%.0f %.0fx%.0f view %.0f,%.0f %.0fx%.0f active %s',
         h.x, h.y, h.w, h.h, tv.position.x, tv.position.y, tv.size.x, tv.size.y, tostring(core.active_view and core.active_view:get_name())))
     end
 
@@ -122,8 +122,8 @@ application.add_thread(function()
     -- the cursor sat on hunk 2, which is gone: it must not land on whatever
     -- line now has that index (a second Discard would act on it unasked)
     F.await(function() local dd = tv.diffs[t.id]; return dd and not dd.loading and not text(dd.lines):find('X19', 1, true) end, 'diff without hunk 2')
-    assert(tv.cursor[t.id] == nil, 'the discarded hunk\'s cursor is dropped, not moved to line '
-      .. tostring(tv.cursor[t.id]) .. ' (' .. tostring(tv.cursor[t.id] and tv.diffs[t.id].lines[tv.cursor[t.id]].text) .. ')')
+    assert(tv.diff_at[t.id] == nil, 'the discarded hunk\'s cursor is dropped, not moved to line '
+      .. tostring(tv.diff_at[t.id]) .. ' (' .. tostring(tv.diff_at[t.id] and tv.diffs[t.id].lines[tv.diff_at[t.id]].text) .. ')')
     -- edited between Discard and Yes: the hunk that was shown is not there any
     -- more, so nothing is discarded (BMUX-298)
     local was = F.read(t.cwd .. '/big.txt')
