@@ -111,6 +111,14 @@ jail. The temp dirs are `$TMPDIR`, `/tmp` and, on macOS, the per-user temp and
 cache dirs compilers keep their caches in. `BOGGART_SANDBOX_WRITE` adds more
 (`:`-separated).
 
+Hooks that a project keeps in its own files are not held back in this way. When
+`core.hooksPath` names a folder of the work tree, or a hook runs a script or a
+test from it, a sandboxed agent can change what that hook does, and the next commit
+or push outside the sandbox runs it. That includes the commits boggart makes of a
+child agent's work, where hooks run so that they can refuse one. Look at
+changes to such files before you commit. `boggart build`, which nobody watches,
+[runs no hooks](build.md#git-hooks) on its own commits and pushes.
+
 In every mode but `off`, the credential files `perm.SECRETS` names (`.env`,
 `.ssh/`, `.aws/credentials`, `.netrc`, private keys) cannot be read or written
 on macOS. On Linux they cannot be written (they are outside the write roots
