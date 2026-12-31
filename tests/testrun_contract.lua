@@ -202,6 +202,44 @@ do
   os.remove(proj .. "/fixed")
 end
 
+-- 4b2. a project whose suites cannot all run in a sandbox says what an agent in one is held to
+do
+  os.remove(proj .. "/fixed")
+  local jail, contract = require("jail"), require("testrun.contract")
+  local real, held = jail.settings, { mode = "workspace-write", network = "deny", source = "test", ports = {}, write_roots = {} }
+  local plain = assert(io.open(proj .. "/boggart.tests.lua")):read("a")
+  local seen
+  local testrun = require("testrun")
+  local test = testrun.test
+  testrun.test = function(p, o) seen = p; jail.settings = real; return test(p, o) end
+  local function judged(rec, sandboxed)
+    if sandboxed then jail.settings = function() return held end end
+    rec.workdir, rec.testrun_opts = proj, { evidence = false }
+    local r = contract.check(rec)
+    jail.settings = real
+    return r
+  end
+  ok(judged({ id = 1 }, true).profile == "quick", "a manifest that declares no such profile keeps quick")
+  write(proj .. "/boggart.tests.lua", plain .. [[
+suite "parser" { adapter = "tap", cmd = { "sh", "-c", "echo 1..1; echo ok 1 - parser" }, labels = { "s" } }
+profile "sandboxed" { labels = { "s" } }
+]])
+  local r = judged({ id = 1 }, true)
+  ok(r.ok and r.profile == "sandboxed" and r.kind == "quick" and r.mode == "loop" and #seen.suites == 1,
+     "one that does is run by it: " .. tostring(r.reason))
+  r = judged({ id = 1, task_key = "DEMO-9" }, true)
+  ok(r.profile == "sandboxed" and r.mode == "gate", "a ticket still gets gate mode")
+  r = judged({ id = 1 }, false)
+  ok(r.profile == "quick" and not r.ok, "with no sandbox it is quick")
+  r = judged({ id = 1, verify = "testrun:quick" }, true)
+  ok(r.profile == "quick", "and so it is when the spawn named a profile")
+  write(proj .. "/boggart.tests.lua", plain .. 'suite "bad" { adapter = "tap", cmd = { "sh", "-c", "echo 1..1; echo not ok 1 - x; exit 1" }, labels = { "s" } }\nprofile "sandboxed" { labels = { "s" } }\n')
+  r = judged({ id = 1 }, true)
+  ok(not r.ok and r.reason:find("testrun quick (sandboxed): fail", 1, true), "the reason says so: " .. tostring(r.reason))
+  testrun.test = test
+  write(proj .. "/boggart.tests.lua", plain)
+end
+
 -- 4c. what a user keeps in the data directory: tools, skills and settings are
 -- data and change no verdict; code there still makes a gate inconclusive
 do

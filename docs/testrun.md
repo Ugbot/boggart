@@ -1114,6 +1114,10 @@ The declared tests run when
   that runs after a pass; or
 - by default, when the child's own checkout (`rec.testrun_root`, else its worktree) holds `boggart.tests.lua`: in
   `gate` mode when the child carries a tracker task key (`spawn{task_key=...}`), in `quick` (loop mode) otherwise.
+  Where the child's commands are sandboxed and the manifest declares a profile `sandboxed`, that is the selection, in the
+  same mode. It is for a project with suites that cannot pass inside a sandbox, because they start one of their own
+  (macOS refuses a second) or open ports: without it no child could ever finish there. `rec.testrun.profile` says which
+  was used, and what it leaves out has to be run before the work lands.
 
 `gate` and `quick` are profile names: a manifest that declares them gets that profile, one that does not gets its
 default selection in that mode. Any other name must be a declared profile. A child with no checkout of its own is

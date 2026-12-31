@@ -16,6 +16,9 @@
 --   * otherwise it runs by default when the child's checkout (rec.testrun_root,
 --     else rec.workdir) holds boggart.tests.lua: "gate" for a record with a
 --     task key (it is closing tracked work), "quick" for any other child.
+-- Where commands are sandboxed that default is the profile "sandboxed", if the
+-- project declares one: a project whose suites start sandboxes of their own, or
+-- open ports, has some that cannot pass inside one, whatever the child did.
 -- A child with no checkout of its own is not judged by default: the process
 -- directory is whatever the host was started in, and a manifest found there
 -- would test the host's project, not the child's work.
@@ -100,6 +103,18 @@ local function reason_of(kind, status, failing, reasons)
   return table.concat(parts, "; ")
 end
 
+-- The plan w is judged by, and its profile's name.
+local function plan_of(testrun, m, w)
+  if not w.explicit then
+    local held = require("jail").settings()
+    if held and held.mode ~= "off" then
+      local p, profile = testrun.plan_for(m, "sandboxed")
+      if p or not tostring(profile):find("no profile", 1, true) then return p, profile end
+    end
+  end
+  return testrun.plan_for(m, w.kind)
+end
+
 -- run(want, opts) -> verdict, info | raises
 local function run(w, opts, agent)
   local testrun = require("testrun")
@@ -107,7 +122,7 @@ local function run(w, opts, agent)
   local m, lerr, lkind = testrun.load(w.root)
   if not m then return nil, string.format("manifest (%s): %s", tostring(lkind), tostring(lerr)) end
   local mode = (w.kind == "gate") and "gate" or "loop"
-  local p, profile = testrun.plan_for(m, w.kind)
+  local p, profile = plan_of(testrun, m, w)
   if not p then return nil, tostring(profile) end
   local ro = { mode = mode, agent = agent, cache = false }
   -- Closing a task: its criteria's tests must have failed where the work began
@@ -151,7 +166,7 @@ function M.check(rec, w)
   local r = { ok = v.status == "pass", status = v.status, kind = w.kind, profile = profile, mode = mode,
               run_id = v.run_id, digest = require("testrun").digest(v, info), failing = failing }
   if not r.ok then
-    r.reason = reason_of(w.kind, v.status, failing, v.reasons) .. (v.sandbox_said and "; " .. v.sandbox_said or "")
+    r.reason = reason_of(profile == "sandboxed" and w.kind .. " (sandboxed)" or w.kind, v.status, failing, v.reasons) .. (v.sandbox_said and "; " .. v.sandbox_said or "")
   end
   return r
 end
