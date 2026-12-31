@@ -481,7 +481,9 @@ local function admission_signature(states)
     local source=s.source or {}
     local state=copy(s.state)
     local pinned=type(state)=="table" and state.tool_policy or nil
-    if type(state)=="table" then state.tool_policy=nil end
+    -- `recent` is the guard's note of the last calls (perm.lua), which every agent
+    -- under this state adds to while the call waits: no authority, so no change of it
+    if type(state)=="table" then state.tool_policy,state.recent=nil,nil end
     result[#result+1]={state=state,allow=copy(s.allow),invalid=s.invalid,blocked=s.blocked,
       policy=s.policy and require('policy').describe(s.policy),ledger=s.ledger,
       current_policy=source.policy and require('policy').describe(source.policy),

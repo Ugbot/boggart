@@ -420,6 +420,31 @@ local side_count=count
 local trying=invoke.live_context(function()tools.run('_effect',{});return floor end,floor)
 invoke.string(trying,'_effect',{})
 check(count==side_count+1,'resolver cannot perform mediated effects before admission')
+-- Two agents under one authority: what one of them calls while the other's call waits
+-- for a person is not a change of that authority (the guard against loops notes every
+-- call in the state they share), and a change of it still is.
+do
+  perm.GATED._boom=true
+  tools.register('_boom',{effect='write',run=function() return 'done' end})
+  local shared=invoke.context{state={mode='auto',tool_policy={}}}
+  local authority=invoke.live_context(function() return invoke.context{state={mode='auto',tool_policy={}}} end,shared)
+  local meanwhile
+  local function agent(approve) return invoke.context({state={mode='manual',tool_policy={}},approve=approve},authority) end
+  local waiting,other=agent(function() meanwhile() return true end),agent(function() return true end)
+  local ran=0
+  meanwhile=function()
+    ran=ran+1
+    local okc,said=coroutine.resume(coroutine.create(function() return invoke.string(other,'_boom',{other=true}) end))
+    check(okc and said=='done','the other agent calls ('..tostring(said)..')')
+  end
+  local out=invoke.string(waiting,'_boom',{})
+  check(ran==1 and out=='done','a call that was approved runs although another agent called something ('..tostring(out)..')')
+  local st={mode='auto',tool_policy={}}
+  local moving=invoke.live_context(function() return invoke.context{state=st} end,shared)
+  local held=invoke.context({state={mode='manual',tool_policy={}},approve=function() st.tool_policy._other='deny' return true end},moving)
+  check(invoke.string(held,'_boom',{}):find('policy_changed',1,true),'and one whose authority narrowed meanwhile does not')
+  perm.GATED._boom=nil
+end
 -- Decision records: only a permission refusal is a "deny". A call that was
 -- allowed and then failed (here, a raising tool) records "allow" plus its error
 -- code -- it used to be logged as a denial, so failed runs looked like
