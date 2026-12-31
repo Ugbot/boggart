@@ -23,6 +23,7 @@
 -- Everything here runs in callbacks on the one loop and nothing waits.
 local uv = require("uv")
 local json = require("json")
+local b64 = require("b64")
 
 local M = {}
 
@@ -31,6 +32,7 @@ M.MAX_FRAME = 3500000          -- longest picture sent, in base64 characters (a 
 M.MAX_PIXELS = 8500000         -- a 4K screen; a larger pane gets fewer pixels per point
 M.MAX_VIEWERS = 16             -- per session
 M.STALL_S = 30                 -- a viewer that takes nothing for this long is let go
+M.SETTLE_MS, M.SETTLE_TRIES = 50, 8 -- after a new size, until the page is seen in it
 M.LOOK_MS = 2000               -- how often a resting page looks for viewers that went away
 M.MAX_EVENTS, M.MAX_TEXT = 64, 65536 -- one input request
 M.MAX_WAITING = 512            -- input the page has not answered yet
@@ -78,7 +80,7 @@ end
 function Live:_rest()
   if self.casting then self.b:post("Page.stopScreencast") end
   self.casting, self.picture, self.unanswered = false, nil, {}
-  stop_timer(self, "retry"); stop_timer(self, "look")
+  stop_timer(self, "retry"); stop_timer(self, "look"); stop_timer(self, "settling")
 end
 
 local function drop(self, v)
@@ -137,9 +139,50 @@ function Live:_deliver()
   end
 end
 
+-- The size in pixels that a JPEG says it has.
+local function pixels(data)
+  local ok, b = pcall(b64.decode, data:sub(1, 1368))
+  local at = 3
+  while ok and b and at + 8 <= #b and b:byte(at) == 0xff do
+    local mark, len = string.unpack(">BI2", b, at + 1)
+    if mark == 0xc0 or mark == 0xc1 or mark == 0xc2 then
+      local h, w = string.unpack(">I2I2", b, at + 5)
+      return w, h
+    end
+    at = at + 2 + len
+  end
+end
+
+-- After a change of size Chrome sends the page as it was, fitted into the new
+-- window, and calls it the new size. The page as it is follows, unless nothing on
+-- it moves: then often nothing does. So for a while after the change pictures of
+-- another size are passed over, and the screencast is started again until one is
+-- right. Once in any case: a page that only changed its scale fits exactly.
+function Live:_settle(tries)
+  stop_timer(self, "settling")
+  self.fits = false
+  self.settling = uv.new_timer()
+  self.settling:unref()
+  self.settling:start(M.SETTLE_MS * (tries + 1), 0, function()
+    stop_timer(self, "settling")
+    if not self.casting or tries > 0 and self.fits then return end
+    if tries < M.SETTLE_TRIES then self:_settle(tries + 1) end -- or take what comes
+    self:_recast()
+  end)
+end
+
 -- Page.screencastFrame
 function Live:frame(p)
   if not self.casting or type(p.data) ~= "string" then return end
+  if self.settling then
+    local w, h = pixels(p.data)
+    local s = self.b.size
+    if w and (math.abs(w - s.width * s.scale) > 2 or math.abs(h - s.height * s.scale) > 2) then
+      self.b:post("Page.screencastFrameAck", { sessionId = p.sessionId })
+      return
+    end
+    self.fits = true
+  end
   self.unanswered[#self.unanswered + 1] = p.sessionId
   if #p.data > M.MAX_FRAME then
     if M.QUALITY[self.level + 1] then self.level = self.level + 1; self:_recast(); return end
@@ -185,6 +228,7 @@ function Live:_size(s)
   end
   if not ok then return nil, err end
   b.size = s
+  self:_settle(0)
   if self.level > 1 then self.level = 1; if self.casting then self:_recast() end end
   return true
 end

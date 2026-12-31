@@ -48,11 +48,10 @@ application.add_thread(function()
   end
   local ok,err=xpcall(function()
     -- ---- the picture decoder ----
-    local f=assert(io.open('tests/fixtures/browser_fake_cdp.lua'));local source=f:read('a');f:close()
-    local jpeg={};for part in source:match('local JPEG = (.-)\nlocal RED'):gmatch('"([^"]*)"')do jpeg[#jpeg+1]=part end
-    jpeg=table.concat(jpeg)..source:match('RED, BLUE = "([^"]+)"')
+    local jpeg=dofile('tests/fixtures/jpeg.lua')(40,24,'red')
     local function decode(data,b64)local job=renderer.image_decode(data,b64);await(function()return job:done()end,'a decoded picture');return job:result()end
-    local image=assert(decode(jpeg,true));local w,h=image:size();assert(w==16 and h==16)
+    local image=assert(decode(require('b64').encode(jpeg),true));local w,h=image:size();assert(w==40 and h==24)
+    image:close();image=assert(decode(jpeg))
     image:close();image:close();assert(image:size()==nil,'a closed picture is gone')
     assert(not pcall(renderer.image_decode,'',true))
     for _,bad in ipairs{'not base64 !!','AAAA'}do local img,why=decode(bad,true);assert(img==nil and type(why)=='string')end
@@ -60,7 +59,7 @@ application.add_thread(function()
     -- ---- a serve, its page and a layout that shows it ----
     assert(uv.fs_mkdir(dir..'/home',448));local socket,chrome=dir..'/sock',dir..'/fakechrome'
     local exe=require('core.agentlauncher').boggart_command()
-    f=assert(io.open(chrome,'w'))
+    local f=assert(io.open(chrome,'w'))
     f:write('#!/bin/sh\nexec '..q(exe)..' --eval '..q(uv.cwd()..'/tests/fixtures/browser_fake_cdp.lua')..'\n');f:close()
     assert(uv.fs_chmod(chrome,493))
     daemon=proc.start('exec env HOME='..q(dir..'/home')..' BOGGART_HOME='..q(dir..'/home/.boggart')..' BOGGART_BROWSER='..q(chrome)
@@ -117,7 +116,11 @@ application.add_thread(function()
     local was=view.frame.seq;eval('change(1)')
     await(function()return view.frame.seq>was end,'the change')
     tick();local now=pixel()(r.x+r.w/2,r.y+r.h/2);assert(now=='red'or now=='blue')
-    for _=1,20 do tick()end
+    local calm=eval('seen()').casts -- asked again for a while after its new size
+    await(function()
+      local t=system.get_time();while system.get_time()<t+.5 do tick()end
+      was=calm;calm=eval('seen()').casts;return calm==was
+    end,'a page that has settled')
     was=view.frame.seq;local made=eval('seen()').sent
     for _=1,60 do tick()end
     assert(view.frame.seq==was and eval('seen()').sent==made,'a page at rest makes no pictures')

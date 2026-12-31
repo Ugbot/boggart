@@ -180,7 +180,8 @@ local ok,failure=xpcall(function()
   await(function()return #a.frames>n end,'a picture of the change')
   assert(a.frames[#a.frames].seq>a.frames[1].seq)
   -- at rest: nothing more is made
-  await(function()return c.eval('seen()').waiting==false end)
+  -- (once it has been asked again after its new size)
+  await(function()local v=c.eval('seen()');return v.casts==2 and v.waiting==false end)
   local sent,got=c.eval('seen()').sent,#a.frames
   for _=1,20 do c.post('/browser/p/info')end
   assert(c.eval('seen()').sent==sent and #a.frames==got,'a page at rest makes no pictures')
@@ -207,6 +208,24 @@ local ok,failure=xpcall(function()
   assert(b.last.width==400 and a.last.height==300)
   r,s=c.input{kind='size',value={width=800,height=500,scale=2}};assert(s==200)
   await(function()return b.last.width==800 and a.last.width==800 end,'the last to ask sets it')
+
+  -- Nothing on the page moves, so Chrome sends it as it was, fitted into the new
+  -- window, and leaves it at that. It is asked again, and the old one is not shown.
+  local function real(m)
+    local jpeg=require('b64').decode(m.data);local h,w=string.unpack('>I2I2',jpeg,jpeg:find('\xff\xc0',1,true)+5);return w..'x'..h
+  end
+  await(function()return real(b.last)=='1600x1000'end,'a picture of the new size')
+  c.eval('still(3)');n=#b.frames
+  r,s=c.input{kind='size',value={width=700,height=500,scale=2}};assert(s==200)
+  await(function()return b.last.width==700 end,'the page in its new size')
+  for i=n+1,#b.frames do local m=b.frames[i];assert(real(m)==(m.width==700 and'1400x1000'or'1600x1000'),real(m)..' said to be '..m.width)end
+  r,s=c.input{kind='size',value={width=800,height=500,scale=2}};assert(s==200)
+  await(function()return b.last.width==800 and real(b.last)=='1600x1000'end)
+  -- one that never gets there is shown as it is, and asked for no more
+  c.eval('still(99)');r,s=c.input{kind='size',value={width=900,height=500,scale=2}};assert(s==200)
+  await(function()return b.last.width==900 end,'what there is');assert(real(b.last)=='1600x1000')
+  c.eval('still(0)');r,s=c.input{kind='size',value={width=800,height=500,scale=2}};assert(s==200)
+  await(function()return b.last.width==800 and a.last.width==800 and real(b.last)=='1600x1000'end)
 
   -- one viewer goes: the other is not disturbed. Both go: the pictures stop, the size stays
   a.request:cancel();n=#b.frames;c.eval('change(1)')

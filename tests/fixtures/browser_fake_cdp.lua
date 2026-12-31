@@ -23,20 +23,20 @@ end
 -- their way, and what had to wait is lost.
 local OLD = os.getenv("FAKE_BROWSER_OLD") == "1"
 local cast, changes, casts, metrics = nil, 0, 0, {}
--- real pictures (16 x 16 JPEGs), red and blue in turn, so a reader that draws them
--- can tell one from the next; what follows the end mark is filler, to make one as
--- large as a test needs
-local JPEG = "/9j/wAARCAAQABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2Jygg"
-  .. "kKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo"
-  .. "6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGR"
-  .. "omJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3"
-  .. "+Pn6/9sAQwAEBAQEBAQGBAQGCQYGBgkMCQkJCQwPDAwMDAwPEg8PDw8PDxISEhISEhISFRUVFRUVGRkZGRkcHBwcHBwcHBwc/9sAQwEEBQUHBwcMBwcMHRQQFB0dHR0dHR0dHR0dHR0dHR0dHR0dHR"
-  .. "0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0dHR0d/90ABAAB/9oADAMBAAIRAxEAPwDy"
-local RED, BLUE = "+iiiviT+oD//2QAA", "Oiiiv6GPgz//2QAA"
+-- real pictures, as large as the window, red and blue in turn, so a reader that
+-- draws them can tell one from the next; what follows the end mark is filler, to
+-- make one as large as a test needs
+local jpeg = dofile((debug.getinfo(1, "S").source:match("^@(.*/)") or "tests/fixtures/") .. "jpeg.lua")
+local b64, made = require("b64"), {}
+-- What is drawn takes a new window size at once, but with still(n) not before the
+-- n-th screencast after it, as with a page on which nothing moves.
+local window, drawn, still = { 756, 469 }, { 756, 469 }, 0
 local filler, held_answers = 0, nil
 local function picture()
   cast.sent, cast.out = cast.sent + 1, cast.out + 1
-  local data = JPEG .. (cast.sent % 2 == 1 and RED or BLUE) .. ("A"):rep(filler * (cast.quality or 80) // 80 // 4 * 4)
+  local id = drawn[1] .. "x" .. drawn[2] .. (cast.sent % 2)
+  made[id] = made[id] or b64.encode(jpeg(drawn[1], drawn[2], cast.sent % 2 == 1 and "red" or "blue"))
+  local data = made[id] .. ("A"):rep(filler * (cast.quality or 80) // 80 // 4 * 4)
   send{ method = "Page.screencastFrame", sessionId = "S1", params = { sessionId = cast.sent, data = data,
     metadata = { deviceWidth = metrics.width or 756, deviceHeight = metrics.height or 469, timestamp = changes } } }
 end
@@ -52,6 +52,8 @@ local LIVE = {
   ["Page.startScreencast"] = function(p)
     if cast then return nil, "Screencast is already active" end
     casts = casts + 1
+    if still > 0 then still = still - 1 end
+    if still == 0 then drawn = window end
     cast = { sent = casts * 1000, out = 0, most = not OLD and p.maxFramesInFlight or 3, last = not OLD and p.sendLastFrame, quality = p.quality }
     return {}, picture
   end,
@@ -63,7 +65,12 @@ local LIVE = {
     end
     return {}
   end,
-  ["Emulation.setDeviceMetricsOverride"] = function(p) metrics = p; return {}, changed end,
+  ["Emulation.setDeviceMetricsOverride"] = function(p)
+    metrics = p
+    if not p.dontSetVisibleSize then window = { p.width, p.height } end
+    if still == 0 then drawn = window end
+    return {}, changed
+  end,
   ["Input.dispatchKeyEvent"] = function() return {}, changed end,
   -- a refusal that repeats what was typed, as a browser's might
   ["Input.insertText"] = function(p)
@@ -79,10 +86,11 @@ local LIVE = {
     end
   end,
 }
--- an eval of change(n), fill(bytes), ask(message) or seen() drives it
+-- an eval of change(n), fill(bytes), still(n), ask(message) or seen() drives it
 local EVAL = {
   ["^change%((%d+)%)$"] = function(n) for _ = 1, tonumber(n) do changed() end; return n end,
   ["^fill%((%d+)%)$"] = function(n) filler = tonumber(n); changed(); return n end,
+  ["^still%((%d+)%)$"] = function(n) still = tonumber(n); return still end,
   ["^ask%((.*)%)$"] = function(message)
     held_answers = {}
     send{ method = "Page.javascriptDialogOpening", sessionId = "S1", params = { type = "confirm", message = message, defaultPrompt = "" } }
