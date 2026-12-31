@@ -193,6 +193,17 @@ local result_ok, err = xpcall(function()
     eq(sh("git -C " .. q(t.cwd) .. " log -1 --format=%s"), "Update bye.txt", "the fallback names the file")
     local _, ncode = T.commit(t.id, nil)
     eq(ncode, "conflict", "nothing to commit, with or without a message")
+    -- names git would write in its own quoting: accents, a renamed file, a long one
+    do local f = assert(io.open(t.cwd .. "/r\u{e9}sum\u{e9} de l'\u{e9}t\u{e9}.txt", "w")); f:write("bonjour\n"); f:close() end
+    assert(select(2, sh("git -C " .. q(t.cwd) .. " mv hello.txt '\u{e7}a va.txt'")) == 0)
+    eq(TMSG.fallback_commit(t.cwd), "Update \u{e7}a va.txt, r\u{e9}sum\u{e9} de l'\u{e9}t\u{e9}.txt", "names are written as they are")
+    TMSG.chat_impl = function(_, user) seen = { user = user }; return "Say it in French" end
+    assert(TMSG.commit_message(t.cwd))
+    ok(seen.user:find("NEW FILES:\nr\u{e9}sum\u{e9} de l'\u{e9}t\u{e9}.txt", 1, true) and seen.user:find("+bonjour", 1, true),
+      "the model sees a new file whose name is not ASCII")
+    ok(seen.user:find("b/\u{e7}a va.txt", 1, true) and not seen.user:find("\\303", 1, true), "and no quoted names")
+    eq(TMSG.subject(("\u{e9}"):rep(60)), ("\u{e9}"):rep(36), "a subject is not cut inside a letter")
+    assert(T.commit(t.id, "Say it in French"))
     R.utility = real_utility
     TMSG.chat_impl = function() error("no model in this test") end
   end

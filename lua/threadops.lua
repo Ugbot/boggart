@@ -965,7 +965,7 @@ local function in_the_way(cwd, tree, dest, only)
     end
   end
   for i = 1, #dirs, 200 do
-    local largs = { "ls-files", "-o", "-i", "--exclude-standard", "--", table.unpack(dirs, i, math.min(i + 199, #dirs)) }
+    local largs = { "-c", "core.quotePath=false", "ls-files", "-o", "-i", "--exclude-standard", "--", table.unpack(dirs, i, math.min(i + 199, #dirs)) }
     local found, ferr = rgit(cwd, largs)
     if not found then return nil, "listing the ignored files failed: " .. tostring(ferr) end
     if found ~= "" then return nil, "ignored files are in the way: " .. found:sub(1, 500):gsub("\n", ", "), "conflict" end

@@ -75,7 +75,7 @@ function M.subject(line)
   line = line:gsub("^#+%s*", ""):gsub("^[`\"']+", ""):gsub("[`\"']+$", "")
   line = line:gsub("%s+", " ")
   if #line > M.SUBJECT_MAX then
-    local cut = line:sub(1, M.SUBJECT_MAX)
+    local cut = line:sub(1, (utf8.offset(line, 0, M.SUBJECT_MAX + 1) or M.SUBJECT_MAX + 1) - 1)
     local at = cut:match("^.*()%s")
     line = (at and at > M.SUBJECT_MAX / 2) and cut:sub(1, at - 1) or cut
   end
@@ -97,16 +97,22 @@ local function split(text)
 end
 M._split = split
 
+-- Names as they are: without these git writes one that is not ASCII as "\303\251".
+local PLAIN = { "-c", "core.quotePath=false" }
+
 -- the worktree's pending change: names (untracked included), stat and patch
 local function pending(cwd)
-  local names = {}
-  local st = git(cwd, { "status", "--porcelain", "--untracked-files=all" }) or ""
-  for line in st:gmatch("[^\n]+") do
-    local p = line:sub(4):gsub("^.* %-> ", "")
-    if p ~= "" then names[#names + 1] = p end
+  local names, from = {}, false
+  local st = git(cwd, { "status", "--porcelain", "-z", "--untracked-files=all" }) or ""
+  for rec in st:gmatch("[^%z]+") do
+    if from then from = false      -- the old name of the rename before it
+    else
+      names[#names + 1] = rec:sub(4)
+      from = rec:sub(1, 2):find("[RC]") ~= nil
+    end
   end
-  local stat = git(cwd, { "diff", "HEAD", "--stat" }) or ""
-  local patch = git(cwd, { "diff", "HEAD" }) or ""
+  local stat = git(cwd, { PLAIN[1], PLAIN[2], "diff", "HEAD", "--stat" }) or ""
+  local patch = git(cwd, { PLAIN[1], PLAIN[2], "diff", "HEAD" }) or ""
   return names, stat, patch
 end
 
@@ -139,8 +145,8 @@ function M.commit_message(cwd)
   -- new files are not in `git diff HEAD`: their first lines, as added lines,
   -- so the model sees what they are and not only their names
   local untracked = {}
-  local st = git(cwd, { "ls-files", "--others", "--exclude-standard" }) or ""
-  for n in st:gmatch("[^\n]+") do
+  local st = git(cwd, { "ls-files", "-z", "--others", "--exclude-standard" }) or ""
+  for n in st:gmatch("[^%z]+") do
     untracked[#untracked + 1] = n
     if #untracked <= 20 and #patch < M.PATCH_MAX then
       local f = io.open(cwd .. "/" .. n, "rb")
