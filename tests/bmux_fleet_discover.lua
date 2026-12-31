@@ -66,11 +66,11 @@ local ok,why=xpcall(function()
   assert(control.fleet.registry.agents[id].state=='exited')
 
   -- an interactive shell pane: claude started by hand, then ended
-  local shell=assert(T:open{cmd='/bin/sh',args={'-i'},cwd=dir})
+  -- a shell drops what is typed before its first prompt, and macOS's says
+  -- something else first: so the prompt has a name of its own
+  local shell=assert(T:open{cmd='/bin/sh',args={'-i'},cwd=dir,env={'PS1=READY$ '}})
   local sentry=assert(T:find(shell.id,shell.generation))
-  -- a shell drops what is typed before its first prompt
-  await(function()return sentry.term:process_state().bytes_read>0 end,'the shell shows a prompt')
-  uv.sleep(200);uv.run('nowait')
+  await(function()return table.concat(sentry.term:plain_tail()):find('READY$',1,true)end,'the shell shows its prompt')
   control.panes:sweep()
   local before=#rows('claude')
   assert(T:write(shell.id,shell.generation,"'"..bin.."/claude' 30\n"))
