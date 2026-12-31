@@ -1163,6 +1163,14 @@ static void transcribe_thread(void *arg) {
 
 void boggart_voice_shutdown(void);
 
+/* End a recording: no more audio, the thread's last pass, the device closed. */
+static void voice_wind_down(void) {
+  capture_halt(&G);
+  G.running = 0;                    /* the thread finishes with a final pass */
+  if (G.thread_up) { uv_thread_join(&G.thread); G.thread_up = 0; }
+  capture_close(&G);
+}
+
 /* The audio context devices are listed and opened through. */
 static const char *voice_context(void) {
   if (G.mactx_up) return NULL;
@@ -1286,6 +1294,9 @@ static int l_start(lua_State *L) {
   }
 #ifdef BOGGART_VOICE
   if (G.running) { lua_pushnil(L); lua_pushstring(L, "already listening"); return 2; }
+  /* a recogniser that ended itself at a pause, with nobody calling stop, still
+   * has its thread and its open device */
+  if (G.thread_up) voice_wind_down();
 
   /* input device: opts.device, else $BOGGART_VOICE_DEVICE, else the system
    * default. Resolved before anything is loaded, so a wrong name fails fast
@@ -1494,10 +1505,7 @@ static int l_stop(lua_State *L) {
 #ifdef BOGGART_VOICE
   if (!G.running && !G.thread_up) { lua_pushnil(L); return 1; }
 
-  capture_halt(&G);
-  G.running = 0;                    /* the thread finishes with a final pass */
-  if (G.thread_up) { uv_thread_join(&G.thread); G.thread_up = 0; }
-  capture_close(&G);
+  voice_wind_down();
 
   /* The final supersedes any last partial still queued. A queued notice is
    * dropped with them; stop() returns the loss in its second value instead. */
@@ -1583,12 +1591,7 @@ static const luaL_Reg voice_lib[] = {
  * no-op when built without voice. */
 void boggart_voice_shutdown(void) {
 #ifdef BOGGART_VOICE
-  if (G.running || G.thread_up) {
-    capture_halt(&G);
-    G.running = 0;
-    if (G.thread_up) { uv_thread_join(&G.thread); G.thread_up = 0; }
-    capture_close(&G);
-  }
+  if (G.running || G.thread_up) voice_wind_down();
   if (G.ctx) { whisper_free(G.ctx); G.ctx = NULL; }
   if (G.mactx_up) { ma_context_uninit(&G.mactx); G.mactx_up = 0; }
   vchunk_reset(&G.chunk);
