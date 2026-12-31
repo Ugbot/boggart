@@ -8,7 +8,9 @@
 -- is for a check that builds in /tmp; then a shared folder the system keeps for
 -- everybody serves, never the user's home. -> the folder (made, by its real
 -- path; the test removes it), or nil and why there is none.
-return function(name)
+-- below: the length of the longest path of a socket in it, for a test that opens
+-- one: a deep build tree has no room for that (104 bytes on macOS).
+return function(name, below)
   local uv, jail = require("uv"), require("jail")
   local tried = {}
   for _, dir in ipairs({ os.getenv("BOGGART_HOME") or sys.cwd(), "/Users/Shared",
@@ -17,7 +19,7 @@ return function(name)
     if dir == os.getenv("BOGGART_HOME") and not real and sys.mkdir_p(dir) then real = uv.fs_realpath(dir) end
     if real and not jail.in_temp(real) then
       local base = string.format("%s/boggart-%s-%d", real, name, sys.pid())
-      if sys.mkdir_p(base) and sys.stat(base) == "dir" then return base end
+      if (not below or #base + below < 104) and sys.mkdir_p(base) and sys.stat(base) == "dir" then return base end
     end
     tried[#tried + 1] = dir ~= "" and dir or nil
   end

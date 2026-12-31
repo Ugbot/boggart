@@ -29,7 +29,7 @@ local function ck(ok, msg)
 end
 local function oneline(s) return (tostring(s or ""):gsub("\n", " | "):sub(1, 300)) end
 
-local base, nowhere = dofile("tests/jail_fixture.lua")("jail")
+local base, nowhere = dofile("tests/jail_fixture.lua")("jail", #"/outside/s")
 if nowhere then
   io.write("jail_macos: skipped (", nowhere, ")\n")
   os.exit(77)
