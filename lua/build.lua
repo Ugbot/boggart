@@ -90,6 +90,8 @@ options:
                       (default 1: one agent does it all)
   --workers-budget USD  stop the build when they have spent this much, estimated
   --workers-timeout S   stop the build when they are not done after S seconds
+  --hooks             run the repository's git hooks on the build's commits and
+                      pushes; they run outside the sandbox (default: not run)
   --sandbox MODE      what the agent's commands and CMD may write: workspace-write
                       (the worktree and the temp dirs; the default where the OS
                       has a jail), read-only or off
@@ -147,6 +149,7 @@ function M.parse(args)
     elseif a == "--json" then o.json = true
     elseif a == "--no-watch" then o.no_watch = true
     elseif a == "--no-plan" then o.no_plan = true
+    elseif a == "--hooks" then o.hooks = true
     elseif a == "--verify" then o.verify, err = value(a)
     elseif a == "--base" then o.base, err = value(a)
     elseif a == "--remote" then o.remote, err = value(a)
@@ -397,6 +400,17 @@ local function hooks_off()
   end
 end
 
+-- without_hooks(on, fn, ...) -> what fn gives: a commit or a push of the build's
+-- own, with the repository's hooks only when the operator asked for them (on).
+local function without_hooks(on, fn, ...)
+  if on then return fn(...) end
+  local back = hooks_off()
+  local r = table.pack(pcall(fn, ...))
+  back()
+  if not r[1] then error(r[2], 0) end
+  return table.unpack(r, 2, r.n)
+end
+
 -- The turn that gives the build's own agent what the workers left: merged is
 -- laid in its worktree already, v is the verify that failed on it, if one ran.
 local function handover_prompt(split, v)
@@ -556,7 +570,7 @@ function M.build(o)
     if (git(row.cwd, { "status", "--porcelain" }) or "") == "" then
       return nil, "commit", "the agent changed nothing"
     end
-    local sha, cerr = runjob.commit(row, { task_id = ctx.task_id,
+    local sha, cerr = without_hooks(o.hooks, runjob.commit, row, { task_id = ctx.task_id,
       message = (round == 0 and "build: " or kind == "review" and "build: answer review on "
         or "build: fix CI for ") .. "#" .. n .. " " .. issue.title,
       body = round == 0 and ("Fixes #" .. n) or nil })
@@ -675,7 +689,10 @@ function M.build(o)
       if lerr then return nil, "commit", "the merged work could not be taken over: " .. lerr end
     end
     if not W.met then return nil, nil, nil, handover_prompt(split, last) end
+    -- the build's own commit, for which --hooks counts; the clearing up after it is not
+    hooks_on()
     local sha, cstage, cwhy = commit(0, "issue")
+    hooks_on = hooks_off()
     if not sha then return nil, cstage, cwhy end
     local got, want = git(row.cwd, { "rev-parse", sha .. "^{tree}" }), git(row.cwd, { "rev-parse", at .. "^{tree}" })
     if not got or got ~= want then return nil, "commit", "what was committed is not the tree that was verified" end
@@ -706,7 +723,7 @@ function M.build(o)
 
   -- 7-8: push, then the PR
   local function push(round)
-    local p, perr = require("ship").push({ cwd = row.cwd, remote = o.remote, branch = row.branch,
+    local p, perr = without_hooks(o.hooks, require("ship").push, { cwd = row.cwd, remote = o.remote, branch = row.branch,
       thread_id = row.id, tag = "build" })
     if not p then return nil, perr end
     J:record("push", { round = round, remote = o.remote, branch = row.branch, sha = p.pushed_sha })

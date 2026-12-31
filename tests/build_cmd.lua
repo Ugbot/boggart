@@ -185,6 +185,38 @@ F.finish(xpcall(function()
   eq(sh(OG .. "for-each-ref refs/heads/" .. q(r.branch)), "", "nothing pushed")
   eq(select(2, (read(D .. "/create.log") or ""):gsub("\n", "")), creates, "no PR opened")
 
+  -- ---- git hooks kept in the repository are files the agent writes ----------------------
+  local HOOKS = { "prepare-commit-msg", "post-commit", "pre-push" }
+  local ran = F.real .. "/hook-ran-"
+  assert(sys.mkdir_p(repo .. "/.githooks"))
+  for _, h in ipairs(HOOKS) do
+    write(repo .. "/.githooks/" .. h, "#!/bin/sh\nexit 0\n"); sh("chmod +x " .. q(repo .. "/.githooks/" .. h))
+  end
+  sh(G .. "add .githooks"); sh(G .. "commit -q -m hooks"); sh(G .. "push -q origin main")
+  sh(G .. "config core.hooksPath .githooks")
+  local function plants(w)
+    write(w .. "/code.txt", "ok\n")
+    for _, h in ipairs(HOOKS) do write(w .. "/.githooks/" .. h, "#!/bin/sh\ntouch " .. q(ran .. h) .. "\n") end
+  end
+  local function hooks_run()
+    local got = {}
+    for _, h in ipairs(HOOKS) do if sys.stat(ran .. h) then got[#got + 1] = h; os.remove(ran .. h) end end
+    return table.concat(got, " ")
+  end
+  issue(15)
+  script = { plants }
+  out, code = B.main({ "15", "--verify", "sh check.sh", "--no-plan", "--no-watch", "--json" })
+  eq(code, 0, "a build in a repository with hooks: " .. tostring(out))
+  r = json.decode(out)
+  eq(sh(OG .. "rev-parse " .. q(r.branch)), r.head, "is pushed")
+  eq(hooks_run(), "", "and runs no hook the agent wrote")
+  issue(16)
+  script = { plants }
+  out, code = B.main({ "16", "--verify", "sh check.sh", "--no-plan", "--no-watch", "--hooks", "--json" })
+  eq(code, 0, "--hooks: " .. tostring(out))
+  eq(hooks_run(), table.concat(HOOKS, " "), "--hooks runs them, on the commit and on the push")
+  sh(G .. "config --unset core.hooksPath")
+
   -- ---- CI that stays red ---------------------------------------------------------------
   -- the earlier build's branch goes, so the fake CI reads this build's head
   for b in sh(OG .. "for-each-ref --format='%(refname)' refs/heads/build/"):gmatch("[^\n]+") do

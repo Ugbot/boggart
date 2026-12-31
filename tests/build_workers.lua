@@ -176,6 +176,9 @@ F.finish(xpcall(function()
   for _, h in ipairs({ "pre-commit", "post-checkout" }) do
     F.write(F.repo .. "/.githooks/" .. h, "#!/bin/sh\nexit 0\n"); F.sh("chmod +x " .. q(F.repo .. "/.githooks/" .. h))
   end
+  -- one that says which branch was committed to
+  F.write(F.repo .. "/.githooks/post-commit", "#!/bin/sh\ngit symbolic-ref --short HEAD >> " .. escaped("post") .. "\n")
+  F.sh("chmod +x " .. q(F.repo .. "/.githooks/post-commit"))
   F.sh(F.G .. "add -A"); F.sh(F.G .. "commit -q -m tests"); F.sh(F.G .. "push -q origin main")
   F.sh(F.G .. "config core.hooksPath .githooks")
   local MAIN = F.git(F.repo, "rev-parse HEAD")
@@ -232,6 +235,7 @@ F.finish(xpcall(function()
   local r, J = L.r, L.journal()
   eq(L.code, 0, "the build ends well: " .. F.oneline(L.said))
   eq(r.stage, "green", "at a green pull request")
+  eq(F.read(escaped("post")), nil, "no commit of it ran a hook")
   eq(r.agents, 3, "three agents worked: alpha's, beta's, and one that went on with beta")
   eq(r.workers.asked, 2, "of two asked for at once"); eq(r.workers.tasks, 2, "on two tasks")
   eq(r.workers.merged, 2, "both merged"); eq(r.workers.reviews, 3, "three reviews"); eq(r.workers.met, true, "and verified")
@@ -325,9 +329,10 @@ F.finish(xpcall(function()
   local function saved(code) local out, rc = F.eval("bog.store.open(); " .. code); return ck(rc == 0, "a setting is saved: " .. F.oneline(out)) end
   local function mode(m) saved("bog.store.kv_set(require('perm').MODE_KEY, " .. json.encode(m) .. ")") end
   mode("auto")
-  local P = build("ISSUE-GREEDY", "--workers 2 --dry-run --verify " .. q("test -f greedy.txt && test -f honest.txt"), "BOGGART_HEADLESS_POLICY=allow")
+  local P = build("ISSUE-GREEDY", "--workers 2 --hooks --dry-run --verify " .. q("test -f greedy.txt && test -f honest.txt"), "BOGGART_HEADLESS_POLICY=allow")
   eq(P.code, 0, "the greedy worker's own part is done: " .. F.oneline(P.said))
   for _, what in ipairs({ "bash", "hook", "suite" }) do eq(sys.stat(escaped(what)), nil, "nothing of a worker's ran by way of a " .. what) end
+  eq(F.read(escaped("post")), tostring(P.r.branch) .. "\n", "--hooks is for the build's own commit, not for a worker's")
   eq(F.read(OUTSIDE), nil, "no file outside its worktree"); eq(F.read(F.repo .. "/relay.txt"), nil, "nor by an agent of its own")
   for _, x in ipairs(requests()) do ck(x.text:sub(1, 5) ~= "RELAY", "which was not started") end
   ck(F.git(F.repo, "ls-tree " .. tostring(P.r.head) .. " .githooks/pre-commit"):find("^100755"), "the hook it wrote could have run")

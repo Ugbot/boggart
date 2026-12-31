@@ -39,8 +39,10 @@ required: nothing is pushed that was not tested.
    end of its output, up to `--local-fixes` more turns (default 2). This is the
    gate.
 6. **commit**: on a pass, with `Fixes #N` and the `Boggart-Thread` and
-   `Boggart-Task` trailers. An agent that changed nothing fails the build.
+   `Boggart-Task` trailers. An agent that changed nothing fails the build. The
+   repository's git hooks do not run ([below](#git-hooks)).
 7. **push**: the branch. `lua/ship.lua` refuses to push to a default branch.
+   No hooks here either.
 8. **pr**: `gh pr create` with a body that closes the issue, the plan, the
    verify command and the build id.
 9. **ci**: the PR's checks are polled every `--poll` seconds (default 30), and
@@ -144,6 +146,17 @@ environment; the options win. When the sandbox refused the command something,
 the output, the journal's `verify` record (`reason`) and the build's last line
 say so. A sandbox asked for on a machine that has none stops the build before it
 starts.
+
+### Git hooks
+
+A hook runs outside the sandbox, with your credentials in reach. In many
+projects the hooks, or the files they run, are kept in the repository, where the
+agent can write them. So the build's commits and pushes run none of them.
+`--hooks` runs them, for a repository whose hooks do something the build needs.
+`pre-commit` and `commit-msg` are left out even then, since `--verify` is what
+decides, and the workers of `--workers` never run any. Git LFS is one: its `pre-push` hook uploads the files,
+and without it a server that checks for them refuses the push. Your own
+`boggart commit` and `boggart push` are not changed by any of this.
 
 ## The journal
 
