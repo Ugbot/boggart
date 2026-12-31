@@ -214,14 +214,26 @@ function M.claude_json_path(h)
   return (h or home()) .. "/.claude.json"
 end
 
+-- The directories git looks no higher than (GIT_CEILING_DIRECTORIES), as a set.
+local function ceilings()
+  local env, out = os.getenv("GIT_CEILING_DIRECTORIES"), {}
+  if not env or env == "" then return out end
+  for c in env:gmatch(package.config:sub(1, 1) == "\\" and "[^;]+" or "[^:]+") do
+    local dir = #c > 1 and c:gsub("/+$", "") or c
+    out[dir] = true
+    out[require("uv").fs_realpath(dir) or dir] = true
+  end
+  return out
+end
+
 -- The project root a process or a turn is in: the git top level above `dir`
 -- (a worktree is its own top level), else `dir` itself.
 function M.root_of(dir)
   if type(dir) ~= "string" or dir == "" then return nil end
   local d = dir:gsub("/+$", "")
   if d == "" then d = "/" end
-  local probe = d
-  while probe and probe ~= "" do
+  local probe, stop = d, ceilings()
+  while probe and probe ~= "" and (probe == d or not stop[probe]) do
     local st = sys and sys.stat and sys.stat(probe .. "/.git")
     if st == "dir" or st == "file" then return probe end
     local parent = probe:match("^(.*)/[^/]*$")

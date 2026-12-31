@@ -299,6 +299,16 @@ require("util").write_file(kept .. "/old_tool.lua", T.render_tool_file("old_tool
 eq(at(tree2, T.run, "old_tool", {}), "OLD", "a worktree with saved tools of its own goes on with them")
 eq(at(tree2, T.repo_root), tree2, "and files there")
 
+-- git can be told to look no higher than a directory
+local env = os.getenv("GIT_CEILING_DIRECTORIES")
+require("uv").os_setenv("GIT_CEILING_DIRECTORIES", "/nowhere:" .. other)
+T.forget_project()
+eq(at(other .. "/sub", T.project_root), other .. "/sub", "and a repository above that is not the caller's")
+eq(at(other, T.project_root), other, "though the directory itself is looked at")
+if env then require("uv").os_setenv("GIT_CEILING_DIRECTORIES", env)
+else require("uv").os_unsetenv("GIT_CEILING_DIRECTORIES") end
+T.forget_project()
+
 -- a named project: its first root is the project, for each checkout of its roots
 local P = require("project")
 assert(P.create("pair", { root, other }))
