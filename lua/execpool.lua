@@ -42,7 +42,7 @@
 --     one call of a tool's body, under a slot. limit_ms: how long it may go
 --     without answering before its worker is killed (code "timeout").
 --   M.stats() -> { live, idle, busy, spawned, killed, max, cpu = { slots, busy, waiting } }
---   M.shutdown()  close every worker (they exit on EOF)
+--   M.shutdown()  close every worker (an idle one exits on EOF, others are killed)
 local wire = require("execwire")
 local M = {}
 
@@ -404,12 +404,15 @@ function M.pids()
   return out
 end
 
--- Close every worker: idle ones exit on EOF, busy ones are killed.
+-- Close every worker: idle ones exit on EOF, busy ones are killed. So is one
+-- that is still starting: it reads its stdin only when it is ready, and until
+-- then it would go on setting itself up, in the user's data folder too, after
+-- this process has gone.
 function M.shutdown()
   local snap = {}
   for _, w in ipairs(workers) do snap[#snap + 1] = w end
   for _, w in ipairs(snap) do
-    if w.state == "busy" then kill(w, "shutdown")
+    if w.state ~= "idle" then kill(w, "shutdown")
     else
       w.dead = "closed"
       drop(w)

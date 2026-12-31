@@ -1057,11 +1057,11 @@ function M.install(C, contexts)
   end, "stop a running code-mode run; one that had ended is left as it was (cancelled: false)")
 end
 
--- Stop every running run (the server is going away).
+-- Stop every running run (the server is going away). The pool goes too, also
+-- when no program was ever run: prewarm() started a worker for the first one.
 function M.shutdown(ctx)
   local st = ctx.code
-  if not st then return end
-  for _, id in ipairs(st.order) do
+  for _, id in ipairs(st and st.order or {}) do
     local run = st.runs[id]
     if run then stop(run, "cancelled", { kind = "cancelled", status = 499, message = "server shut down" }) end
   end

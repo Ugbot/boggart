@@ -289,6 +289,22 @@ do
   if proc and not proc:is_closing() then proc:close() end
 end
 
+-- one that is still starting does not go on doing so without us
+do
+  pool.shutdown()
+  pool.refill()
+  local w = pool.pids()[1]
+  eq(w and w.state, "booting", "shutdown: a worker is starting")
+  local before = pool.stats().killed
+  pool.shutdown()
+  eq(pool.stats().killed, before + 1, "shutdown: it is killed, not left to notice")
+  -- a client that said hello and left before it ran anything
+  mcpcode.prewarm()
+  eq(pool.stats().live, 1, "shutdown: a worker is ready for a first program")
+  mcpcode.shutdown({})
+  eq(pool.stats().live, 0, "shutdown: and goes when there was none")
+end
+
 mcpcode.shutdown(ctx)
 eq(pool.stats().live, 0, "shutdown: no worker left")
 mcpcode.POOL = nil
