@@ -144,8 +144,9 @@ b click e2
 b console                     # what the page logged
 ```
 
-The pane does not follow on its own: `u` in it reads the page as the script left
-it.
+The pane follows: it shows what the script did to the page, and what the page
+then did by itself, within about half a second. A pane in a hidden tab waits
+until it is shown.
 
 `localhost`, `127.*`, `[::1]` and `*.localhost` default to `http`, everything
 else to `https`. Only `http`, `https` and `about:blank` open, an address with a
@@ -161,12 +162,19 @@ in the pane:
 |---|---|
 | `o` | edit the address (Ctrl-U clears it, Enter opens it) |
 | `b` / `f` / `r` | back, forward, reload |
-| `u` | read the page again: the pane reads after its own actions, not when an agent or a script changes the page |
+| `u` | read the page again now |
 | Tab / Shift-Tab, Enter | step through links, buttons and fields; use one (a field asks for its text) |
 | `s` | press Enter in the page, to submit the field just filled |
 | `/`, `n`, `N` | find in the page's text |
 | `d` | devtools below the page: console, then network, then closed |
 | `j` `k`, arrows, Space, PageUp/PageDown, `g` / `G`, wheel | scroll |
+
+The pane reads the page again when an agent, a script or the page itself changed
+it (at most twice a second, and never while you type an address or fill a
+field). The control you selected stays selected while it is there. What a page
+draws without changing its document, such as a canvas or a style sheet's
+animation, does not count as a change. Programs can watch the same news at
+`GET /browser/events`.
 
 A click on the bar goes back, forward, reloads or edits the address; a click on
 a control uses it. **Ctrl-B x** closes the tab and leaves the browser running;
@@ -215,5 +223,4 @@ b:close()
 - The rendered page in a pane, and the pane in Studio: how to show it in the
   SDL window is not decided (BMUX-48). Headful mode (`headless = false`) opens
   a separate Chrome window today.
-- A pane that follows changes made by an agent or a script without `u`.
 - Importing a real browser profile's cookies and history (BMUX-51).

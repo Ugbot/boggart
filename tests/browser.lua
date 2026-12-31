@@ -280,6 +280,21 @@ console.info('app ready');
   has(B.run{ action = "navigate", url = url .. "?two#x" }, "#x", "a move within the page")
   has(B.run{ action = "back" }, "?two\n", "back within the page")
   has(B.run{ action = "reload" }, "reloaded " .. url .. "?two", "reload")
+  -- what the page does to itself counts for whoever follows it, in the document
+  -- open now and in the next one, and the page cannot see that it is watched
+  local followed = B.act{ action = "snapshot", refs = "p", follow = true }
+  ok(followed and followed.revision > 0, "a snapshot says which revision it shows")
+  for _, where in ipairs{ "the open page", "the next page" } do
+    if where == "the next page" then B.run{ action = "navigate", url = url .. "?three" } end
+    has(B.run{ action = "eval", js = "typeof boggartPageMoved" }, "undefined", where .. " has no sign of the watcher")
+    B._wait(function() return false end, 0.6) -- the page's own start is behind it
+    local before = B.sessions.default.revision
+    B._wait(function() return false end, 0.6)
+    ok(B.sessions.default.revision == before, where .. " at rest is not reported")
+    B.run{ action = "eval", js = "setTimeout(() => document.body.append('and more'), 300), 1" }
+    before = B.sessions.default.revision
+    ok(B._wait(function() return B.sessions.default.revision > before end, 10), where .. " changing itself is")
+  end
   local shot = dir .. "/page.png"
   has(B.run{ action = "screenshot", path = shot }, "saved", "screenshot")
   local fh = io.open(shot, "rb")

@@ -163,6 +163,30 @@
         ]
       }
     },
+    "/browser/events": {
+      "get": {
+        "operationId": "get_browser_events",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "success"
+          },
+          "401": {
+            "description": "no or a wrong bearer token"
+          }
+        },
+        "summary": "SSE: which browser sessions changed: {sessions: [{session, running, revision}]}, all of them first (all: true). A snapshot answers with the revision it shows; {follow: true} in one also reports what the page changes by itself",
+        "tags": [
+          "browser"
+        ]
+      }
+    },
     "/browser/{browser_id}/{verb}": {
       "post": {
         "operationId": "post_browser_browser_id_verb",
@@ -199,7 +223,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "drive a browser session: open|navigate|back|forward|reload|info|snapshot|click|fill|type|press|eval|console|network|screenshot|close; body = the tool's arguments ({url}, {ref}, {ref, text}, {key}, {js}, {interactive, refs}, {clear}, {path}, {remote})",
+        "summary": "drive a browser session: open|navigate|back|forward|reload|info|snapshot|click|fill|type|press|eval|console|network|screenshot|close; body = the tool's arguments ({url}, {ref}, {ref, text}, {key}, {js}, {interactive, refs, follow}, {clear}, {path}, {remote})",
         "tags": [
           "browser"
         ]

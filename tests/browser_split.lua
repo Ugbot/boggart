@@ -110,9 +110,8 @@ local function run(label,chrome,want)
     assert(view.kind=='browser'and view.session=='dev'and view.url==url,out)
     assert(tostring(tree.b.id)==get(dir..'/work/pane'):match('^(%d+)\n$'),'new-split printed the pane\'s id')
 
-    -- and shows the same page as the script left it, and what it logged. The
-    -- pane reads after its own actions, so a page another hand moved needs `u`
-    key('\2l');see('> dev [');key('u')
+    -- and shows the same page as the script left it, and what it logged
+    key('\2l');see('> dev [')
     see('heading "At '..url);see('textbox "Name": "Ada"')
     key('d');see('-- console --');see(want)
     c,out=ctl('browser --session dev close');assert(c==0,out)

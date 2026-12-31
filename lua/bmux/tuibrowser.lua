@@ -3,17 +3,20 @@
 -- opening one. The pane itself is lua/bmux/browserpane.lua.
 local Pane=require 'bmux.browserpane';local Address=require 'bmux.browseraddress'
 local Native=require 'terminal.client'
+local uv=require 'uv';local json=require 'json'
 local M={};local UI={};UI.__index=UI
 -- A page load waits up to 30 s on the server, after a browser that may have to
 -- start first: the longest wait the transport allows.
 local TIMEOUT_MS=60000
+local RETRY_MS=1000 -- before the stream of changes is asked for again
 
 function M.new(app)return setmetatable({app=app,panes={},opening={}},UI)end
 
+function UI:_client()
+  self.client=Native.new{socket=self.app.opts.socket,token=self.app.opts.token,timeout_ms=TIMEOUT_MS}
+end
 function UI:_send(session,action,args,callback)
-  if not self.client then
-    self.client=Native.new{socket=self.app.opts.socket,token=self.app.opts.token,timeout_ms=TIMEOUT_MS}
-  end
+  if not self.client then self:_client()end
   self.client:request('POST','/browser/'..session..'/'..action,args,function(why,value)
     if self.closed then return end
     if why then
@@ -22,6 +25,33 @@ function UI:_send(session,action,args,callback)
     end
     callback(why,value)
   end)
+end
+-- The serve says when a page changed, whoever changed it (GET /browser/events);
+-- one stream serves every pane here.
+function UI:_told(raw)
+  local ok,t=pcall(json.decode,raw)
+  if not ok or type(t)~='table'or type(t.sessions)~='table'then return end
+  local running={}
+  for _,s in ipairs(t.sessions)do if type(s)=='table'and type(s.session)=='string'then
+    running[s.session]=s.running==true and tonumber(s.revision)or false
+  end end
+  for _,pane in pairs(self.panes)do
+    local revision=running[pane.session]
+    if revision then pane:moved(revision)
+    elseif revision==false or t.all==true then pane:gone()end
+  end
+end
+function UI:_follow()
+  if self.closed or self.stream or self.retry or not next(self.panes)then return end
+  if not self.client then self:_client()end
+  local request=self.client:request('GET','/browser/events',nil,function(why,_,status)
+    self.stream=nil
+    -- a serve from before this route: the panes read after their own actions only
+    if self.closed or status==404 or why and why.status==404 then self.retry=true;return end
+    self.retry=uv.new_timer()
+    self.retry:start(RETRY_MS,0,function()self.retry:close();self.retry=nil;self:_follow()end)
+  end,function(event,raw)if event=='message'and not self.closed then self:_told(raw)end end)
+  if not request.done then self.stream=request end
 end
 -- Panes follow the layout's views, not what is on screen: a hidden tab keeps
 -- its place in the page.
@@ -38,6 +68,8 @@ function UI:sync(leaves,refs)
       if url then pane:go(url)else pane:load()end
     end
   end
+  if next(self.panes)then self:_follow()
+  elseif self.stream then local s=self.stream;self.stream=nil;s:cancel()end
 end
 function UI:of(view)return view and self.panes[view.id]end
 
@@ -76,6 +108,7 @@ function UI:stop(view,done)self:_send(view.session,'close',nil,done)end
 function UI:close()
   if self.closed then return end;self.closed=true
   for _,pane in pairs(self.panes)do pane:close()end;self.panes={}
+  if type(self.retry)=='userdata'then self.retry:close();self.retry=nil end
   if self.client then self.client:close()end
 end
 return M

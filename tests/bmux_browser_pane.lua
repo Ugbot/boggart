@@ -66,9 +66,10 @@ has('Enter opens https://example.com/')
 key('enter');assert(answer('navigate',{}).url=='https://example.com/')
 local TREE='page: https://example.com/\ntitle: T\n- RootWebArea "T" [ref=p1]\n  - text: "Hello [ref=p9]"\n'
   ..'  - link "More [ref=p7] \\"x\\"" [ref=p2]\n  - textbox "Name" [ref=p3]: "Ada"\n  - heading "End\\u001b[31m" [level=2] [ref=p4]'
+local page_revision
 local function page(back,forward)
   answer('info',{can_back=back,can_forward=forward})
-  assert(answer('snapshot',{url='https://example.com/',title='T',snapshot=TREE}).refs=='p','the pane numbers its own refs')
+  assert(answer('snapshot',{url='https://example.com/',title='T',snapshot=TREE,revision=page_revision}).refs=='p','the pane numbers its own refs')
 end
 page(true,false)
 has('[<] > [R] https://example.com/');has('Hello [ref=p9]');has('textbox "Name": "Ada"')
@@ -101,6 +102,29 @@ pane:click(4,0);answer('forward',{});page(true,true)
 shown();local row;for y,i in pairs(pane.shown)do if pane.items[i].ref=='p2'then row=y end end
 assert(row);pane:click(3,row);assert(answer('click',{}).ref=='p2');page(true,true)
 for _,size in ipairs{{0,0},{1,1},{1,9},{3,2},{12,5},{200,60}}do shown(size[1],size[2])end
+-- somebody else changes the page: read again when it is next drawn, not before
+local function item(ref)for i,v in ipairs(pane.items)do if v.ref==ref then return i end end end
+page_revision=7
+key('u');page(true,true);pane:moved(7);shown();assert(#asked==0,'its own read already showed that change')
+pane.selected=item('p2');pane:moved(8);assert(#asked==0,'nothing is asked for a pane nobody sees')
+has('Hello');assert(pane:status()=='browser'and #asked==1,'what is shown stays while it is read again')
+shown();assert(#asked==1,'and it is read once')
+answer('info',{can_back=true,can_forward=true})
+local other=TREE:gsub('ref=p([1-4])%]','ref=px%1]'):gsub('"Ada"','"Eve"'):gsub('Hello','Bye')
+local late=table.remove(asked,1);assert(late.action=='snapshot'and late.args.refs=='px'and late.args.follow==true,'other letters than the ones on screen')
+pane:activate(pane.selected);assert(answer('click',{}).ref=='p2','a click meanwhile means what is shown')
+late.callback(nil,{url='https://example.com/',title='T',snapshot=other,revision=8});assert(not shown():find('Eve',1,true),'and the read it overtook is dropped')
+page_revision=8;page(true,true);pane.selected=item('p3')
+key('enter');has('Fill: _');pane:moved(9);shown();assert(#asked==0,'nothing moves under a field being filled')
+key('esc');shown();answer('info',{can_back=true,can_forward=true});answer('snapshot',{url='https://example.com/',title='T',snapshot=other,revision=9})
+has('textbox "Name": "Eve"');has('Bye');assert(pane.items[pane.selected].ref=='px3','the same field stays selected, whatever it says now')
+pane:moved(10);shown();answer('info',{});assert(answer('snapshot',{url='https://example.com/',title='T',revision=10,
+  snapshot='page: x\ntitle: T\n- RootWebArea "T" [ref=p1]\n  - text: "New"\n  - link "Else" [ref=p2]\n  - button "Name" [ref=p3]'}).refs=='p')
+assert(pane.selected==nil,'another control in its place is not selected')
+pane:moved(11);shown();answer('info',nil,{message='slow',code='browser'});shown()
+assert(not pane.error and #asked==0,'a read nobody asked for fails without a word, and not again and again')
+pane:gone();has('is not running');shown();assert(#asked==0)
+pane:moved(12);shown();page_revision=12;page(false,false);has('textbox "Name": "Ada"')
 pane:close()
 
 -- ---- the real cTUI over the serve's routes ----
@@ -165,6 +189,14 @@ local ok,why=xpcall(function()
   child:write('\t\r');child:write('d');see('[log] click at 20 30','the pane clicked and its console shows it')
   run('click',{ref='e1'})
   child:write('dd');child:write('\t\r');see('Fill: _');child:write('Ada\r');see('textbox "Name": "Ada"')
+  -- what somebody else does to the page shows without a key: an agent's fill,
+  -- its going elsewhere, a page that changes itself, its end and its return
+  local field=run('snapshot',{interactive=true}).text:match('textbox "Name" %[ref=(e%d+)%]');assert(field)
+  run('fill',{ref=field,text='Grace'});see('textbox "Name": "Grace"','the agent\'s fill')
+  run('navigate',{url='http://fake/c'});see('heading "At http://fake/c"','the agent\'s page')
+  run('eval',{js='later'});see('heading "Changed by itself"','the page\'s own change')
+  run('close');see('web-1 is not running','the browser ended')
+  run('open',{url='http://fake/d'});see('heading "At http://fake/d"','and came back')
   -- X stops the browser, not only its tab
   prefix('X');see('Stop browser session web-1');child:write('y')
   await(function()return #views()==1 end,'its tab is gone')

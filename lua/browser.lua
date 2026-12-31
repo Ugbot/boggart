@@ -22,6 +22,7 @@
 --   b:back() / b:forward() / b:reload()  -> { url=, title= } | nil, err
 --   b:info()                             -> { url=, title=, can_back=, can_forward= } | nil, err
 --   b:snapshot{ interactive=bool, refs=prefix } -> text with [ref=eN] | nil, err
+--   b:follow()                           from now on b.revision also grows when the page changes by itself
 --   b:click(ref) / b:fill(ref, text) / b:type(text[, ref]) / b:press(key)
 --   b:eval(js)                           -> value | nil, err
 --   b:console{ clear=bool } / b:network{ clear=bool }  -> list of entries
@@ -120,10 +121,68 @@ local function remote_value(o)
   return o.description or o.unserializableValue or o.type or "?"
 end
 
+-- ---- telling who watches (GET /browser/events) ----------------------------------
+--
+-- A browser's revision grows with everything that may have changed its page: an
+-- action somebody took, a navigation, and, once someone follows it, what the
+-- page did to itself. The numbers come from one counter, so a session closed
+-- and opened again under its name never goes back to a smaller one.
+local clock = 0
+M.TELL_MS = 150           -- a change is told this much later, with what came of it
+M.GAP_MS = 500            -- and a page that never rests is told of this often at most
+M.on_change = nil         -- fn(name, browser): set by M.install
+
+function Browser:_moved()
+  clock = clock + 1
+  self.revision = clock
+  if not (self.name and M.on_change) or self.telling or self.closed then return end
+  local now = uv.hrtime() / 1e6
+  local t = uv.new_timer()
+  self.telling = t
+  t:start(math.ceil(math.max(M.TELL_MS, (self.told or -1e9) + M.GAP_MS - now)), 0, function()
+    t:close()
+    self.telling, self.told = nil, uv.hrtime() / 1e6
+    if M.on_change and M.sessions[self.name] == self then M.on_change(self.name, self) end
+  end)
+  t:unref()
+end
+
+-- The page's own changes are seen by an observer in a world of its own: it
+-- shares the document with the page's scripts and nothing else, so a page can
+-- neither find it nor call it. It says only that something changed.
+local BINDING = "boggartPageMoved"
+local OBSERVER = [[(() => {
+  if (window !== window.top) return;
+  let waiting = false;
+  const tell = () => {
+    if (waiting) return;
+    waiting = true;
+    setTimeout(() => { waiting = false; ]] .. BINDING .. [[(''); }, 100);
+  };
+  new MutationObserver(tell).observe(document, { subtree: true, childList: true, characterData: true,
+    attributes: true, attributeFilter: ['hidden', 'disabled', 'checked', 'value', 'href', 'alt', 'title', 'open', 'class', 'style',
+      'role', 'aria-label', 'aria-hidden', 'aria-expanded', 'aria-checked', 'aria-selected', 'aria-disabled'] });
+  for (const e of ['input', 'change']) document.addEventListener(e, tell, true);
+})()]]
+
+function Browser:follow()
+  if self.following then return true end
+  self.following = true
+  local ok, err = self:call("Runtime.addBinding", { name = BINDING, executionContextName = "boggart" })
+  if ok then
+    ok, err = self:call("Page.addScriptToEvaluateOnNewDocument",
+      { source = OBSERVER, worldName = "boggart", runImmediately = true })
+  end
+  if not ok then return nil, err end -- actions and navigations still count
+  return true
+end
+
 -- Events the browser keeps for the agent. Everything else is counted only.
+local MOVES = { ["Page.loadEventFired"] = true, ["Page.frameNavigated"] = true, ["Page.navigatedWithinDocument"] = true }
 function Browser:_event(msg)
   local m, p = msg.method, msg.params or {}
   self.events[m] = (self.events[m] or 0) + 1
+  if MOVES[m] or m == "Runtime.bindingCalled" and p.name == BINDING then self:_moved() end
   if m == "Runtime.consoleAPICalled" then
     local parts = {}
     for i, a in ipairs(p.args or {}) do parts[i] = remote_value(a) end
@@ -288,7 +347,7 @@ function M.open(opts)
   local self = setmetatable({
     exe = exe, profile = profile, temp_profile = temp, buf = "", next_id = 0,
     replies = {}, events = {}, console_log = {}, network_log = {}, net_by_id = {},
-    refs = {}, arrivals = 0, same_document = 0, timeout_s = opts.timeout_s or M.TIMEOUT_S,
+    refs = {}, arrivals = 0, same_document = 0, revision = 0, timeout_s = opts.timeout_s or M.TIMEOUT_S,
     tunnel = tunnel, remote = tunnel and opts.remote or nil,
   }, Browser)
   self.to_browser, self.from_browser = uv.new_pipe(false), uv.new_pipe(false)
@@ -298,6 +357,7 @@ function M.open(opts)
     stdio = { nil, nil, nil, self.to_browser, self.from_browser } }, function(code, signal)
     self.dead = true
     self.exit_code, self.exit_signal = code, signal
+    if self.name and M.on_change and M.sessions[self.name] == self then M.on_change(self.name, nil) end
   end)
   if not handle then
     pcall(uv.close, self.to_browser); pcall(uv.close, self.from_browser)
@@ -729,6 +789,7 @@ function Browser:close()
     wait(function() return self.dead end, 2)
   end
   self.closed = true
+  if self.telling then self.telling:close(); self.telling = nil end
   for _, h in ipairs{ self.to_browser, self.from_browser, self.handle } do
     if h and not uv.is_closing(h) then pcall(uv.close, h) end
   end
@@ -772,6 +833,8 @@ local function get(name, a, create)
   b, err = ob, oerr
   if not b then return nil, err end
   M.sessions[name] = b
+  b.name = name
+  b:_moved()
   return b
 end
 
@@ -796,6 +859,9 @@ end
 local ACTIONS = { open = true, navigate = true, back = true, forward = true, reload = true, info = true, snapshot = true, click = true, fill = true,
   type = true, press = true, eval = true, console = true, network = true, screenshot = true, close = true }
 M.ACTIONS = ACTIONS
+-- What may leave the page different, whether or not it answered well.
+local CHANGES = { navigate = true, open = true, back = true, forward = true, reload = true,
+  click = true, fill = true, type = true, press = true, eval = true }
 
 -- act(args) -> result | nil, err, code. One verb on a named session, as data:
 -- the agent tool (M.run) and the control routes (M.install) are two faces of
@@ -804,8 +870,17 @@ M.ACTIONS = ACTIONS
 -- returns; the other fields are the same thing structured. code says why it
 -- failed: bad_request, not_found (no such session) or browser (the browser or
 -- the page refused).
+local act
 function M.act(a)
   a = type(a) == "table" and a or {}
+  local r, err, code = act(a)
+  if CHANGES[a.action] then
+    local b = M.sessions[type(a.session) == "string" and a.session ~= "" and a.session or "default"]
+    if b then b:_moved() end
+  end
+  return r, err, code
+end
+function act(a)
   local action = a.action
   if not ACTIONS[action] then
     return nil, "unknown action " .. tostring(action)
@@ -817,6 +892,7 @@ function M.act(a)
     local b = M.sessions[name]
     if not b then return nil, "no browser session " .. name, "not_found" end
     b:close(); M.sessions[name] = nil
+    if M.on_change then M.on_change(name, nil) end
     return { session = name, closed = true, text = "closed browser session " .. name }
   end
   local create = action == "open" or action == "navigate"
@@ -854,9 +930,13 @@ function M.act(a)
     if a.refs ~= nil and (type(a.refs) ~= "string" or #a.refs > 8 or not a.refs:match("^%l+$")) then
       return nil, "refs must be 1 to 8 lowercase letters", "bad_request"
     end
-    local loc
+    if a.follow == true then b:follow() end
+    -- read first: what changes while the tree is taken is news to the reader
+    local loc, revision = nil, b.revision
     res, rerr, loc = b:snapshot{ interactive = a.interactive == true, refs = a.refs }
-    if res then return { session = name, snapshot = res, url = loc.url, title = loc.title, text = res } end
+    if res then
+      return { session = name, snapshot = res, url = loc.url, title = loc.title, revision = revision, text = res }
+    end
   elseif action == "click" then
     res, rerr = b:click(a.ref)
     if res then return { session = name, ref = a.ref, text = "clicked " .. tostring(a.ref) } end
@@ -953,6 +1033,21 @@ local function respond(status, body)
 end
 
 function M.install(C)
+  local function told(name, b)
+    return { session = name, running = b ~= nil, revision = b and b.revision or nil }
+  end
+  M.on_change = function(name, b)
+    if C.server then pcall(C.server.broadcast, C.server, "message", json.encode{ sessions = { told(name, b) } }, "browser") end
+  end
+  C.route("GET", "/browser/events", function()
+    local list = {}
+    for name, b in pairs(M.sessions) do
+      if not (b.dead or b.closed) then list[#list + 1] = told(name, b) end
+    end
+    table.sort(list, function(x, y) return x.session < y.session end)
+    return "stream", "browser", json.encode{ all = true, sessions = #list == 0 and json.array or list }
+  end, "SSE: which browser sessions changed: {sessions: [{session, running, revision}]}, all of them first (all: true). "
+    .. "A snapshot answers with the revision it shows; {follow: true} in one also reports what the page changes by itself")
   C.route("GET", "/browser", function()
     local list = {}
     for name, b in pairs(M.sessions) do
@@ -981,7 +1076,7 @@ function M.install(C)
       return respond(200, r)
     end)
   end, "drive a browser session: open|navigate|back|forward|reload|info|snapshot|click|fill|type|press|eval|console|network|screenshot|close; "
-    .. "body = the tool's arguments ({url}, {ref}, {ref, text}, {key}, {js}, {interactive, refs}, {clear}, {path}, {remote})")
+    .. "body = the tool's arguments ({url}, {ref}, {ref, text}, {key}, {js}, {interactive, refs, follow}, {clear}, {path}, {remote})")
 end
 
 return M

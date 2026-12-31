@@ -8,10 +8,11 @@ assert(uv.pipe_open(r, 3)); assert(uv.pipe_open(w, 4))
 local function send(t) uv.write(w, json.encode(t) .. "\0") end
 -- The page: a button, a heading that says which address is showing, and a field.
 local entries, current, value = { { id = 1, url = "about:blank" } }, 1, ""
+local heading, binding = nil, nil
 local function ax()
   return { { nodeId = "1", role = { value = "RootWebArea" }, name = { value = "Fake" }, childIds = { "2", "3", "4" }, backendDOMNodeId = 1 },
     { nodeId = "2", parentId = "1", role = { value = "button" }, name = { value = "Go" }, childIds = {}, backendDOMNodeId = 7 },
-    { nodeId = "3", parentId = "1", role = { value = "heading" }, name = { value = "At " .. entries[current].url }, childIds = {}, backendDOMNodeId = 8 },
+    { nodeId = "3", parentId = "1", role = { value = "heading" }, name = { value = heading or "At " .. entries[current].url }, childIds = {}, backendDOMNodeId = 8 },
     { nodeId = "4", parentId = "1", role = { value = "textbox" }, name = { value = "Name" }, value = { value = value }, childIds = {}, backendDOMNodeId = 9 } }
 end
 local buf = ""
@@ -51,6 +52,18 @@ local function handle(m)
   elseif m.method == "Runtime.callFunctionOn" then
     if p.objectId == "9" and p.arguments[1] then value = p.arguments[1].value end
     reply{ result = { type = "boolean", value = true } }
+  elseif m.method == "Runtime.addBinding" then binding = p.name; reply()
+  elseif m.method == "Page.addScriptToEvaluateOnNewDocument" then
+    if not (binding and p.worldName and p.source:find(binding, 1, true)) then send{ id = m.id, error = { code = -32000, message = "no binding for it" } }
+    else reply{ identifier = "1" } end
+  elseif m.method == "Runtime.evaluate" and p.expression == "later" then
+    -- the page changes itself, long after the call was answered
+    reply{ result = { type = "number", value = 1 } }
+    local t = uv.new_timer()
+    t:start(1500, 0, function()
+      t:close(); heading = "Changed by itself"
+      if binding then send{ method = "Runtime.bindingCalled", sessionId = sid, params = { name = binding, payload = "" } } end
+    end)
   elseif m.method == "Runtime.evaluate" then
     if p.expression == "throw" then reply{ result = { type = "object" }, exceptionDetails = { text = "Uncaught", exception = { description = "Error: boom" } } }
     elseif p.expression:find("location.href", 1, true) then reply{ result = { type = "object", value = { url = entries[current].url, title = "Fake" } } }

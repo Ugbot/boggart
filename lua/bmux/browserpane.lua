@@ -9,6 +9,9 @@
 --   local p = M.new{ session=, url=, send=function(action, args, callback), changed= }
 --     callback(why|nil, result): why = {message=, code=}
 --   p:load()              show the session if it is running (never starts one)
+--   p:moved(revision)     somebody else changed the page: it is read again the next
+--                         time it is drawn, so a pane nobody sees asks for nothing
+--   p:gone()              the session ended
 --   p:go(text)            open what was typed in the address bar
 --   p:input(event)        a key or paste event from the terminal front end
 --   p:click(x, y)         a click at a cell of the last :lines()
@@ -61,7 +64,7 @@ local function parse_line(line)
   local head, props = rest:sub(1, at - 1), rest:sub(at)
   local ref
   props = props:gsub(' %[ref=(%l+%d+)%]', function(r) ref = r; return '' end, 1)
-  return { text = indent .. clean(head .. props), role = role, ref = ref,
+  return { text = indent .. clean(head .. props), role = role, ref = ref, head = clean(head),
     control = ref ~= nil and require('browser').INTERACTIVE[role] == true }
 end
 M._parse_line = parse_line
@@ -93,7 +96,7 @@ function Pane:_ask(action, args, done)
 end
 function Pane:_fail(why)
   if why.code == 'not_found' then
-    self.state, self.items, self.log = 'off', {}, nil
+    self.state, self.items, self.log, self.revision, self.heard = 'off', {}, nil, 0, 0
     self.can_back, self.can_forward, self.selected, self.match = nil
     return
   end
@@ -101,22 +104,43 @@ function Pane:_fail(why)
   self.state = #self.items > 0 and 'ready' or 'failed'
 end
 
-function Pane:_read()
+-- Still the same line of the page, whatever its value says now?
+local function same(a, b) return a and b and a.role == b.role and (a.head or a.text) == (b.head or b.text) end
+
+-- quiet: the page is read again because somebody else changed it. What is on
+-- screen stays until the answer is there, and stays usable: the new read numbers
+-- its elements with other letters, so a click meanwhile means the one it shows.
+function Pane:_read(quiet)
+  local function fail(why)
+    -- an answer to nobody's question is no news to the person, except the end of it
+    if quiet and why.code ~= 'not_found' then self.revision = self.heard else self:_fail(why) end
+  end
+  if quiet then self.quiet = self.turn end
   self:_ask('info', nil, function(why, at)
-    if why then self:_fail(why); return end
+    if why then self.quiet = nil; fail(why); return end
     self.can_back, self.can_forward = at.can_back == true, at.can_forward == true
-    self:_ask('snapshot', { refs = self.refs }, function(why2, page)
-      if why2 then self:_fail(why2); return end
+    local refs = quiet and self.shown_refs == self.refs and self.refs .. 'x' or self.refs
+    self:_ask('snapshot', { refs = refs, follow = true }, function(why2, page)
+      self.quiet = nil
+      if why2 then fail(why2); return end
+      self.shown_refs = refs
+      self.revision = math.max(self.revision or 0, tonumber(page.revision) or 0)
       local url = clean(page.url)
       if url ~= self.url then self.scroll = 0 end
       self.url, self.title = url, clean(page.title)
-      local was = self.items[self.selected or 0]
+      local was, found = self.items[self.selected or 0], self.items[self.match or 0]
       self.items = parse_snapshot(page.snapshot)
       -- both point into the rows just replaced; a control still in its place
       -- (its value may have changed) stays the selected one
       local now = self.items[self.selected or 0]
-      if not (was and now and now.control and now.role == was.role and now.ref == was.ref) then self.selected = nil end
-      self.match = nil
+      if quiet then
+        if not (now and now.control and same(was, now)) then self.selected = nil end
+        if not same(found, self.items[self.match or 0]) then self.match = nil end
+      else
+        if not (was and now and now.control and now.role == was.role
+          and now.ref:match('%d+$') == was.ref:match('%d+$')) then self.selected = nil end
+        self.match = nil
+      end
       self.state = 'ready'
       if self.devtools then self:_read_log() end
     end)
@@ -133,6 +157,22 @@ function Pane:_read_log()
 end
 
 function Pane:load() self:_begin('loading'); self:_read() end
+
+function Pane:moved(revision)
+  self.heard = math.max(self.heard or 0, revision)
+  if self.heard > (self.revision or 0) then self.changed() end
+end
+function Pane:gone()
+  self.heard = 0
+  -- an action on its way brings its own answer
+  if self.state == 'loading' or self.state == 'off' then return end
+  self:_begin('off'); self:_fail{ code = 'not_found' }
+end
+function Pane:_catch_up()
+  if self.closed or self.edit or self.quiet == self.turn or (self.heard or 0) <= (self.revision or 0) then return end
+  if self.state == 'off' then self:load()
+  elseif self.state == 'ready' or self.state == 'failed' then self:_read(true) end
+end
 
 function Pane:_act(action, args)
   self:_begin('loading')
@@ -311,6 +351,7 @@ function Pane:lines(w, h)
   local out = {}
   self.shown = {}
   if w < 1 or h < 1 then return out end
+  self:_catch_up()
   local function add(text, kind) out[#out + 1] = { text = sys.cell_take(text, w), kind = kind } end
   local e = self.edit
   if e and e.kind == 'address' then
