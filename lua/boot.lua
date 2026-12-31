@@ -2759,7 +2759,10 @@ elseif bog.mode == "review" then
 elseif bog.mode == "build" then
   -- `boggart build <issue>` (lua/build.lua, BTEAM-14): issue to a PR with
   -- green CI. Exit 1 on an error or a failed build, 2 on a usage error.
-  require("proc").stop_with_children()
+  require("proc").stop_with_children(function()
+    local B = require("build")
+    if B.abandon then B.abandon() end
+  end)
   local okc, out, code = pcall(function() return require("build").main(boggart.args or {}) end)
   if not okc then out, code = "build: " .. tostring(out), 1 end
   local w = (code or 0) == 0 and io.stdout or io.stderr

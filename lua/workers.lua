@@ -767,6 +767,7 @@ grant(cfg.images)
 -- instead: the same floor, never a wider one. process_local keeps it from
 -- being persisted as the user's mode.
 if bog.perm and type(cfg.floor) == "table" then
+  bog.perm.ignored_noted = true -- no saved mode is ignored here: the owner's applies
   local g = bog.perm.state()
   for k, v in pairs(cfg.floor) do g[k] = v end
   g.hydrated, g.process_local = true, true

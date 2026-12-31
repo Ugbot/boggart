@@ -44,7 +44,7 @@ carries all of it between machines over HTTP. Team artifacts and the
 | recall scoring by tier, recency and importance, and by meaning where an embedding source is set | `lua/recall.lua`, `lua/embedsource.lua`, [memory.md](memory.md) | `tests/recall_scoring.lua`, `tests/embedsource.lua` | BTEAM-28 done |
 | Slack, Telegram, DingTalk | `lua/chatsurface.lua` and one module each, [slack.md](slack.md), [telegram.md](telegram.md), [dingtalk.md](dingtalk.md) | `tests/slack.lua`, `tests/telegram.lua`, `tests/dingtalk.lua` | BTEAM-33, BTEAM-85 done, against stand-ins |
 | `boggart review <pr>` | `lua/prreview.lua`, [review.md](review.md) | `tests/review_cmd.lua` | BTEAM-13 in progress |
-| `boggart build <issue>` | `lua/build.lua`, [build.md](build.md) | `tests/build_cmd.lua` | BTEAM-14 in progress |
+| `boggart build <issue>` | `lua/build.lua`, [build.md](build.md) | `tests/build_cmd.lua`, `tests/build_workers.lua` | BTEAM-14 in progress |
 | the CI home: review and build as ephemeral jobs | `examples/ci/boggart.yml`, [review.md](review.md#in-ci) | `tests/ci_home.lua` | BTEAM-15 done |
 | webhook signatures on `/hooks` | `lua/control.lua` (`hook_signature_ok`) | `tests/control.lua` | BTEAM-12 done |
 | GitHub credentials | `lua/githubauth.lua` | `tests/github_auth.lua` | BTEAM-55 done |
