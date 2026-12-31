@@ -243,6 +243,12 @@ directory. A checkout at another commit is skipped too.
 may leave the esctest record freely, but one that joins it is a regression or
 needs a reason, and a changed vttest page has to be read again.
 
+## Throughput
+
+The gate also requires parse throughput at least Ghostty's. The native core is at
+1.08 to 1.36 times it on Apple silicon; see
+[the BMUX-11 baseline](termbench.md#same-machine-ghostty-parse-baseline-bmux-11).
+
 ## Not done yet
 
 - **Zero divergence.** The P1 gate asks for an empty record. 29 entries remain,
@@ -252,6 +258,3 @@ needs a reason, and a changed vttest page has to be read again.
   not. It resizes the grid, which here belongs to the host's layout.
 - **Four rules a fresh fuzz found** (the table above): wide glyphs across a side
   margin, ED 22 and mode 1049 on the alternate screen, and a stray spacer head.
-- **Throughput.** The gate also requires parse throughput at least Ghostty's;
-  see [the BMUX-11 baseline](termbench.md#same-machine-ghostty-parse-baseline-bmux-11),
-  where the native core is at 0.08–0.48 of it.

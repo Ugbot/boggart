@@ -17,8 +17,14 @@ lvt_feed(&parser, bytes, length, consume_event, context);
 lvt_finish(&parser, consume_event, context); /* Only at process EOF. */
 ```
 
-`lvt_feed` decodes UTF-8 in the ground state and takes an ASCII fast path. It
-preserves partial scalars across reads, replaces malformed sequences, and
+`lvt_feed` decodes UTF-8 in the ground state. A consumer that sets `text_runs`, as
+the terminal does, gets printable ASCII as one `LVT_TEXT` event for the whole
+stretch and other text as `LVT_SCALARS`, an array of decoded codepoints; each
+stands for the `LVT_PRINT` events it replaces. How a stream is cut into runs
+depends on how it was fed, so only the text in them means anything. The scan uses
+NEON or SSE2 where the compiler has them and 8-byte words elsewhere. CSI
+sequences go through the same table and actions without an event list per byte.
+The parser preserves partial scalars across reads, replaces malformed sequences, and
 reprocesses rejected continuation bytes so an ESC/control byte cannot be lost.
 Wide-cell widths and grapheme clustering belong to the grid/Unicode work.
 String payloads in DCS/OSC/APC remain raw bytes; UTF-8 continuation bytes there
@@ -54,8 +60,9 @@ python3 tools/gen_vt_table.py /path/to/pinned/ghostty --check
 The C suite traverses all 3584 state/byte combinations, checks cancellation and
 restart from every state, high bytes in DCS, ordered events, CSI styles and
 overflow, split UTF-8 including EOF, malformed recovery, bounded OSCs and
-independent instances. A million deterministic adversarial bytes run through
-the parser for sanitizer coverage. ASan/UBSan and TSan are supported by the
+independent instances. It undoes the text runs and compares whole, split and
+byte by byte feeds of random streams, events and parser state both. A million
+deterministic adversarial bytes run through the parser for sanitizer coverage. ASan/UBSan and TSan are supported by the
 existing `BOGGART_SANITIZER` build option and apply to both the parser library
 and its test executable. This suite verifies the parser mechanism; it does not
 claim that vim or a multiplexer renders correctly yet.
@@ -81,6 +88,15 @@ damage state and a durable content revision. `lpage_ack_damage` acknowledges vis
 consumes it; scrolling conservatively damages the whole visible screen.
 Borrowed rows/cells can move or recycle on any mutation, so renderers must not
 retain their pointers across terminal updates.
+
+`lpage_put_text` and `lpage_put_cells` write a stretch of cells with one style and
+link, and take and drop their references once for the stretch. They stop before a
+cell whose old glyph has to be taken apart, which `lpage_put_over` does one at a
+time. A row records how far it has been written and whether it holds styles,
+links, wide cells or clusters. Clearing a plain row only moves that extent back;
+the blanks are written when the row is next read. A read can therefore write to
+the row, so a screen belongs to one thread at a time for reading as well.
+
 Native rendering copies text/styles into retained C rows. Its revision cache
 is independent of consumable damage flags and row allocation addresses.
 
@@ -89,7 +105,8 @@ its pool ID in `codepoint`; C consumers use `lpage_codepoint` for the base scala
 and `lpage_grapheme` for the full borrowed scalar slice. Only the glyph base owns
 that reference; continuation cells own their style/link references. Appending
 copies shared clusters before mutation. Slots and scalar storage recycle/free
-on last release, including erase, clipping and history eviction. The pinned
+on last release, including erase, clipping and history eviction. Up to four
+scalars sit in the slot itself; longer clusters have a block of their own. The pinned
 Ghostty limit of one base plus 64 suffix scalars bounds each slot. Pool capacity
 follows peak live cells, not the number of scroll operations. `usage()` includes
 `graphemes` and `grapheme_bytes`; screen bytes include the pool. The native printer

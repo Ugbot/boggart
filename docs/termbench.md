@@ -283,11 +283,11 @@ The complete local report is `build/termbench-lua-baseline.json`.
 | alt-screen | 1,048,750 | 2,626.54 | 0.399 | alt-screen/scroll regions missing |
 
 The Lua results are a development reference. The same-machine Ghostty parse
-baseline is in the next section; the native core is well short of it. BMUX-10
+baseline is in the next section; the native core is ahead of it. BMUX-10
 records Boggart's process startup, idle CPU/RSS at 1/10/100 panes, socket RTT
 and validated key-to-presentation p99; see [system results](termbench-system.md)
-and the presentation capture above. No performance win over cmux or Ghostty is
-established.
+and the presentation capture above. No performance win over the cmux or Ghostty
+apps is established.
 
 ## Same-machine Ghostty parse baseline (BMUX-11)
 
@@ -311,33 +311,46 @@ python3 tools/ghostty/bench_parse.py --oracle-work-root build/ghostty-oracle \
 #   ... --simd-prefix DIR/install-simd
 ```
 
-Capture 2026-12-22, Apple M5 Max (18 cores), Darwin 25.6.0, RelWithDebInfo
+Capture 2026-12-31, Apple M5 Max (18 cores), Darwin 25.6.0, RelWithDebInfo
 native core, Apple clang 21, six rounds of five samples after one warmup per
-backend. The machine was heavily shared (load average about 60 at start and
-end), which slows every backend; absolute MB/s here is lower than the idle
-October native numbers below. The ratio is the comparable figure, since the
+backend. The machine was heavily shared (load average above 100 at start and
+end), which slows every backend. The ratio is the comparable figure, since the
 backends ran interleaved under the same load.
-[Raw report](benchmarks/2026-12-22-parse-native-vs-ghostty.json).
+[Raw report](benchmarks/2026-12-31-parse-native-vs-ghostty.json).
 
 | Scenario | Native CPU MB/s | Ghostty CPU MB/s | Ghostty SIMD CPU MB/s | Native ÷ Ghostty SIMD | End state agrees |
 | --- | ---: | ---: | ---: | ---: | --- |
-| plain | 80.5 | 1151.6 | 1046.4 | 0.08 | yes |
-| dense-sgr | 87.5 | 322.5 | 334.2 | 0.26 | yes |
-| unicode | 76.9 | 146.1 | 161.1 | 0.48 | yes |
-| scroll | 72.5 | 705.5 | 706.9 | 0.10 | yes |
-| alt-screen | 27.0 | 113.3 | 110.5 | 0.24 | yes |
+| plain | 1156.5 | 884.4 | 885.2 | 1.31 | yes |
+| dense-sgr | 281.6 | 249.4 | 260.6 | 1.08 | yes |
+| unicode | 141.1 | 109.1 | 117.3 | 1.20 | yes |
+| scroll | 627.8 | 566.8 | 558.8 | 1.12 | yes |
+| alt-screen | 145.4 | 103.8 | 106.7 | 1.36 | yes |
 
-The native core parses at a twelfth to a half of libghostty-vt's rate on these
-corpora. Plain text and scrolling show the widest gap, so the per-cell print and
-row-scroll paths are where to profile first. This is library-to-library
-parse/grid work with no PTY, renderer or application: it is not a comparison of
-the Ghostty or cmux apps.
+This was the slowest of three captures taken one after the other. The other two
+gave ratios of 1.30 and 1.34 (plain), 1.09 and 1.11 (dense-sgr), 1.18 and 1.20
+(unicode), 1.11 and 1.22 (scroll), 1.34 and 1.38 (alt-screen).
+
+The [2026-12-22 capture](benchmarks/2026-12-22-parse-native-vs-ghostty.json) had
+the native core at 0.08, 0.26, 0.48, 0.10 and 0.24 of the SIMD build. The
+difference is in the [terminal core](terminal-core.md): text reaches the grid in
+runs instead of one character at a time, CSI sequences are read whole, and a row
+knows how far it has been written, so a scroll or a clear does not visit blank
+cells.
+
+The native core writes the blanks of a cleared row when the row is first read,
+and the digest that reads them is outside the clock. With a read of every row and
+all of the history put inside it, a separate run on the same machine still had
+the native core ahead in all five scenarios, nearest in dense-sgr at 1.04.
+
+The figures are from one Apple silicon machine; x86_64 has not been measured
+against Ghostty. This is library-to-library parse/grid work with no PTY, renderer
+or application: it is not a comparison of the Ghostty or cmux apps.
 
 ## Targets
 
 | Measure | Target | Status |
 | --- | --- | --- |
-| Parse/grid throughput | Per scenario, native CPU MB/s at least the Ghostty SIMD figure from `bench_parse.py` on the same machine and run (ratio ≥ 1.0) | Final. Measured: ratio 0.08–0.48, unmet |
+| Parse/grid throughput | Per scenario, native CPU MB/s at least the Ghostty SIMD figure from `bench_parse.py` on the same machine and run (ratio ≥ 1.0) | Final. Measured 2026-12-31: ratio 1.08–1.36, met on Apple silicon |
 | Cold start | Below 100 ms (provisional) | Pending matched cmux/Ghostty capture |
 | Idle RSS at 1/10/100 panes | Below one quarter of cmux (provisional) | Pending matched cmux capture |
 | Control socket RTT | Below 100 µs (provisional) | Pending matched cmux capture |
