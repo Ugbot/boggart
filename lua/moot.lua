@@ -110,9 +110,18 @@ function M.hlc_observe(h)
   if pt and (pt > last_pt or (pt == last_pt and c > last_c)) then last_pt, last_c = pt, c end
 end
 
+-- In real milliseconds: with whole seconds, which of two machines wrote last
+-- within one second was decided by their site ids.
+local function wall()
+  local ok, uv = pcall(require, "uv")
+  local s, us
+  if ok and uv.gettimeofday then s, us = uv.gettimeofday() end
+  return s and s * 1000 + us // 1000 or os.time() * 1000
+end
+
 function M.hlc_now(wall_ms)
   load_clock()
-  local pt = wall_ms or os.time() * 1000
+  local pt = wall_ms or wall()
   if pt > last_pt then last_pt, last_c = pt, 0 else last_c = last_c + 1 end
   local h = hlc_fmt(last_pt, last_c)
   local st = store()

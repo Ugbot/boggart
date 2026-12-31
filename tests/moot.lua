@@ -72,6 +72,14 @@ ck(h2 > h1, "a clock that goes backwards still moves the hlc forward")
 M.hlc_observe("000000000099999.000007")
 local h3 = M.hlc_now(6000)
 ck(h3 > "000000000099999.000007", "an hlc read from another site is passed")
+-- Two machines that write within one second: the later one is the newer. Their
+-- counters say nothing about each other, so the milliseconds have to.
+do
+  local uv = require("uv")
+  local first = M.hlc_parse(M.hlc_now()); uv.sleep(20)
+  local later = M.hlc_parse(M.hlc_now())
+  ck(later > first and later - first >= 15, "the clock moves within a second: " .. first .. " then " .. later)
+end
 
 -- ---- 2. the binding on one checkout --------------------------------------------
 local solo = base .. "/solo/.boggart/team"
