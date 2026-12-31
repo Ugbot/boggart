@@ -648,6 +648,8 @@ function M.new_agent(p)
     -- A child with a worktree of its own (spawn{worktree = true}, BMUX-148):
     -- its file tools, bash and permission workspace are this directory.
     workdir = p.workdir,
+    -- that directory is its parent's, so what changes there is not all its own
+    workdir_shared = p.workdir_shared,
     -- where this agent's result goes: its parent's mailbox, when the parent's
     -- actor id is not one (a serve turn, tools_swarm.mailbox). false: nobody
     -- reads it as mail (lua/goaltasks.lua reads the child's row instead)
@@ -1296,7 +1298,7 @@ function M._run(rec, task)
   local ok, text, why, stop, delivered, verified
   -- Its tests as they are now, before it can touch them (testrun.protect). Only
   -- a checkout of its own: in a shared one the changes are not all this child's.
-  if rec.workdir then
+  if rec.workdir and not rec.workdir_shared then
     local okp, perr = pcall(function()
       return require("testrun.protect").begin(rec.workdir, { task = rec.task_key or ("agent:" .. tostring(rec.id)) })
     end)
@@ -1468,7 +1470,14 @@ function M.spawn(p)
   local kids = require("threadkids")
   local kid, kwhy = kids.prepare(p)
   if not kid and kwhy then error(kwhy, 0) end
-  if kid and kid.workdir then p.workdir = kid.workdir end
+  if kid and kid.workdir then p.workdir = kid.workdir
+  elseif not p.workdir then
+    -- No tree of its own: it works in its parent's, which for the helper of a
+    -- worktree child is that child's tree. Without this its paths were the
+    -- process's folder, outside its workspace, and its first read asked.
+    local prec = p.parent_id ~= nil and M.live_recs[p.parent_id] or nil
+    if prec and prec.workdir then p.workdir, p.workdir_shared = prec.workdir, true end
+  end
   local okn, rec = pcall(M.new_agent, p)
   if not okn then
     kids.abandon(kid, rec)

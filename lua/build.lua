@@ -277,9 +277,8 @@ end
 -- refused, there being nobody to ask, and the operator's own rules and tool
 -- table still bind. The harness runs --verify and commits.
 M.PERM_BASE = { mode = "edits", headless = "deny" }
--- One of several agents (--workers) has the same, and starts none of its own: a
--- child with no worktree works in the process's directory, which is the
--- caller's checkout here and not, as for the one agent, the build's worktree.
+-- One of several agents (--workers) has the same, and starts none of its own: N is
+-- how many are at work, and a helper's work would have no review of its own.
 M.WORKER_BASE = { mode = "edits", headless = "deny", tool_policy = { spawn = "deny", plan_wave = "deny" } }
 function M.agent_impl(ctx, prompt)
   local job, err = require("runjob").start({ repo = ctx.repo, thread_id = ctx.thread_id, prompt = prompt,
@@ -657,8 +656,8 @@ function M.build(o)
     st.workspace = row.cwd
     local invoke, D = require("invoke"), bog.dispatch
     local context = invoke.context{ state = st, base = true }
-    -- nor is a worker's turn handed to a specialist (lua/dispatch.lua), which would
-    -- work in the process's directory too
+    -- nor is a worker's turn handed to a specialist (lua/dispatch.lua): that is
+    -- another agent
     if D then D.depth = D.depth + 1 end
     local okr, r = pcall(bog.sched.drive, function()
       return invoke.with_context(context, require("goal").run, spec)

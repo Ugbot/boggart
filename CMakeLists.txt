@@ -2854,10 +2854,12 @@ if(NOT WIN32)
   # who may set it, which deliveries, the ask, the bounds, a restart (BTEAM-16)
   # embedsource: vectors from a local server or a model file, indexed by a serve
   # in steps and across a restart (BBONE-133)
+  # spawn_shared: a child with no worktree works in its parent's, also when the
+  # parent is a worktree child itself, and when another thread takes a turn
   # build_workers: `boggart build --workers`: two agents at once, a review that sends
   # work back, a conflict, a verify that fails, one agent after all, what a worker may
   # not do, limits and a stop (BTEAM-14)
-  foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree
+  foreach(_tfs thread_from_pr thread_from_issue thread_from_ticket serve_thread_children spawn_worktree spawn_shared
           thread_resume thread_resume_busy serve_thread_place serve_two_repos serve_drain waitpoint_reenter serve_pair mcp_serve mcp_code_inbox mcp_code_program openapi_spec connect thread_move service_cli spawn_foreign_backend
           spawn_foreign_ask spawn_foreign_where usage_route thread_tool_output thread_commands tracker_routes fleet_actions
           thread_reuse_worktree serve_overlay_rules serve_sessions thread_held_prompt
