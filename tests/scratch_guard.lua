@@ -19,13 +19,14 @@
 --
 --   local dir = dofile("tests/scratch_guard.lua").dir("name")
 --
--- a new 0700 directory under $TMPDIR. The suite removes it; under ctest the
--- leftovers test does too. A socket's path may have 91 bytes (what `serve
+-- a new 0700 directory under $TMPDIR. The suite removes it, or the leftovers
+-- test does after a ctest run. A socket's path may have 91 bytes (what `serve
 -- --socket` and the native client take). Where TMPDIR is too long for one the
 -- directory is made in BOGGART_TEST_SHORT_TMP, which ctest gives every test
 -- (/tmp/bt-<build>/<number>), or in /tmp for a suite run by hand. The second
 -- argument is the length of the longest socket path below it; left out it is
--- the one of a serve whose home is <dir>/home/.boggart.
+-- the one of a serve whose home is <dir>/home/.boggart. A shell or Python test
+-- uses BOGGART_TEST_SHORT_TMP, or TMPDIR when that is not set.
 -- No other file in tests/ makes a path in /tmp, and tests/test_registration.lua
 -- fails one that does: what is no socket goes under sys.tmpdir() or HOME.
 local uv = require("uv")
