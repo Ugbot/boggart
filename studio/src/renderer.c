@@ -412,18 +412,39 @@ int ren_save_screenshot(const char *path) {
 }
 
 
-RenImage* ren_new_image(int width, int height) {
-  assert(width > 0 && height > 0);
-  RenImage *image = malloc(sizeof(RenImage) + width * height * sizeof(RenColor));
-  check_alloc(image);
-  image->pixels = (void*) (image + 1);
+static RenImage* start_image(RenImage *image, RenColor *pixels, int width, int height) {
+  static SDL_AtomicInt serials; /* images are also made on libuv's pool */
+  image->pixels = pixels;
+  image->free_pixels = NULL;
   image->width = width;
   image->height = height;
+  image->serial = (unsigned)SDL_AddAtomicInt(&serials, 1) + 1;
+  image->keep = image->opaque = false;
+  image->texture = NULL;
+  return image;
+}
+
+
+RenImage* ren_new_image(int width, int height) {
+  assert(width > 0 && height > 0);
+  RenImage *image = malloc(sizeof(RenImage) + (size_t)width * (size_t)height * sizeof(RenColor));
+  check_alloc(image);
+  return start_image(image, (void*) (image + 1), width, height);
+}
+
+
+RenImage* ren_adopt_image(RenColor *pixels, int width, int height, void (*free_pixels)(void *)) {
+  RenImage *image = malloc(sizeof(RenImage));
+  check_alloc(image);
+  start_image(image, pixels, width, height)->free_pixels = free_pixels;
   return image;
 }
 
 
 void ren_free_image(RenImage *image) {
+  if (!image) { return; }
+  if (image->texture) { SDL_DestroyTexture(image->texture); }
+  if (image->free_pixels) { image->free_pixels(image->pixels); }
   free(image);
 }
 
@@ -516,22 +537,30 @@ void ren_draw_rect(RenRect rect, RenColor color) {
  * dst are independent so the caller can fit an image to a column width. The
  * texture is created and destroyed per call: images are occasional (Markdown,
  * later PDF pages), so this stays simple rather than caching a texture on the
- * RenImage and having to invalidate it. Linear scaling reads better than nearest
- * for a down-scaled photo/diagram. */
+ * RenImage and having to invalidate it. An image marked keep (a web page, which
+ * fills a pane and is drawn again for every blink beside it) has its texture made
+ * once; nothing writes to the pixels after that. Linear scaling reads better than
+ * nearest for a down-scaled photo/diagram. */
 void ren_draw_image(RenImage *image, RenRect *sub, RenRect *dst, RenColor color) {
   if (color.a == 0 || !renderer || !image || !sub || !dst || clip_empty) { return; }
   if (sub->width <= 0 || sub->height <= 0 || dst->width <= 0 || dst->height <= 0) { return; }
   glyph_batch_flush();
   bind_target();
-  SDL_Texture *tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
-                                       SDL_TEXTUREACCESS_STATIC,
-                                       image->width, image->height);
-  if (!tex) { return; }
-  SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
-  SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
+  SDL_Texture *tex = image->texture;
+  if (!tex) {
+    tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+                            SDL_TEXTUREACCESS_STATIC,
+                            image->width, image->height);
+    if (!tex) { return; }
+    SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
+    SDL_UpdateTexture(tex, NULL, image->pixels, image->width * (int)sizeof(RenColor));
+    if (image->keep) { image->texture = tex; }
+  }
+  /* Without blending where there is nothing to blend: SDL's software renderer would
+   * encode the whole picture anew for every draw. */
+  SDL_SetTextureBlendMode(tex, image->opaque && color.a == 255 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
   SDL_SetTextureColorMod(tex, color.r, color.g, color.b);
   SDL_SetTextureAlphaMod(tex, color.a);
-  SDL_UpdateTexture(tex, NULL, image->pixels, image->width * (int)sizeof(RenColor));
   SDL_FRect src = {
     (float) sub->x, (float) sub->y,
     (float) sub->width, (float) sub->height
@@ -541,7 +570,7 @@ void ren_draw_image(RenImage *image, RenRect *sub, RenRect *dst, RenColor color)
     (float) dst->width, (float) dst->height
   };
   SDL_RenderTexture(renderer, tex, &src, &fdst);
-  SDL_DestroyTexture(tex);
+  if (!image->keep) { SDL_DestroyTexture(tex); }
 }
 
 

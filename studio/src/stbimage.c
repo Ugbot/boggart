@@ -5,6 +5,10 @@
  * Compiled with the studio's -w since stb is third-party. Decode only: no image
  * writing, no HDR path. */
 #define STB_IMAGE_IMPLEMENTATION
+/* On x86-64 it uses SSE2 by itself, on ARM only when asked: a JPEG in half the time. */
+#if defined(__aarch64__) || defined(_M_ARM64)
+#define STBI_NEON
+#endif
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
 #define STBI_ONLY_GIF

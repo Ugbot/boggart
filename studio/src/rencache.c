@@ -38,6 +38,8 @@ typedef struct {
                                         drawing view for the frame; commands are
                                         pushed and consumed within one frame) */
   RenRect sub;                       /* DRAW_IMAGE: source sub-rect (rect = dest) */
+  unsigned serial;                   /* DRAW_IMAGE: which picture, where the address
+                                        may be one a freed picture had */
   char text[0];
 } Command;
 
@@ -208,6 +210,7 @@ void rencache_draw_image(RenImage *image, RenRect sub, RenRect dst, RenColor col
     cmd->rect = dst;     /* dest, used by the damage/clip machinery like every cmd */
     cmd->sub = sub;
     cmd->image = image;
+    cmd->serial = image->serial;
     cmd->color = color;
   }
 }

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <math.h>
 void terminalrender_open(lua_State *L);
+int f_image_decode(lua_State *L); /* imagedecode.c */
 
 
 static RenColor checkcolor(lua_State *L, int idx, int def) {
@@ -282,6 +283,11 @@ static int f_image_gc(lua_State *L) {
   return 0;
 }
 
+/* image:close() frees the pixels now. The collector sees a few bytes of userdata
+ * and is in no hurry for what may be 16 MB behind it. Not from a draw(): the
+ * frame being built still points at what it has drawn. */
+static int f_image_close(lua_State *L) { return f_image_gc(L); }
+
 static int f_image_size(lua_State *L) {
   RenImage **ud = luaL_checkudata(L, 1, API_TYPE_IMAGE);
   if (!*ud) { return 0; }
@@ -322,6 +328,7 @@ static const luaL_Reg lib[] = {
   { "image_from_rgba", f_image_from_rgba },
   { "image_from_file", f_image_from_file },
   { "image_from_bytes", f_image_from_bytes },
+  { "image_decode",    f_image_decode    },
   { "draw_image",      f_draw_image      },
   { NULL,              NULL              }
 };
@@ -344,6 +351,8 @@ int luaopen_renderer(lua_State *L) {
   lua_newtable(L);
   lua_pushcfunction(L, f_image_size);
   lua_setfield(L, -2, "size");
+  lua_pushcfunction(L, f_image_close);
+  lua_setfield(L, -2, "close");
   lua_setfield(L, -2, "__index");
   lua_pop(L, 1);
 

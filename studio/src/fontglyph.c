@@ -712,7 +712,7 @@ static GlyphSet* bake_glyphset(RenFont *font, int block, int slot) {
   }
   size_t bytes=(size_t)width*(size_t)height*sizeof(RenColor);
   set->image=malloc(sizeof(RenImage)+bytes);if(!set->image)goto fail;
-  set->image->pixels=(void *)(set->image+1);set->image->width=width;set->image->height=height;
+  *set->image=(RenImage){.pixels=(void *)(set->image+1),.width=width,.height=height};
   /* GPU path stores coverage in A. Per-channel LCD needs a custom blend that
    * is not portable across Metal/D3D/GL, and REN_AA_SUBPIXEL is already wrong
    * on HiDPI; average the three coverages instead. */

@@ -15,8 +15,13 @@ typedef struct { int x, y, width, height; } RenRect;
  * pixels directly. Allocated as one block by ren_new_image, with pixels laid
  * out immediately after the struct. */
 typedef struct RenImage {
-  RenColor *pixels;
+  RenColor *pixels;      /* after the struct, or a block of its own */
   int width, height;
+  unsigned serial;       /* its own: a freed image's address can come back */
+  bool keep;             /* drawn again and again: its texture stays */
+  bool opaque;           /* no pixel lets anything through (a JPEG) */
+  SDL_Texture *texture;
+  void (*free_pixels)(void *); /* for a block of its own, else NULL */
 } RenImage;
 
 /* How a glyph is rasterised, and how hard the outline is pulled onto the pixel
@@ -123,6 +128,7 @@ void ren_test_note_replay_start(void);
 RenPresentProbe ren_test_present_sample(void);
 
 RenImage* ren_new_image(int width, int height);
+RenImage* ren_adopt_image(RenColor *pixels, int width, int height, void (*free_pixels)(void *));
 void ren_free_image(RenImage *image);
 
 RenFont* ren_load_font(const char *filename, float size, const RenFontOptions *opt);
