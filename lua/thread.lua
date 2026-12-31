@@ -1470,7 +1470,7 @@ function M.spawn(p)
   local kids = require("threadkids")
   local kid, kwhy = kids.prepare(p)
   if not kid and kwhy then error(kwhy, 0) end
-  if kid and kid.workdir then p.workdir = kid.workdir
+  if kid and kid.workdir then p.workdir, p.workdir_shared = kid.workdir, nil
   elseif not p.workdir then
     -- No tree of its own: it works in its parent's, which for the helper of a
     -- worktree child is that child's tree. Without this its paths were the

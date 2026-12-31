@@ -443,7 +443,8 @@ defs.spawn = {
       deadline_s = tonumber(a.deadline_s), budget_usd = tonumber(a.budget_usd),
       budget_usd_unpriced = a.budget_usd_unpriced,
       parent_thread = host and host.parent_thread, base = host and host.base,
-      workdir = host and host.workdir, only = host and host.only, perm_base = host and host.perm_base,
+      workdir = host and host.workdir, workdir_shared = host and host.workdir and true or nil,
+      only = host and host.only, perm_base = host and host.perm_base,
     })
     if not okc then return "Tool error: [validation_error] " .. tostring(id) end
     if host then host.rec = bog.thread.live_recs[id] end
@@ -464,7 +465,8 @@ defs.spawn = {
 -- that starts children itself (lua/goaltasks.lua). host:
 --   parent_thread  the thread row the child goes under
 --   base           the commit its worktree is cut from
---   workdir        the directory it works in when it has no worktree
+--   workdir        the directory it works in when it has no worktree: another's,
+--                  so the tests declared there do not judge this child
 --   only           a set of tool names it is held to
 --   perm_base      its fixed permissions (thread.new_agent)
 --   mailbox        where its result goes; false for nowhere

@@ -14,6 +14,8 @@
 --   * a thread that asks before a call asks before an agent starts, and one
 --     whose mode allows no agents starts none;
 --   * a deadline stops the goal and the agents at work on it;
+--   * a reviewer, which can change nothing, is not held to the project's
+--     declared tests: they judge the worker, and the merged tree is verified;
 --   * the REPL runs one with no serve and no thread (/goal split).
 --
 -- No service but the model's stand-in runs here: no tracker, no forge, no
@@ -24,6 +26,7 @@ local ck, eq = F.ck, F.eq
 F.model_life = 235   -- seconds: it answers for every serve below
 
 local GO, NEVER = F.root .. "/go", F.root .. "/never"
+local BROKEN = F.root .. "/broken"   -- while it is there, the declared test of one repository fails
 local function write_file(id, path, content, more)
   local r = { tool_use = { id = id, name = "write", input = { path = path, content = content } } }
   for k, v in pairs(more or {}) do r[k] = v end
@@ -42,6 +45,8 @@ F.start_model({ routes = {
   { match = "Review one task's work: delta", replies = { verdict(true, "delta will do"), verdict(true, "delta is final") } },
   { match = "Review one task's work: epsilon", replies = { verdict(true, "epsilon is right") } },
   { match = "Review one task's work: zeta", replies = { verdict(true, "zeta is right") } },
+  { match = "Review one task's work: omega", replies = { { wait_file = BROKEN, text = verdict(true, "omega is right").text } } },
+  { match = "write omega.txt", replies = { write_file("toolu_o", "omega.txt", "omega\n"), { text = "omega done" } } },
   { match = "Review one task's work: task-1", replies = { verdict(true, "one is right") } },
   { match = "Review one task's work: task-2", replies = { verdict(true, "two is right") } },
   { match = "write late.txt", replies = { { wait_file = NEVER, text = "never" } }, ["repeat"] = true },
@@ -282,6 +287,24 @@ F.finish(xpcall(function()
   eq(g and g.status, "unmet", "but does nothing")
   eq(task(g, "alpha").state, "failed", "its tasks failed: " .. states(g))
   eq(#g.workers, 0, "no agent was started")
+
+  -- ---- a project that declares its tests ----
+  local declared = F.root .. "/declared"
+  sys.mkdir_p(declared)
+  F.write(declared .. "/boggart.tests.lua", string.format('suite "unit" { adapter = "exit", cmd = { "sh", "-c", %q }, labels = { "s" } }\n'
+    .. 'profile "quick" { labels = { "s" } }\nprofile "gate" { labels = { "s" } }\n', "test ! -e " .. F.q(BROKEN)))
+  F.git(declared, "init -q -b main"); F.git(declared, "add -A")
+  F.git(declared, "-c user.name=t -c user.email=t@example.invalid commit -q -m start")
+  s, b = F.http("POST", "/threads", { repo = declared, title = "declares tests", mode = "auto" })
+  eq(s, 201, "open a thread in it: " .. F.oneline(json.encode(b)))
+  s, b = F.http("POST", "/goals", { thread = b.thread.id, task = "one file", tasks = { { name = "omega", task = "write omega.txt" } }, verify = "test -f omega.txt" })
+  eq(s, 202, "start a goal in it")
+  -- the worker has passed them; they fail from the moment the review is asked for
+  ck(F.wait_for(function() return asked("Review one task's work: omega") > 0 end, 400), "its work is reviewed")
+  F.write(BROKEN, "")
+  g = ended(b.goal_id)
+  eq(g and g.status, "met", "the review counts, whatever they say by then: " .. states(g))
+  eq(asked("Review one task's work: omega"), 1, "and the reviewer is not sent back to work")
 
   -- ---- a deadline ----
   s, b = F.http("POST", "/goals", { thread = P.id, task = "in time", tasks = { "write late.txt" }, verify = "true", deadline_s = 3 })

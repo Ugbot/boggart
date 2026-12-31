@@ -25,8 +25,9 @@
 -- Nor is a child spawned inside a test run (the run marks its processes with
 -- BOGGART_RUN_MARKER): that run is already judging, and a suite that spawned a
 -- child in the checkout would start the same run again, without end.
--- Nor one that works in its parent's tree (rec.workdir_shared): what it is in the
--- middle of is not all this child's.
+-- Nor one that works in a tree that is not its own (rec.workdir_shared), a helper
+-- in its parent's or a reviewer in the worker's: what is there is not all this
+-- child's, and a reviewer could not put it right.
 -- Nor one whose host says it judges the work itself (rec.host_judges, set by
 -- lua/goaltasks.lua): the manifest is the child's to edit, and that child may
 -- have been refused every command.
