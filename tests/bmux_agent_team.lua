@@ -97,14 +97,21 @@ local ok,why=xpcall(function()
     assert(r.parent_id==thread,'a worker row names its parent thread: '..tostring(r.parent_id)..' vs '..thread)
   end
 
-  -- spawning opened the team: one split per live worker, focus kept on the lead
+  -- spawning opened the team: one split per live worker, focus kept on the lead.
+  -- The two workers that end at once have one too when they were still alive as
+  -- the splits were opened (a slow machine), and it stays, to be read.
+  local function splits(of)
+    local n=0;for _,leaf in ipairs(leaves())do if bound(leaf,of)then n=n+1 end end;return n
+  end
   await(function()
     local ls,s=leaves()
-    if #ls~=3 or not bound(ls[1],id)then return false end
-    local seen=0
-    for _,w in ipairs(team)do for i=2,3 do if bound(ls[i],w.id)then seen=seen+1 end end end
-    return seen==2 and s.focused_pane_id==ls[1].id
-  end,'the swarm opened as two worker splits beside the lead')
+    if #ls<3 or not bound(ls[1],id)or s.focused_pane_id~=ls[1].id then return false end
+    for i=2,#ls do
+      local r;for _,view in ipairs(ls[i].views)do r=view.agent_id and fleet:find(view.agent_id)end
+      if not r or r.parent~=id then return false end
+    end
+    return splits(team[1].id)==1 and splits(team[2].id)==1
+  end,'the swarm opened as worker splits beside the lead')
   await(function()
     local s=screen();local a=s:find('[worker | running]',1,true)
     return a and s:find('[worker | running]',a+1,true)
@@ -122,31 +129,31 @@ local ok,why=xpcall(function()
     'the team pane shows the tail')
 
   -- Ctrl-B x on a worker split: confirm, the worker is cancelled, the split goes
-  prefix('n')
   local target
-  await(function()
-    local ls,s=leaves()
-    for _,leaf in ipairs(ls)do if leaf.id==s.focused_pane_id and leaf.id~=ls[1].id then
-      for _,w in ipairs(team)do if bound(leaf,w.id)then target=w end end
-    end end
-    return target~=nil
-  end,'focus moves to a worker split')
+  for _=1,#leaves()do
+    local _,s=leaves();local from=s.focused_pane_id
+    prefix('n')
+    await(function()
+      local ls,now=leaves();if now.focused_pane_id==from then return false end
+      for _,leaf in ipairs(ls)do if leaf.id==now.focused_pane_id then
+        for _,w in ipairs(team)do if bound(leaf,w.id)then target=w end end
+      end end
+      return true
+    end,'focus moves to the next split')
+    if target then break end
+  end
+  assert(target,'a running worker has the focus');local before=#leaves()
   prefix('x')
   await(function()return screen():find('cancel worker',1,true)end,'closing a worker split asks first')
   write('y')
   await(function()return fleet:find(target.id).state=='stopped'end,'closing the split cancelled its worker')
-  await(function()
-    local ls=leaves()
-    if #ls~=2 then return false end
-    for _,leaf in ipairs(ls)do if bound(leaf,target.id)then return false end end
-    return true
-  end,'and removed the split')
+  await(function()return #leaves()==before-1 and splits(target.id)==0 end,'and removed the split')
   for _,w in ipairs(team)do
     if w.id~=target.id then assert(fleet:find(w.id).capabilities.stop,'the other worker keeps running')end
   end
   -- a closed team pane is not reopened by the next roster change
   uv.sleep(300);for _=1,50 do uv.run('nowait')end
-  assert(#leaves()==2,'the cancelled worker stays closed')
+  assert(#leaves()==before-1 and splits(target.id)==0,'the cancelled worker stays closed')
   finished=true
 end,debug.traceback)
 if child then child:close()end
