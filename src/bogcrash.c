@@ -73,6 +73,10 @@ const char *bog_crash_dir(void) { return g_dir; }
 #ifdef BOG_HAVE_BACKTRACE
 #include <execinfo.h>
 #endif
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <sys/ucontext.h>
+#endif
 
 static int g_fd = -1;
 
@@ -114,6 +118,53 @@ static void lua_frames(void) {
     out("\n");
   }
 }
+
+#ifdef __APPLE__
+/* The frames of the code that crashed, from the registers the signal saved.
+ * backtrace() starts at the handler, which runs on the alternate stack, and on
+ * x86_64 it does not cross from there to the stack that crashed: a report had
+ * no C frame at all. Clang keeps frame pointers on macOS. Memory is read
+ * through the kernel, so a broken chain ends the walk and is not a second
+ * fault. */
+static int crash_frames(void *uctx, void **out_pc, int max) {
+  ucontext_t *uc = (ucontext_t *)uctx;
+  if (!uc || !uc->uc_mcontext) return 0;
+  uintptr_t pc, fp, lr = 0;
+#if defined(__x86_64__)
+  pc = (uintptr_t)uc->uc_mcontext->__ss.__rip;
+  fp = (uintptr_t)uc->uc_mcontext->__ss.__rbp;
+#elif defined(__arm64__)
+  pc = (uintptr_t)arm_thread_state64_get_pc(uc->uc_mcontext->__ss);
+  fp = (uintptr_t)arm_thread_state64_get_fp(uc->uc_mcontext->__ss);
+  lr = (uintptr_t)arm_thread_state64_get_lr(uc->uc_mcontext->__ss);
+#else
+  return 0;
+#endif
+  int n = 0;
+  out_pc[n++] = (void *)pc;
+  /* a call through a bad pointer: nothing ran at pc, so the caller is only in
+   * the link register, or on top of the stack */
+  if (pc < 4096) {
+#if defined(__x86_64__)
+    vm_size_t got = 0;
+    uintptr_t ret = 0;
+    if (vm_read_overwrite(mach_task_self(), (vm_address_t)uc->uc_mcontext->__ss.__rsp, sizeof(ret),
+                          (vm_address_t)&ret, &got) == KERN_SUCCESS && got == sizeof(ret)) lr = ret;
+#endif
+    if (lr && n < max) out_pc[n++] = (void *)lr;
+  }
+  while (n < max && fp && (fp & 7) == 0) {
+    uintptr_t rec[2] = { 0, 0 };
+    vm_size_t got = 0;
+    if (vm_read_overwrite(mach_task_self(), (vm_address_t)fp, sizeof(rec), (vm_address_t)rec, &got) != KERN_SUCCESS
+        || got != sizeof(rec) || !rec[1]) break;
+    out_pc[n++] = (void *)rec[1];
+    if (rec[0] <= fp) break;   /* a stack grows down: a caller's frame is above */
+    fp = rec[0];
+  }
+  return n;
+}
+#endif
 
 static void on_crash(int sig, siginfo_t *info, void *uctx) {
   (void)uctx;
@@ -158,7 +209,12 @@ static void on_crash(int sig, siginfo_t *info, void *uctx) {
   out("C stack:\n");
 #ifdef BOG_HAVE_BACKTRACE
   void *frames[64];
+#ifdef __APPLE__
+  int nf = crash_frames(uctx, frames, 64);
+  if (nf < 1) nf = backtrace(frames, 64);
+#else
   int nf = backtrace(frames, 64);
+#endif
   backtrace_symbols_fd(frames, nf, 2);
   if (g_fd >= 0) backtrace_symbols_fd(frames, nf, g_fd);
 #else

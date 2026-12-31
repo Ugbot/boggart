@@ -58,6 +58,13 @@ int main(void) {
 #if defined(__has_include)
 #  if __has_include(<execinfo.h>)
   CHECK(strstr(err, "(unavailable") == NULL, "backtrace() is used where the libc has it");
+  { const char *c = strstr(err, "C stack:"), *l = strstr(err, "Lua stack");
+    CHECK(c && l && c + 10 < l && memchr(c + 10, '\n', (size_t)(l - c - 10)) != NULL, "at least one C frame is there");
+#    if defined(__APPLE__)
+    CHECK(c && l && strstr(c, "crash") && strstr(c, "crash") < l && strstr(c, "main") && strstr(c, "main") < l,
+          "from the function that crashed up to main");
+#    endif
+  }
 #  else
   CHECK(strstr(err, "(unavailable: this libc has no backtrace())") != NULL, "a libc without backtrace() says so");
 #  endif
