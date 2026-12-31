@@ -875,7 +875,8 @@ static size_t write_async(char *ptr, size_t size, size_t nmemb, void *ud) {
  * could use to reach the machine itself or its LAN is not: loopback, RFC 1918,
  * CGNAT, link-local (cloud metadata lives at 169.254.169.254), unspecified,
  * multicast, reserved, and IPv6 ULA/link-local -- including those IPv4 ranges
- * when they arrive mapped or NAT64-embedded in an IPv6 address. */
+ * when they arrive mapped or NAT64-embedded in an IPv6 address, and any
+ * address of the old tunnels that embed one (6to4, Teredo). */
 static int v4_public(const unsigned char *a) {
   if (a[0] == 0 || a[0] == 10 || a[0] == 127) return 0;
   if (a[0] == 100 && (a[1] & 0xC0) == 64) return 0;        /* 100.64/10 */
@@ -894,6 +895,9 @@ static int v6_public(const unsigned char *a) {
   static const unsigned char zero[12] = {0};
   if (memcmp(a, mapped, 12) == 0 || memcmp(a, nat64, 12) == 0) return v4_public(a + 12);
   if (memcmp(a, zero, 12) == 0) return 0;      /* ::, ::1, IPv4-compatible */
+  if (memcmp(a, nat64, 4) == 0) return 0;      /* 64:ff9b:1::/48, a site's own NAT64 */
+  /* 6to4 and Teredo carry an IPv4 address the packet ends up at */
+  if (a[0] == 0x20 && (a[1] == 0x02 || (a[1] == 0x01 && a[2] == 0 && a[3] == 0))) return 0;
   if ((a[0] & 0xFE) == 0xFC) return 0;         /* fc00::/7 unique local */
   if (a[0] == 0xFE && (a[1] & 0xC0) == 0x80) return 0;  /* fe80::/10 */
   if (a[0] == 0xFE && (a[1] & 0xC0) == 0xC0) return 0;  /* fec0::/10 site-local */
@@ -1065,6 +1069,9 @@ static int l_http_begin(lua_State *L) {
     /* Through a proxy the socket goes to the proxy and the proxy resolves the
      * target, so the address check would be checking the wrong host. */
     curl_easy_setopt(r->easy, CURLOPT_PROXY, "");
+    /* The check runs when a socket is opened. A connection an unguarded
+     * request to the same host left open would be used without one. */
+    curl_easy_setopt(r->easy, CURLOPT_FRESH_CONNECT, 1L);
   }
   lua_pop(L, 1);
   // Async upload of a body larger than the socket send buffer (macOS default

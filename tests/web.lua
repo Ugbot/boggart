@@ -62,6 +62,36 @@ ok(st == "error", "public_only refuses ::1")
 st, extra = raw{ url = base .. "/page", timeout = 10 }
 ok(st == "done" and extra == 200, "without public_only the local server answers")
 
+-- ...nor may it go out on a connection an unguarded request left open: no
+-- address is checked when nothing connects.
+do
+  local uv = require("uv")
+  local alive, served = uv.new_tcp(), 0
+  alive:bind("127.0.0.1", 0)
+  alive:listen(4, function()
+    local c = uv.new_tcp()
+    alive:accept(c)
+    c:read_start(function(rerr, chunk)
+      if rerr or not chunk then if not c:is_closing() then c:close() end; return end
+      served = served + 1
+      c:write("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+    end)
+  end)
+  local url = "http://127.0.0.1:" .. alive:getsockname().port .. "/"
+  st, extra = raw{ url = url, timeout = 10 }
+  ok(st == "done" and extra == 200 and served == 1, "a kept-alive connection to 127.0.0.1")
+  st, extra = raw{ url = url, public_only = true, timeout = 10 }
+  ok(st == "error" and tostring(extra):find("private address", 1, true) and served == 1,
+    "public_only does not reuse it: " .. tostring(st) .. " " .. tostring(extra))
+  alive:close()
+end
+
+-- IPv6 forms that carry an IPv4 address, and the local NAT64 range.
+for _, ip in ipairs({ "2002:7f00:1::1", "2002:a9fe:a9fe::1", "2001:0:7f00:1::1", "64:ff9b:1::7f00:1", "64:ff9b::7f00:1", "::ffff:127.0.0.1" }) do
+  st, extra = raw{ url = "http://[" .. ip .. "]:" .. port .. "/page", public_only = true, connect_timeout = 2, timeout = 2 }
+  ok(st == "error" and tostring(extra):find("private address", 1, true), "public_only refuses " .. ip .. ": " .. tostring(extra))
+end
+
 -- max_bytes stops the transfer at the cap and still reports done.
 local body, info
 st, extra, body, info = raw{ url = base .. "/big", max_bytes = 1000, timeout = 10 }

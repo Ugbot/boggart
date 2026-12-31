@@ -21,8 +21,10 @@ bash tool are held by the OS jail's network rule instead ([sandbox.md](sandbox.m
 
 The private check runs twice: on the URL text, for a clear message, and in C
 (`src/lhttp.c`, `public_only`) on the address curl connects to after DNS, so a
-public name that resolves to `127.0.0.1` is refused too. Every redirect hop is
-judged on its own host. An allowed host is matched by the name in the URL: a
+public name that resolves to `127.0.0.1` is refused too. Such a request always
+opens its own connection, so it cannot ride on one that was never checked, and
+the IPv6 forms that carry an IPv4 address are refused with the rest. Every
+redirect hop is judged on its own host. An allowed host is matched by the name in the URL: a
 different name for the same address is still checked. A request with the
 private check on never uses a proxy, since the check would then be checking
 the proxy's address.
