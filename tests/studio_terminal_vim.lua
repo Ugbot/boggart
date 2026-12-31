@@ -24,10 +24,19 @@ local function key(name,commit)
   system._test_event{type='keyreleased',key=name}
 end
 local ok,err=xpcall(function()
-  wait_for(function() return view.state and view.state.alternate and text():find('vim native test',1,true) end)
-  -- Insert mode first, then the text: under load Vim can still be settling
-  -- its startup terminal queries when the first keys land, and text typed
-  -- in the same burst as the i was seen lost while -- INSERT -- showed.
+  -- Vim forgets what was just typed when its window changes size, and Studio's
+  -- first frames change it twice. So: until the size has settled, and Vim has
+  -- drawn its last empty line where that size puts it.
+  local still,size=0
+  while still<10 do
+    core.redraw=true; frame(); system.wait_event(0.005)
+    local now=view.cols..'x'..view.rows; still=now==size and still+1 or 0; size=now
+  end
+  wait_for(function()
+    if not(view.state and view.state.alternate and text():find('vim native test',1,true))then return end
+    local cells=view.terminal:row(view.rows-1).cells
+    return cells[1].text=='~'
+  end)
   key('I','i'); frame()
   wait_for(function() return text():find('-- INSERT --',1,true) end)
   system._test_event{type='textinput',text='HELLO_'}; frame()
