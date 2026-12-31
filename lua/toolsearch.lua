@@ -35,13 +35,14 @@ M.STUB_CHARS = 90
 M.DEFAULT_RESULTS = 5
 
 -- Always offered in full: the file/shell primitives, code search, memory, the
--- safety net, the self-modification pair the system prompt leads with, and the
--- actor tools SWARM_BASE tells a spawning agent it has.
+-- self-modification pair the system prompt leads with, and the actor tools
+-- SWARM_BASE tells a spawning agent it has. Not the safety net (checkpoint,
+-- restore, history, git_diff): every turn is checkpointed by itself, a prompt
+-- that asks to undo or compare selects them, and they were a tenth of the bytes.
 M.CORE = {
   read = true, write = true, edit = true, bash = true, list = true, lua = true,
   code_search = true, symbol_search = true, find_references = true,
   remember = true, recall = true,
-  checkpoint = true, restore = true, git_diff = true, history = true,
   choose = true, define_tool = true, reload = true,
   spawn = true, await = true, send = true, publish = true, subscribe = true,
   inbox = true, threads = true,

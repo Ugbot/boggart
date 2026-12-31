@@ -151,10 +151,9 @@ end
 -- ---- what a fresh session is offered, and loading a big tool (BBENCH-34) -------
 -- As a run has it: the swarm and story tools registered too. Every byte here
 -- is sent with every request, so the bound is what it costs today: a change
--- that grows a core tool's schema past it has to be a decision. The aim is
--- 12,000. The core tools are offered with their short texts (lua/toolbrief.lua);
--- of what is left, about 4,900 bytes are names, types and enums, and about 700
--- the names of the deferred tools.
+-- that grows a core tool's schema past it has to be a decision. The core tools
+-- are offered with their short texts (lua/toolbrief.lua); of what is left, most
+-- is names, types and enums, and about 750 bytes the names of the deferred tools.
 do
   local saved = ts.mode
   ts.mode = function() return "select" end
@@ -165,7 +164,15 @@ do
   local fresh, bytes = ts.offer(list, s2), 0
   for _, t in ipairs(fresh) do bytes = bytes + #json.encode(t) end
   ok(names(fresh).spawn and names(fresh).tool_search, "a fresh offer has spawn and tool_search")
-  ok(bytes <= 13300, "a fresh session is offered at most 13,300 bytes of tools (" .. bytes .. ")")
+  ok(bytes <= 12000, "a fresh session is offered at most 12,000 bytes of tools (" .. bytes .. ")")
+  for _, n in ipairs({ "checkpoint", "restore", "history", "git_diff" }) do
+    ok(not names(fresh)[n] and names(fresh).tool_search.description:find(n, 1, true), n .. " is offered by name")
+  end
+  for text, n in pairs({ ["undo that edit and restore the file as it was"] = "restore",
+      ["take a checkpoint before you start"] = "checkpoint", ["what is the diff since the last checkpoint?"] = "git_diff",
+      ["show me the history of checkpoints"] = "history" }) do
+    ok(names(ts.offer(list, { messages = { { role = "user", content = text } } }))[n], "'" .. text .. "' brings " .. n)
+  end
 
   -- the short texts change words, never what can be called: without its
   -- descriptions an offered schema is the registry's
@@ -176,8 +183,11 @@ do
     for k, x in pairs(v) do if not (k == "description" and type(x) == "string") then r[k] = bare(x) end end
     return r
   end
+  local short = {}
+  for name in pairs(B.TEXT) do short[#short + 1] = name end
+  local loaded = names(ts.offer(list, { messages = { use("tool_search", { query = "select:" .. table.concat(short, ",") }) } }))
   for name, brief in pairs(B.TEXT) do
-    local d, t = reg[name], names(fresh)[name]
+    local d, t = reg[name], loaded[name]
     ok(d and t, name .. " has a short text and is offered")
     if d and t then
       ok(brief.of == B.of(d), name .. "'s definition is the one its short text is for; if it was changed, check the text in "
