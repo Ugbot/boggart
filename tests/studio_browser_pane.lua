@@ -174,7 +174,9 @@ application.add_thread(function()
     typed('F','fake.localhost/two')
     tick();assert(view.pane.edit.text=='fake.localhost/two','typing replaces the address');key('Return')
     await(function()return view.pane.state=='ready'and view.pane.url=='http://fake.localhost/two'end,'the new address')
-    cmd('[');await(function()return view.pane.url=='http://fake/'end,'back')
+    -- off macOS back is Alt+Left (docs/browser.md)
+    if CMD==terminal.SUPER then cmd('[')else chord('Left',terminal.ALT,'Left Alt')end
+    await(function()return view.pane.url=='http://fake/'end,'back')
     cmd('F');tick();typed('H','here');key('Return');for _=1,10 do tick()end
     assert(not view.pane.error,view.pane.error);cmd('F');tick();typed('H','nowhere');key('Return')
     await(function()return view.pane.error and view.pane.error:find('Not found',1,true)end,'what is not there')
