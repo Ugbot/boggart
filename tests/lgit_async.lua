@@ -79,7 +79,13 @@ same("diff, a bad ref", function() return git.diff(repo, "no-such-ref") end)
 same("diff, an option as a ref", function() return git.diff(repo, "-x") end)
 same("diff_stat", function() return git.diff_stat(repo) end)
 same("diff_stat numstat", function() return git.diff_stat(repo, "HEAD", { numstat = true }) end)
-same("snapshot outside a repo", function() return git.snapshot(root) end)
+-- HOME is in this checkout's build tree, where a snapshot is one of the checkout and
+-- changes with what the suites beside this one write
+local outside = sys.tmpdir() .. "/lga-outside-" .. tostring(uv.hrtime())
+sys.mkdir_p(outside)
+local none = same("snapshot outside a repo", function() return git.snapshot(outside) end)
+ok(type(none[1]) ~= "string", "which there is none of: " .. tostring(none[1]))
+sys.rmtree(outside)
 
 same("is_repo", function() return git.is_repo(repo) end)
 same("is_repo outside a repo", function() return git.is_repo(root) end)

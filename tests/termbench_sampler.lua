@@ -27,7 +27,8 @@ local overdue=false;local timer=uv.new_timer();timer:start(30000,0,function()ove
 while not text:find('\n')and not overdue do uv.run('once')end
 local zombie=assert(text:match('^(%d+)\n'),'the child was started')
 local tick=uv.new_timer();tick:start(20,20,function()end)
-repeat out=sample(zombie);uv.run('once')until out:find('rc=1',1,true)or overdue
+-- on its way out it has no memory left and has not exited yet: that is no answer
+repeat out=sample(zombie);uv.run('once')until out:find('has exited',1,true)or overdue
 parent:kill('sigkill');timer:close();tick:close()
 assert(out:find('cannot sample PID '..zombie..': the process has exited\n',1,true),'an exited process is named so: '..out)
 print('process sampler: a missing and an exited process are told apart')
