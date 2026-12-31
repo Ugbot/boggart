@@ -164,7 +164,10 @@ end
 -- As tmux does: a pane goes with its program, unless it was told to stay.
 function Team:_ended(pane,entry)
   if self.panes[pane.id]~=pane or pane.entry~=entry or entry.closed then return end
-  if pane.remain=='on'or pane.remain=='failed'and self.terminals:status(entry).state=='failed'then return end
+  -- by how the program ended: its state is not 'failed' until the last of what
+  -- it wrote has been read, which may be after this
+  local s=self.terminals:status(entry)
+  if pane.remain=='on'or pane.remain=='failed'and(s.error or s.exit_status~=0 or(s.term_signal or 0)~=0)then return end
   self:_close(pane)
 end
 function Team:_close(pane,why)

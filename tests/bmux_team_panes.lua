@@ -6,6 +6,24 @@
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local proc=require 'proc';local json=require 'json'
 local function q(s)return "'"..s:gsub("'","'\\''").."'"end
+-- A pane is kept or closed by how its program ended, though the last of what it
+-- wrote has not been read yet, when a terminal's state is still 'alive'.
+do
+  local function ends(remain,code,signal)
+    local s,closed={state='alive',process_exited=false,exit_status=-1,term_signal=0},false
+    local entry,tell={id='t1',generation=1,cwd='/'}
+    local terminals={status=function()return s end,open=function()return {id='t1',generation=1,state='alive'}end,
+      find=function()return entry end,observe=function(_,_,_,f)tell=f end,close=function()closed=true end,forget=function()end}
+    local team=require('bmux.teampanes').new{terminals=terminals,rec={name='lead',provider='claude'},entry={cwd='/'},executable='boggart'}
+    local pane={id=1,remain=remain};team.panes[1]=pane;assert(team:_run(pane,{'cat'}))
+    s.process_exited,s.exit_status,s.term_signal=true,code,signal;tell(entry,'changed')
+    for _=1,20 do uv.run('nowait');uv.sleep(1)end
+    assert(closed==(team.panes[1]==nil));return closed and'closed'or'kept'
+  end
+  assert(ends('failed',3,0)=='kept','one that fails stays, to be read')
+  assert(ends('failed',-1,9)=='kept','and one that is killed')
+  assert(ends('failed',0,0)=='closed'and ends(nil,3,0)=='closed'and ends('on',0,0)=='kept')
+end
 local dir=dofile('tests/scratch_guard.lua').dir('teampanes');local socket=dir..'/control.sock'
 local exe=uv.exepath()
 for _,d in ipairs{'home','work','work/run','bin','versions'}do assert(uv.fs_mkdir(dir..'/'..d,448))end
