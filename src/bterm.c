@@ -54,6 +54,7 @@ static bool pen_id(bterm *t, uint32_t *id) {
   *id = b->pen_id; return true;
 }
 static bool blank_id(bterm *t, uint32_t *id) {
+  if (!t->pen.bg) { *id = 0; return true; }
   lpage_style blank = {0, t->pen.bg, 0, 0};
   bool ok = lstyle_acquire(lpage_styles(bt_active(t)->screen), &blank, id);
   require(t, ok); return ok;
@@ -134,8 +135,8 @@ void bt_scroll(bterm *t, size_t top, size_t bottom, int amount, bool history) {
   uint32_t id; if (!blank_id(t, &id)) return;
   lpage_screen *s = bt_active(t)->screen;
   require(t, lpage_scroll(s, top, bottom, amount, history && !t->active, id));
-  lstyle_release(lpage_styles(s), id);
-  bt_images_scroll(t, top, bottom, amount, history);
+  if (id) lstyle_release(lpage_styles(s), id);
+  if (t->images) bt_images_scroll(t, top, bottom, amount, history);
 }
 /* IL, DL, SD, RI at the top margin and an SU that cannot feed scrollback move
  * lines inside the region rather than scroll the page. A moved line no longer
@@ -297,6 +298,7 @@ static bool append_cluster(bterm *t, uint32_t cp) {
   if (!bt_active(t)->cursor.x) return false;
   size_t x; const lpage_cell *previous = previous_cell(t,&x,false);
   if (!previous) return false;
+  if (!(previous->flags & LP_CELL_GRAPHEME) && btunicode_boundary(previous->codepoint,cp)) return false;
   bt_buffer *b = bt_active(t); bt_cursor *c = &b->cursor;
   lgrapheme_value v = lpage_grapheme(b->screen,previous);
   btunicode_state state = {0};
@@ -345,6 +347,7 @@ static bool append_cluster(bterm *t, uint32_t cp) {
   after_glyph(t,x,2,limit);
   return true;
 }
+static void place(bterm *t, uint8_t set, uint32_t cp, unsigned width);
 void bt_print(bterm *t, uint32_t cp) {
   bt_buffer *b = bt_active(t); bt_cursor *c = &b->cursor;
   /* A single shift covers exactly one character, even one that joins the
@@ -360,6 +363,11 @@ void bt_print(bterm *t, uint32_t cp) {
     if ((cp==0xfe0e || cp==0xfe0f) && !btunicode_pictographic(lpage_codepoint(b->screen,previous))) return;
     require(t,lpage_append_grapheme(b->screen,c->y,x,cp,previous->width)); return;
   }
+  place(t,set,cp,width);
+}
+/* The part of a print that writes a glyph of its own. */
+static void place(bterm *t, uint8_t set, uint32_t cp, unsigned width) {
+  bt_buffer *b = bt_active(t); bt_cursor *c = &b->cursor;
   t->last_printed = cp;
   if (c->pending_wrap) {
     if (t->modes & BT_AUTOWRAP) {
@@ -373,6 +381,14 @@ void bt_print(bterm *t, uint32_t cp) {
   uint32_t id; if (t->failed || !pen_id(t, &id)) return;
   size_t limit = edge(t, c->x);
   if (width==2 && t->columns==1) { cp=0; width=1; }
+  if (width==1 || c->x+1!=limit) {
+    size_t written; uint8_t flags=t->protect ? LP_CELL_PROTECTED : 0;
+    lpage_cell cells[]={{charset_map(set,cp),id,b->hyperlink_id,(uint8_t)width,flags,0},
+      {0,id,b->hyperlink_id,0,(uint8_t)(flags|LP_CELL_WIDE_TAIL),0}};
+    require(t,lpage_put_cells(b->screen,c->y,c->x,cells,width,&written));
+    if (written) after_glyph(t,c->x,width,limit);
+    if (written || t->failed) return;
+  }
   /* Half of a wide glyph left behind by this print (or by the spacer it
    * leaves at the edge) is cleared with the pen's background only, as an
    * erase would (Ghostty's clearCells/blankCell), not with the bold or
@@ -388,6 +404,69 @@ void bt_print(bterm *t, uint32_t cp) {
     t->protect ? LP_CELL_PROTECTED : 0, 0}, blank));
   lstyle_release(lpage_styles(b->screen), blank);
   after_glyph(t,c->x,width,edge(t,c->x));
+}
+static bool one_by_one(const bterm *t) {
+  uint8_t set = t->charset.g[t->charset.gl];
+  return t->charset.single || set == BT_CS_BRITISH || set == BT_CS_DEC_SPECIAL || t->modes & BT_INSERT;
+}
+/* Writes whole row stretches. What a run cannot say goes through bt_print one
+ * character at a time: a single shift, a mapped set, insert mode's shifting and
+ * a cell whose old wide glyph or cluster has to be taken apart. */
+void bt_print_text(bterm *t, const uint8_t *text, size_t length) {
+  bt_buffer *b = bt_active(t); bt_cursor *c = &b->cursor;
+  for (size_t i = 0; i < length && !t->failed;) {
+    if (one_by_one(t)) { bt_print(t, text[i++]); continue; }
+    if (c->pending_wrap) {
+      if (t->modes & BT_AUTOWRAP) { wrap_row(t); wrap_down(t); }
+      else {
+        c->pending_wrap = false;
+        /* At the edge without autowrap the rest of the run lands on this one
+         * cell. A pending wrap that CBT carried away from it just prints on. */
+        if (c->x + 1 == edge(t, c->x)) i = length - 1;
+      }
+    }
+    uint32_t id; if (t->failed || !pen_id(t, &id)) return;
+    size_t limit = edge(t, c->x), n = limit - c->x < length - i ? limit - c->x : length - i, written;
+    lpage_cell cell = {0, id, b->hyperlink_id, 1, t->protect ? LP_CELL_PROTECTED : 0, 0};
+    require(t, lpage_put_text(b->screen, c->y, c->x, text + i, n, &cell, &written));
+    if (written) after_glyph(t, c->x + written - 1, 1, limit);
+    i += written;
+    if (written < n && !t->failed) bt_print(t, text[i++]);
+  }
+  t->last_printed = text[length - 1];
+}
+/* The same for scalars. What joins a cluster, has no width or wraps because it is
+ * wide goes one at a time too. */
+void bt_print_scalars(bterm *t, const uint32_t *cps, size_t length) {
+  bt_buffer *b = bt_active(t); bt_cursor *c = &b->cursor;
+  enum { MOST = 64 };
+  for (size_t i = 0; i < length && !t->failed;) {
+    if (one_by_one(t) || !(t->modes & BT_GRAPHEME)) { bt_print(t, cps[i++]); continue; }
+    if (cps[i] > 255 && append_cluster(t, cps[i])) { i++; continue; }
+    uint8_t widths[MOST]; size_t apart = btunicode_apart(cps + i, length - i < MOST ? length - i : MOST, widths);
+    if (!apart) { bt_print(t, cps[i++]); continue; }
+    if (c->pending_wrap) {
+      if (t->modes & BT_AUTOWRAP) { wrap_row(t); wrap_down(t); }
+      else c->pending_wrap = false;
+    }
+    uint32_t id; if (t->failed || !pen_id(t, &id)) return;
+    size_t limit = edge(t, c->x), room = limit - c->x, n = 0, k = 0, written = 0;
+    /* Without autowrap a scalar that finds the cursor on the edge may join what
+     * is already there (previous_cell), so only the first may land on it. */
+    bool stop = !(t->modes & BT_AUTOWRAP);
+    const uint8_t flags = t->protect ? LP_CELL_PROTECTED : 0;
+    lpage_cell cells[MOST * 2];
+    for (; k < apart && n + widths[k] <= room && !(stop && k && n + 1 == room); k++) {
+      cells[n++] = (lpage_cell){cps[i + k], id, b->hyperlink_id, widths[k], flags, 0};
+      if (widths[k] == 2) cells[n++] = (lpage_cell){0, id, b->hyperlink_id, 0, (uint8_t)(flags | LP_CELL_WIDE_TAIL), 0};
+    }
+    if (n) require(t, lpage_put_cells(b->screen, c->y, c->x, cells, n, &written));
+    if (written) {
+      size_t done = 0; unsigned width = 0;
+      for (k = 0; done < written; k++) done += width = widths[k];
+      i += k; t->last_printed = cps[i - 1]; after_glyph(t, c->x + written - width, width, limit);
+    } else if (!t->failed) { place(t, 0, cps[i], widths[0]); i++; }
+  }
 }
 /* Tabs move the cursor and nothing else: a pending wrap survives, even CBT's
  * jump back from the right edge (Ghostty's horizontalTab/horizontalTabBack).
@@ -535,6 +614,8 @@ static void event(void *context, const lvt_event *e) {
   if (t->failed) return;
   switch (e->type) {
     case LVT_PRINT: bt_print(t, e->codepoint); break;
+    case LVT_TEXT: bt_print_text(t, e->data, e->length); break;
+    case LVT_SCALARS: bt_print_scalars(t, e->scalars, e->length); break;
     case LVT_ESC: escape(t, e); break;
     case LVT_CSI: bt_csi(t, e); break;
     case LVT_OSC: bt_osc(t, e); break;
@@ -572,6 +653,11 @@ static void event(void *context, const lvt_event *e) {
     default: break;
   }
 }
+static void init_parser(bterm *t) {
+  lvt_init(&t->parser);
+  /* iTerm2 inline images are OSC strings far longer than the parser buffers. */
+  t->parser.osc_stream = true; t->parser.text_runs = true;
+}
 bterm *bterm_create(size_t columns, size_t rows, size_t history_limit, bterm_reply reply, void *context) {
   bterm *t = calloc(1, sizeof *t);
   if (!t) return NULL;
@@ -583,8 +669,7 @@ bterm *bterm_create(size_t columns, size_t rows, size_t history_limit, bterm_rep
   bt_default_saved_modes(t);
   t->focused = true; bt_charset_default(&t->charset);
   for (size_t x = 8; x < columns; x += 8) t->tabs[x] = true;
-  /* iTerm2 inline images are OSC strings far longer than the parser buffers. */
-  lvt_init(&t->parser); t->parser.osc_stream = true; return t;
+  init_parser(t); return t;
 }
 void bterm_destroy(bterm *t) {
   if (t) { lpage_destroy(t->buffers[0].screen); lpage_destroy(t->buffers[1].screen); free(t->notifications); free(t->colors); bt_images_free(t); free(t); }
@@ -626,7 +711,7 @@ bool bterm_reset(bterm *t) {
   memset(t->tabs, 0, sizeof t->tabs);
   for (size_t x = 8; x < t->columns; x += 8) t->tabs[x] = true;
   bt_images_reset(t);
-  lvt_init(&t->parser); t->parser.osc_stream = true; return !t->failed;
+  init_parser(t); return !t->failed;
 }
 bterm_status bterm_state(const bterm *t) {
   const bt_cursor *c = &t->buffers[t->active].cursor;

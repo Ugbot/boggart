@@ -1579,6 +1579,9 @@ add_test(NAME grapheme_cells COMMAND grapheme_cells_test)
 add_executable(terminal_dispatch_test tests/c/terminal.c)
 target_link_libraries(terminal_dispatch_test PRIVATE boggart_vt)
 add_test(NAME terminal_dispatch COMMAND terminal_dispatch_test)
+add_executable(terminal_runs_test tests/c/terminal_runs.c)
+target_link_libraries(terminal_runs_test PRIVATE boggart_vt)
+add_test(NAME terminal_runs COMMAND terminal_runs_test)
 add_executable(osc_commands_test tests/c/osc.c)
 target_link_libraries(osc_commands_test PRIVATE boggart_vt)
 add_test(NAME osc_commands COMMAND osc_commands_test)
@@ -3450,7 +3453,7 @@ endif()
 # interpreter and JSON lib too, so a misuse inside them is attributed.
 boggart_apply_sanitizer(boggart_core boggart boggart-extra-test boggart-studio auth_threads_test assert_trap_test crash_handler_test lua_patches_test
                         termctl_smoke lua_vendor cjson_vendor luv_lua boggart_vt boggart_pty pty_transport_test studio_uvbridge_test termgrid_test termcache_test renderer_fonts_test renderer_clusters_test renderer_atlas_test font_colr_test freetype png_static zlibstatic vt_parser_test page_storage_test page_resize_test page_marks_test page_layout_test bitmap_test idmap_test idmap_scalar_test resize_failure_test
-                        terminal_dispatch_test osc_commands_test terminal_events_test terminal_links_test mouse_encode_test terminal_mouse_test key_encode_test terminal_key_test paste_encode_test terminal_input_test boggart_unicode unicode_test wide_cells_test grapheme_cells_test terminal_unicode_test terminal_text_width_test terminal_image_media_test)
+                        terminal_dispatch_test terminal_runs_test osc_commands_test terminal_events_test terminal_links_test mouse_encode_test terminal_mouse_test key_encode_test terminal_key_test paste_encode_test terminal_input_test boggart_unicode unicode_test wide_cells_test grapheme_cells_test terminal_unicode_test terminal_text_width_test terminal_image_media_test)
 
 # Extra test directories (docs/extending.md, "Extra test directories").
 # BOGGART_EXTRA_TESTS is a ;-separated list of directories outside the core

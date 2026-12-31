@@ -14,6 +14,12 @@ typedef struct {
 } btunicode_state;
 unsigned btunicode_width(uint32_t cp);
 bool btunicode_break(btunicode_state *state, uint32_t cp);
+/* btunicode_break between two scalars, for a cluster that is only previous. */
+bool btunicode_boundary(uint32_t previous, uint32_t cp);
+/* How many of the scalars print as a cell of their own: each has a width, set in
+ * widths, and all but the first do not join the one before. The first is only
+ * asked for its width. */
+size_t btunicode_apart(const uint32_t *cps, size_t count, uint8_t *widths);
 bool btunicode_pictographic(uint32_t cp);
 bunicode_width_effect btunicode_effect(uint32_t previous, uint32_t cp);
 /* Plain UTF-8 text, not VT cursor/escape interpretation. C0/DEL have no width;

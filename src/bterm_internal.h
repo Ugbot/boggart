@@ -77,6 +77,10 @@ void bt_set_pen(bterm *t, lpage_style pen);
 void bt_set_link(bterm *t, llink_value value);
 void bt_end_link(bterm *t);
 void bt_print(bterm *t, uint32_t codepoint);
+/* bt_print for a run of printable ASCII. */
+void bt_print_text(bterm *t, const uint8_t *text, size_t length);
+/* bt_print for a run of other text. */
+void bt_print_scalars(bterm *t, const uint32_t *cps, size_t length);
 void bt_index(bterm *t, bool reverse);
 void bt_home(bterm *t);
 void bt_move(bterm *t, int dy, int dx);

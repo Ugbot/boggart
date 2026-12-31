@@ -28,6 +28,25 @@ bool btunicode_break(btunicode_state *s, uint32_t cp) {
   s->previous = cp; s->started = true;
   return boundary;
 }
+bool btunicode_boundary(uint32_t previous, uint32_t cp) {
+  if (!valid(previous) || !valid(cp)) return true;
+  unsigned a = (properties(previous) >> 3) & 31, b = (properties(cp) >> 3) & 31;
+  return (btunicode_transitions[(a << 3) | (b << 8)] & 1) != 0;
+}
+size_t btunicode_apart(const uint32_t *cps, size_t count, uint8_t *widths) {
+  unsigned before = 0;
+  for (size_t i = 0; i < count; i++) {
+    if (!valid(cps[i])) return i;
+    uint16_t p = properties(cps[i]); unsigned cls = (p >> 3) & 31;
+    if (cps[i] <= 255) widths[i] = 1; /* as in btunicode_width; never joins */
+    else {
+      if (!(p & 3) || (i && !(btunicode_transitions[(before << 3) | (cls << 8)] & 1))) return i;
+      widths[i] = p & 3;
+    }
+    before = cls;
+  }
+  return count;
+}
 bool btunicode_pictographic(uint32_t cp) {
   return valid(cp) && ((properties(cp) >> 3) & 31) == 11;
 }
