@@ -82,6 +82,7 @@ local function attempt(k)
 
   -- ---- spin -----------------------------------------------------------------
   lag_reset()
+  sched.spin_kill_ms = SPIN_KILL_MS
   local bystander_ran = false
   sched.add(id("bench-spinner"), coroutine.create(function() local x = 0; while true do x = x + 1 end end))
   sched.add(id("bench-bystander"), coroutine.create(function()
@@ -99,6 +100,9 @@ local function attempt(k)
   ok(unwound, "spin: the safepoint kill unwound the spinner")
   ok(bystander_ran, "spin: the other agent ran to completion")
   report("spin", spin, unwound and bystander_ran)
+  -- The kill is of this scenario only. It goes by the clock, so a busy machine
+  -- that stops this process for 200 ms made a spinner of the agent that waits.
+  sched.spin_kill_ms = nil
 
   -- ---- never-answered wait --------------------------------------------------
   -- A provider call that parks on io forever. The recovery policy under test:
