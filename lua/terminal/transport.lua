@@ -9,6 +9,17 @@ function M.parser(stream,emit,complete,ready)
 end
 function Parser:feed(chunk)
   if self.done then return end
+  -- A line of a stream can be megabytes long (a picture) and comes 64 KiB at a
+  -- time: its pieces are joined once, when its end arrives.
+  if self.streaming then
+    local held=self.pieces;local n=(self.held or 0)+#chunk
+    if not chunk:find('\n',1,true)then
+      if n+#self.buffer+self.event_bytes>M.MAX_BODY+4096 then fail('SSE event too large')end
+      if not held then held={};self.pieces=held end
+      held[#held+1]=chunk;self.held=n;return
+    end
+    if held then held[#held+1]=chunk;chunk=table.concat(held);self.pieces,self.held=nil,nil end
+  end
   self.buffer=self.buffer..chunk
   if not self.headers then
     local at=self.buffer:find('\r\n\r\n',1,true)
@@ -85,7 +96,7 @@ function Operation:finish(why,body,status)
   if self.done then return end
   self.done=true;self.error=why
   active[self]=nil
-  if self.parser then self.parser.done=true;self.parser.buffer='';self.parser.data={}end
+  if self.parser then self.parser.done=true;self.parser.buffer='';self.parser.pieces=nil;self.parser.data={}end
   close(self.timer);close(self.pipe)
   if self.lookup then pcall(uv.cancel,self.lookup);self.lookup=nil end
   local callback=self.callback;self.callback=nil

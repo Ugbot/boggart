@@ -35,6 +35,18 @@ rejects(response('{}'):sub(1,-2),false,true)
 rejects('HTTP/1.1 200 OK\r\nX: '..string.rep('x',T.MAX_HEADERS))
 rejects('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 99999999\r\n\r\n')
 rejects('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: '..string.rep('x',T.MAX_BODY+4097),true)
+-- a line of megabytes comes in pieces: whole, in order, with what follows it, and
+-- bounded while its end has not come
+do
+  local got={};local p=T.parser(true,function(_,body)got[#got+1]=body end,function()end)
+  local long=('0123456789abcdef'):rep(200000)
+  local text='HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: a\n\ndata: '..long..'\n\ndata: b\n\ndata: '..long..'\r\n\r\n'
+  for at=1,#text,65536 do p:feed(text:sub(at,at+65535))end
+  assert(#got==4 and got[1]=='a'and got[2]==long and got[3]=='b'and got[4]==long)
+  local fed,ok=0,true
+  while ok and fed<3*T.MAX_BODY do ok=pcall(p.feed,p,long:sub(1,65536));fed=fed+65536 end
+  assert(not ok and fed<=T.MAX_BODY+3*65536,'a line with no end is refused at the limit')
+end
 if package.config:sub(1,1)=='\\'then return 0 end
 local dir=dofile('tests/scratch_guard.lua').dir('transport');local socket=dir..'/sock'
 local listener=uv.new_pipe(false);assert(listener:bind(socket));local peers={}
