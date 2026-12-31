@@ -103,7 +103,8 @@ application.add_thread(function()
     await(function()for _,r in ipairs(pane.remote_header.hits)do if r.item.label=='Take control'then hit=r;return true end end end)
     click(hit.x+hit.w/2,hit.y+hit.h/2);await(function()return pane.remote:can_control()and not pane.remote.busy end)
     system._test_event{type='textinput',text='human draft'}
-    await(function()return agent.draft_bytes==11 end)
+    -- the agent's report and the pane's screen come by different ways: wait for both
+    await(function()return agent.draft_bytes==11 and output(pane):find('human draft',1,true)end)
     prompt(agent,'must not overwrite')
     await(function()return agent.control_result and not agent.control_result.accepted end)
     assert(agent.draft_bytes==11 and output(pane):find('human draft',1,true))
