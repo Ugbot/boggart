@@ -1,7 +1,7 @@
 {
-  "plain": { "min_mbps": 700.0 },
-  "dense-sgr": { "min_mbps": 180.0 },
-  "unicode": { "min_mbps": 90.0 },
-  "scroll": { "min_mbps": 400.0 },
-  "alt-screen": { "min_mbps": 85.0 }
+  "plain": { "min_mbps": { "arm64": 700.0, "x86_64": 230.0 } },
+  "dense-sgr": { "min_mbps": { "arm64": 180.0, "x86_64": 60.0 } },
+  "unicode": { "min_mbps": { "arm64": 90.0, "x86_64": 29.0 } },
+  "scroll": { "min_mbps": { "arm64": 400.0, "x86_64": 125.0 } },
+  "alt-screen": { "min_mbps": { "arm64": 85.0, "x86_64": 27.0 } }
 }

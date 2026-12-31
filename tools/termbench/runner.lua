@@ -39,6 +39,27 @@ function M.check_stream(backend, case, opts, chunk)
   return true
 end
 
+-- A floor belongs to a processor: min_mbps is one number, or one per processor.
+-- Reading it here gives every caller of the same file the floors of the machine
+-- it runs on. A processor the file does not name has no floor to pass.
+local PROCESSOR = { aarch64 = "arm64", amd64 = "x86_64", x64 = "x86_64" }
+function M.budgets_for(budgets, machine)
+  machine = tostring(machine):lower()
+  machine = PROCESSOR[machine] or machine
+  local out = {}
+  for name, budget in pairs(budgets) do
+    if type(budget) == "table" and type(budget.min_mbps) == "table" then
+      local own = {}
+      for key, value in pairs(budget) do own[key] = value end
+      own.min_mbps = budget.min_mbps[machine]
+      assert(own.min_mbps ~= nil, name .. ": the budgets have no floor for " .. machine)
+      budget = own
+    end
+    out[name] = budget
+  end
+  return out
+end
+
 function M.run(backend, opts)
   opts = opts or {}
   assert(collectgarbage("isrunning"), "termbench requires normal garbage collection")

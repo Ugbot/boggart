@@ -1624,16 +1624,14 @@ add_test(NAME terminal_unicode COMMAND terminal_unicode_test)
 
 # Headless native parse/grid throughput. The floors are about 0.6 of what the
 # slowest machine of the landing gate reaches, so that losing half the speed fails
-# there: a 2013 Mac Pro for x86_64, Apple Silicon for the rest. docs/termbench.md
-# has the measurements. A machine nobody measured, such as a hosted CI runner,
-# names a file of its own.
-set(BOGGART_TERMBENCH_BUDGETS "" CACHE STRING "Throughput floors, relative to the source tree (empty: by processor)")
+# there: a 2013 Mac Pro for x86_64, Apple Silicon for arm64. The file has both and
+# the tool takes the ones of the machine it runs on. docs/termbench.md has the
+# measurements. A machine nobody measured, such as a hosted CI runner, names a
+# file of its own.
+set(BOGGART_TERMBENCH_BUDGETS "" CACHE STRING "Throughput floors, relative to the source tree (empty: ci-budgets.json)")
 set(_termbench_budgets "${BOGGART_TERMBENCH_BUDGETS}")
 if(NOT _termbench_budgets)
   set(_termbench_budgets tools/termbench/ci-budgets.json)
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-    set(_termbench_budgets tools/termbench/ci-budgets-x86_64.json)
-  endif()
 endif()
 add_custom_target(termbench
   COMMAND ${CMAKE_COMMAND} -E env

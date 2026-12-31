@@ -234,7 +234,9 @@ screen, cursor, styles, scrollback and pending parser state. Backend names and
 feature declarations identify what each measurement actually covers.
 
 `--budgets PATH` reads an explicit JSON object, for example
-`{"plain":{"min_mbps":0.1},"scroll":{"min_mbps":0.1}}`. Unknown scenario names,
+`{"plain":{"min_mbps":0.1},"scroll":{"min_mbps":0.1}}`. A floor can also be given
+per processor, `{"plain":{"min_mbps":{"arm64":0.2,"x86_64":0.1}}}`: the command
+takes the one of the machine it runs on, and fails where there is none. Unknown scenario names,
 invalid budgets, inconsistent snapshots and throughput below a supplied floor
 fail the command. Compare identical corpora, dimensions, chunk sizes, GC policy
 and workload scope. Ghostty/cmux end-to-end PTY throughput must not be labelled
@@ -242,8 +244,7 @@ a parser-only comparison.
 
 The `termbench` build target runs all five native scenarios with 1 MiB corpora,
 25 timed samples, 4096-byte feeds and required feature coverage. It applies
-[`tools/termbench/ci-budgets.json`](../tools/termbench/ci-budgets.json), or
-[`ci-budgets-x86_64.json`](../tools/termbench/ci-budgets-x86_64.json) on x86_64.
+[`tools/termbench/ci-budgets.json`](../tools/termbench/ci-budgets.json).
 The same run is the ctest `termbench_gate` (labels `gate;perf`, run serially),
 so the landing gate's ctest enforces the budgets. It adds `--cpu-clock`, which
 times process CPU instead of the wall clock: the parser is CPU-bound, and on a

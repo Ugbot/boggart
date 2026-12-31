@@ -29,7 +29,8 @@ local function main(args)
         "  --backend MODULE  Lua backend adapter (default termbench.backends.native)\n",
         "  --json          JSON on stdout\n",
         "  --output PATH   also save the JSON report\n",
-        "  --budgets PATH  JSON object: {scenario: {min_mbps: number}}\n",
+        "  --budgets PATH  JSON object: {scenario: {min_mbps: number}}, or a number\n",
+        "                  per processor: {min_mbps: {arm64: number, x86_64: number}}\n",
         "  --require-features  fail for any unsupported scenario feature\n",
         "  --cpu-clock     time process CPU, not wall clock (gates on shared machines)\n",
         "Environment: BOGGART_TERMBENCH_INJECT_DELAY_MS=N adds N ms to every timed\n",
@@ -47,7 +48,8 @@ local function main(args)
       elseif arg == "--scenario" then opts.scenario = value
       elseif arg == "--backend" then backend_name = value
       elseif arg == "--output" then output = value
-      elseif arg == "--budgets" then opts.budgets = read_json(value)
+      elseif arg == "--budgets" then
+        opts.budgets = runner.budgets_for(read_json(value), require("uv").os_uname().machine)
       else error("unknown option: " .. arg) end
       i = i + 1
     end

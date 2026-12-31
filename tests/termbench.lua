@@ -133,6 +133,27 @@ rejects(function() runner.run(fake, { budgets = { typo = { min_mbps = 1 } } }) e
   "misspelled budget cannot silently pass")
 rejects(function() runner.run(fake, { scenario = "plain",
   budgets = { scroll = { min_mbps = 1 } } }) end, "excluded budget cannot silently pass")
+-- One file has the floors of every processor, whoever names it: a gate that read
+-- the file itself used to get Apple Silicon's floors on an Intel machine.
+local both = { plain = { min_mbps = { arm64 = 700, x86_64 = 230 } }, scroll = { min_mbps = 5 } }
+for machine, floor in pairs({ arm64 = 700, aarch64 = 700, x86_64 = 230, AMD64 = 230 }) do
+  local own = runner.budgets_for(both, machine)
+  check(own.plain.min_mbps == floor and own.scroll.min_mbps == 5, "the floors of " .. machine)
+end
+check(type(both.plain.min_mbps) == "table", "the file's own table is left alone")
+rejects(function() runner.budgets_for(both, "riscv64") end, "a processor without a floor cannot silently pass")
+rejects(function() runner.run(fake, { budgets = runner.budgets_for(
+  { plain = { min_mbps = { arm64 = 1 }, typo = 1 } }, "arm64") }) end, "an unknown field is still refused")
+do
+  local file = assert(io.open("tools/termbench/ci-budgets.json", "rb"))
+  local kept = require("json").decode(file:read("a")); file:close()
+  for _, machine in ipairs({ "arm64", "x86_64" }) do
+    local own = runner.budgets_for(kept, machine)
+    for _, case in ipairs(cases) do
+      check(own[case.name] and own[case.name].min_mbps > 0, "a floor for " .. case.name .. " on " .. machine)
+    end
+  end
+end
 rejects(function() runner.check_stream(fake, cases[1], {}, 0) end, "zero validation chunk rejected")
 rejects(function() runner.run(backend, { bytes = 100, samples = 1,
   scenario = "alt-screen", require_features = true }) end, "conformance requirement refuses toy")
