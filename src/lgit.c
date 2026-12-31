@@ -336,6 +336,31 @@ static int git_spawn(const char *cwd, char *const *argv, const gitopts *o,
 #define NO_FSMONITOR "-c", "core.fsmonitor=false"
 #define NO_HOOKS     "-c", "core.hooksPath=/dev/null"
 
+/* `git worktree add` makes its entry in the repository and then fills it. A git
+ * that lists the worktrees in between (another add, a branch deleted, a fetch)
+ * reads an empty commondir file and dies: "fatal: failed to read
+ * .git/worktrees/X/commondir". Two agents that start at once do this to each
+ * other. Nothing is wrong, and a moment later the same command works. */
+#define HALF_MADE_TRIES 6
+static int half_made_worktree(long code, const gbuf *out) {
+  if (code == 0 || !out->data) return 0;
+  const char *at = strstr(out->data, "/commondir: ");
+  if (!at) return 0;
+  const char *line = at;
+  while (line > out->data && line[-1] != '\n') line--;
+  const char *dir = strstr(line, "/worktrees/");
+  return dir && dir < at;
+}
+static void half_made_wait(int tries) { uv_sleep(10u << tries); }   /* 310 ms in all */
+
+/* An add that makes a branch may have made it before it died, so it cannot
+ * simply be run again: GJ_WT_ADD sees to that one. */
+static int adds_branch(char *const *argv) {
+  if (!argv[1] || strcmp(argv[1], "worktree") != 0 || !argv[2] || strcmp(argv[2], "add") != 0) return 0;
+  for (int i = 3; argv[i]; i++) if (strcmp(argv[i], "-b") == 0 || strcmp(argv[i], "-B") == 0) return 1;
+  return 0;
+}
+
 /* Run argv ("git", ...) with the `set` options after "git", with an optional
  * single extra environment entry (used for GIT_INDEX_FILE; it is the only way a
  * repo-redirecting variable reaches the child, see git_scrub_vars). */
@@ -351,7 +376,14 @@ static int git_exec_with(const char *cwd, const char *const *set, char *const *a
   memcpy(a + 1 + m, argv + 1, n * sizeof(char *));   /* the NULL too */
   const char *env[] = { extra_env, NULL };
   gitopts o = { env, 0, split };
-  int r = git_spawn(cwd, a, &o, out, code);
+  int r;
+  for (int tries = 0;; tries++) {
+    r = git_spawn(cwd, a, &o, out, code);
+    if (r != 0 || tries + 1 >= HALF_MADE_TRIES || !half_made_worktree(*code, out) || adds_branch(argv)) break;
+    free(out->data);
+    memset(out, 0, sizeof *out);
+    half_made_wait(tries);
+  }
   free(a);
   return r;
 }
@@ -1030,29 +1062,47 @@ static void gitjob_run(void *p) {
      * branch is refused -- never -B, which would silently reset someone's
      * work. Both checks run before git touches the filesystem, so a refusal
      * leaves no directory behind. */
+    char *refname = NULL;
     if (j->branch) {
       char *chk[] = { "git", "check-ref-format", "--branch", j->branch, NULL };
       if (j->branch[0] == '\0' || j->branch[0] == '-' || git_status(j->dir, chk) != 0) {
         gj_fail(j, "invalid branch name: %s", j->branch); return;
       }
       size_t rl = strlen(j->branch) + sizeof "refs/heads/";
-      char *refname = (char *)malloc(rl);
+      refname = (char *)malloc(rl);
       if (!refname) { gj_fail(j, "worktree add failed: %s", "out of memory"); return; }
       snprintf(refname, rl, "refs/heads/%s", j->branch);
-      char *show[] = { "git", "show-ref", "--verify", "--quiet", refname, NULL };
-      long exists = git_status(j->dir, show);
+    }
+    char *show[] = { "git", "show-ref", "--verify", "--quiet", refname, NULL };
+    if (j->branch && git_status(j->dir, show) == 0) {
       free(refname);
-      if (exists == 0) { gj_fail(j, "branch exists: %s", j->branch); return; }
+      gj_fail(j, "branch exists: %s", j->branch); return;
     }
     uv_fs_t req;
     int fresh = uv_fs_lstat(NULL, &req, j->path, NULL) != 0; /* nothing there before us */
     uv_fs_req_cleanup(&req);
     char *argv_b[] = { "git", "worktree", "add", "-b", j->branch, j->path, j->ref, NULL };
     char *argv_d[] = { "git", "worktree", "add", j->path, j->ref, NULL };
-    gbuf out; long code = -1; memset(&out, 0, sizeof out);
-    if (git_exec_user(j->dir, j->branch ? argv_b : argv_d, 0, &out, &code) != 0 || code != 0)
-      gj_fail(j, "worktree add failed: %s", out.data);
+    char *argv_m[] = { "git", "worktree", "add", j->path, j->branch, NULL };
+    gbuf out; long code = -1; int made = 0; memset(&out, 0, sizeof out);
+    for (int tries = 0;; tries++) {
+      int r = git_exec_user(j->dir, made ? argv_m : j->branch ? argv_b : argv_d, 0, &out, &code);
+      if (r == 0 && code == 0) break;
+      int again = r == 0 && j->branch && !made && half_made_worktree(code, &out);
+      /* the branch was not there before, so this add made it: check it out */
+      if (again) made = git_status(j->dir, show) == 0;
+      if (!again || tries + 1 >= HALF_MADE_TRIES) {
+        gj_fail(j, "worktree add failed: %s", out.data ? out.data : "");
+        char *drop[] = { "git", "update-ref", "-d", refname, NULL };
+        if (made) git_status(j->dir, drop);
+        break;
+      }
+      free(out.data);
+      memset(&out, 0, sizeof out);
+      half_made_wait(tries);
+    }
     free(out.data);
+    free(refname);
     /* Killed at the deadline, it may leave the worktree registered (locked,
      * if it was still being filled: hence the second --force) and the new
      * branch, which nothing would ever collect. */

@@ -2486,6 +2486,17 @@ add_test(NAME thread_worktree_modes
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(thread_worktree_modes PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 
+# worktree_race: agents that start at once in one repository, each with a
+# worktree of its own. Same isolation as thread_worktree.
+string(REPLACE thread_worktree_modes worktree_race _wrace_env "${_twm_env}")
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/testhome/worktree_race ${CMAKE_CURRENT_BINARY_DIR}/testtmp/worktree_race)
+add_test(NAME worktree_race
+  COMMAND ${CMAKE_COMMAND} -E env ${_wrace_env} GIT_CONFIG_NOSYSTEM=1
+    GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR}/testtmp/worktree_race
+    $<TARGET_FILE:boggart> --eval tests/worktree_race.lua
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(worktree_race PROPERTIES TIMEOUT 300)
+
 # thread_remove (BMUX-139), thread_landed (BMUX-151), thread_bootstrap
 # (BMUX-152): the ends of a managed thread's life, against throwaway repos
 # with a bare origin (tests/thread_fixture.lua). thread_lifehard: the slice 2

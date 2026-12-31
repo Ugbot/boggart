@@ -33,6 +33,27 @@ local M = {}
 M.TIMEOUT_S = 60       -- local git: add, commit, rev-parse, status
 M.NET_TIMEOUT_S = 120  -- git push and ls-remote (the old /push used 120 too)
 
+-- half_made(out, code): git died because it listed the worktrees while another
+-- `git worktree add` had made its entry and not yet filled it (src/lgit.c,
+-- half_made_worktree, has the whole story). Two agents that start at once do
+-- this to each other; a moment later the same command works. An add that makes
+-- a branch may have made it before it died: add_worktree below sees to that.
+M.HALF_MADE_TRIES = 6
+local function half_made(out, code)
+  if code == 0 or type(out) ~= "string" then return false end
+  for l in out:gmatch("[^\n]+") do if l:find("/worktrees/[^\n]*/commondir: ") then return true end end
+  return false
+end
+function M.half_made_wait(tries)
+  local ms = 5 << tries   -- 310 ms in all
+  if coroutine.isyieldable() then require("proc").sleep(ms / 1000) else require("uv").sleep(ms) end
+end
+local function adds_branch(args)
+  if args[1] ~= "worktree" or args[2] ~= "add" then return false end
+  for i = 3, #args do if args[i] == "-b" or args[i] == "-B" then return true end end
+  return false
+end
+
 -- The argv runner, a seam for tests: run(dir, {args...}, timeout_s) ->
 -- output, exit_code (output is stdout and stderr merged), or nil, reason when
 -- git timed out (and was killed) or could not start. proc.run yields between
@@ -50,8 +71,13 @@ function M.run_git(dir, args, timeout_s, net, raw)
   -- inherits them acts on another repository (BMUX-130, BMUX-237)
   local spec = { argv = argv, cwd = dir, timeout_s = timeout, env = M.git_env(), split_err = raw or nil }
   if net then spec.env, spec.tag = M.net_env(dir), net.tag end
-  local okp, r = pcall(require("proc").run, spec)
-  if not okp then return nil, "git could not start: " .. tostring(r) end
+  local okp, r
+  for tries = 1, M.HALF_MADE_TRIES do
+    okp, r = pcall(require("proc").run, spec)
+    if not okp then return nil, "git could not start: " .. tostring(r) end
+    if tries == M.HALF_MADE_TRIES or adds_branch(args) or not half_made(r.out, r.code) then break end
+    M.half_made_wait(tries)
+  end
   if r.timed_out then
     return nil, string.format("git %s timed out after %gs (killed)", tostring(args[1]), timeout)
   end
@@ -133,6 +159,29 @@ local function drop_partial_add(dir, path, branch)
   if branch then pcall(M.git_any, dir, { "-c", nohooks, "branch", "-D", branch }) end
 end
 
+-- add_worktree(dir, flags, path, ref, branch?) -> out, code. The caller has
+-- checked that the branch is new, so one that is there after a half-made
+-- failure is this add's own, and is checked out instead of made again.
+local function add_worktree(dir, flags, path, ref, branch)
+  local made, out, code = false, nil, nil
+  local function branch_there()
+    local _, c = M.git_any(dir, { "show-ref", "--verify", "--quiet", "refs/heads/" .. branch })
+    return c == 0
+  end
+  for tries = 1, M.HALF_MADE_TRIES do
+    local args = { "worktree", "add", table.unpack(flags) }
+    if branch and not made then args[#args + 1] = "-b"; args[#args + 1] = branch end
+    args[#args + 1] = path
+    args[#args + 1] = made and branch or ref
+    out, code = M.git_any(dir, args)
+    if made or not branch or not half_made(out, code) then break end
+    made = branch_there()
+    if tries < M.HALF_MADE_TRIES then M.half_made_wait(tries) end
+  end
+  if made and code ~= 0 then pcall(M.git_any, dir, { "update-ref", "-d", "refs/heads/" .. branch }) end
+  return out, code
+end
+
 -- worktree_add_any(dir, path, ref, branch?) -> true | nil, why: git.worktree_add's
 -- policy (a valid, new branch; refused before git touches the filesystem, with
 -- the same "invalid branch name:" / "branch exists:" messages)
@@ -145,11 +194,10 @@ function M.worktree_add_any(dir, path, ref, branch)
     local _, c2 = M.run_git(dir, { "show-ref", "--verify", "--quiet", "refs/heads/" .. branch })
     if c2 == 0 then return nil, "branch exists: " .. branch end
   end
-  local args = branch and { "worktree", "add", "-b", branch, path, ref } or { "worktree", "add", path, ref }
   local fresh = sys.lstat(path) == nil
-  local out, code = M.run_git(dir, args)
-  if out == nil and fresh then drop_partial_add(dir, path, branch) end
-  if out == nil or code ~= 0 then return nil, "worktree add failed: " .. tostring(out or code) end
+  local out, code = add_worktree(dir, {}, path, ref, branch)
+  if code == -1 and fresh then drop_partial_add(dir, path, branch) end   -- git did not finish
+  if code ~= 0 then return nil, "worktree add failed: " .. tostring(out) end
   return true
 end
 
@@ -263,11 +311,8 @@ function M.worktree_open(dir, path, ref, branch, opts)
       local _, c2 = M.git_any(dir, { "show-ref", "--verify", "--quiet", "refs/heads/" .. branch })
       if c2 == 0 then return nil, "branch exists: " .. branch end
     end
-    local args = { "worktree", "add", "--no-checkout" }
-    if branch then args[#args + 1] = "-b"; args[#args + 1] = branch end
-    args[#args + 1] = path; args[#args + 1] = ref
     local fresh = sys.lstat(path) == nil
-    local out, code = M.git_any(dir, args)
+    local out, code = add_worktree(dir, { "--no-checkout" }, path, ref, branch)
     -- -1: off the loop, git did not finish; 124: the C call's deadline
     if (code == -1 or code == 124) and fresh then drop_partial_add(dir, path, branch) end
     if code ~= 0 then return nil, "worktree add failed: " .. tostring(out) end
