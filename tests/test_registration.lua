@@ -107,7 +107,7 @@ for line in (read("tests/HELPERS.txt") or ""):gmatch("[^\n]+") do
 end
 ok(next(helpers) ~= nil, "tests/HELPERS.txt exists and names at least one helper")
 
-local allowed = { quick = true, gate = true, live = true, slow = true }
+local allowed = { quick = true, gate = true, live = true, slow = true, host = true }
 local lua_suites, live = 0, {}
 local dir = assert(uv.fs_scandir("tests"))
 while true do
@@ -125,7 +125,7 @@ while true do
       if l == "live" then live[#live + 1] = stem; if #labels ~= 1 then good = false end end
       if l == "slow" and #labels ~= 1 then good = false end
     end
-    ok(good, stem .. " has LABELS from quick|gate|live|slow (live, slow alone)", "got " .. table.concat(labels, ","))
+    ok(good, stem .. " has LABELS from quick|gate|live|slow|host (live, slow alone)", "got " .. table.concat(labels, ","))
     -- BMUX-124: bmux_session_transfer and bmux_ctui_sessions set only
     -- BOGGART_HOME, read the developer's ~/.claude.json, and failed whenever
     -- one of those MCP servers timed out.

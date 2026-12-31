@@ -3552,7 +3552,13 @@ boggart_finish_lua_suites(
   LIVE provider_claude_loader testrun_adapter_pytest testrun_adapter_go
   GATE bench_control_unix proc stream_timeouts retry_after
   SLOW testrun_exec_slow mcp_call_deadline conformance_esctest conformance_vttest
-  FRESH control)
+  FRESH control
+  # what fails when the run itself is in a sandbox. To find them again (measured on macOS):
+  # BOGGART_SANDBOX=workspace-write BOGGART_SANDBOX_NETWORK=loopback ./boggart test --profile quick
+  HOST bmux_ctui_follow bmux_fleet_sandbox bmux_idle_cpu bmux_server_agents build_cmd control git_login goal_split
+    headless headless_inbox leftovers_check mcp mcp_pane mcp_project_approval no_color perm_hardening prompt
+    runjob serve_drain serve_pair serve_perm_holes session_status spawn_machine spawn_split ssh_route
+    studio_readalong swarm_alone thread_bootstrap thread_resume thread_tool_output tracker_routes trigger_github)
 # testrun_exec_slow waits out a real 60 s timeout and a 125 s suite (BTEST-5).
 set_tests_properties(testrun_exec_slow PROPERTIES TIMEOUT 400)
 # Hundreds of esctest cases, each a dozen round trips; above the suites' own hang limits.

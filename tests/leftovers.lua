@@ -40,11 +40,15 @@ local function entries(dir)
   end
   return out
 end
--- pid -> command line and environment, of this user's processes
+-- pid -> command line and environment, of this user's processes. macOS does not
+-- run ps in a sandbox: `blind`, and the run is not called clean for it.
+local blind = false
 local function processes()
   local out = {}
   local p = assert(io.popen((uv.os_uname().sysname == "Darwin" and "ps -xEww" or "ps xeww") .. " -o pid=,command= 2>/dev/null"))
+  blind = true
   for l in p:lines() do
+    blind = false
     local pid, cmd = l:match("^%s*(%d+)%s+(.*)$")
     pid = tonumber(pid)
     if pid and pid ~= uv.os_getpid() and (cmd:find(root .. "/", 1, true) or cmd:find(bin, 1, true) == 1) then out[pid] = cmd end
@@ -126,5 +130,6 @@ for _, d in ipairs(inbuild and entries(inbuild) or {}) do
   for _, n in ipairs(entries(inbuild .. "/" .. d)) do sys.rmtree(inbuild .. "/" .. d .. "/" .. n) end
 end
 if not sys.rmtree(root) then count = count + 1; io.write("FAIL: ", root, " could not be removed\n") end
+if count == 0 and blind then io.write("leftovers: skipped, ps does not run here: processes were not looked at\n"); os.exit(77) end
 if count == 0 then io.write("leftovers: none\n") end
 os.exit(count == 0 and 0 or 1)

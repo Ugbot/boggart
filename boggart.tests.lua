@@ -5,8 +5,12 @@
 --   live   needs a network, a key or an installed program
 -- The suite `cases` runs the files written with bog.test on their own, without ctest, and
 -- the verdict then names their cases: boggart test --suite cases
+--   host   cannot pass inside a sandbox: starts one of its own, runs ps, or
+--          writes files a sandbox protects
 -- An agent spawned in a worktree of this repository is held to `quick`, and
--- one closing a ticket to `gate`, before it may say it is done.
+-- one closing a ticket to `gate`, before it may say it is done. One whose
+-- commands are sandboxed is held to `sandboxed`: quick without the host ones,
+-- which have to be run outside before its work lands.
 project "boggart" {}
 
 build "configure" { cmd = { "cmake", "-S", ".", "-B", "build" }, size = "enormous" }
@@ -20,6 +24,10 @@ end
 suite "quick" (labelled("quick"))
 suite "gate" (labelled("gate"))
 suite "live" (labelled("live"))
+local inside = labelled("quick")
+inside.args = { "-L", "^quick$", "-LE", "^host$", "--parallel", "4" }
+inside.labels = { "sandboxed" }
+suite "sandboxed" (inside)
 suite "cases" {
   adapter = "boggart", cmd = { "./boggart" }, needs = { "configure", "build" }, labels = { "cases" }, size = "large",
   files = { "tests/cell_partition.lua", "tests/grapheme_edit.lua", "tests/help.lua", "tests/http_body.lua",
@@ -30,3 +38,4 @@ suite "cases" {
 profile "quick" { labels = { "quick" } }
 profile "gate" { labels = { "gate" }, no_tests = "fail" }
 profile "live" { labels = { "live" } }
+profile "sandboxed" { labels = { "sandboxed" }, no_tests = "fail" }

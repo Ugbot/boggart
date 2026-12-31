@@ -13,7 +13,7 @@
 #
 #   boggart_finish_lua_suites(TESTS_DIR <dir> [HELPERS <file>] [HOMES <dir>]
 #                             [LIVE <name>...] [GATE <name>...] [SLOW <name>...]
-#                             [FRESH <name>...])
+#                             [FRESH <name>...] [HOST <name>...])
 #       Call once, after every suite is added. For each <dir>/<name>.lua:
 #         - listed in HELPERS (one file name per line, '#' starts a comment):
 #           a helper, and it must not also be a registered test;
@@ -36,6 +36,9 @@
 #           So is BOGGART_HOME: exported, it beats HOME, and every suite of
 #           the run shares one store (control, lifecycle, BTEST-46). On Linux
 #           XDG_DATA_HOME does the same, and `boggart test` always sets it;
+#         - HOST: has the label "host" as well. It cannot pass inside a sandbox,
+#           because it starts one of its own, reads the process list, or
+#           writes files a sandbox protects (.env, sign-in files, hooks);
 #         - FRESH (needs HOMES): <HOMES>/<name> is emptied before every run by a
 #           setup test, <name>_fresh_home (FIXTURES_SETUP <name>_home). The
 #           build keeps testhome/ between runs, so a suite whose assertions
@@ -136,7 +139,7 @@ function(boggart_check_extra_suites dir)
 endfunction()
 
 function(boggart_finish_lua_suites)
-  cmake_parse_arguments(PARSE_ARGV 0 _bf "" "TESTS_DIR;HELPERS;HOMES" "LIVE;GATE;SLOW;FRESH")
+  cmake_parse_arguments(PARSE_ARGV 0 _bf "" "TESTS_DIR;HELPERS;HOMES" "LIVE;GATE;SLOW;FRESH;HOST")
   if(NOT _bf_TESTS_DIR)
     message(FATAL_ERROR "boggart_finish_lua_suites: TESTS_DIR is required")
   endif()
@@ -156,7 +159,7 @@ function(boggart_finish_lua_suites)
   if(_bf_FRESH AND NOT _bf_HOMES)
     list(APPEND _problems "  FRESH needs HOMES: there is no per-suite home to empty")
   endif()
-  foreach(_kind LIVE GATE SLOW FRESH)
+  foreach(_kind LIVE GATE SLOW FRESH HOST)
     foreach(_n IN LISTS _bf_${_kind})
       if(NOT EXISTS "${_dir}/${_n}.lua")
         list(APPEND _problems "  ${_n}: named ${_kind} but ${_n}.lua does not exist")
@@ -185,6 +188,9 @@ function(boggart_finish_lua_suites)
         set(_labels slow)
       else()
         set(_labels quick gate)
+      endif()
+      if(_name IN_LIST _bf_HOST)
+        list(APPEND _labels host)
       endif()
       set_tests_properties("${_name}" PROPERTIES SKIP_RETURN_CODE 77 LABELS "${_labels}")
       if(_bf_HOMES AND NOT _labels STREQUAL "live")

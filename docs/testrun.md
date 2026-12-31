@@ -198,6 +198,7 @@ Every registered Lua suite gets:
 |  | `gate` for slow suites (`bench_control_unix`, `proc`, `stream_timeouts`) |
 |  | `live` for probes that need a network, a key or an installed program; these are in neither `quick` nor `gate` |
 |  | `slow` for suites that take minutes (`testrun_exec_slow`, `testrun_control_long_suite`, about two each); in neither `quick` nor `gate` |
+|  | `host` as well, for suites that cannot pass inside a sandbox (`HOST` in the `boggart_finish_lua_suites` call). Boggart's own profile `sandboxed` is `quick` without them |
 | `TMPDIR` | `/tmp/bt-<build>/<name>`, a directory of its own, short enough for a Unix socket whatever `TMPDIR` ctest was started with. `os.tmpname()` makes its files there |
 | `BOGGART_TEST_SHORT_TMP` | `/tmp/bt-<build>/<number>`, a second directory of its own with a shorter path, for the sockets of a server (`tests/scratch_guard.lua`) |
 | `FIXTURES_REQUIRED` | `leftovers`: see below |
