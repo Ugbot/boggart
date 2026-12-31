@@ -3070,6 +3070,9 @@ list(APPEND BOGGART_BMUX_SUITES bmux_server_agents)
 # bmux_fleet_threads: Fleet launch in a worktree or thread, its lease and session,
 # agent ids kept across a restart and the thread:<id> alias (BMUX-142/143)
 list(APPEND BOGGART_BMUX_SUITES bmux_fleet_threads)
+# bmux_fleet_sandbox: a Boggart agent launched with a sandbox runs its commands,
+# and they are held to its folder.
+list(APPEND BOGGART_BMUX_SUITES bmux_fleet_sandbox)
 # fleet_attach_tui: a TUI started by hand in a server pane joins Fleet as an
 # attached agent, takes a Fleet prompt, leaves within 2 s of exiting, and
 # stays out with bmux.join off (BMUX-162)

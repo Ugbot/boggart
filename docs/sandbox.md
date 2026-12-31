@@ -286,7 +286,12 @@ into another thread's worktree. A Boggart agent is also given
 `BOGGART_SANDBOX`, `BOGGART_SANDBOX_NETWORK` and, with `ports`,
 `BOGGART_SANDBOX_PORTS` in its environment, and
 `--sandbox` and `--sandbox-network` when it has its default arguments, so its
-own bash tool holds the model's commands to the same mode. The Fleet row
+own bash tool holds the model's commands to the same mode. On macOS a Boggart
+agent has only that: a sandbox cannot be started inside a sandbox there, so its
+program starts outside one, its file tools answer to the permission mode alone,
+and `write_roots` or `tmp = false` for it is 400. One launched with a `cmd` or
+`args` of its own is started in the jail all the same, and its bash tool is
+refused. The Fleet row
 carries `sandbox = { mode, network }`, which the terminal and Studio Fleet
 views show. The session checkpoint keeps the `sandbox` asked for: a restart, and
 a later resume, start the agent in the same jail, and where that cannot be

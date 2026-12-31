@@ -450,7 +450,10 @@ function Host:_launch(b)
   -- own working tree (and, for a Boggart agent, its data dir), never into
   -- another thread's worktree. A Boggart agent is also told its mode, in its
   -- environment whatever arguments it was launched with, so its own bash tool
-  -- applies the same policy to what the model runs.
+  -- applies the same policy to what the model runs. On macOS that is all there
+  -- is for this host's own Boggart: a sandbox cannot be started in a sandbox
+  -- there, so an agent put in one could run no command at all. A launch that
+  -- names a program or arguments is any program, whatever provider it says.
   local sandbox
   if b.sandbox then
     local jcwd=cwd or uv.cwd()
@@ -470,6 +473,10 @@ function Host:_launch(b)
     end
     local prof,info=require('jail').policy(sb,jcwd)
     if not prof and info then undo();return fail(400,tostring(info))end
+    local own=prof and b.provider=='boggart'and b.cmd==nil and b.args==nil and require('jail').backend()=='seatbelt'
+    if own and (b.sandbox.write_roots or b.sandbox.tmp==false)then
+      undo();return fail(400,'sandbox: on macOS a Boggart agent takes no write_roots and no tmp = false: its commands write to its own folder and the temp dirs')
+    end
     if prof then
       -- its hooks report to this server over the pane socket, with the pane's token
       if self.pane_socket then prof.sockets=prof.sockets and {table.unpack(prof.sockets)}or {};table.insert(prof.sockets,self.pane_socket)end
@@ -485,7 +492,7 @@ function Host:_launch(b)
         argv[#argv+1]='--sandbox';argv[#argv+1]=info.mode
         argv[#argv+1]='--sandbox-network';argv[#argv+1]=info.network
       end
-      argv=require('jail').argv(prof,argv)
+      if not own then argv=require('jail').argv(prof,argv)end
       command=table.remove(argv,1);args=argv
       sandbox={mode=info.mode,network=info.network}
     else
