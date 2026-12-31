@@ -235,9 +235,9 @@ F.finish(xpcall(function()
   g = goal(R)
   eq(g and g.status, "interrupted", "the goal reads interrupted")
   eq(task(g, "zeta") and task(g, "zeta").state, "interrupted", "and so does zeta")
+  local zetas = asked("- epsilon: ")   -- before the resume: its agent may ask before the answer is back here
   eq((F.http("POST", "/threads/" .. P.id .. "/resume", {})), 200, "resume the thread")
   -- and one that died without a word
-  local zetas = asked("- epsilon: ")
   ck(F.wait_for(function() return asked("- epsilon: ") > zetas end, 600), "zeta is tried again")
   os.execute(string.format("kill -KILL %d", F.pid))
   F.stop_serve()

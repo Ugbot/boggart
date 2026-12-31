@@ -104,7 +104,7 @@ F.start_model({ routes = {
     { tool_use = { id = "toolu_g1", name = "write", input = { path = "golf.txt", content = "g\n" } } },
     { text = "golf wrote" } } },
 
-  { match = "QUEUE-HOLDER", replies = { { hang = true } } },
+  { match = "QUEUE-HOLDER", replies = { { hang = true } }, ["repeat"] = true },   -- two threads hold a queue
 
   { match = "PARENT-STEER", replies = {
     { wait = 3, tool_use = { id = "toolu_s1", name = "list", input = { path = "." } } },
