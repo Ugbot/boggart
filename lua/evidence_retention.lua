@@ -251,8 +251,10 @@ M.SESSION_TABLES={
   {'evidence_gaps',where='run_id IN (@text)'},
   {'retention_lineage',set='invalid=1',where='run_id IN (@text)'},
   {'file_claims',where='holder IN (@text)'},
-  -- the Slack thread it answered in, both ways round (lua/slack.lua)
-  {'kv',where="(key GLOB 'slack.session.*' AND substr(key,15) IN (@text)) OR (key GLOB 'slack.thread.*' AND value IN (@text))"},
+  -- the conversations it answered in on a chat service, both ways round (lua/chatsurface.lua)
+  {'kv',where="(key GLOB 'slack.session.*' AND substr(key,15) IN (@text)) OR (key GLOB 'telegram.session.*' AND substr(key,18) IN (@text))"
+    .." OR (key GLOB 'dingtalk.session.*' AND substr(key,18) IN (@text))"
+    .." OR ((key GLOB 'slack.thread.*' OR key GLOB 'telegram.thread.*' OR key GLOB 'dingtalk.thread.*') AND value IN (@text))"},
   {'team_shares',where='session_id IN (@int)',ids={'session_id'}},
   -- A handoff is its addressee's; only the pointer goes.
   {'handoffs',set='session_id=NULL',where='session_id IN (@int)',ids={'session_id'}},

@@ -59,7 +59,7 @@ What the field converged on, in rough order of how often it appeared:
 | **Skills as a first-class artifact, plus a loop that writes them** | Qwen `/learn`, Claude Code, OpenCode | ✅ skills, ◐ the loop |
 | **Explicit cost/token budgets per goal or session** | Qwen goal budgets, Devin ACUs | ◐ turn budgets |
 | **Structured output from a session** | Devin (output schemas), dsh (session-log invariant) | ✅ `spawn{schema=…}`, enforced by the exit contract |
-| **Chat-platform channels as an inbound surface** | Qwen (Telegram/WeChat/DingTalk/GitHub/GitLab), Devin (Slack) | ◐ Slack ([slack.md](slack.md)); no Telegram/DingTalk |
+| **Chat-platform channels as an inbound surface** | Qwen (Telegram/WeChat/DingTalk/GitHub/GitLab), Devin (Slack) | ✅ Slack, Telegram, DingTalk ([slack.md](slack.md)) |
 | **Session export / fork / replay discipline** | Qwen (`/export` md·jsonl·html), dsh ("model-visible means logged"), OpenCode (share) | ◐ |
 
 **Read this as good news, not bad.** Everything in that table is a *feature*.
@@ -162,7 +162,7 @@ Legend: ✅ have · ◐ partial · ❌ absent · — not applicable.
 | **Control server** (HTTP + SSE + OpenAPI + SDK) | ◐ serve + OpenAPI, minimal SDK | ◐ | ✅ | ✅ **the design to copy** | ✅ API v3 + PATs |
 | **ACP** (editor interop standard) | ✅ `boggart acp` (`lua/acp.lua`) | ◐ | ✅ `acp` profile | ◐ | — |
 | CI / GitHub Action | ◐ headless | ✅ | ✅ headless profile | ✅ | ✅ |
-| Chat channels (Slack/Telegram/DingTalk/…) | ◐ Slack ([slack.md](slack.md)) | ✅ | ◐ | ❌ | ✅ Slack |
+| Chat channels (Slack/Telegram/DingTalk/…) | ✅ all three ([slack.md](slack.md)) | ✅ | ◐ | ❌ | ✅ Slack |
 | **Agent-authored UI panels** | ✅ **unique** (`draw_panel`) | ❌ fixed flowchart view | ❌ | ❌ | ❌ |
 
 ---
@@ -190,7 +190,7 @@ honest proxy for cost: Lua is a session, C is a project.
 | ~~14~~ | ~~Multi-hunk atomic patch~~ — **shipped** (`lua/patch.lua`: `multi_edit`, `apply_patch`; every hunk checked before any write, judged per path as an edit) | Codex, Qwen, OpenCode | Lua | done |
 | ~~15~~ | ~~LSP~~ — **not a gap: LLM Station supplies it** (§3.6) | Qwen, OpenCode, Devin | — | — |
 | ~~16~~ | ~~**Images** (send + studio display)~~ — **shipped**: `lua/images.lua` on the wires; Studio paste/drop, attachment previews and transcript thumbnails (`studio/data/core/chatimages.lua`) | Qwen, Devin | Lua (send) + C (studio) | done |
-| 17 | **Chat channels** (Slack/Telegram/DingTalk) — ◐ **Slack shipped** (`lua/slack.lua`, [slack.md](slack.md): signed Events API deliveries on `/hooks/slack`, bot identity from the bindings table, summons in threads, progress and per-tool posts, approvals asked and answered in the thread or with buttons, handoff accept); Telegram and DingTalk are open (BTEAM-85) | Qwen, Devin | Lua | M |
+| 17 | **Chat channels** (Slack/Telegram/DingTalk) — ✅ **shipped** (`lua/chatsurface.lua`, [slack.md](slack.md), [telegram.md](telegram.md), [dingtalk.md](dingtalk.md): signed deliveries on `/hooks/<service>`, bot identity from the bindings table, summons in threads, progress and per-tool posts, approvals asked and answered in the thread or with buttons, handoff accept); Telegram and DingTalk are tested against stand-ins only | Qwen, Devin | Lua | M |
 
 > **Shipped 2026-09-04.** Seven of the seventeen closed in one pass; see
 > [`control-surfaces.md`](./control-surfaces.md) for the design and, more

@@ -211,7 +211,7 @@ Studio is the closer analogue to **Claude Code desktop / Cowork**, not the TUI.
 | Skills / MCP UI | recipes, MCP add/edit |
 | Subagents panel | FLEET + SwarmView |
 | Plan / hooks / marketplace | thinner; no plugin store |
-| Rewind, voice, Slack | `/revert`; voice in a build with `BOGGART_VOICE=ON`; [Slack](./slack.md) through `boggart serve` |
+| Rewind, voice, Slack | `/revert`; voice in a build with `BOGGART_VOICE=ON`; [Slack](./slack.md), [Telegram](./telegram.md) and [DingTalk](./dingtalk.md) through `boggart serve` |
 
 Studio is **ahead of the TUI** on sessions, MCP UX, and swarm. It is **behind
 Claude Code** on hooks-as-product, plan mode, marketplace, and the polished

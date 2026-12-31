@@ -39,7 +39,7 @@ Boggart runs in full with none of these. Each adds only what its row says.
 | [LLM Station](station-zmq.md) | language-server queries and semantic code search | `code_search` and `symbol_search` use Boggart's own index |
 | MCP servers | their tools | nothing is missing |
 | `git` and `gh` | worktrees and checkpoints; issues, pull requests and CI | a folder with no repository gets file snapshots ([workspace.md](workspace.md)); `review`, `build` and `thread pr` refuse |
-| Slack | summons and approvals in a channel ([slack.md](slack.md)) | the same approvals in the inbox |
+| Slack, Telegram, DingTalk | summons and approvals in a channel or chat ([slack.md](slack.md), [telegram.md](telegram.md), [dingtalk.md](dingtalk.md)) | the same approvals in the inbox |
 
 What Boggart learns, records and remembers stays in `BOGGART_HOME`. History
 from another agent is imported only when you ask ([imports.md](imports.md)),

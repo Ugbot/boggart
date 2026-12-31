@@ -41,7 +41,7 @@ carries all of it between machines over HTTP. Team artifacts and the
 | expired working memories summarised on a serve's timer | `lua/consolidate.lua`, [memory.md](memory.md#consolidation) | `tests/memory_consolidate.lua` | BTEAM-29 done |
 | memories shared with a team, over git or a hub | `lua/memory.lua`, [memory.md](memory.md#shared-memories) | `tests/team_memory.lua` | BTEAM-30 done |
 | recall scoring by tier, recency and importance | `lua/recall.lua`, [memory.md](memory.md) | `tests/recall_scoring.lua` | BTEAM-28 in progress |
-| Slack | `lua/slack.lua`, [slack.md](slack.md) | `tests/slack.lua` | BTEAM-33 done, BTEAM-85 open (Telegram, DingTalk) |
+| Slack, Telegram, DingTalk | `lua/chatsurface.lua` and one module each, [slack.md](slack.md), [telegram.md](telegram.md), [dingtalk.md](dingtalk.md) | `tests/slack.lua`, `tests/telegram.lua`, `tests/dingtalk.lua` | BTEAM-33, BTEAM-85 done, against stand-ins |
 | `boggart review <pr>` | `lua/prreview.lua`, [review.md](review.md) | `tests/review_cmd.lua` | BTEAM-13 in progress |
 | `boggart build <issue>` | `lua/build.lua`, [build.md](build.md) | `tests/build_cmd.lua` | BTEAM-14 in progress |
 | the CI home: review and build as ephemeral jobs | `examples/ci/boggart.yml`, [review.md](review.md#in-ci) | `tests/ci_home.lua` | BTEAM-15 done |
@@ -56,7 +56,6 @@ Still open, each with its own ticket:
 - **Sync and the hub**: the station sync-engine port (BTEAM-23), the hosted
   hub on Postgres (BTEAM-26), and team folders beyond one repository
   (BTEAM-73).
-- **Presence**: chat surfaces beyond Slack (BTEAM-85).
 
 ## Principals
 

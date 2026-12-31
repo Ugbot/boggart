@@ -781,7 +781,7 @@ it architecturally. boggart is behind it on *ship count*.
 | Sub-agents | ✅ + worktrees + per-task permission templates | ✅ swarm actors, C bus, journal; allowlists per skill | boggart's substrate is stronger, their *scoping* is finer |
 | Sibling instruction isolation | ✅ explicit | ◐ | small Lua fix |
 | Background / resident agents | ✅ | ◐ in-session fleet; `boggart serve` runs queued and triggered turns | the daemon has shipped (`boggart serve`) |
-| **Inbound channels** | ✅ Telegram / WeChat / DingTalk / GitHub / GitLab | ❌ | webhook adapters onto the shipped serve listener |
+| **Inbound channels** | ✅ Telegram / WeChat / DingTalk / GitHub / GitLab | ✅ Slack / Telegram / DingTalk; GitHub events start triggers | on `/hooks/<name>` of `boggart serve` |
 | Goal mode + token budget | ✅ | ◐ `/until`, `/react`, watchdog | additive Lua |
 | LSP | ✅ forked into the core | ✅ via **LLM Station** — native ZMQ transport when built (opt-in, ~1ms query-channel calls; docs/station-zmq.md), MCP mount otherwise (auto-detected, `mcp__llm-station__*`) | boggart buys the same capability without growing the core |
 | Web search | ✅ | ✅ `web_search` / `web_fetch` (`lua/web.lua`) | parity |

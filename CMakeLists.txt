@@ -1877,6 +1877,9 @@ list(APPEND BOGGART_LUA_SUITES ci_home)
 list(APPEND BOGGART_LUA_SUITES handoff)
 # BTEAM-33: the Slack surface: signed deliveries, bot identity, summons, progress, handoff accept
 list(APPEND BOGGART_LUA_SUITES slack)
+# BTEAM-85: the same on Telegram (its API a stand-in over HTTP) and DingTalk
+list(APPEND BOGGART_LUA_SUITES telegram)
+list(APPEND BOGGART_LUA_SUITES dingtalk)
 # moot: team artifacts and the .boggart/team file/git binding; two clones
 # exchange skills through git (BTEAM-9, BTEAM-17, BTEAM-73)
 list(APPEND BOGGART_LUA_SUITES moot)

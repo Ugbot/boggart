@@ -127,6 +127,7 @@ records can be brought back later.
 | [OpenAPI](docs/api-import.md) | turns a service's published API into tools |
 | GitHub | [`boggart review`](docs/review.md) reviews a pull request; [`boggart build`](docs/build.md) takes an issue to a pull request with passing checks |
 | [Slack](docs/slack.md) | answers mentions and takes approvals in a channel |
+| [Telegram](docs/telegram.md), [DingTalk](docs/dingtalk.md) | the same in a chat or a group |
 | [OpenTelemetry](docs/otlp.md) | exports traces to a collector |
 
 ### Also in the box

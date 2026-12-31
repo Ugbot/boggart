@@ -84,6 +84,10 @@ local function conversation(word)
   end
   store.kv_set("slack.session." .. c.id, "C1:" .. word)
   store.kv_set("slack.thread.T:C1:" .. word, tostring(c.id))
+  for _, service in ipairs({ "telegram", "dingtalk" }) do
+    store.kv_set(service .. ".session." .. c.id, word)
+    store.kv_set(service .. ".thread." .. word, tostring(c.id))
+  end
   require("teamhub").shares()
   x("INSERT INTO team_shares(id,session_id,created_by,label,cursor,created,expires_at) VALUES(?,?,'me',?,0,0,0)", { word, c.id, word })
   require("claims").list()

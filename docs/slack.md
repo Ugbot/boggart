@@ -1,7 +1,8 @@
 # Slack
 
 `lua/slack.lua` puts boggart in a Slack workspace through a running
-`boggart serve` (BTEAM-33). Slack's Events API delivers to
+`boggart serve` (BTEAM-33). [Telegram](telegram.md) and [DingTalk](dingtalk.md)
+do the same; what all three share is `lua/chatsurface.lua`. Slack's Events API delivers to
 `POST /hooks/slack`; boggart answers through the Web API's
 `chat.postMessage`.
 
@@ -77,5 +78,5 @@
 
 ## Not yet
 
-Other chat services (Telegram, DingTalk) are not built yet. Declining a
+Declining a
 handoff takes a reason, so it is typed; there is no Decline button.
