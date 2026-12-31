@@ -59,6 +59,10 @@ def sessions(scratch):
                         'new-session', 'cat notes.txt; exec /bin/sh'],
                        [(1.5, b'\x02%'), (0.8, b'printf "\\033[1;32mgreen\\033[0m right pane\\n"\r'), (0.8, b'\x02"'),
                         (0.8, b'seq 1 40\r'), (0.8, b'\x02o'), (0.5, b'\x02:kill-server\r')]),
+        # FZF_DEFAULT_COMMAND in the environment supplies the list.
+        'fzf_filter': (['fzf', '--multi', '--border', '--preview', 'sed -n {n}p demo.c; echo {}'],
+                       [(1.5, b'fox'), (0.4, b' 1'), (0.4, b'\x1b[A\x1b[A'), (0.4, b'\t\t'), (0.4, b'\x15'), (0.4, b'\x1b[5~'),
+                        (0.4, b'zebra'), (0.4, b'\x15'), (0.4, '日本'.encode()), (0.4, b'\t'), (0.6, b'\r')]),
         'htop_one_process': (['htop', '-d', '10', '-p', '{pid}'], [(1.5, b''), (1.2, b'\x1b[B'), (0.6, b'q')]),
     }
 
@@ -113,6 +117,7 @@ def main():
             table = sessions(scratch)
             env = {'TERM': 'xterm-256color', 'HOME': str(scratch / 'home'), 'PATH': os.environ['PATH'],
                    'LANG': 'en_US.UTF-8', 'LC_ALL': 'en_US.UTF-8', 'LESSHISTFILE': '-', 'PS1': '$ ',
+                   'FZF_DEFAULT_COMMAND': 'cat notes.txt',
                    'COLUMNS': str(COLUMNS), 'LINES': str(ROWS)}
             for session, (argv, keys) in table.items():
                 if args.names and session not in args.names:

@@ -12,6 +12,7 @@ row soft-wrap, scrollback, cursor position, pending wrap and active screen.
 | --- | --- |
 | `tools/ghostty/differential_cases.py` | Generates the corpus: conformance transcripts, recorded sessions, seeded fuzz |
 | `tools/ghostty/capture_sessions.py` | Records real programs on an 80x24 PTY into `tests/fixtures/vt-sessions/*.bin` |
+| `tools/ghostty/capture_claude.py` | Records the Claude Code TUI there, offline and with invented content |
 | `tools/ghostty/capture_differential.py` | Runs the corpus through the oracle; writes, checks, or fuzzes live |
 | `tools/ghostty/minimize_divergence.py` | Shrinks a divergent case to the shortest stream that still diverges; `--strip-del` sorts out the DEL class |
 | `tests/fixtures/ghostty-differential.json` | Oracle grids for the corpus (compacted: default blank cells are `0`, trailing blanks dropped) |
@@ -29,13 +30,24 @@ The corpus has three families:
   that caused it.
 - **session**: byte transcripts from real programs driven by scripted keys:
   vim (scroll, edit, substitute; and a split), less (paging, search), tmux
-  (splits, colour, a status line) and htop (one process, restricted columns).
+  (splits, colour, a status line), htop (one process, restricted columns), fzf
+  (filter, multi-select, preview, paging) and the Claude Code TUI (a prompt, two
+  file reads, an edit with its diff, a streamed answer with a list, a table and
+  code, the command menu).
   The recorder uses a scratch HOME and synthetic files, and refuses to save
   output that contains the operator's user, home or host name.
 - **fuzz**: 120 seeded streams of text, UTF-8 clusters, C0 controls, CSI, ESC
   and OSC sequences and truncated escapes, cut into random chunks so parser
   state crosses feed boundaries, on small screens so scrolling and wrapping
   happen often.
+
+The Claude Code session has a recorder of its own. The program talks to a
+stand-in for the Messages API inside the recorder, which plays fixed answers, with
+a made-up key, a scratch HOME and two invented files; macOS's sandbox keeps it
+from the network beyond the machine, the operator's home and the keychain. The
+recorder stops before the exit message, which names the session, and refuses
+output with a path, a user, home or host name, or a session id in it. Read a new
+recording in full before committing it all the same (`--print`).
 
 The CTest suite needs no Zig or oracle; it only reads the fixture. It also
 checks that the fixture was captured from the current generator.
@@ -64,6 +76,7 @@ BOGGART_DIFFERENTIAL_UPDATE=1 BOGGART_HOME=build/testhome/td ./boggart --eval te
 ```sh
 cmake --build build --target ghostty-oracle      # builds the oracle, then --check's both fixtures
 python3 tools/ghostty/capture_sessions.py        # re-record sessions (optional)
+python3 tools/ghostty/capture_claude.py          # the Claude Code one (macOS)
 python3 tools/ghostty/capture_differential.py --binary build/ghostty-oracle/resize-oracle
 python3 tools/ghostty/capture_differential.py --binary build/ghostty-oracle/resize-oracle --fuzz SEED --count 500
 ```
@@ -90,12 +103,12 @@ minimised without DEL so they cannot drift back into it. The minimiser keeps
 any divergence, not the recorded one, so a short result may show a different
 rule from the one first recorded; check it with the oracle before acting on it.
 
-## State on 2026-12-24
+## State on 2026-12-31
 
-297 cases: 172 conformance, 5 sessions, 120 fuzz. 268 match the oracle exactly,
-including every conformance case and all five recorded sessions (vim twice,
-less, tmux, htop). 29 diverge and are recorded, all of them fuzz streams, and
-all of them for one reason: DEL (below).
+299 cases: 172 conformance, 7 sessions, 120 fuzz. 270 match the oracle exactly,
+including every conformance case and all seven recorded sessions (vim twice,
+less, tmux, htop, fzf 0.77.0, Claude Code 2.1.358). 29 diverge and are recorded,
+all of them fuzz streams, and all of them for one reason: DEL (below).
 
 This suite's first run found, and that change fixed, two rules where the
 native core kept a row's soft wrap and Ghostty drops it: an erase to the right
@@ -168,15 +181,20 @@ DEL in ground matched all 244 cases of the corpus of the day. The core ignores
 DEL on purpose, as xterm does (decided 2026-12-28), so these 29 recorded
 differences are deliberate and stay in the record.
 
-Fresh seeds of the live generator find one more difference. The generator does
-not use it, so 5,300 fresh streams with ED 22 and XTSAVE in them matched on
-2026-12-24:
+One more difference is a decision: OSC 8 URIs. Ghostty keeps any non-empty string,
+native accepts only RFC 3986 URIs (BMUX-17's validation), as in 8x3
+`OSC 8;;h BEL x`.
 
-| Difference | Example (columns x rows, stream) |
-| --- | --- |
-| OSC 8 URIs: Ghostty keeps any non-empty string, native accepts only RFC 3986 URIs (BMUX-17's validation) | 8x3 `OSC 8;;h BEL x` |
+Fresh seeds of the live generator find a few rules that are still open. On
+2026-12-31, 6 of 15,000 fresh streams (seeds 31122026 to 31122029) diverged, for
+these four reasons. None is in the corpus:
 
-It is a decision: grid parity against keeping validated links.
+| Difference | Streams | Example (columns x rows, stream) |
+| --- | --- | --- |
+| Lines that move inside side margins (LF, IL, DL, SU, SD) and take half of a wide glyph across a margin: the half outside becomes a blank that keeps its own style and link in Ghostty, and one with the pen's background here | 3 | 8x3 `CSI 31m ZZ日 CSI m CSI ?69h CSI 4s CSI 1;4H CSI L` |
+| ED 22 on the alternate screen: Ghostty puts the text in that screen's scrollback, native keeps none for it | 1 | 6x3 `CSI ?47h ab CSI 22J` |
+| XTRESTORE of mode 1049 on an alternate screen entered by mode 47: Ghostty goes back to the primary screen, native stays | 1 | 6x3 `CSI ?47h CSI ?1049s CSI ?1049r` |
+| ECH on a wide glyph in column 0, with a spacer head above it that belonged to a glyph IL has moved away: native clears the spacer head, Ghostty keeps it | 1 | 8x3 `CSI 2;8H 日 CSI 3;1H CSI L 日 CSI 3;1H CSI X` |
 
 ## esctest and vttest
 
@@ -232,9 +250,8 @@ needs a reason, and a changed vttest page has to be read again.
   become empty; no other recorded stream diverges.
 - **DECCOLM** (modes 3 and 40, 80/132 columns): Ghostty has it and the core does
   not. It resizes the grid, which here belongs to the host's layout.
-- **fzf and the Claude Code TUI.** fzf is not installed here, and a recorded
-  Claude Code session would carry account and project text into a public
-  fixture; both need a recording with scrubbed content.
+- **Four rules a fresh fuzz found** (the table above): wide glyphs across a side
+  margin, ED 22 and mode 1049 on the alternate screen, and a stray spacer head.
 - **Throughput.** The gate also requires parse throughput at least Ghostty's;
   see [the BMUX-11 baseline](termbench.md#same-machine-ghostty-parse-baseline-bmux-11),
   where the native core is at 0.08–0.48 of it.
