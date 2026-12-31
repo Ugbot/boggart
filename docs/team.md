@@ -29,6 +29,7 @@ carries all of it between machines over HTTP. Team artifacts and the
 | team secrets, sealed per member on sync | `lua/teamsecrets.lua`, `src/lauth.c` | `tests/team_secrets.lua`, `tests/teamhub.lua` | BTEAM-75 done |
 | handoffs, and handoffs between machines | `lua/handoff.lua` | `tests/handoff.lua`, `tests/team_handoffs.lua` | BTEAM-20 done, BTEAM-78 |
 | the hub: `/team` routes, invitations, watermark sync | `lua/teamhub.lua` | `tests/teamhub.lua`, `tests/teamhub_drill.lua` | BTEAM-22 done |
+| a hub upgraded, rolled back and restored | [running a hub](#running-a-hub-upgrading-going-back-restoring) | `tests/team_rollout_drill.lua` | done |
 | a role and its skills shared with one team, seen by its members only | the [team quickstart](#team-quickstart-a-shared-role) | `tests/team_roles_drill.lua` | BTEAM-77 done, on two machines on 2026-12-30 |
 | two people, each with a serve of their own: who may answer an ask, the hub gone and back, a key taken away | [two people at work](#two-people-at-work) | `tests/team_roles_drill.lua` | done, on two machines on 2026-12-30 |
 | a skill from the hub: pinned while a run uses it, its source readable, a changed one refused | [versions of a shared skill](#versions-of-a-shared-skill) | `tests/team_skill_pin.lua` | done |
@@ -40,7 +41,7 @@ carries all of it between machines over HTTP. Team artifacts and the
 | domain-packs shared through moot | `lua/domainpack.lua`, [moot.md](moot.md#domain-packs) | `tests/domainpack_share.lua` | BCALL-4 |
 | expired working memories summarised on a serve's timer | `lua/consolidate.lua`, [memory.md](memory.md#consolidation) | `tests/memory_consolidate.lua` | BTEAM-29 done |
 | memories shared with a team, over git or a hub | `lua/memory.lua`, [memory.md](memory.md#shared-memories) | `tests/team_memory.lua` | BTEAM-30 done |
-| recall scoring by tier, recency and importance | `lua/recall.lua`, [memory.md](memory.md) | `tests/recall_scoring.lua` | BTEAM-28 in progress |
+| recall scoring by tier, recency and importance, and by meaning where an embedding source is set | `lua/recall.lua`, `lua/embedsource.lua`, [memory.md](memory.md) | `tests/recall_scoring.lua`, `tests/embedsource.lua` | BTEAM-28 done |
 | Slack, Telegram, DingTalk | `lua/chatsurface.lua` and one module each, [slack.md](slack.md), [telegram.md](telegram.md), [dingtalk.md](dingtalk.md) | `tests/slack.lua`, `tests/telegram.lua`, `tests/dingtalk.lua` | BTEAM-33, BTEAM-85 done, against stand-ins |
 | `boggart review <pr>` | `lua/prreview.lua`, [review.md](review.md) | `tests/review_cmd.lua` | BTEAM-13 in progress |
 | `boggart build <issue>` | `lua/build.lua`, [build.md](build.md) | `tests/build_cmd.lua` | BTEAM-14 in progress |
@@ -430,6 +431,30 @@ and one hub.
   they already pulled: those are files on their machine, and their own serve
   and agents go on working.
 
+### Running a hub: upgrading, going back, restoring
+
+A hub is a serve. What it knows is in two places, which belong together:
+`$BOGGART_HOME` (the store and `serve/tokens.json`) and the `.boggart/team`
+folder of the repository it runs in.
+
+- **Upgrade**: stop it, copy both, start the new version on the same port. The
+  members' keys go on working, and members on another version can sync.
+- **Go back**: stop it and start the version you had, on the files as they are.
+- **Restore**: stop it, put both copies back, start it. The hub has then
+  forgotten what came after the copy. At their next sync each member's machine
+  notices, sends again what its person wrote, and says "the hub went back to an
+  older copy". What the hub's owner shared from the hub itself after the copy is
+  not sent by anyone: take those files from a member's `.boggart/team/TEAM` and
+  put them into the hub's.
+- **The keys go back too.** One taken back after the copy works again, and
+  somebody who joined after it needs a new invitation. Take back again what you
+  had taken back (`boggart serve tokens`) before the hub can be reached. A team
+  secret set after the copy is gone from the members at their next sync.
+
+`tests/team_rollout_drill.lua` does all of this with two members.
+`BOGGART_DRILL_OLD=PATH` names the older program, so that a real upgrade can be
+tried before it is done.
+
 ### Versions of a shared skill
 
 A run that uses a team's skill keeps the version it started with until it ends,
@@ -486,7 +511,9 @@ skill they cannot see, and the hub's register lists its people and teams.
   watermark is the hub's arrival number, not a version's clock, so a version
   written offline last week still reaches everyone who pulled yesterday. A
   version in a team folder goes to that team's members, one in `_private` to
-  its author.
+  its author. `at` marks what the hub has at that number; sent back as `?at=`, it
+  shows a hub that was restored from a copy, and the answer then starts at the
+  beginning with `reset`.
 - **Teams** are the hub's to give: the member's machine mirrors the teams the
   hub lists for it on join and on every sync, so what it pulled is visible
   there by the same rule.
@@ -508,7 +535,7 @@ skill they cannot see, and the hub's register lists its people and teams.
 | `POST /team/principals` | owner | `{id, name?, email?, teams?, suspended?, expires_at?}` |
 | `POST /team/invites` | owner | `{principal, teams?, ttl_s?, url?}` -> `{code, url, expires_at}` |
 | `POST /team/join` | an invitation | -> `{token, id, principal, teams}`, once |
-| `GET /team/artifacts` | any key | `?since= ?limit=` -> `{versions:[{seq, scope, art}], watermark, more, withheld?}` |
+| `GET /team/artifacts` | any key | `?since= ?at= ?limit=` -> `{versions:[{seq, scope, art}], watermark, at?, more, reset?, withheld?}` |
 | `POST /team/artifacts` | any key | `{versions:[{scope, art}]}` -> `{accepted, have, rejected}` |
 | `POST /team/secrets` | any key | `{box_key}` -> `{secrets:[{name, teams, blob}]}`, each sealed to that key |
 

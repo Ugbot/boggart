@@ -184,6 +184,18 @@ assert(moot.write({ kind = "skill", id = "review", scope = "eng", body = { instr
 c, res = http(bokey, "GET", "/team/artifacts?since=" .. mark)
 ck(c == 200 and type(res) == "table" and #res.versions == 1 and res.versions[1].art.body.instructions == "read three times",
   "a new version is after it")
+-- a hub that went back to an older copy (tests/team_rollout_drill.lua does it whole)
+local at = type(res) == "table" and res.at
+mark = type(res) == "table" and res.watermark or 0
+ck(type(at) == "string" and #at == 32, "a watermark comes with a mark of what the log has there")
+c, res = http(bokey, "GET", "/team/artifacts?since=" .. mark .. "&at=" .. tostring(at))
+ck(c == 200 and #res.versions == 0 and res.reset == nil and res.at == at, "shown again, it is good")
+c, res = http(bokey, "GET", "/team/artifacts?since=" .. mark .. "&at=" .. ("0"):rep(32))
+ck(c == 200 and res.reset == true and #res.versions > 1, "with another mark the answer starts at the beginning and says so")
+c, res = http(bokey, "GET", "/team/artifacts?since=" .. (mark + 1000))
+ck(c == 200 and res.reset == true and #res.versions > 1, "as it does for a watermark the log never reached, with no mark")
+c, res = http(bokey, "GET", "/team/artifacts?since=" .. mark)
+ck(c == 200 and res.reset == nil and #res.versions == 0, "an older member sends no mark and is served as before")
 
 -- ---- 4b. team secrets (BTEAM-75) -------------------------------------------------------
 local TS = require("teamsecrets")

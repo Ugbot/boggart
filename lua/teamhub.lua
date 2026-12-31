@@ -200,16 +200,37 @@ end
 
 -- ---- hub side: pull and push ------------------------------------------------------------
 
--- since(principal, watermark, limit, root) -> { versions, watermark, more,
--- withheld? }. The watermark moves past every row looked at, seen or not, so a
--- puller does not ask again for what it may not have. withheld names the
--- versions it may have whose file here is refused: { seq, scope, kind, id, ref,
--- error }.
-function M.since(pid, since, limit, root)
+-- What the log has at a watermark, for the puller to show with its next pull: a
+-- hash, since the row may be one it may not see. "" where there is no row.
+local function log_at(root, seq)
+  local r = db():query("SELECT scope,kind,id,ref,received FROM team_log WHERE root=? AND seq=?", { root, seq })[1]
+  if not r then return "" end
+  return require("hash_c").sha256(table.concat({ seq, r.scope, r.kind, r.id, r.ref, r.received }, "\1")):sub(1, 32)
+end
+
+-- since(principal, watermark, limit, root, at) -> { versions, watermark, at,
+-- more, reset?, withheld? }. The watermark moves past every row looked at, seen
+-- or not, so a puller does not ask again for what it may not have. withheld
+-- names the versions it may have whose file here is refused: { seq, scope, kind,
+-- id, ref, error }.
+-- A hub put back from an older copy gives numbers the puller is already past to
+-- other versions. `at` is what the hub said with that watermark; where the log
+-- does not have that row now, or ends before the watermark, the answer starts at
+-- the beginning again and says reset.
+function M.since(pid, since, limit, root, at)
   root = root or moot.root()
   local _, read = M.index(root)
   since = math.max(0, math.tointeger(tonumber(since) or 0) or 0)
   if P.refused(pid) then return { versions = {}, watermark = since, more = false } end
+  local reset
+  if since > 0 then
+    if type(at) == "string" and at ~= "" then reset = log_at(root, since) ~= at
+    else
+      local last = db():query("SELECT MAX(seq) AS n FROM team_log WHERE root=?", { root })[1]
+      reset = since > (last and math.tointeger(last.n) or 0)
+    end
+    if reset then since = 0 end
+  end
   limit = math.min(math.max(1, math.tointeger(tonumber(limit) or M.PULL_LIMIT) or M.PULL_LIMIT), M.PULL_LIMIT_MAX)
   local rows = db():query("SELECT seq,scope,kind,id,ref,from_principal FROM team_log WHERE root=? AND seq>? "
     .. "ORDER BY seq LIMIT ?", { root, since, limit })
@@ -225,7 +246,8 @@ function M.since(pid, since, limit, root)
       end
     end
   end
-  return { versions = out, watermark = mark, more = #rows == limit, withheld = #withheld > 0 and withheld or nil }
+  return { versions = out, watermark = mark, at = mark > 0 and log_at(root, mark) or nil, more = #rows == limit,
+           reset = reset or nil, withheld = #withheld > 0 and withheld or nil }
 end
 
 -- accept(principal, list, root) -> { accepted, have, rejected }. A principal
@@ -859,11 +881,13 @@ function M.install(C)
     local pid = caller(req)
     if not pid then return respond(403, { error = "this key names no principal", code = "forbidden" }) end
     local q = C.parse_query(req.query)
-    local r = M.since(pid, q.since, q.limit)
+    local r = M.since(pid, q.since, q.limit, nil, q.at)
     r.versions = arr(r.versions)
     return respond(200, r)
-  end, "pull: the artifact versions the caller may see that arrived after ?since= (a watermark); "
-    .. "?limit= -> {versions:[{seq, scope, art}], watermark, more, withheld?:[{seq, scope, kind, id, ref, error}]}; "
+  end, "pull: the artifact versions the caller may see that arrived after ?since= (a watermark); ?at= what came "
+    .. "with that watermark, ?limit= -> {versions:[{seq, scope, art}], watermark, at?, more, reset?, "
+    .. "withheld?:[{seq, scope, kind, id, ref, error}]}; reset: the hub went back to an older copy, so this starts "
+    .. "at the beginning; "
     .. "withheld are ones whose file on the hub is refused, such as one changed since it was signed")
 
   C.route("POST", "/team/artifacts", function(req)
@@ -1106,6 +1130,10 @@ end
 -- `refused` and asked for again by the next sync: a key recorded since, or a
 -- file put back, lets it in. One that a newer version here has replaced no
 -- longer matters and is left out. At most REFUSED_MAX are remembered.
+--
+-- A hub that went back to an older copy says reset (M.since): everything is
+-- pulled from the beginning, which brings only what is not here, and this
+-- site's own versions are offered again, since the hub may have lost them.
 M.REFUSED_MAX = 50
 
 -- Whether this folder has a newer version than the refused one, that reads.
@@ -1163,33 +1191,38 @@ function M.sync(root)
     M.save_state(st)
     out.teams = arr(st.teams)
     local _, read = M.index(root)
-    local push_from = math.tointeger(mark.push or 0) or 0
-    while true do
-      local rows = db():query("SELECT seq,scope,kind,id,ref,from_principal FROM team_log WHERE root=? AND seq>? "
-        .. "AND origin='local' ORDER BY seq LIMIT ?", { root, push_from, M.PUSH_MAX })
-      if #rows == 0 then break end
-      local batch = {}
-      for _, r in ipairs(rows) do
-        if r.from_principal == st.principal then
-          local a, why = read(r)
-          if a then batch[#batch + 1] = { scope = r.scope, art = a }
-          elseif why then
-            out.refused[#out.refused + 1] = { scope = r.scope, kind = r.kind, id = r.id, ref = r.ref, error = "not sent: " .. why }
+    -- all: also what this person wrote on another machine and has here from the hub
+    local function push(all)
+      local push_from = math.tointeger(mark.push or 0) or 0
+      while true do
+        local rows = db():query("SELECT seq,scope,kind,id,ref,from_principal FROM team_log WHERE root=? AND seq>? "
+          .. (all and "" or "AND origin='local' ") .. "ORDER BY seq LIMIT ?", { root, push_from, M.PUSH_MAX })
+        if #rows == 0 then return nil end
+        local batch = {}
+        for _, r in ipairs(rows) do
+          if r.from_principal == st.principal then
+            local a, why = read(r)
+            if a then batch[#batch + 1] = { scope = r.scope, art = a }
+            elseif why and not all then
+              out.refused[#out.refused + 1] = { scope = r.scope, kind = r.kind, id = r.id, ref = r.ref, error = "not sent: " .. why }
+            end
           end
         end
+        if #batch > 0 then
+          local res, why = call(c, "POST", "/team/artifacts", { versions = batch })
+          if not res then return why end
+          out.pushed = out.pushed + (res.accepted or 0)
+          out.have = out.have + (res.have or 0)
+          for _, r in ipairs(res.rejected or {}) do out.rejected[#out.rejected + 1] = r end
+        end
+        push_from = rows[#rows].seq
+        mark.push = push_from
+        st.marks[root] = mark
+        M.save_state(st)
       end
-      if #batch > 0 then
-        local res, why = call(c, "POST", "/team/artifacts", { versions = batch })
-        if not res then return nil, why end
-        out.pushed = out.pushed + (res.accepted or 0)
-        out.have = out.have + (res.have or 0)
-        for _, r in ipairs(res.rejected or {}) do out.rejected[#out.rejected + 1] = r end
-      end
-      push_from = rows[#rows].seq
-      mark.push = push_from
-      st.marks[root] = mark
-      M.save_state(st)
     end
+    local failed = not mark.again and push()
+    if failed then return nil, failed end
     for _, seq in ipairs(type(mark.refused) == "table" and mark.refused or {}) do
       seq = math.tointeger(seq) or 1
       local res, why = call(c, "GET", "/team/artifacts?since=" .. (seq - 1) .. "&limit=1")
@@ -1198,14 +1231,27 @@ function M.sync(root)
     end
     local since = math.tointeger(mark.pull or 0) or 0
     for _ = 1, 10000 do
-      local res, why = call(c, "GET", "/team/artifacts?since=" .. since .. "&limit=" .. M.PULL_LIMIT)
+      local res, why = call(c, "GET", "/team/artifacts?since=" .. since .. "&limit=" .. M.PULL_LIMIT
+        .. (type(mark.at) == "string" and "&at=" .. mark.at or ""))
       if not res then return nil, why end
+      if res.reset == true then
+        if out.reset then return nil, "the hub went back to an older copy twice during this sync" end
+        out.reset, refused, mark.again = true, {}, true
+      end
       take(res)
       since = math.tointeger(res.watermark) or since
       mark.pull = since
+      mark.at = type(res.at) == "string" and res.at:match("^%x+$") or nil
       st.marks[root] = mark
       M.save_state(st)
       if not res.more then break end
+    end
+    if mark.again then      -- also one that an earlier sync did not finish
+      mark.push = 0
+      failed = push(true)
+      if failed then return nil, failed end
+      mark.again = nil
+      M.save_state(st)
     end
     moot.invalidate()
     out.watermark = since
@@ -1374,6 +1420,9 @@ function M.cli(verb, rest, flags)
     end
     local lines = { string.format("pushed %d (%d already there), pulled %d; watermark %d",
       res.pushed, res.have, res.pulled, res.watermark or 0) }
+    if res.reset then
+      lines[#lines + 1] = "the hub went back to an older copy: everything was compared again, and what you wrote was sent again"
+    end
     for _, r in ipairs(res.rejected) do lines[#lines + 1] = "  rejected " .. tostring(r.ref) .. ": " .. tostring(r.error) end
     for _, r in ipairs(res.refused) do
       lines[#lines + 1] = "  refused " .. r.scope .. "/" .. r.kind .. "/" .. r.id .. " " .. r.ref .. ": " .. r.error
