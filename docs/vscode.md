@@ -71,7 +71,7 @@ and loads an earlier session with its transcript.
 
 ## Not yet
 
-A JetBrains plugin. Attaching to a running `boggart serve` instead of
+A JetBrains plugin; those IDEs [run `boggart acp` themselves](acp.md). Attaching to a running `boggart serve` instead of
 starting a child process: sessions are threads in the shared store, so Open
 Session lists and loads threads any client made in the folder, but a turn
 running in another process is not joined live.

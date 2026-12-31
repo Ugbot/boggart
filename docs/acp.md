@@ -24,6 +24,21 @@ default is the one `boggart` would use.
 }
 ```
 
+**JetBrains IDEs** (AI Assistant): choose Add Custom Agent in the AI Chat, or edit
+`~/.jetbrains/acp.json`, and give the full path of the program:
+
+```json
+{
+  "agent_servers": {
+    "Boggart": { "command": "/usr/local/bin/boggart", "args": ["acp"], "env": {} }
+  }
+}
+```
+
+Boggart is then in the chat's list of agents. This follows
+[JetBrains' page](https://www.jetbrains.com/help/ai-assistant/acp.html), which says
+that agents set up this way do not work in WSL. It has not been tried in an IDE.
+
 **VS Code**: the extension in `editors/vscode` ([vscode.md](vscode.md)).
 
 **t3code**: Settings, Providers, Show more, Local ACP command. Set the
