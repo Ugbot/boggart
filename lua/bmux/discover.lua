@@ -105,19 +105,21 @@ end
 -- was the server's whole idle CPU (BMUX-43's 0% gate). A new foreground job
 -- comes with I/O: the echo of the command typed, or the program's own output.
 -- So a pane is read when it is new, when its PTY produced bytes since the last
--- sweep, and for RECHECK sweeps after that (a job exec'd just after the echo
--- that announced it); a pane with a listed row is always read, so its end is
--- seen even if it ends silently.
-M.RECHECK=4
+-- sweep, and for RECHECK_MS after that (a job exec'd just after the echo that
+-- announced it), however often it is swept; a pane with a listed row is always
+-- read, so its end is seen even if it ends silently.
+M.RECHECK_MS=2000
+local function now()return require('uv').hrtime()/1e6 end
 function Sweep:_due(entry)
   if self.rows[entry]or not entry.term or entry.closed then return true end
   local ok,p=pcall(entry.term.process_state,entry.term)
   local bytes=ok and type(p)=='table'and p.bytes_read or nil
   if bytes==nil then return true end
   local seen=self.seen[entry];self.seen[entry]=bytes
-  if seen==nil or seen~=bytes then self.recheck[entry]=M.RECHECK;return true end
-  local n=self.recheck[entry]
-  if n and n>0 then self.recheck[entry]=n-1;return true end
+  if seen==nil or seen~=bytes then self.recheck[entry]=now();return true end
+  local since=self.recheck[entry]
+  if since and now()-since<=M.RECHECK_MS then return true end
+  self.recheck[entry]=nil
   return false
 end
 

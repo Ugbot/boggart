@@ -73,7 +73,10 @@ local ok,why=xpcall(function()
   await(function()return table.concat(sentry.term:plain_tail()):find('READY$',1,true)end,'the shell shows its prompt')
   control.panes:sweep()
   local before=#rows('claude')
-  assert(T:write(shell.id,shell.generation,"'"..bin.."/claude' 30\n"))
+  -- it is there only a while after the echo, and says nothing: it is seen because
+  -- the pane is still read then. A busy machine may need longer than that takes
+  local recheck=D.RECHECK_MS;D.RECHECK_MS=15000
+  assert(T:write(shell.id,shell.generation,"/bin/sh -c \"sleep 0.3; exec '"..bin.."/claude' 30\"\n"))
   local listed
   await(function()
     control.panes:sweep()
@@ -88,8 +91,15 @@ local ok,why=xpcall(function()
   assert(D.provider(sentry.term:foreground_process().argv)==nil)
   -- a pane that says nothing is soon not read at all: what a hundred idle
   -- panes cost (bmux_idle_cpu measures it, but not on every machine)
+  D.RECHECK_MS=recheck
   local sweep=control.panes.discover;local reads,quiet=0,0
   function sweep:check(e,p)if e==sentry then reads=reads+1 end;return getmetatable(self).check(self,e,p)end
+  -- first for a while after its last output, however many sweeps that is
+  control.panes:sweep();local from,looks=uv.hrtime(),reads
+  if sweep.recheck[sentry]then
+    for _=1,20 do control.panes:sweep()end
+    assert(reads==looks+20 or uv.hrtime()-from>1e9,'20 quick sweeps do not use up the time: '..reads-looks)
+  end
   await(function()local n=reads;control.panes:sweep();quiet=reads==n and quiet+1 or 0;return quiet==20 end,'an idle shell is left alone')
   sweep.check=nil
 
