@@ -18,6 +18,8 @@ void llink_destroy(llink_pool *pool);
 bool llink_acquire(llink_pool *pool, const llink_value *value, uint32_t *id);
 bool llink_retain(llink_pool *pool, uint32_t id);
 void llink_release(llink_pool *pool, uint32_t id);
+bool llink_retain_many(llink_pool *pool, uint32_t id, size_t count);
+void llink_release_many(llink_pool *pool, uint32_t id, size_t count);
 /* Borrow expires on the next pool mutation. ID 0 or a dead ID returns NULL. */
 const llink_value *llink_get(const llink_pool *pool, uint32_t id);
 size_t llink_refs(const llink_pool *pool, uint32_t id);

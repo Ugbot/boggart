@@ -30,6 +30,9 @@ void lstyle_destroy(lstyle_pool *pool);
 bool lstyle_acquire(lstyle_pool *pool, const lpage_style *style, uint32_t *id);
 bool lstyle_retain(lstyle_pool *pool, uint32_t id);
 void lstyle_release(lstyle_pool *pool, uint32_t id);
+/* count references at once, for a run of cells. */
+bool lstyle_retain_many(lstyle_pool *pool, uint32_t id, size_t count);
+void lstyle_release_many(lstyle_pool *pool, uint32_t id, size_t count);
 /* Borrowed value is valid until the next mutation of the pool. */
 const lpage_style *lstyle_get(const lstyle_pool *pool, uint32_t id);
 size_t lstyle_refs(const lstyle_pool *pool, uint32_t id);

@@ -81,12 +81,6 @@ static void capture(lpage_screen *s,image *out) {
       out->group_bytes^=bits[j]; out->group_bytes*=UINT64_C(1099511628211);
     }
   }
-  out->page_bytes=UINT64_C(14695981039346656037);
-  for (const page *p=s->pages;p;p=p->next) {
-    const unsigned char *bytes=(const unsigned char *)p;
-    size_t n=sizeof *p+PAGE_ROWS*p->columns*sizeof(lpage_cell);
-    for (size_t i=0;i<n;i++) { out->page_bytes^=bytes[i]; out->page_bytes*=UINT64_C(1099511628211); }
-  }
   CHECK(out->rows+out->history<=128);
   for (size_t y=0;y<out->rows+out->history;y++) {
     const lpage_row *r=y<out->history ? lpage_history(s,y) : lpage_visible(s,y-out->history);
@@ -99,6 +93,13 @@ static void capture(lpage_screen *s,image *out) {
       if (r->cells[x].flags&LP_CELL_GRAPHEME) CHECK(r->cells[x].codepoint<64);
     }
     memcpy(&out->cells[out->count],r->cells,r->columns*sizeof *r->cells); out->count+=r->columns;
+  }
+  /* After the rows, because the first read of a cleared row writes its blanks. */
+  out->page_bytes=UINT64_C(14695981039346656037);
+  for (const page *p=s->pages;p;p=p->next) {
+    const unsigned char *bytes=(const unsigned char *)p;
+    size_t n=sizeof *p+PAGE_ROWS*p->columns*sizeof(lpage_cell);
+    for (size_t i=0;i<n;i++) { out->page_bytes^=bytes[i]; out->page_bytes*=UINT64_C(1099511628211); }
   }
   for (unsigned id=1;id<64;id++) {
     out->styles[id]=lstyle_refs(lpage_styles(s),id);

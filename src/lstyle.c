@@ -40,17 +40,19 @@ void lstyle_destroy(lstyle_pool *p) {
 const lpage_style *lstyle_get(const lstyle_pool *p, uint32_t id) {
   return id <= p->used && (id == 0 || p->entries[id].refs) ? &p->entries[id].value : NULL;
 }
-bool lstyle_retain(lstyle_pool *p, uint32_t id) {
+bool lstyle_retain_many(lstyle_pool *p, uint32_t id, size_t count) {
   if (!lstyle_get(p, id)) return false;
   if (id == 0) return true;
-  if (p->entries[id].refs == SIZE_MAX) return false;
-  p->entries[id].refs++; return true;
+  if (count > SIZE_MAX - p->entries[id].refs) return false;
+  p->entries[id].refs += count; return true;
 }
-void lstyle_release(lstyle_pool *p, uint32_t id) {
-  if (id == 0) return;
-  assert(id <= p->used && p->entries[id].refs);
+bool lstyle_retain(lstyle_pool *p, uint32_t id) { return lstyle_retain_many(p, id, 1); }
+void lstyle_release(lstyle_pool *p, uint32_t id) { lstyle_release_many(p, id, 1); }
+void lstyle_release_many(lstyle_pool *p, uint32_t id, size_t count) {
+  if (id == 0 || !count) return;
+  assert(id <= p->used && p->entries[id].refs >= count);
   entry *e = &p->entries[id];
-  if (--e->refs) return;
+  if (e->refs -= count) return;
   uint32_t *link = &p->buckets[hash(&e->value) & (p->bucket_count - 1)];
   while (*link != id) link = &p->entries[*link].next;
   *link = e->next;

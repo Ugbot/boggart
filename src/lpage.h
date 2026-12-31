@@ -75,7 +75,9 @@ bool lpage_append_grapheme(lpage_screen *screen, size_t row, size_t column, uint
  * Half of another wide glyph it breaks takes blank_style. */
 bool lpage_widen_grapheme(lpage_screen *screen, size_t row, size_t column, uint32_t cp, lpage_cell tail, uint32_t blank_style);
 const llink_value *lpage_link(const lpage_screen *screen, uint32_t id);
-/* All rows/cells are borrowed, and may move/recycle on the next mutation. */
+/* All rows/cells are borrowed, and may move/recycle on the next mutation. The
+ * first read of a cleared row writes its blanks, so one thread at a time holds a
+ * screen, for reading too. */
 const lpage_row *lpage_visible(const lpage_screen *screen, size_t row);
 const lpage_cell *lpage_get(const lpage_screen *screen, size_t row, size_t column);
 /* Writes a whole glyph. Width 2 creates its continuation atomically with
@@ -92,6 +94,17 @@ bool lpage_put_over(lpage_screen *screen, size_t row, size_t column, lpage_cell 
  * half's style, hyperlink and protection. Copying a pair needs this, since a
  * cluster that widened keeps each half's own. */
 bool lpage_put_pair(lpage_screen *screen, size_t row, size_t column, lpage_cell head, lpage_cell tail, uint32_t blank_style);
+/* lpage_put for count codepoints below 0x80, each a copy of cell with its own
+ * text: a run of plain printing. It stops before a cell whose replacement does
+ * more than drop its references (half of a wide glyph, a cluster), and written
+ * says how far it came; put that one with lpage_put_over and go on. */
+bool lpage_put_text(lpage_screen *screen, size_t row, size_t column, const uint8_t *text, size_t count,
+                    const lpage_cell *cell, size_t *written);
+/* The same for count ready cells that share a style, hyperlink and protection:
+ * single scalars, each of width 2 followed by its tail. It never stops between
+ * the two. */
+bool lpage_put_cells(lpage_screen *screen, size_t row, size_t column, const lpage_cell *cells, size_t count,
+                     size_t *written);
 bool lpage_erase(lpage_screen *screen, size_t row, size_t column, size_t count, uint32_t blank_style);
 /* lpage_erase confined to its row: a wide glyph wrapped onto column 0 loses
  * its pair but the previous row keeps its spacer head. Ghostty's EL, ED and

@@ -13,6 +13,24 @@
 #include "lbitmap.h"
 #include <stdlib.h>
 #include <string.h>
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define LP_NEON 1
+#elif defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#define LP_SSE2 1
+#endif
+/* The per-line path is a few dozen instructions; keep the rest out of it. */
+#if defined(__GNUC__) || defined(__clang__)
+#define LP_HOT static inline __attribute__((always_inline))
+#define LP_COLD static __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define LP_HOT static __forceinline
+#define LP_COLD static __declspec(noinline)
+#else
+#define LP_HOT static inline
+#define LP_COLD static
+#endif
 #define PAGE_ROWS 16
 #if defined(_MSC_VER)
 static __declspec(thread) uint64_t row_serial;
@@ -20,14 +38,41 @@ static __declspec(thread) uint64_t row_serial;
 static _Thread_local uint64_t row_serial;
 #endif
 typedef struct page page;
+/* What a row's cells may hold, so that writing over plain text need not look at
+ * them. Both are upper bounds; an emptied row starts again from neither. */
+#define ROW_OWNED 1   /* a style or hyperlink */
+#define ROW_SPECIAL 2 /* a width other than one, or flags */
+#define ROW_CLUSTER 4 /* a grapheme cluster, held by the pool */
 typedef struct {
   lpage_row view;
   lpage_cell *cells;
   page *owner;
-  unsigned slot;
+  /* Cells from used on are default blanks, but those below stale have yet to be
+   * written as such: a cleared row is mostly written over before anyone reads
+   * it. peek() gives a row as it is; at() and every public accessor settle it. */
+  uint16_t used, stale;
+  uint8_t slot, kind;
   bool dirty, kept; /* kept is used only during allocation-free transfer */
 } row;
-static void row_changed(row *r) { r->view.revision=++row_serial; r->dirty=true; }
+LP_COLD row *settle(row *r) {
+  lpage_cell *c=r->cells+r->used,*end=r->cells+r->stale;
+  for (;c<end;c++) *c=(lpage_cell){0,0,0,1,0,0};
+  r->stale=0; return r;
+}
+LP_HOT void truncate_row(row *r,size_t x) { /* the caller dropped the references */
+  if (x>=r->used) return;
+  if (r->stale<r->used) r->stale=r->used;
+  r->used=(uint16_t)x; if (!x) r->kind=0;
+}
+/* Before a write that ends at end; the row is settled up to where it starts. */
+LP_HOT void row_holds(row *r,size_t end,unsigned kind) {
+  if (end>r->used) r->used=(uint16_t)end;
+  r->kind|=(uint8_t)kind;
+}
+LP_HOT unsigned cell_kind(const lpage_cell *c) {
+  return (c->style || c->hyperlink ? ROW_OWNED : 0u) | (c->flags || c->width!=1 ? ROW_SPECIAL : 0u)
+    | (c->flags & LP_CELL_GRAPHEME ? ROW_CLUSTER : 0u);
+}
 struct page {
   page *next, *available;
   size_t columns; /* allocated width; a crop may expose fewer columns */
@@ -44,6 +89,8 @@ typedef struct {
 } logical_page;
 struct lpage_screen {
   size_t columns, rows, head, history_limit, history_capacity, history_head, history_count;
+  uint64_t serial, serial_end; /* this screen's share of row_serial */
+  size_t style_room; /* no page here grows while the live styles fit this */
   row **visible, **history;
   page *pages, *available;
   size_t page_count;
@@ -59,6 +106,15 @@ struct lpage_screen {
   logical_page *groups;
   size_t group_head, group_count, group_capacity;
 };
+/* Row revisions are unique across the screens of a thread. A screen draws them
+ * in blocks: the thread-local counter is a call per access on some systems. */
+LP_COLD void more_serials(lpage_screen *s) {
+  s->serial=row_serial; s->serial_end=row_serial+=UINT32_C(1)<<20;
+}
+LP_HOT void row_changed(lpage_screen *s,row *r) {
+  if (s->serial==s->serial_end) more_serials(s);
+  r->view.revision=++s->serial; r->dirty=true;
+}
 static lp_layout_shape group_shape(void) {
 #if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
   return (lp_layout_shape){16384,128,sizeof(void *)};
@@ -67,7 +123,7 @@ static lp_layout_shape group_shape(void) {
 #endif
 }
 static logical_page *group_at(const lpage_screen *s,size_t i) {
-  return &s->groups[(s->group_head+i)%s->group_capacity];
+  return &s->groups[(s->group_head+i)&(s->group_capacity-1)]; /* a power of two, group_reserve */
 }
 static void group_destroy(logical_page *g) {
   lidmap_free(&g->style_refs); lidmap_free(&g->grapheme_offsets);
@@ -78,7 +134,7 @@ static void groups_destroy(lpage_screen *s) {
   free(s->groups); s->groups=NULL; s->group_count=s->group_capacity=s->group_head=0;
 }
 static void styles_dirty(lpage_screen *s) {
-  for (size_t i=0;i<s->group_count;i++) group_at(s,i)->styles_dirty=true;
+  if (s->style_tracking) for (size_t i=0;i<s->group_count;i++) group_at(s,i)->styles_dirty=true;
 }
 static void graphemes_dirty(lpage_screen *s) {
   if (s->grapheme_tracking) for (size_t i=0;i<s->group_count;i++) group_at(s,i)->graphemes_dirty=true;
@@ -98,12 +154,20 @@ static bool group_can_append(lpage_screen *s) {
   }
   return group_reserve(s);
 }
+static size_t style_limit(uint32_t requested) {
+  if (!requested) return 0;
+  size_t table=requested; if (table&(table-1)) for (table=1;table<requested;) table*=2;
+  size_t items=table*13/16; return items ? items-1 : 0;
+}
+static void note_room(lpage_screen *s,lp_capacity cap) {
+  size_t room=style_limit(cap.styles); if (s->group_count==1 || room<s->style_room) s->style_room=room;
+}
 static bool group_append(lpage_screen *s) {
   if (!group_can_append(s)) return false;
   logical_page *last=s->group_count ? group_at(s,s->group_count-1) : NULL;
   if (!last || last->rows==last->capacity.rows) {
     lp_capacity cap; if (!lp_capacity_initial(group_shape(),(uint16_t)s->columns,&cap)) return false;
-    last=group_at(s,s->group_count++); *last=(logical_page){.capacity=cap};
+    last=group_at(s,s->group_count++); *last=(logical_page){.capacity=cap}; note_room(s,cap);
   }
   last->rows++; return true;
 }
@@ -112,7 +176,7 @@ static void group_drop(lpage_screen *s,size_t n) {
     logical_page *first=group_at(s,0);
     if (n<first->rows) { first->rows-=n; return; }
     n-=first->rows; group_destroy(first);
-    s->group_head=(s->group_head+1)%s->group_capacity; s->group_count--;
+    s->group_head=(s->group_head+1)&(s->group_capacity-1); s->group_count--;
   }
 }
 bool lp_row_group(const lpage_screen *s,size_t y,lp_group_span *out) {
@@ -124,16 +188,25 @@ bool lp_row_group(const lpage_screen *s,size_t y,lp_group_span *out) {
   }
   return false;
 }
-static row *at(const lpage_screen *s, size_t y) { return s->visible[(s->head + y) % s->rows]; }
-static void set(lpage_screen *s, size_t y, row *r) { s->visible[(s->head + y) % s->rows] = r; }
+/* i < size and at most one lap on, so no division on a per-line path. */
+LP_HOT size_t ring(size_t head, size_t i, size_t size) { i += head; return i < size ? i : i - size; }
+LP_HOT row *peek(const lpage_screen *s, size_t y) { return s->visible[ring(s->head, y, s->rows)]; }
+static row *at(const lpage_screen *s, size_t y) {
+  row *r = peek(s, y); return r && r->stale ? settle(r) : r;
+}
+static row *old_row(const lpage_screen *s, size_t i) {
+  row *r = s->history[ring(s->history_head, i, s->history_capacity)]; return r->stale ? settle(r) : r;
+}
+static void set(lpage_screen *s, size_t y, row *r) { s->visible[ring(s->head, y, s->rows)] = r; }
 void lpage_release_cell(lpage_screen *s, lpage_cell cell) {
   if (cell.style) lstyle_release(s->styles, cell.style);
   if (cell.hyperlink) llink_release(s->links, cell.hyperlink);
   if (cell.flags & LP_CELL_GRAPHEME) lgrapheme_release(s->graphemes, cell.codepoint);
 }
+static void release_cells(lpage_screen *s,const row *r,size_t x,size_t end);
 static void blank_row(lpage_screen *s,row *r) {
-  for (size_t x=0;x<r->owner->columns;x++) r->cells[x]=(lpage_cell){0,0,0,1,0,0};
-  r->view.columns=s->columns; r->view.wrapped=false; r->view.mark=LP_MARK_NONE; row_changed(r); r->kept=false;
+  truncate_row(r,0);
+  r->view.columns=s->columns; r->view.wrapped=false; r->view.mark=LP_MARK_NONE; row_changed(s,r); r->kept=false;
 }
 static row *new_row_capacity(lpage_screen *s,size_t capacity) {
   page **available=&s->available;
@@ -142,15 +215,16 @@ static row *new_row_capacity(lpage_screen *s,size_t capacity) {
   if (!p) {
     size_t columns=capacity ? capacity : s->columns;
     size_t bytes = sizeof *p + PAGE_ROWS * columns * sizeof(lpage_cell);
-    p = calloc(1, bytes);
+    p = malloc(bytes);
     if (!p) return NULL;
+    memset(p, 0, sizeof *p); /* the cells are written when their row is taken */
     p->columns=columns;
     p->free_bits = UINT16_MAX;
     for (unsigned slot = 0; slot < PAGE_ROWS; slot++) {
       row *r = &p->rows[slot];
       r->cells = &p->cells[slot * columns];
       r->view.cells = r->cells; r->view.columns = s->columns;
-      r->owner = p; r->slot = slot;
+      r->owner = p; r->slot = (uint8_t)slot; r->used = (uint16_t)columns;
     }
     p->next = s->pages; s->pages = p; *available = p; s->page_count++;
   }
@@ -164,9 +238,8 @@ static row *new_row_capacity(lpage_screen *s,size_t capacity) {
 }
 static row *new_row(lpage_screen *s) { return new_row_capacity(s,0); }
 static void free_row(lpage_screen *s, row *r) {
-  for (size_t x = 0; x < s->columns; x++) {
-    lpage_release_cell(s, r->cells[x]); r->cells[x].style = r->cells[x].hyperlink = 0;
-  }
+  release_cells(s, r, 0, r->used);
+  r->kind = 0;
   page *p = r->owner;
   if (!p->free_bits) { p->available = s->available; s->available = p; }
   p->free_bits = (uint16_t)(p->free_bits | (1u << r->slot));
@@ -198,7 +271,7 @@ static void geometry_free(lpage_screen *s) {
   while (p) {
     page *next=p->next;
     for (unsigned slot=0;slot<PAGE_ROWS;slot++) if (!(p->free_bits & (1u<<slot)))
-      for (size_t x=0;x<s->columns;x++) lpage_release_cell(s,p->rows[slot].cells[x]);
+      release_cells(s,&p->rows[slot],0,p->rows[slot].used);
     free(p); p=next;
   }
   free(s->visible); free(s->history); groups_destroy(s);
@@ -224,12 +297,7 @@ bool lp_geometry_row(lpage_screen *s,size_t y,size_t capacity) {
   set(s,y,r); return true;
 }
 static row *absolute_row(const lpage_screen *s,size_t y) {
-  return y<s->history_count ? s->history[(s->history_head+y)%s->history_capacity] : at(s,y-s->history_count);
-}
-static size_t style_limit(uint32_t requested) {
-  if (!requested) return 0;
-  size_t table=1; while (table<requested) table*=2;
-  size_t items=table*13/16; return items ? items-1 : 0;
+  return y<s->history_count ? old_row(s,y) : at(s,y-s->history_count);
 }
 static bool style_grow(lp_capacity *cap,size_t count,size_t rows) {
   while (count>style_limit(cap->styles)) {
@@ -246,9 +314,15 @@ static bool style_map_add(lidmap *map,uint32_t id) {
   if (refs) { if (*refs==UINT32_MAX) return false; (*refs)++; return true; }
   return lidmap_insert(map,id,1);
 }
+/* Whether g's per-style counts are current and must follow a write. */
+static bool style_counted(const logical_page *g) { return g->style_refs.capacity && !g->styles_dirty; }
 static bool style_prepare(lpage_screen *s,logical_page *g,size_t first,uint32_t incoming,uint32_t **refs_out) {
   *refs_out=NULL;
-  bool rebuild=!g->style_refs.capacity || g->styles_dirty;
+  bool rebuild=!style_counted(g);
+  /* The counts only serve to grow the page when its distinct styles pass the
+   * SDK's limit. It cannot hold more than the screen has alive, so while those
+   * fit there is nothing to count: the page stays uncounted (style_counted). */
+  if (rebuild && lstyle_count(s->styles)-1<=style_limit(g->capacity.styles)) return true;
   uint32_t *existing=incoming && g->style_refs.capacity ? lidmap_value(&g->style_refs,incoming) : NULL;
   bool fresh=incoming && !existing;
   if (!rebuild && !fresh) { *refs_out=existing; return true; }
@@ -263,8 +337,8 @@ static bool style_prepare(lpage_screen *s,logical_page *g,size_t first,uint32_t 
     lidmap candidate={0}; if (!lidmap_init(&candidate,buckets/2)) return false;
     bool ok=true;
     for (size_t y=first;y<first+g->rows && ok;y++) {
-      row *r=absolute_row(s,y);
-      for (size_t x=0;x<s->columns && ok;x++) ok=style_map_add(&candidate,r->cells[x].style);
+      row *r=absolute_row(s,y); if (!(r->kind&ROW_OWNED)) continue;
+      for (size_t x=0;x<r->used && ok;x++) ok=style_map_add(&candidate,r->cells[x].style);
     }
     bool pending=incoming && !lidmap_find(&candidate,incoming,NULL);
     size_t count=candidate.count+(pending ? 1 : 0);
@@ -279,35 +353,36 @@ static bool style_prepare(lpage_screen *s,logical_page *g,size_t first,uint32_t 
     hint=cap.styles>hint ? cap.styles : hint*2;
   }
 }
+/* Pages hold every row, history first; writes land near the end. */
 static logical_page *style_group(lpage_screen *s,size_t y,size_t *first_out) {
-  size_t first=0;
-  for (size_t i=0;i<s->group_count;i++) {
+  size_t first=s->history_count+s->rows;
+  if (y>=first) return NULL;
+  for (size_t i=s->group_count;i--;) {
     logical_page *g=group_at(s,i);
-    if (y-first<g->rows) { *first_out=first; return g; }
-    first+=g->rows;
+    first-=g->rows;
+    if (y>=first) { *first_out=first; return g; }
   }
   return NULL;
 }
+/* Which page holds a row known only by address: a visible one or the oldest
+ * history row, unless a resize is at work. */
+static logical_page *row_group(lpage_screen *s,const row *r) {
+  size_t first;
+  if (s->history_count && absolute_row(s,0)==r) return group_at(s,0);
+  for (size_t y=0;y<s->rows;y++) if (at(s,y)==r) return style_group(s,s->history_count+y,&first);
+  for (size_t y=0;y<s->history_count;y++) if (absolute_row(s,y)==r) return style_group(s,y,&first);
+  return NULL;
+}
 static void styles_dirty_row(lpage_screen *s,const row *r) {
-  if (s->defer_managed) return;
-  size_t first=0;
-  for (size_t i=0;i<s->group_count;i++) {
-    logical_page *g=group_at(s,i);
-    for (size_t y=first;y<first+g->rows;y++) if (absolute_row(s,y)==r) { g->styles_dirty=true; return; }
-    first+=g->rows;
-  }
+  if (!s->style_tracking || s->defer_managed) return;
+  logical_page *g=row_group(s,r);
   /* A newly allocated padding row joins its destination after fill. */
-  styles_dirty(s);
+  if (g) g->styles_dirty=true; else styles_dirty(s);
 }
 static void graphemes_dirty_row(lpage_screen *s,const row *r) {
   if (!s->grapheme_tracking || s->defer_managed) return;
-  size_t first=0;
-  for (size_t i=0;i<s->group_count;i++) {
-    logical_page *g=group_at(s,i);
-    for (size_t y=first;y<first+g->rows;y++) if (absolute_row(s,y)==r) { g->graphemes_dirty=true; return; }
-    first+=g->rows;
-  }
-  graphemes_dirty(s);
+  logical_page *g=row_group(s,r);
+  if (g) g->graphemes_dirty=true; else graphemes_dirty(s);
 }
 static uint32_t grapheme_cell_bytes(const lpage_screen *s,const lpage_cell *cell) {
   if (!(cell->flags&LP_CELL_GRAPHEME)) return 0;
@@ -321,8 +396,8 @@ static bool grapheme_rebuild(lpage_screen *s,logical_page *g,size_t first,lp_cap
    * them. Resize preparation must never reconcile published source caches. */
   size_t count=0;
   for (size_t y=first;y<first+g->rows;y++) {
-    row *r=absolute_row(s,y);
-    for (size_t x=0;x<s->columns;x++) if (grapheme_cell_bytes(s,&r->cells[x])) count++;
+    row *r=absolute_row(s,y); if (!(r->kind&ROW_CLUSTER)) continue;
+    for (size_t x=0;x<r->used;x++) if (grapheme_cell_bytes(s,&r->cells[x])) count++;
   }
   if (count>=UINT32_C(1073741824)) return false;
   for (;;) {
@@ -331,8 +406,8 @@ static bool grapheme_rebuild(lpage_screen *s,logical_page *g,size_t first,lp_cap
     if (!lidmap_init(&offsets,(uint32_t)(count ? count+1 : 8))) { lbitmap_destroy(&bitmap); return false; }
     bool ok=true;
     for (size_t y=first;y<first+g->rows && ok;y++) {
-      row *r=absolute_row(s,y);
-      for (size_t x=0;x<s->columns && ok;x++) {
+      row *r=absolute_row(s,y); if (!(r->kind&ROW_CLUSTER)) continue;
+      for (size_t x=0;x<r->used && ok;x++) {
         uint32_t bytes=grapheme_cell_bytes(s,&r->cells[x]),offset;
         if (bytes) ok=lbitmap_alloc(&bitmap,bytes,&offset)
           && lidmap_insert(&offsets,grapheme_key(&r->cells[x]),offset);
@@ -403,10 +478,10 @@ static void grapheme_finish(grapheme_reservation *r,bool commit) {
    * ever becomes inconsistent, retain the payload and reconcile on append. */
   if (!lidmap_insert(&g->grapheme_offsets,r->key,r->new_offset)) g->graphemes_dirty=true;
 }
-static void style_remove(lidmap *map,uint32_t id) {
+static void style_remove(lidmap *map,uint32_t id,uint32_t n) {
   if (!id) return;
   uint32_t *refs=lidmap_value(map,id);
-  if (refs && *refs>1) (*refs)--; else (void)lidmap_erase(map,id);
+  if (refs && *refs>n) *refs-=n; else (void)lidmap_erase(map,id);
 }
 static row *next_free_row(page **p,unsigned *slot) {
   while (*p) {
@@ -470,7 +545,7 @@ bool lp_geometry_crop_groups(lpage_screen *dst,const lpage_screen *src,size_t en
     while (n) {
       if (!group_reserve(dst)) return false;
       size_t take=n<cap.rows ? n : cap.rows;
-      *group_at(dst,dst->group_count++)=(logical_page){.capacity=cap,.rows=take}; n-=take;
+      *group_at(dst,dst->group_count++)=(logical_page){.capacity=cap,.rows=take}; n-=take; note_room(dst,cap);
     }
     first+=source->rows;
   }
@@ -530,15 +605,16 @@ static bool fill(lpage_screen *s, row *r, size_t x, size_t n, uint32_t style, bo
  * keep the reach the resize work relies on. */
 static bool clear_previous_head(lpage_screen *s,size_t y,uint32_t style,bool history) {
   row *previous=y ? at(s,y-1) : history && s->history_count
-    ? s->history[(s->history_head+s->history_count-1)%s->history_capacity] : NULL;
+    ? old_row(s,s->history_count-1) : NULL;
   if (previous && (previous->cells[s->columns-1].flags&LP_CELL_WIDE_HEAD))
     return fill(s,previous,s->columns-1,1,style,true);
   return true;
 }
 static bool break_pair(lpage_screen *s, row *r,size_t x, uint32_t style) {
-  if (r->cells[x].flags & LP_CELL_WIDE_TAIL) return fill(s, r, x - 1, 2, style, true);
-  if (r->cells[x].width == 2) return fill(s, r, x, 2, style, true);
-  return true;
+  bool tail = r->cells[x].flags & LP_CELL_WIDE_TAIL;
+  if (!tail && r->cells[x].width != 2) return true;
+  bool ok = fill(s, r, tail ? x - 1 : x, 2, style, true);
+  settle(r); return ok; /* the caller goes on to read these cells */
 }
 bool lpage_retain_cell(lpage_screen *s, lpage_cell cell) {
   /* ID 0 is immortal; keep default-cell writes out of the style pool. */
@@ -586,7 +662,7 @@ static bool put_cell(lpage_screen *s, size_t y, size_t x, lpage_cell cell,bool r
   if (unhead) {
     row *previous = at(s, y - 1);
     if (previous->cells[s->columns - 1].flags & LP_CELL_WIDE_HEAD) {
-      previous->cells[s->columns - 1].flags &= (uint8_t)~LP_CELL_WIDE_HEAD; row_changed(previous);
+      previous->cells[s->columns - 1].flags &= (uint8_t)~LP_CELL_WIDE_HEAD; row_changed(s,previous);
     }
   }
   if (!break_pair(s, r, x, blank) || (cell.width == 2 && !break_pair(s, r, x + 1, blank))) {
@@ -599,7 +675,9 @@ static bool put_cell(lpage_screen *s, size_t y, size_t x, lpage_cell cell,bool r
     if (!g || !style_prepare(s,g,first,cell.style,&incoming_refs)) {
       lpage_release_cell(s,cell); if (cell.width==2) lpage_release_cell(s,tail); return false;
     }
-    if (incoming_refs) {
+    if (!style_counted(g)) {
+      /* nothing to count, style_prepare */
+    } else if (incoming_refs) {
       if (*incoming_refs>UINT32_MAX-cell.width) {
         lpage_release_cell(s,cell); if (cell.width==2) lpage_release_cell(s,tail); return false;
       }
@@ -609,21 +687,141 @@ static bool put_cell(lpage_screen *s, size_t y, size_t x, lpage_cell cell,bool r
         lpage_release_cell(s,cell); if (cell.width==2) lpage_release_cell(s,tail); return false;
       }
       if (cell.width==2 && !style_map_add(&g->style_refs,cell.style)) {
-        style_remove(&g->style_refs,cell.style); lpage_release_cell(s,cell); lpage_release_cell(s,tail); return false;
+        style_remove(&g->style_refs,cell.style,1); lpage_release_cell(s,cell); lpage_release_cell(s,tail); return false;
       }
     }
-    style_remove(&g->style_refs,r->cells[x].style);
-    if (cell.width==2) style_remove(&g->style_refs,r->cells[x+1].style);
+    if (style_counted(g)) {
+      style_remove(&g->style_refs,r->cells[x].style,1);
+      if (cell.width==2) style_remove(&g->style_refs,r->cells[x+1].style,1);
+    }
   }
   if (!s->defer_managed && (&r->cells[x]!=s->grapheme_pending)
     && ((cell.flags|r->cells[x].flags)&LP_CELL_GRAPHEME)) graphemes_dirty_row(s,r);
   if (cell.width==2 && (r->cells[x+1].flags&LP_CELL_GRAPHEME)) graphemes_dirty_row(s,r);
-  lpage_release_cell(s, r->cells[x]); r->cells[x] = cell; row_changed(r);
+  row_holds(r,x+cell.width,cell_kind(&cell));
+  lpage_release_cell(s, r->cells[x]); r->cells[x] = cell; row_changed(s,r);
   if (cell.width == 2) {
     lpage_release_cell(s, r->cells[x + 1]);
     r->cells[x + 1] = tail;
   }
   return true;
+}
+/* Move n cells of page counts from the styles they have to style; put_cell's
+ * bookkeeping for a run. */
+static bool restyle(lpage_screen *s,size_t y,const lpage_cell *cells,size_t n,uint32_t style) {
+  uint32_t changed=0;
+  for (size_t i=0;i<n;i++) changed+=cells[i].style!=style;
+  if (!changed) return true;
+  size_t first; uint32_t *refs=NULL;
+  logical_page *g=style_group(s,s->history_count+y,&first);
+  if (!g || !style_prepare(s,g,first,style,&refs)) return false;
+  if (!style_counted(g)) return true;
+  if (style) {
+    if (!refs) {
+      if (!lidmap_insert(&g->style_refs,style,changed)) return false;
+    } else if (*refs>UINT32_MAX-changed) return false;
+    else *refs+=changed;
+  }
+  for (size_t i=0;i<n;) {
+    size_t from=i; uint32_t old=cells[i].style;
+    while (i<n && cells[i].style==old) i++;
+    if (old!=style) style_remove(&g->style_refs,old,(uint32_t)(i-from));
+  }
+  return true;
+}
+/* How many of the n cells at x can be replaced by dropping their references and
+ * nothing else. A spacer head or a protected cell is one of them; half of a
+ * wide glyph or a cluster is not, and takes put_cell. */
+static size_t replaceable(const row *r,size_t x,size_t n) {
+  if (!(r->kind&ROW_SPECIAL)) return n;
+  size_t i=x,end=x+n<r->used ? x+n : r->used; const lpage_cell *c=r->cells;
+  while (i<end && c[i].width==1 && !(c[i].flags&(LP_CELL_WIDE_TAIL|LP_CELL_GRAPHEME))) i++;
+  return i<end ? i-x : n;
+}
+/* Move the references of n replaceable cells to n of cell's look. */
+LP_COLD bool exchange(lpage_screen *s,row *r,size_t y,size_t x,size_t n,const lpage_cell *cell) {
+  if (cell->style && !lstyle_retain_many(s->styles,cell->style,n)) return false;
+  if (cell->hyperlink && !llink_retain_many(s->links,cell->hyperlink,n)) {
+    lstyle_release_many(s->styles,cell->style,n); return false;
+  }
+  /* Untracked pages stay so while every live style fits one (style_prepare). */
+  if (!s->defer_managed && (s->style_tracking ? cell->style || r->kind&ROW_OWNED
+      : cell->style && lstyle_count(s->styles)-1>s->style_room) && !restyle(s,y,at(s,y)->cells+x,n,cell->style)) {
+    lstyle_release_many(s->styles,cell->style,n); llink_release_many(s->links,cell->hyperlink,n); return false;
+  }
+  release_cells(s,r,x,x+n);
+  return true;
+}
+/* Ready n replaceable cells at x for a look, but for the store itself. */
+LP_HOT bool prepare(lpage_screen *s,row *r,size_t y,size_t x,size_t n,const lpage_cell *look,unsigned kind) {
+  /* No unwritten cell may be left below the new extent. */
+  if (r->stale && x>r->used) settle(r);
+  if ((r->kind|kind)&ROW_OWNED && !exchange(s,r,y,x,n,look)) return false;
+  row_holds(r,x+n,kind); row_changed(s,r); return true;
+}
+#ifdef LP_NEON
+LP_HOT void store4(lpage_cell *out,uint32x4_t text,uint32x4_t style,uint64x2_t rest) {
+  uint64x2_t a=vreinterpretq_u64_u32(vzip1q_u32(text,style)),b=vreinterpretq_u64_u32(vzip2q_u32(text,style));
+  uint64_t *to=(uint64_t *)(void *)out;
+  vst1q_u64(to,vzip1q_u64(a,rest)); vst1q_u64(to+2,vzip2q_u64(a,rest));
+  vst1q_u64(to+4,vzip1q_u64(b,rest)); vst1q_u64(to+6,vzip2q_u64(b,rest));
+}
+LP_HOT void store8(lpage_cell *out,const uint8_t *text,uint32x4_t style,uint64x2_t rest) {
+  uint16x8_t t=vmovl_u8(vld1_u8(text));
+  store4(out,vmovl_u16(vget_low_u16(t)),style,rest); store4(out+4,vmovl_u16(vget_high_u16(t)),style,rest);
+}
+#elif defined(LP_SSE2)
+LP_HOT void store4(lpage_cell *out,__m128i text,__m128i style,__m128i rest) {
+  __m128i a=_mm_unpacklo_epi32(text,style),b=_mm_unpackhi_epi32(text,style),*to=(__m128i *)(void *)out;
+  _mm_storeu_si128(to,_mm_unpacklo_epi64(a,rest)); _mm_storeu_si128(to+1,_mm_unpackhi_epi64(a,rest));
+  _mm_storeu_si128(to+2,_mm_unpacklo_epi64(b,rest)); _mm_storeu_si128(to+3,_mm_unpackhi_epi64(b,rest));
+}
+LP_HOT void store8(lpage_cell *out,const uint8_t *text,__m128i style,__m128i rest) {
+  const __m128i zero=_mm_setzero_si128();
+  __m128i t=_mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i *)(const void *)text),zero);
+  store4(out,_mm_unpacklo_epi16(t,zero),style,rest); store4(out+4,_mm_unpackhi_epi16(t,zero),style,rest);
+}
+#endif
+/* Eight cells a step where the CPU has the registers; the last step of a longer
+ * run overlaps the one before. */
+LP_HOT void store_text(lpage_cell *out,const uint8_t *text,size_t n,const lpage_cell *cell) {
+  size_t i=0; const uint32_t style=cell->style,link=cell->hyperlink; const uint8_t flags=cell->flags;
+#if defined(LP_NEON) || defined(LP_SSE2)
+  if (n>=8) {
+    /* The last eight bytes of a cell, as memory holds them. */
+    const lpage_cell pattern={0,style,link,1,flags,0}; uint64_t half;
+    memcpy(&half,&pattern.hyperlink,sizeof half);
+#ifdef LP_NEON
+    const uint32x4_t styles=vdupq_n_u32(style); const uint64x2_t rest=vdupq_n_u64(half);
+#else
+    const __m128i styles=_mm_set1_epi32((int)style),rest=_mm_set1_epi64x((long long)half);
+#endif
+    for (;i+8<=n;i+=8) store8(out+i,text+i,styles,rest);
+    if (i<n) store8(out+n-8,text+n-8,styles,rest);
+    return;
+  }
+#endif
+  for (;i<n;i++) out[i]=(lpage_cell){text[i],style,link,1,flags,0};
+}
+bool lpage_put_text(lpage_screen *s,size_t y,size_t x,const uint8_t *text,size_t n,const lpage_cell *cell,size_t *written) {
+  *written=0;
+  if (y>=s->rows || x>s->columns || n>s->columns-x || cell->width!=1 || cell->flags&~LP_CELL_PROTECTED) return false;
+  row *r=peek(s,y); n=replaceable(r,x,n);
+  if (!n) return true;
+  if (!prepare(s,r,y,x,n,cell,cell_kind(cell))) return false;
+  store_text(r->cells+x,text,n,cell);
+  *written=n; return true;
+}
+bool lpage_put_cells(lpage_screen *s,size_t y,size_t x,const lpage_cell *cells,size_t n,size_t *written) {
+  *written=0;
+  if (y>=s->rows || !n || x>s->columns || n>s->columns-x) return false;
+  row *r=peek(s,y); n=replaceable(r,x,n);
+  if (n && cells[n-1].width==2) n--;
+  if (!n) return true;
+  unsigned kind=0; for (size_t i=0;i<n;i++) kind|=cell_kind(&cells[i]);
+  if (!prepare(s,r,y,x,n,cells,kind)) return false;
+  memcpy(r->cells+x,cells,n*sizeof *cells);
+  *written=n; return true;
 }
 /* Give the tail at x its own style, link and protection. A wide print writes
  * both halves alike, so this only follows a pair whose halves were written at
@@ -637,12 +835,14 @@ static bool set_tail(lpage_screen *s,size_t y,size_t x,lpage_cell from) {
     size_t first; uint32_t *refs=NULL;
     logical_page *g=style_group(s,s->history_count+y,&first);
     bool ok=g && style_prepare(s,g,first,tail.style,&refs);
-    if (ok && refs) { ok=*refs<UINT32_MAX; if (ok) (*refs)++; }
-    else if (ok) ok=style_map_add(&g->style_refs,tail.style);
+    if (ok && style_counted(g)) {
+      if (refs) { ok=*refs<UINT32_MAX; if (ok) (*refs)++; }
+      else ok=style_map_add(&g->style_refs,tail.style);
+      if (ok) style_remove(&g->style_refs,c->style,1);
+    }
     if (!ok) { lpage_release_cell(s,tail); return false; }
-    style_remove(&g->style_refs,c->style);
   }
-  lpage_release_cell(s,*c); *c=tail; row_changed(r); return true;
+  row_holds(r,x+1,cell_kind(&tail)); lpage_release_cell(s,*c); *c=tail; row_changed(s,r); return true;
 }
 bool lpage_put(lpage_screen *s,size_t y,size_t x,lpage_cell cell) { return put_cell(s,y,x,cell,true,cell.style); }
 bool lpage_put_over(lpage_screen *s,size_t y,size_t x,lpage_cell cell,uint32_t blank) { return put_cell(s,y,x,cell,true,blank); }
@@ -664,6 +864,13 @@ static bool append(lpage_screen *s,size_t y,size_t x,uint32_t cp,unsigned width,
   } else {
     uint32_t cps[]={cell.codepoint,cp};
     if (!lgrapheme_acquire(s->graphemes,cps,2,&id)) { grapheme_finish(&reserved,false); return false; }
+  }
+  if (width==old->width) {
+    /* The glyph keeps its cells, its look and its neighbours. */
+    row *r=at(s,y); lpage_cell *c=&r->cells[x];
+    if (c->flags&LP_CELL_GRAPHEME) lgrapheme_release(s->graphemes,c->codepoint);
+    c->codepoint=id; c->flags|=LP_CELL_GRAPHEME; row_holds(r,x+width,cell_kind(c));
+    row_changed(s,r); grapheme_finish(&reserved,true); return true;
   }
   cell.codepoint=id; cell.flags|=LP_CELL_GRAPHEME; cell.width=(uint8_t)width;
   /* Rewriting the base rewrites its tail, which may not look like it: hold the
@@ -695,29 +902,51 @@ bool lpage_append_grapheme(lpage_screen *s,size_t y,size_t x,uint32_t cp,unsigne
 bool lpage_widen_grapheme(lpage_screen *s,size_t y,size_t x,uint32_t cp,lpage_cell tail,uint32_t blank) {
   return append(s,y,x,cp,2,&tail,blank);
 }
-static bool fill(lpage_screen *s, row *r, size_t x, size_t n, uint32_t style, bool release_old) {
-  if (s->style_tracking && release_old) {
-    for (size_t i=x;i<x+n;i++) if (r->cells[i].style!=style) { styles_dirty_row(s,r); break; }
+/* Drop what the cells from x to end hold; past the row's extent that is nothing.
+ * Neighbours mostly look alike, so styles and links go a run at a time. */
+static void release_cells(lpage_screen *s, const row *r, size_t x, size_t end) {
+  const lpage_cell *cells = r->cells; if (end > r->used) end = r->used;
+  if (r->kind & ROW_CLUSTER) for (size_t i = x; i < end; i++)
+    if (cells[i].flags & LP_CELL_GRAPHEME) lgrapheme_release(s->graphemes, cells[i].codepoint);
+  if (r->kind & ROW_OWNED) for (size_t i = x; i < end;) {
+    uint32_t style = cells[i].style, link = cells[i].hyperlink; size_t from = i;
+    do i++; while (i < end && cells[i].style == style && cells[i].hyperlink == link);
+    lstyle_release_many(s->styles, style, i - from);
+    llink_release_many(s->links, link, i - from);
   }
-  if (s->grapheme_tracking && release_old) {
-    for (size_t i=x;i<x+n;i++) if ((r->cells[i].flags&LP_CELL_GRAPHEME) && &r->cells[i]!=s->grapheme_pending) {
+}
+static bool fill(lpage_screen *s, row *r, size_t x, size_t n, uint32_t style, bool release_old) {
+  size_t end = x + n;
+  if (r->stale && style) settle(r);
+  /* Past the row's extent there is nothing to release or to blank. */
+  size_t held = end < r->used ? end : r->used;
+  if (release_old && s->style_tracking && (style || r->kind & ROW_OWNED)) {
+    bool changed = style && end > held;
+    for (size_t i=x;i<held && !changed;i++) changed=r->cells[i].style!=style;
+    if (changed) styles_dirty_row(s,r);
+  }
+  if (release_old && s->grapheme_tracking && r->kind & ROW_CLUSTER) {
+    for (size_t i=x;i<held;i++) if ((r->cells[i].flags&LP_CELL_GRAPHEME) && &r->cells[i]!=s->grapheme_pending) {
       graphemes_dirty_row(s,r); break;
     }
   }
-  for (size_t i = x; i < x + n; i++) {
-    if (style && !lstyle_retain(s->styles, style)) return false;
-    if (release_old) lpage_release_cell(s, r->cells[i]);
-    r->cells[i] = (lpage_cell){ 0, style, 0, 1, 0, 0 };
+  if (style && !lstyle_retain_many(s->styles, style, n)) return false;
+  if (release_old) release_cells(s, r, x, held);
+  if (!style && end >= r->used) truncate_row(r, x);
+  else {
+    if (style) row_holds(r, end, ROW_OWNED);
+    for (size_t i = x; i < end; i++) r->cells[i] = (lpage_cell){ 0, style, 0, 1, 0, 0 };
   }
-  row_changed(r);
+  row_changed(s,r);
   return true;
 }
 static bool erase(lpage_screen *s, size_t y, size_t x, size_t n, uint32_t style, bool reach) {
-  if (y >= s->rows || x > s->columns || !lstyle_retain(s->styles, style)) return false;
+  if (y >= s->rows || x > s->columns || (style && !lstyle_retain(s->styles, style))) return false;
   if (n > s->columns - x) n = s->columns - x;
-  row *r = at(s, y);
-  if (n) {
+  row *r = peek(s, y);
+  if (n && r->kind & ROW_SPECIAL) {
     size_t end = x + n;
+    if (r->stale) settle(r);
     if (r->cells[x].flags & LP_CELL_WIDE_TAIL) x--;
     if (end < s->columns && r->cells[end].flags & LP_CELL_WIDE_TAIL) end++;
     n = end - x;
@@ -749,6 +978,8 @@ static bool edit(lpage_screen *s, size_t y, size_t x, size_t n, uint32_t style, 
   size_t discard = insert ? s->columns - n : x;
   for (size_t i = discard; i < discard + n; i++) lpage_release_cell(s, r->cells[i]);
   size_t tail = s->columns - x - n;
+  /* The moved cells leave copies behind, which fill takes for the row's own. */
+  if (n) r->used = (uint16_t)s->columns;
   if (insert) memmove(r->cells + x + n, r->cells + x, tail * sizeof(lpage_cell));
   else memmove(r->cells + x, r->cells + x + n, tail * sizeof(lpage_cell));
   bool ok = fill(s, r, insert ? x : s->columns - n, n, style, false);
@@ -769,15 +1000,19 @@ static bool reserve_history(lpage_screen *s) {
   if (capacity > s->history_limit) capacity = s->history_limit;
   row **history = malloc(capacity * sizeof *history);
   if (!history) return false;
-  for (size_t i = 0; i < s->history_count; i++) history[i] = s->history[(s->history_head + i) % s->history_capacity];
+  for (size_t i = 0; i < s->history_count; i++) history[i] = s->history[ring(s->history_head, i, s->history_capacity)];
   free(s->history); s->history = history; s->history_capacity = capacity; s->history_head = 0;
   return true;
 }
 static bool scroll_one(lpage_screen *s, size_t top, size_t bottom, bool up, bool history, uint32_t style) {
-  row *old = at(s, up ? top : bottom), *blank = old;
-  bool allocated = false;
-  if (up && history && s->history_limit) {
-    if (!group_can_append(s)) return false;
+  row *old = peek(s, up ? top : bottom), *blank = old;
+  const bool saves = up && history && s->history_limit;
+  bool allocated = false; logical_page *page = NULL;
+  if (saves) {
+    /* The page that will count the new row, when the last one has room. */
+    page = s->group_count ? group_at(s, s->group_count - 1) : NULL;
+    if (page && page->rows == page->capacity.rows) page = NULL;
+    if (!page && !group_reserve(s)) return false;
     if (s->history_count == s->history_limit) blank = s->history[s->history_head];
     else {
       if (!reserve_history(s) || !(blank = new_row(s))) return false;
@@ -789,32 +1024,34 @@ static bool scroll_one(lpage_screen *s, size_t top, size_t bottom, bool up, bool
     return false;
   }
   blank->view.wrapped = false; blank->view.mark = LP_MARK_NONE;
-  if (up && history && s->history_limit) {
-    if (!group_append(s)) return false;
+  if (saves) {
+    if (page) page->rows++; else if (!group_append(s)) return false;
     if (s->history_count == s->history_limit) {
       group_drop(s,1);
       s->history[s->history_head] = old;
-      s->history_head = (s->history_head + 1) % s->history_capacity;
-    } else s->history[(s->history_head + s->history_count++) % s->history_capacity] = old;
+      s->history_head = ring(s->history_head, 1, s->history_capacity);
+    } else { s->history[ring(s->history_head, s->history_count, s->history_capacity)] = old; s->history_count++; }
   }
   if (up && top == 0 && bottom + 1 == s->rows) {
-    s->head = (s->head + 1) % s->rows; set(s, bottom, blank);
-  } else if (up) {
-    for (size_t y = top; y < bottom; y++) set(s, y, at(s, y + 1));
-    set(s, bottom, blank);
+    s->head = ring(s->head, 1, s->rows); set(s, bottom, blank);
   } else {
-    for (size_t y = bottom; y > top; y--) set(s, y, at(s, y - 1));
-    set(s, top, blank);
+    /* Rows move by reference, one step along the ring. */
+    size_t i = ring(s->head, up ? top : bottom, s->rows), last = s->rows - 1;
+    for (size_t n = bottom - top; n--;) {
+      size_t next = up ? (i == last ? 0 : i + 1) : (i ? i - 1 : last);
+      s->visible[i] = s->visible[next]; i = next;
+    }
+    s->visible[i] = blank;
   }
   /* Appending a default blank to history keeps every retained row in its
    * logical group. fill already invalidated changed evicted style counts. */
   /* A partial region shifts only some rows past history, so the rows below
    * it change logical index and their counts must be rebuilt. */
-  if (!(up && history && s->history_limit && !style && bottom + 1 == s->rows)) { styles_dirty(s); graphemes_dirty(s); }
+  if (!(saves && !style && bottom + 1 == s->rows)) { styles_dirty(s); graphemes_dirty(s); }
   return true;
 }
 bool lpage_scroll(lpage_screen *s, size_t top, size_t bottom, int count, bool history, uint32_t style) {
-  if (top > bottom || bottom >= s->rows || !lstyle_retain(s->styles, style)) return false;
+  if (top > bottom || bottom >= s->rows || (style && !lstyle_retain(s->styles, style))) return false;
   size_t n = (size_t)(count < 0 ? -(int64_t)count : count);
   if (n > bottom - top + 1) n = bottom - top + 1;
   /* A region that starts at the top row feeds history even when its bottom
@@ -828,7 +1065,7 @@ bool lpage_scroll(lpage_screen *s, size_t top, size_t bottom, int count, bool hi
 }
 size_t lpage_history_count(const lpage_screen *s) { return s->history_count; }
 const lpage_row *lpage_history(const lpage_screen *s, size_t i) {
-  return i < s->history_count ? &s->history[(s->history_head + i) % s->history_capacity]->view : NULL;
+  return i < s->history_count ? &old_row(s, i)->view : NULL;
 }
 void lp_geometry_trim(lpage_screen *s) {
   /* Cold geometry/history cleanup, never a per-line scan while scrolling. */
@@ -846,26 +1083,26 @@ void lp_geometry_trim(lpage_screen *s) {
 void lpage_clear_history(lpage_screen *s) {
   styles_dirty(s);
   graphemes_dirty(s);
-  for (size_t i=0;i<s->history_count;i++) free_row(s,s->history[(s->history_head+i)%s->history_capacity]);
+  for (size_t i=0;i<s->history_count;i++) free_row(s,old_row(s,i));
   group_drop(s,s->history_count); s->history_count=s->history_head=0; lp_geometry_trim(s);
 }
 void lpage_wrap(lpage_screen *s, size_t y, bool wrapped) {
   if (y < s->rows) {
-    row *r = at(s, y); r->view.wrapped = wrapped; row_changed(r);
+    row *r = at(s, y); r->view.wrapped = wrapped; row_changed(s,r);
     if (!wrapped) r->cells[s->columns - 1].flags &= (uint8_t)~LP_CELL_WIDE_HEAD;
   }
 }
 void lpage_mark(lpage_screen *s, size_t y, uint8_t mark) {
   if (y < s->rows && mark <= LP_MARK_OUTPUT) {
     row *r = at(s, y);
-    if (r->view.mark != mark) { r->view.mark = mark; row_changed(r); }
+    if (r->view.mark != mark) { r->view.mark = mark; row_changed(s,r); }
   }
 }
 bool lpage_dirty(const lpage_screen *s, size_t y) { return y < s->rows && (s->damage_all || at(s, y)->dirty); }
 void lpage_damage_all(lpage_screen *s) { s->damage_all = true; }
 void lpage_touch(lpage_screen *s) {
-  for (size_t y = 0; y < s->rows; y++) row_changed(at(s, y));
-  for (size_t i = 0; i < s->history_count; i++) row_changed(s->history[(s->history_head + i) % s->history_capacity]);
+  for (size_t y = 0; y < s->rows; y++) row_changed(s,at(s, y));
+  for (size_t i = 0; i < s->history_count; i++) row_changed(s,old_row(s,i));
   s->damage_all = true;
 }
 void lpage_ack_damage(lpage_screen *s) {

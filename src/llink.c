@@ -36,16 +36,18 @@ void llink_destroy(llink_pool *p) {
 const llink_value *llink_get(const llink_pool *p, uint32_t id) {
   return id && id <= p->used && p->entries[id].refs ? &p->entries[id].value : NULL;
 }
-bool llink_retain(llink_pool *p, uint32_t id) {
+bool llink_retain_many(llink_pool *p, uint32_t id, size_t count) {
   if (!id) return true;
-  if (!llink_get(p,id) || p->entries[id].refs == SIZE_MAX) return false;
-  p->entries[id].refs++; return true;
+  if (!llink_get(p,id) || count > SIZE_MAX-p->entries[id].refs) return false;
+  p->entries[id].refs += count; return true;
 }
-void llink_release(llink_pool *p, uint32_t id) {
-  if (!id) return;
-  assert(id <= p->used && p->entries[id].refs);
+bool llink_retain(llink_pool *p, uint32_t id) { return llink_retain_many(p,id,1); }
+void llink_release(llink_pool *p, uint32_t id) { llink_release_many(p,id,1); }
+void llink_release_many(llink_pool *p, uint32_t id, size_t count) {
+  if (!id || !count) return;
+  assert(id <= p->used && p->entries[id].refs >= count);
   entry *e = &p->entries[id];
-  if (--e->refs) return;
+  if (e->refs -= count) return;
   uint32_t *link = &p->buckets[e->hash & (p->bucket_count-1)];
   while (*link != id) link = &p->entries[*link].next;
   *link = e->next;
