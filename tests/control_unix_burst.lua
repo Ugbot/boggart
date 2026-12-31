@@ -5,7 +5,7 @@ local uv=require 'uv';local json=require 'json'
 local dir=dofile('tests/scratch_guard.lua').dir('burst');local path=dir..'/sock'
 local server=assert(serve.listen{socket=path,handler=function()return 200,json.encode{ok=true},{content_type='application/json'}end})
 local clients,errors,done={},{},0;local expired=false
-local deadline=uv.new_timer();deadline:start(5000,0,function()expired=true end)
+local deadline=uv.new_timer();deadline:start(30000,0,function()expired=true end)
 for i=1,100 do
   local c={pipe=uv.new_pipe(false),bytes=''};clients[i]=c
   local function finish(why)

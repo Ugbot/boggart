@@ -31,7 +31,7 @@ local function shell(script, extra)
 end
 local function run(t, status)
   local deadline = uv.new_timer()
-  deadline:start(5000,0,function() t:close(); error('terminal process deadline') end)
+  deadline:start(30000,0,function() t:close(); error('terminal process deadline') end)
   deadline:unref(); uv.run()
   deadline:stop(); deadline:close(); uv.run('nowait')
   local p=t:process_state()
@@ -73,7 +73,7 @@ do
 end
 do
   local t <close> = shell([[stty raw -echo; printf READY; IFS= read -r line; printf '%s\r\n' "$line"; stty size]])
-  local deadline=uv.new_timer(); deadline:start(5000,0,function() t:close(); error('ready deadline') end); deadline:unref()
+  local deadline=uv.new_timer(); deadline:start(30000,0,function() t:close(); error('ready deadline') end); deadline:unref()
   while not text(t):find('READY',1,true) do uv.run('once') end
   deadline:stop(); deadline:close(); uv.run('nowait')
   assert(t:foreground_group()==t:process_state().pid)

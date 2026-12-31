@@ -57,10 +57,11 @@ local ok,failure=xpcall(function()
   -- #6055: a wrapped claude run registers with the server's Fleet and exits 0.
   send('"$B" ctl run --provider claude --name t -- sleep 3 & P=$!\n')
   local listed
+  -- it is listed as starting before the wrapper says which process it is
   await(function()
     send('"$B" ctl agents > list.tmp && mv list.tmp list.json\n')
     local text=read(dir..'/work/list.json');local good,page=pcall(json.decode,text or '')
-    if good and type(page)=='table' and page.total==1 then listed=page.agents[1];return true end
+    if good and type(page)=='table' and page.total==1 and page.agents[1].pid then listed=page.agents[1];return true end
     uv.sleep(100)
   end,'wrapped agent listed')
   assert(listed.provider=='claude' and listed.name=='t' and listed.pid and listed.pid>0,json.encode(listed))

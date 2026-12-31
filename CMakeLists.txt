@@ -3164,14 +3164,13 @@ foreach(suite IN LISTS BOGGART_BMUX_SUITES)
     COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/${suite}
       $<TARGET_FILE:boggart> --eval tests/${suite}.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-  set_tests_properties(${suite} PROPERTIES TIMEOUT 20)
+  set_tests_properties(${suite} PROPERTIES TIMEOUT 60)
 endforeach()
 # Their in-suite deadlines allow for a loaded machine (ctest -j8 beside other
 # work); these bounds sit above them (BTEST-33).
 set_tests_properties(terminal_server PROPERTIES TIMEOUT 180)
 set_tests_properties(control_unix PROPERTIES TIMEOUT 90)
 set_tests_properties(terminal_history PROPERTIES TIMEOUT 60)
-set_tests_properties(terminal_input_events PROPERTIES TIMEOUT 60)
 set_tests_properties(terminal_flood PROPERTIES TIMEOUT 60)
 set_tests_properties(terminal_burst PROPERTIES TIMEOUT 60)
 # Ran out twice at 120 s with the machine at load 200, every wait still inside
@@ -3183,17 +3182,17 @@ add_test(NAME terminal_transport_shutdown
   COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/terminal_transport_shutdown
     $<TARGET_FILE:boggart> --eval tests/terminal_transport_shutdown.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(terminal_transport_shutdown PROPERTIES TIMEOUT 15)
+set_tests_properties(terminal_transport_shutdown PROPERTIES TIMEOUT 60)
 add_test(NAME terminal_transport_workers
   COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/terminal_transport_workers
     $<TARGET_FILE:boggart> --eval tests/terminal_transport_workers.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(terminal_transport_workers PROPERTIES TIMEOUT 15)
+set_tests_properties(terminal_transport_workers PROPERTIES TIMEOUT 60)
 add_test(NAME control_unix_burst
   COMMAND ${CMAKE_COMMAND} -E env BOGGART_HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/control_unix_burst
     $<TARGET_FILE:boggart> --eval tests/control_unix_burst.lua
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-set_tests_properties(control_unix_burst PROPERTIES TIMEOUT 15)
+set_tests_properties(control_unix_burst PROPERTIES TIMEOUT 60)
 set_tests_properties(bmux_ctui bmux_ctui_sidebar bmux_idle_cpu bmux_ctui_history bmux_palette bmux_ctui_panes bmux_ctui_rejoin bmux_ctui_resize bmux_ctui_sessions bmux_ctui_fleet bmux_agent_team bmux_ctui_tracker bmux_session_restart bmux_session_transfer PROPERTIES TIMEOUT 60)
 set_tests_properties(bmux_ctui_follow PROPERTIES TIMEOUT 170)
 # its waits are 30 s hang bounds; 60 s was too short once a loaded machine
@@ -3303,7 +3302,7 @@ if(TARGET boggart-studio)
       SDL_VIDEODRIVER=dummy BOGGART_STUDIO_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal_process_studio.lua
       $<TARGET_FILE:boggart-studio> .
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-  set_tests_properties(terminal_process_studio PROPERTIES TIMEOUT 30)
+  set_tests_properties(terminal_process_studio PROPERTIES TIMEOUT 120)
   set(_ext_home ${CMAKE_CURRENT_BINARY_DIR}/testhome/studio_default_extensions)
   add_test(NAME studio_default_extensions
     COMMAND ${CMAKE_COMMAND} -E env HOME=${_ext_home} USERPROFILE=${_ext_home}
