@@ -63,11 +63,12 @@ local function body()
     end
     return out
   end
-  -- the stream is up before the run it is to show
+  -- the stream is up before the run it is to show: it has a whole one, since it
+  -- can come up in the middle of a warm-up and have only the end of it
   ck(F.wait_for(function()
     F.http("GET", "/health")
     call("exec", { program = "return 1", intent = "warm up" })
-    return (F.read(seen) or ""):find("run:end", 1, true)
+    return (F.read(seen) or ""):find('"event":"run:start".*"event":"run:end"')
   end), "the event stream is up")
 
   local function clean(file, what)
@@ -91,16 +92,21 @@ local function body()
   ck(why:find("unfinished string", 1, true), "saying what is wrong [" .. F.oneline(why) .. "]")
   ck(#why < 2000, "and not quoting the program [" .. #why .. " bytes]")
   -- one a policy refuses for what is past the cut
-  v = ended(call("exec", { intent = "refused", task_id = "t1",
-    program = "local k = '" .. KEY .. "'\n" .. PAD:rep(200) .. "-- REFUSE" .. "-ME " .. TAIL .. "\nreturn 'ran'" }))
+  local last = call("exec", { intent = "refused", task_id = "t1",
+    program = "local k = '" .. KEY .. "'\n" .. PAD:rep(200) .. "-- REFUSE" .. "-ME " .. TAIL .. "\nreturn 'ran'" })
+  v = ended(last)
   eq(v.status, "failed", "a policy that reads the program can refuse it")
   ck(json.encode(v):find("the policy read it", 1, true), "and says why [" .. F.oneline(json.encode(v)) .. "]")
 
-  -- every run has ended on the stream: the warm-up and these three
+  -- every run has ended on the stream: the last one has. By its id, since how
+  -- many warm-ups are on it depends on when it came up
   local function all_in(file)
     return F.wait_for(function()
-      local _, n = (F.read(file) or ""):gsub('"event":"run:end"', "")
-      return n >= 4
+      for payload in ((F.read(file) or "") .. "\n"):gmatch("data: ([^\n]*)\n") do
+        local okj, f = pcall(json.decode, payload)
+        if okj and type(f) == "table" and f.event == "run:end" and type(f.data) == "table"
+          and f.data.run_id == last.run_id then return true end
+      end
     end)
   end
   ck(all_in(seen), "the stream has the runs to their end")

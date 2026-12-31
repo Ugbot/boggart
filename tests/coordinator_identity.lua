@@ -105,7 +105,11 @@ local function check(t, where)
   ok(not t.text:find("Tool error", 1, true), where .. ": every call ran (" .. t.text .. ")")
   local count, stray = {}, {}
   for _, r in ipairs(t.records) do
-    count[r.kind] = (count[r.kind] or 0) + 1
+    -- the watchdog files a decision too, for a turn a busy machine held up:
+    -- that is no permission, and it can come on one side and not the other
+    local kind = r.kind
+    if kind == "decision" and tostring(r.payload):find("watchdog", 1, true) then kind = "watchdog" end
+    count[kind] = (count[kind] or 0) + 1
     if r.agent_id ~= id or r.run_id ~= run then
       stray[#stray + 1] = r.kind .. " agent " .. tostring(r.agent_id) .. " run " .. tostring(r.run_id)
     end
