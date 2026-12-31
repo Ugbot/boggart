@@ -26,8 +26,7 @@ local BrowserView=View:extend()
 local RETRY_MS=1000    -- before a stream that broke is asked for again
 local REFUSED_MS=10000 -- and one the serve refused
 local SIZE_MS=80       -- between two sizes while a divider is dragged
--- Every request leaves a record of about 11 KB in the serve's database, so a hand
--- that moves all the time is not a request for every event.
+-- A hand that moves all the time is not a request for every event.
 local HOVER_MS=50      -- between two moves of a pointer that holds no button
 local STEP_MS=25       -- between two steps of a drag or the wheel
 local MAX_WAITING=256  -- events kept while the page is busy
