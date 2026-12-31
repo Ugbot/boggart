@@ -291,6 +291,13 @@ carries `bmux://inbox`. It opens the item and never answers it:
   `boggart-studio <link>` for the scheme. Studio has to be joined to the server
   that holds the ask.
 
+**A click on the notice.** On Linux, clicking it opens the link when the desktop
+has an application for `bmux` links (`xdg-mime query default
+x-scheme-handler/bmux` names one) and its `notify-send` has `--action`;
+otherwise the link is in the text. On macOS a click cannot open it: `osascript`
+has no way to say what a click does, and macOS lets only a bundled app act on
+its own notifications, so there the link stays in the text.
+
 An id is letters, digits and `. : _ -`, at most 128 of them. A link with
 anything else in it, a query or a further path included, is refused.
 

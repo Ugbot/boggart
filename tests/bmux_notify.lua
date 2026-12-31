@@ -165,6 +165,63 @@ do
   box:close()
 end
 
+-- notify-send with a click that opens the link (stand-ins on PATH, which write
+-- down what they were called with): only where the desktop opens bmux:// links,
+-- and with the notice as it was where notify-send has no actions
+if package.config:sub(1,1)~='\\'then
+  local uv=require 'uv';local dir=dofile('tests/scratch_guard.lua').dir('click');local log=dir..'/log'
+  local path=os.getenv('PATH')
+  -- a notice holds no loop open, so the loop needs something else to run for
+  local serve=uv.new_timer();serve:start(20,20,function()end)
+  local function tool(name,script)
+    local f=assert(io.open(dir..'/'..name,'w'));f:write('#!/bin/sh\n',script,'\n');f:close();uv.fs_chmod(dir..'/'..name,448)
+  end
+  -- a line in one write: several run at once
+  local note='l="${0##*/}"; for a in "$@"; do l="$l|$a"; done; printf "%s\\n" "$l" >>"'..log..'"; '
+  local function calls()local f=io.open(log);if not f then return''end;local s=f:read('a');f:close();return s end
+  local function await(want,label)
+    local till=uv.hrtime()+20e9
+    repeat uv.run('nowait');if calls():find(want,1,true)then return end;uv.sleep(2)until uv.hrtime()>till
+    error(label..': '..calls())
+  end
+  local function idle(ms)local till=uv.hrtime()+ms*1e6;repeat uv.run('nowait');uv.sleep(2)until uv.hrtime()>till end
+  local function fresh()os.remove(log)end
+  local notice={title='boggart waits for approval',body='make release',link='bmux://inbox/perm:1'}
+  local plain='notify-send|--app-name=boggart|boggart waits for approval|make release\nbmux://inbox/perm:1\n'
+  local ok,err=xpcall(function()
+    uv.os_setenv('PATH',dir..':'..path)
+    tool('xdg-open',note)
+    -- no application for the link: the plain notice
+    tool('xdg-mime','exit 0');tool('notify-send',note)
+    Notifier.sinks.notify_send(notice);await(plain,'a desktop that cannot open the link')
+    assert(not calls():find('--action',1,true),'offers no click')
+    -- one that can, and the person clicks
+    fresh();tool('xdg-mime','echo boggart-studio.desktop');tool('notify-send',note..'case "$*" in *--action=*) echo default;; esac')
+    Notifier.sinks.notify_send(notice);await('xdg-open|bmux://inbox/perm:1\n','a click opens the link')
+    assert(calls():find('|--action=default=Open the inbox|',1,true)and select(2,calls():gsub('notify%-send|',''))==1,'one notice, one action, no decision')
+    -- dismissed: nothing opens
+    fresh();tool('notify-send',note)
+    Notifier.sinks.notify_send(notice);await('--action=','a notice with a click');idle(300)
+    assert(not calls():find('xdg-open',1,true)and select(2,calls():gsub('notify%-send|',''))==1,'dismissed: '..calls())
+    -- a notify-send from before actions refuses the option: shown without one
+    fresh();tool('notify-send',note..'case "$*" in *--action=*) exit 1;; esac')
+    Notifier.sinks.notify_send(notice);await(plain,'the plain notice instead')
+    -- a few wait at once, the rest are plain, and none waits for ever
+    fresh();tool('notify-send',note..'case "$*" in *--action=*) exec sleep 60;; esac')
+    Notifier.CLICK_WAIT_MS=700
+    for _=1,Notifier.CLICK_MAX+1 do Notifier.sinks.notify_send(notice)end
+    await(plain:match('^[^\n]*\n'),'the one too many is plain') -- its link's line may come after another's
+    idle(1500)
+    local _,all=calls():gsub('notify%-send|','');local _,waited=calls():gsub('%-%-action=','')
+    assert(all==Notifier.CLICK_MAX+1 and waited==Notifier.CLICK_MAX,'bounded, and not shown again after the wait: '..calls())
+    fresh();tool('notify-send',note)
+    Notifier.sinks.notify_send(notice);await('--action=','the places are free again')
+    idle(200)
+  end,debug.traceback)
+  serve:close();uv.os_setenv('PATH',path);sys.rmtree(dir)
+  assert(ok,err)
+end
+
 -- The same over the real socket: bmux.client names itself and reports
 if package.config:sub(1,1)~='\\'then
   local uv=require 'uv';local control=require 'control';local Layout=require 'bmux.client'

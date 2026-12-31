@@ -231,8 +231,31 @@ local function spawn(file, args)
   if handle then uv.unref(handle) end
 end
 
--- Neither tool can say what a click does, so the link is the body's last line.
+-- Not every desktop can say what a click does, so the link is the body's last line.
 local function body_of(n) return n.link and n.body .. '\n' .. n.link or n.body end
+
+-- ask(file, args, ms, done(code, out, late)): one child, what it prints, and
+-- a deadline after which it is stopped. Holds no loop open either.
+local function ask(file, args, ms, done)
+  local uv = require('uv')
+  local pipe, timer, out, code, late, h = uv.new_pipe(false), uv.new_timer(), '', nil, false, nil
+  local function over() if code and pipe:is_closing() then done(code, out, late) end end
+  h = uv.spawn(file, { args = args, stdio = { nil, pipe, nil } }, function(c)
+    code = c; h:close(); timer:close(); over()
+  end)
+  if not h then pipe:close(); timer:close(); return done(-1, '', false) end
+  uv.unref(h); uv.unref(pipe); uv.unref(timer)
+  pipe:read_start(function(_, chunk)
+    if chunk then out = (out .. chunk):sub(1, 200) else pipe:close(); over() end
+  end)
+  timer:start(ms, 0, function() late = true; h:kill('sigterm') end)
+end
+
+-- A click can open the inbox where notify-send takes an action and the desktop
+-- knows what opens a bmux:// link. notify-send then stays until the notice is
+-- gone, so only a few wait at a time and none for longer than this.
+M.CLICK_MAX, M.CLICK_WAIT_MS = 4, 10 * 60 * 1000
+local clickable = 0
 
 M.sinks = {
   -- the text travels as `on run argv` arguments, not inside the script
@@ -242,7 +265,19 @@ M.sinks = {
       '-e', 'end run', n.title, body_of(n) })
   end,
   notify_send = function(n)
-    spawn('notify-send', { '--app-name=boggart', n.title, body_of(n) })
+    local function plain() spawn('notify-send', { '--app-name=boggart', n.title, body_of(n) }) end
+    if not n.link or clickable >= M.CLICK_MAX then return plain() end
+    clickable = clickable + 1
+    ask('xdg-mime', { 'query', 'default', 'x-scheme-handler/bmux' }, 5000, function(code, app)
+      if code ~= 0 or not app:find('%S') then clickable = clickable - 1; return plain() end
+      ask('notify-send', { '--app-name=boggart', '--action=default=Open the inbox', n.title, body_of(n) }, M.CLICK_WAIT_MS,
+        function(status, said, late)
+          clickable = clickable - 1
+          if said:find('^default%s*$') then spawn('xdg-open', { n.link })
+          -- one from before actions refuses the option and shows nothing
+          elseif status ~= 0 and not late then plain() end
+        end)
+    end)
   end,
 }
 
