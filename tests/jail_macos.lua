@@ -8,7 +8,7 @@
 --     in; a Unix socket outside the write roots and a denied port are refused
 --   * an unknown profile field is exit 2, and the program never runs
 --
--- The work happens under BOGGART_HOME (the build tree), not the temp dir: the
+-- The work happens where tests/jail_fixture.lua says, not in the temp dir: the
 -- temp dirs are writable inside the jail, so an "outside" there would pass.
 -- Skips (77) where this build has no jail backend or the OS will not apply
 -- one (already inside a sandbox that forbids nesting), and says which.
@@ -29,14 +29,12 @@ local function ck(ok, msg)
 end
 local function oneline(s) return (tostring(s or ""):gsub("\n", " | "):sub(1, 300)) end
 
-local base = (os.getenv("BOGGART_HOME") or sys.cwd()) .. "/jail-" .. tostring(sys.pid())
-if require("jail").in_temp(base) then
-  io.write("jail_macos: skipped (the build tree is under a temp dir, which the jail leaves writable: ",
-    base, ")\n")
+local base, nowhere = dofile("tests/jail_fixture.lua")("jail")
+if nowhere then
+  io.write("jail_macos: skipped (", nowhere, ")\n")
   os.exit(77)
 end
 local work, outside = base .. "/work", base .. "/outside"
-sys.rmtree(base)
 sys.mkdir_p(work); sys.mkdir_p(outside)
 local function write_file(path, s) local f = assert(io.open(path, "w")); f:write(s); f:close() end
 
