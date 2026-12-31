@@ -2198,6 +2198,8 @@ list(APPEND BOGGART_LUA_SUITES terminal)
 list(APPEND BOGGART_LUA_SUITES terminal_input_route)
 list(APPEND BOGGART_LUA_SUITES terminal_process)
 list(APPEND BOGGART_LUA_SUITES terminal_process_shutdown)
+# a closed terminal is kept until its program has ended (macOS)
+list(APPEND BOGGART_LUA_SUITES terminal_reuse)
 list(APPEND BOGGART_LUA_SUITES terminal_graphemes)
 list(APPEND BOGGART_LUA_SUITES terminal_images)
 # BMUX-330: kitty animation and Unicode placeholders

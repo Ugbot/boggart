@@ -73,6 +73,7 @@ struct bpty {
   int slave;
   pid_t child;
   bool poll_init, signal_init, timer_init, released;
+  bool ending; /* macOS: done with, and only kept until the child is reaped (stop_io) */
   bpty_status state;
   uint8_t *queue;
   size_t queue_capacity, queue_head, queue_length;
@@ -100,6 +101,7 @@ static void closed(uv_handle_t *h) {
   else if (h==(uv_handle_t *)&t->kill_timer) t->timer_init=false;
   t->handles--; freed(t);
 }
+static void ready(uv_poll_t *h,int status,int events);
 static void close_handle(uv_handle_t *h) { if (!uv_is_closing(h)) uv_close(h,closed); }
 static void close_slave(bpty *t) { if (t->slave>=0) { close(t->slave); t->slave=-1; } }
 /* End of file follows once nothing else holds the terminal. */
@@ -109,11 +111,27 @@ static void release_slave(bpty *t) {
   if (!ioctl(t->slave,TIOCOUTQ,&unread) && unread>0) return; /* ready() reads it and asks again */
   close_slave(t);
 }
-static void stop_io(bpty *t) {
+static void close_io(bpty *t) {
   if (t->poll_init) { uv_poll_stop(&t->poll); close_handle((uv_handle_t *)&t->poll); }
   if (t->master>=0) { close(t->master); t->master=-1; }
   close_slave(t); /* after the master: closing a slave waits for its output to be read */
   t->queue_head=t->queue_length=0;
+}
+/* macOS takes a terminal away from everybody when the program that leads its
+ * session exits, and it finds it by number. Closing both ends frees the number
+ * before that program has gone, so the next terminal opened, here or in
+ * another process, could be given it and lose it: the start fails with EBADF,
+ * or openpty goes round in the kernel and never returns. So a terminal whose
+ * child is alive stays open until the child is reaped. What it still writes is
+ * read and dropped, because its exit waits for that. */
+static void stop_io(bpty *t) {
+#ifdef __APPLE__
+  if (t->child && t->poll_init && t->master>=0) {
+    t->ending=true; t->queue_head=t->queue_length=0;
+    if (!uv_poll_start(&t->poll,UV_READABLE,ready)) return;
+  }
+#endif
+  close_io(t);
 }
 static void kill_deadline(uv_timer_t *h);
 static void terminate_child(bpty *t) {
@@ -136,7 +154,7 @@ static void reap_mode(bpty *t,int flags) {
     if (WIFEXITED(status)) t->state.exit_status=WEXITSTATUS(status);
     if (WIFSIGNALED(status)) t->state.term_signal=WTERMSIG(status);
   } else if (!t->state.error) t->state.error=UV_ESRCH;
-  release_slave(t);
+  if (t->ending) close_io(t); else release_slave(t);
   changed(t);
   if (t->signal_init) { uv_signal_stop(&t->signal); close_handle((uv_handle_t *)&t->signal); }
   if (t->timer_init) { uv_timer_stop(&t->kill_timer); close_handle((uv_handle_t *)&t->kill_timer); }
@@ -167,6 +185,12 @@ static int flush(bpty *t) {
 }
 static void ready(uv_poll_t *h,int status,int events) {
   bpty *t=h->data;
+  if (t->ending) {
+    uint8_t dropped[16384]; ssize_t n=1;
+    for (int i=0;i<16 && n>0;i++) n=read(t->master,dropped,sizeof dropped);
+    if (status<0 || !n || (n<0 && errno!=EINTR && errno!=EAGAIN && errno!=EWOULDBLOCK)) uv_poll_stop(h);
+    return;
+  }
   if (status<0) { failed(t,status); return; }
   if (events&UV_READABLE) {
     t->state.read_callbacks++; size_t budget=IO_BUDGET; uint8_t bytes[16384];
@@ -191,13 +215,13 @@ static void ready(uv_poll_t *h,int status,int events) {
   if ((events&UV_WRITABLE) && t->master>=0) (void)flush(t);
 }
 static int refresh(bpty *t) {
-  if (t->master<0 || !t->poll_init) return UV_EPIPE;
+  if (t->master<0 || !t->poll_init || t->ending) return UV_EPIPE;
   int error=uv_poll_start(&t->poll,UV_READABLE|(t->queue_length ? UV_WRITABLE : 0),ready);
   if (error) failed(t,error);
   return error;
 }
 int bpty_write(bpty *t,const uint8_t *bytes,size_t length) {
-  if (!t || t->master<0 || t->released || t->state.error) return UV_EPIPE;
+  if (!t || t->master<0 || t->released || t->ending || t->state.error) return UV_EPIPE;
   if (length && !bytes) return UV_EINVAL;
   if (length>QUEUE_LIMIT-t->queue_length) return UV_ENOBUFS;
   if (!length) return 0;
@@ -226,14 +250,14 @@ static bool resize_kernel(void *context) {
 }
 int bpty_resize(bpty *t,unsigned columns,unsigned rows) {
   if (!columns || !rows || columns>4096 || rows>4096) return UV_EINVAL;
-  if (!t || t->master<0 || t->released || !t->core) return UV_EPIPE;
+  if (!t || t->master<0 || t->released || t->ending || !t->core) return UV_EPIPE;
   resize_request request={t,columns,rows,0};
   if (!bterm_resize_guarded(t->core,columns,rows,resize_kernel,&request)) return request.error ? request.error : UV_ENOMEM;
   changed(t); return 0;
 }
 int bpty_foreground_group(const bpty *t,int64_t *group) {
   if (!group) return UV_EINVAL;
-  if (!t || t->master<0 || t->released || t->state.exited) return UV_EPIPE;
+  if (!t || t->master<0 || t->released || t->ending || t->state.exited) return UV_EPIPE;
   pid_t pid=tcgetpgrp(t->master);
   if (pid<0) return uv_translate_sys_error(errno);
   *group=pid; return 0;
@@ -261,7 +285,20 @@ void bpty_shutdown(uv_loop_t *loop) {
   shutdown_loop=loop;
   for (bpty *t=registry;t;t=t->registry_next) if (t->loop==loop) {
     t->notify=NULL;t->notify_context=NULL;
-    t->core=NULL; t->state.eof=true; t->state.revision++; stop_io(t);
+    t->core=NULL; t->state.eof=true; t->state.revision++;
+#ifdef __APPLE__
+    /* Another process may be opening a terminal: see stop_io. A second is
+     * far more than a killed program needs; past it, close all the same. */
+    if (t->child && t->poll_init && t->master>=0) {
+      (void)kill(-t->child,SIGKILL); (void)kill(t->child,SIGKILL);
+      for (int i=0;i<500 && t->child;i++) {
+        uint8_t dropped[16384];
+        for (int j=0;j<16 && read(t->master,dropped,sizeof dropped)>0;j++) {}
+        reap(t); if (t->child) usleep(2000);
+      }
+    }
+#endif
+    close_io(t);
     reap(t);
     if (t->child) {
       (void)kill(-t->child,SIGKILL); (void)kill(t->child,SIGKILL);
@@ -406,6 +443,10 @@ bpty *bpty_open(uv_loop_t *loop,bterm *core,bpty_options options,int *error_out)
   if ((error=uv_signal_start(&t->signal,child_signal,SIGCHLD))) goto done;
   if ((error=uv_timer_init(loop,&t->kill_timer))) goto done;
   t->timer_init=true; t->handles++; t->kill_timer.data=t;
+#ifdef __APPLE__
+  int tries=0;
+again:
+#endif
   if (pipe(pipefd)<0) { error=uv_translate_sys_error(errno); goto done; }
   /* Keep the exec-status channel clear of PTY stdio even if the caller had
    * closed one of its standard descriptors. */
@@ -449,6 +490,20 @@ child_error: {
     if (n<0) { error=uv_translate_sys_error(errno); goto done; }
     break;
   }
+#ifdef __APPLE__
+  if (received) {
+    /* It is on its way out, and its terminal with it (stop_io): wait for that. */
+    pid_t gone; do gone=waitpid(t->child,NULL,0); while (gone<0 && errno==EINTR);
+    t->child=0; t->state.exited=true;
+    /* EBADF: another program's exit took this terminal before ours had it as
+     * its own. Nothing has run yet, so have another one. */
+    if (received==sizeof child_errno && child_errno==EBADF && ++tries<4) {
+      close(t->master); t->master=-1; close_slave(t); close(pipefd[0]); pipefd[0]=-1;
+      t->state.exited=false;
+      goto again;
+    }
+  }
+#endif
   if (received) { error=received==sizeof child_errno ? uv_translate_sys_error(child_errno) : UV_EIO; goto done; }
   if (fcntl(t->master,F_SETFD,FD_CLOEXEC)<0) { error=uv_translate_sys_error(errno); goto done; }
   if ((error=uv_poll_init(loop,&t->poll,t->master))) goto done;
