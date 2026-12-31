@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>boggart studio probe</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1c1b19; overflow: hidden }
+  canvas { display: block; width: 100vw; height: 100vh; outline: none }
+</style>
+<canvas id="canvas" tabindex="0"></canvas>
+<script src="parts.js"></script>
+<script>
+// marks: milliseconds from here to each start-up phase. aborted: why the module ended, if it did.
+const began = performance.now(), marks = {}
+const lua = src => Module.ccall('studio_eval', 'string', ['string'], [src])
+var Module = {
+  canvas: document.getElementById('canvas'),
+  arguments: ['/proj'],
+  preRun: [m => Object.assign(m.ENV, { HOME: '/home/web_user', BOGGART_HOME: '/home/web_user/.boggart', BOGGART_STUDIO_STARTUP_TRACE: '1' })],
+  print: s => console.log(s),
+  printErr: s => {
+    const m = s.match(/^BMUX_STARTUP (\{.*\})/)
+    if (m) marks[JSON.parse(m[1]).phase] = Math.round(performance.now() - began); else console.warn(s)
+  },
+  onAbort: why => { window.aborted = String(why || 'abort') },
+}
+Promise.all(parts.map(p => fetch(p).then(r => r.arrayBuffer()))).then(async all => {
+  Module.wasmBinary = new Uint8Array(await new Blob(all).arrayBuffer())
+  document.body.append(Object.assign(document.createElement('script'), { src: 'studio.js' }))
+})
+// #token=...: this page was served by `boggart serve`; open its threads.
+const token = new URLSearchParams(location.hash.slice(1)).get('token')
+if (token && /^[\w.~-]+$/.test(token)) {
+  history.replaceState(null, '', location.pathname)
+  const wait = setInterval(() => {
+    if (!marks.core_initialized) return
+    clearInterval(wait)
+    lua(`rawset(_G, 'WEB', assert(loadfile('/web/transport_web.lua'))('${token}')); WEB.threads()`)
+  }, 100)
+}
+</script>
