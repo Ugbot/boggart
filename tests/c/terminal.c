@@ -439,6 +439,12 @@ static void screen_clears(void) {
    * Ghostty erases that glyph, and says at the place that it should not. */
   feed(t, "\033c\033V日\033Wab\033[1;2H\033[3X"); CHECK(lpage_get(bterm_screen(t), 0, 0)->width == 2); row_text(t, 1, "      ");
   CHECK(!lpage_get(bterm_screen(t), 0, 2)->codepoint && !lpage_get(bterm_screen(t), 0, 3)->codepoint);
+  /* A glyph that widens keeps the pending wrap a back-tab brought to it. */
+  feed(t, "\033c\033[3g\033[3G\033H\033[Hab❤def\033[Z\uFE0F"); CHECK(bterm_state(t).pending_wrap && bterm_state(t).x == 4);
+  /* Text that wraps back between the margins stays there. Ghostty still goes by
+   * the edge it had outside them, and prints what follows past the region. */
+  feed(t, "\033c\033[?69h\033[3;4s\033[1;6H日x"); CHECK(lpage_get(bterm_screen(t), 1, 2)->width == 2);
+  CHECK(lpage_get(bterm_screen(t), 2, 2)->codepoint == 'x' && !lpage_get(bterm_screen(t), 1, 4)->codepoint);
   /* The background of the program that last used the alternate screen is not the
    * next one's. Ghostty has it come back. */
   feed(t, "\033c\033[?1049h\033[41m\033[?1049l\033[?1049h"); CHECK(!lpage_get(bterm_screen(t), 1, 1)->style);

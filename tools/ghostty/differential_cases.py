@@ -261,6 +261,8 @@ CONFORMANCE = [
     # 1047's reset and a second 1049 are ED 2: a pending wrap ends with the text.
     ('alt_1049_again_ends_pending_wrap', CSI + '?1049h' + 'x' * 24 + CSI + '?1049hY'),
     ('alt_1047_reset_ends_pending_wrap', CSI + '?1047h' + 'x' * 24 + CSI + '?1047lY'),
+    # One that a back-tab carried to a glyph is still due when the glyph widens.
+    ('widen_keeps_carried_pending_wrap', CSI + '3g' + CSI + '3G' + ESC + 'H' + CSI + 'H' + 'ab\u2764' + 'd' * 21 + CSI + 'Z' + '\ufe0fY'),
     ('alt_1049_carries_pending_wrap', 'x' * 24 + CSI + '?1049hY'),
     # A program on the alternate screen cannot clear the primary screen's history.
     ('alt_ed_scrollback_keeps_primary', '\r\n'.join('line%d' % i for i in range(12)) + CSI + '?1049h' + CSI + '3J' + CSI + '?1049l'),
@@ -286,11 +288,12 @@ CSI_FINALS = 'ABCDEFGHJKLMPSTXZ@`abdefghlmnrsu'
 
 
 # What a live search adds. The committed streams predate it and must not change
-# under their recorded results. Five differences are decisions and are left out,
+# under their recorded results. Six differences are decisions and are left out,
 # or every search would end on them: DEL, ED 22 on the alternate screen, a saved
 # 1049 when another mode chose the screen, the background left on the alternate
-# screen by its last visitor, and ECH from the second half of a glyph that SPA
-# protects; see docs/terminal-differential.md.
+# screen by its last visitor, ECH from the second half of a glyph that SPA
+# protects, and a wide glyph that wraps into side margins two columns apart; see
+# docs/terminal-differential.md.
 LIVE = ['\ufe0f', '\ufe0e', '\u2764', '\u231a', '\U0001f1ec', '\U0001f1e7', CSI + '1"q', CSI + '0"q']
 LIVE_MODES = ['?45', '?1045']
 LIVE_SAVED = ['6', '7', '25', '45', '69', '1045', '1049', '6;7', '69;45']
@@ -298,6 +301,7 @@ LEAVES_ALTERNATE = re.compile('\x1b\\[[?](47|1047|1049)[lr]')
 # DECSCA ends SPA's hold on ECH. Text cut into a CSI makes SPA by itself: the
 # second byte of a letter such as Ж runs as one.
 ERASE_CHARS = re.compile('\x1b\\[[0-9;]*X')
+SIDE_MARGINS = re.compile('\x1b\\[([0-9]+);([0-9]+)s')
 SCROLL_CLEAR = re.compile('\x1b\\[22(;[0-9]+)?J')
 
 
@@ -307,6 +311,9 @@ def live_token(rng, columns, rows):
         token = CSI + '?1049l' + token
     if ERASE_CHARS.fullmatch(token):
         token = CSI + '1"q' + CSI + '0"q' + token
+    margins = SIDE_MARGINS.fullmatch(token)
+    if margins and int(margins[2]) - max(int(margins[1]), 1) == 1:
+        token = CSI + '%s;%ds' % (margins[1], int(margins[2]) + 1)
     return LEAVES_ALTERNATE.sub(CSI + '49m' + r'\g<0>', token)
 
 

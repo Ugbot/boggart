@@ -339,7 +339,7 @@ static bool append_cluster(bterm *t, uint32_t cp) {
    * second half and, after a wrap, the glyph it moves and the spacer it leaves,
    * takes the pen, link and protection of now. A glyph that widens where it
    * stands keeps the ones it was printed with. */
-  bool wraps = x + 1 == limit;
+  bool wraps = x + 1 == limit, carried = c->pending_wrap && !wraps;
   if (wraps && (t->columns == 1 || !(t->modes & BT_AUTOWRAP))) return true;
   uint32_t id, blank;
   if (!pen_id(t,&id) || !blank_id(t,&blank)) return true;
@@ -362,6 +362,8 @@ static bool append_cluster(bterm *t, uint32_t cp) {
   if (!t->failed) require(t,lpage_widen_grapheme(b->screen,c->y,x,cp,tail,blank));
   lstyle_release(lpage_styles(b->screen),blank);
   after_glyph(t,x,2,limit);
+  /* A pending wrap that a CBT carried here is still due (Ghostty). */
+  if (carried) c->pending_wrap = true;
   return true;
 }
 static void place(bterm *t, uint8_t set, uint32_t cp, unsigned width);
