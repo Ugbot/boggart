@@ -28,7 +28,13 @@ typedef enum {
    * Each byte past the buffer arrives as LVT_OSC_PUT (codepoint), with the
    * full buffered prefix in data/length; LVT_OSC_END (final = terminator,
    * 0x18/0x1a when cancelled) closes it instead of an LVT_OSC. */
-  LVT_OSC_PUT, LVT_OSC_END
+  LVT_OSC_PUT, LVT_OSC_END,
+  /* Only with text_runs set: length printable ASCII bytes (0x20..0x7e) read in
+   * ground state, borrowed from the caller's buffer in data. They stand for
+   * that many LVT_PRINT events; a feed boundary ends a run. */
+  LVT_TEXT,
+  /* The same for text that is not all ASCII: length decoded codepoints. */
+  LVT_SCALARS
 } lvt_event_type;
 
 #define LVT_MAX_INTERMEDIATES 4
@@ -40,6 +46,7 @@ typedef struct {
   uint8_t final;
   const uint8_t *intermediates, *data;
   const uint16_t *params;
+  const uint32_t *scalars;
   size_t nintermediates, nparams, length;
 } lvt_event;
 typedef struct {
@@ -54,6 +61,8 @@ typedef struct {
   /* Set by a consumer that takes payloads too large to buffer (inline image
    * files). Off by default: an over-long OSC is then dropped whole. */
   bool osc_stream;
+  /* Set by a consumer that takes printing as LVT_TEXT and LVT_SCALARS runs. */
+  bool text_runs;
   uint32_t utf8_acc;
   uint8_t utf8_need, utf8_low, utf8_high;
 } lvt_parser;
@@ -64,6 +73,8 @@ typedef struct {
  * OSC events here contain raw bounded payloads; command handling is separate. */
 typedef void (*lvt_emit)(void *context, const lvt_event *event);
 void lvt_init(lvt_parser *parser);
+/* Length of the printable ASCII (0x20..0x7e) prefix of data. */
+size_t lvt_text_length(const uint8_t *data, size_t length);
 lvt_effect lvt_transition(lvt_state state, uint8_t byte);
 void lvt_next(lvt_parser *parser, uint8_t byte, lvt_event actions[3]);
 void lvt_feed(lvt_parser *parser, const uint8_t *data, size_t length,

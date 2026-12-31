@@ -8,6 +8,13 @@
 #include "lvt.h"
 #include <string.h>
 #include "vt_table.h"
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define LVT_NEON 1
+#elif defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#define LVT_SSE2 1
+#endif
 
 void lvt_init(lvt_parser *p) { memset(p, 0, sizeof *p); }
 lvt_effect lvt_transition(lvt_state state, uint8_t byte) {
@@ -95,6 +102,106 @@ void lvt_next(lvt_parser *p, uint8_t c, lvt_event events[3]) {
   }
   p->state = effect.state;
 }
+#if defined(LVT_NEON) || defined(LVT_SSE2)
+static unsigned first_bit(uint64_t x) { /* x != 0 */
+#if defined(__GNUC__) || defined(__clang__)
+  return (unsigned)__builtin_ctzll(x);
+#else
+  unsigned n = 0; while (!(x & 1)) { x >>= 1; n++; } return n;
+#endif
+}
+#endif
+/* Sixteen bytes a step where the CPU has them, eight in a word elsewhere. Every
+ * load stays inside data, so a run may end anywhere in a caller's buffer. */
+size_t lvt_text_length(const uint8_t *data, size_t length) {
+  size_t i = 0;
+#ifdef LVT_NEON
+  for (; length - i >= 16; i += 16) {
+    uint8x16_t stop = vcgeq_u8(vsubq_u8(vld1q_u8(data + i), vdupq_n_u8(0x20)), vdupq_n_u8(0x5f));
+    /* Four bits per byte: AArch64 has no movemask. */
+    uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(stop), 4)), 0);
+    if (mask) return i + first_bit(mask) / 4;
+  }
+#elif defined(LVT_SSE2)
+  for (; length - i >= 16; i += 16) {
+    __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(data + i));
+    /* Signed compares: a byte from 0x80 up is negative and fails the first. */
+    __m128i ok = _mm_and_si128(_mm_cmpgt_epi8(v, _mm_set1_epi8(0x1f)), _mm_cmplt_epi8(v, _mm_set1_epi8(0x7f)));
+    unsigned mask = (unsigned)_mm_movemask_epi8(ok) ^ 0xffffu;
+    if (mask) return i + first_bit(mask);
+  }
+#endif
+  const uint64_t ones = UINT64_C(0x0101010101010101), high = ones * 0x80;
+  for (; length - i >= 8; i += 8) {
+    uint64_t v; memcpy(&v, data + i, 8);
+    /* Bit 7 of each byte. A carry out of 0xff can only mark a byte after one
+     * that ends the run anyway, and the byte loop below finds the exact end. */
+    uint64_t above = v | (v + ones), below = ((v | high) - ones * 0x20) ^ high;
+    if ((above | below) & high) break;
+  }
+  while (i < length && data[i] >= 0x20 && data[i] < 0x7f) i++;
+  return i;
+}
+/* A CSI from the byte after its introducer, without an event per byte: the
+ * table and actions of lvt_next, which takes over at the first byte that is not
+ * a parameter, a collected byte or the final one. Returns the bytes used and
+ * leaves the parser in the state it would have reached byte by byte. */
+static size_t csi(lvt_parser *p, const uint8_t *data, size_t length, lvt_event *e) {
+  size_t i = 0; unsigned state = LVT_CSI_ENTRY;
+  clear(p);
+  while (i < length) {
+    uint8_t c = data[i];
+    unsigned packed = lvt_table[state][c]; lvt_action a = (lvt_action)(packed & 15);
+    if (a == LVT_A_PARAM && c <= '9') {
+      uint32_t value = p->param_acc; uint8_t digits = p->param_digits;
+      do {
+        value = value * 10 + c - '0'; if (value > UINT16_MAX) value = UINT16_MAX;
+        digits++; c = ++i < length ? data[i] : 0;
+      } while (c >= '0' && c <= '9');
+      p->param_acc = (uint16_t)value; p->param_digits = digits; state = packed >> 4;
+      continue;
+    }
+    if (a != LVT_A_PARAM && a != LVT_A_COLLECT && a != LVT_A_CSI_DISPATCH) break;
+    action(p, a, c, e); state = packed >> 4; i++;
+    if (a == LVT_A_CSI_DISPATCH) break;
+  }
+  p->state = (lvt_state)state; return i;
+}
+/* One whole valid scalar of two bytes or more. Returns its length, or 0 when it
+ * is malformed or cut by the end of the feed: the byte-wise path below knows
+ * what to do with those. */
+static size_t scalar(const uint8_t *d, size_t length, uint32_t *cp) {
+  uint8_t c = d[0];
+  if (length < 2 || (d[1] & 0xc0) != 0x80) return 0;
+  if (c >= 0xc2 && c <= 0xdf) { *cp = (uint32_t)(c & 31) << 6 | (d[1] & 63); return 2; }
+  if (length < 3 || (d[2] & 0xc0) != 0x80) return 0;
+  if (c >= 0xe0 && c <= 0xef) {
+    *cp = (uint32_t)(c & 15) << 12 | (uint32_t)(d[1] & 63) << 6 | (d[2] & 63);
+    return *cp >= 0x800 && (*cp < 0xd800 || *cp > 0xdfff) ? 3 : 0;
+  }
+  if (length < 4 || (d[3] & 0xc0) != 0x80 || c < 0xf0 || c > 0xf4) return 0;
+  *cp = (uint32_t)(c & 7) << 18 | (uint32_t)(d[1] & 63) << 12 | (uint32_t)(d[2] & 63) << 6 | (d[3] & 63);
+  return *cp >= 0x10000 && *cp <= 0x10ffff ? 4 : 0;
+}
+/* Whole valid scalars from data[0] >= 0x80 on, with the ASCII between them until
+ * a stretch long enough to go faster as LVT_TEXT. Returns the bytes used. */
+#define SCALARS 64
+static size_t scalars(const uint8_t *data, size_t length, lvt_emit emit, void *context) {
+  uint32_t cps[SCALARS + 8]; size_t i = 0, count = 0;
+  while (i < length && count < SCALARS) {
+    if (data[i] >= 0x80) {
+      uint32_t cp; size_t n = scalar(data + i, length - i, &cp);
+      if (!n) break;
+      i += n; if (cp > 0x9f) cps[count++] = cp;
+    } else {
+      size_t n = lvt_text_length(data + i, length - i < 8 ? length - i : 8);
+      if (!n || n == 8) break;
+      while (n--) cps[count++] = data[i++];
+    }
+  }
+  if (count) { lvt_event e = {0}; e.type = LVT_SCALARS; e.scalars = cps; e.length = count; emit(context, &e); }
+  return i;
+}
 static void print(lvt_emit emit, void *context, uint32_t cp) {
   if (emit) { lvt_event e = {0}; e.type = LVT_PRINT; e.codepoint = cp; emit(context, &e); }
 }
@@ -102,6 +209,22 @@ void lvt_feed(lvt_parser *p, const uint8_t *data, size_t length, lvt_emit emit, 
   for (size_t i = 0; i < length; i++) {
     uint8_t c = data[i];
     if (p->state == LVT_GROUND) {
+      if (c < 0x80 && !p->utf8_need && emit) {
+        if (c >= 0x20 && c < 0x7f && p->text_runs) {
+          lvt_event e = {0}; e.type = LVT_TEXT; e.data = data + i;
+          e.length = lvt_text_length(data + i, length - i);
+          i += e.length - 1; emit(context, &e); continue;
+        }
+        /* In ground every C0 but ESC executes and stays there. */
+        if (c < 0x20 && c != 0x1b) {
+          lvt_event e = {0}; e.type = LVT_EXECUTE; e.codepoint = c; emit(context, &e); continue;
+        }
+        if (c == 0x1b && length - i > 2 && data[i + 1] == '[') {
+          lvt_event e = {0}; i += 1 + csi(p, data + i + 2, length - i - 2, &e);
+          if (e.type != LVT_NONE) emit(context, &e);
+          continue;
+        }
+      }
       if (p->utf8_need) {
         if (c >= p->utf8_low && c <= p->utf8_high) {
           p->utf8_acc = (p->utf8_acc << 6) | (c & 63);
@@ -121,6 +244,10 @@ void lvt_feed(lvt_parser *p, const uint8_t *data, size_t length, lvt_emit emit, 
       }
       if (c >= 0x80) {
         p->utf8_low = 0x80; p->utf8_high = 0xbf;
+        if (emit && p->text_runs) {
+          size_t n = scalars(data + i, length - i, emit, context);
+          if (n) { i += n - 1; continue; }
+        }
         if (c >= 0xc2 && c <= 0xdf) { p->utf8_need = 1; p->utf8_acc = c & 31; }
         else if (c >= 0xe0 && c <= 0xef) {
           p->utf8_need = 2; p->utf8_acc = c & 15;
