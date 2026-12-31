@@ -147,7 +147,9 @@ What it costs:
 viewer asks when its pane opens, when the pane changes size and when somebody
 uses it; every other viewer shows the same picture smaller or larger. The page
 keeps that size when nobody is watching, so an agent's work is not laid out anew
-under it. `scale` is 2 on a Retina screen: text is then drawn with twice the
+under it. For about two seconds after a change of size, pictures of the old size are
+passed over and Chrome is asked again, because it may send no new one of a page on
+which nothing moves. `scale` is 2 on a Retina screen: text is then drawn with twice the
 pixels, not enlarged. Above 8.5 million pixels (a 4K screen) `scale` is reduced.
 
 `POST /browser/<session>/input` takes `{events: [{kind, value}]}`, 1 to 64 in the
@@ -165,8 +167,15 @@ order they happened and at most 64 KiB of text:
 All of a request is checked before any of it reaches the page. It is answered
 when the page has taken every event, or after a quarter of a second when the page
 is busy, so a client that waits for the answer before it sends more goes no faster
-than the page. Both routes are `POST`, as powerful as `click` and `snapshot`, and a
-read-only token gets neither.
+than the page. Both routes are `POST`, as powerful as `click` and `snapshot`: a
+read-only token gets neither, nor does a token for a team, a shared session or a
+pane's code mode.
+
+What somebody types may be a password. The serve's record of the request has its
+method, path and size, not its body, and an error names what is accepted without
+repeating what was sent. Each request leaves such a record, about 11 KB in the
+store, so a client should not send one for every movement of a mouse: Studio
+sends at most 20 a second for a pointer that moves and 40 for a drag or the wheel.
 
 ## The browser pane
 
@@ -239,8 +248,42 @@ a control uses it. **Ctrl-B x** closes the tab and leaves the browser running;
 
 `lua/bmux/browserpane.lua` is the pane: state and lines of text, with the
 browser verbs passed in as a function. It knows neither what draws it nor which
-engine answers. Studio does not draw it yet: a joined layout keeps the pane's
-place and says which session it is.
+engine answers.
+
+### In Studio
+
+Studio shows the page itself. **+ Browser** in the Bmux toolbar of a
+[joined layout](bmux-studio-layout.md) (or the command `bmux:new-browser`) asks
+for an address, or `@name` for a session that is already running. The bar above
+the page has back, forward, reload, the address, **Text** (the page as its
+accessibility snapshot, with the keys of the table above) and **Console** (then
+the network, then closed). A question the page asks is shown over it and answered
+there.
+
+A click on the page, or Enter, gives the page the keyboard. **Shift+Escape** takes
+it back; the line below the page says who has it. While the page has it:
+
+| macOS | elsewhere | |
+|---|---|---|
+| Cmd+L | Ctrl+L | the address |
+| Cmd+R | Ctrl+R, F5 | reload |
+| Cmd+[ and Cmd+] | Alt+Left, Alt+Right | back, forward |
+| Cmd+F, Cmd+G, Cmd+Shift+G | Ctrl+F, Ctrl+G, Ctrl+Shift+G | find, next, previous |
+| Cmd+Alt+I | Ctrl+Shift+I | console, network, closed |
+| Cmd+C, Cmd+X, Cmd+V | Ctrl+C, Ctrl+X, Ctrl+V | the system's clipboard |
+
+Copy takes the page's selection, but never from a password field. Studio's other
+Cmd chords and all of Ctrl+Alt stay Studio's. A paste is at most 1 MB.
+
+The page takes the size of the pane that was used last. A pane in a hidden tab,
+beside a zoomed one or in another mode of Studio gets no pictures, and Chrome
+makes none when nobody else watches.
+
+What the pictures do not give: sound, the list of a `<select>` on macOS (type its
+first letters, or use **Text**), the browser's context menu, the shape of the
+pointer, and an input method's candidates at the page's cursor. A link that opens
+a new tab opens it out of sight. [Why pictures](adr/studio-browser-pane.md), with
+what they cost and what would change the choice.
 
 ## A remote machine's localhost (`remote`)
 
@@ -277,7 +320,8 @@ b:close()
 
 ## Not done yet
 
-- The rendered page in a pane, and the pane in Studio: how to show it in the
-  SDL window is not decided (BMUX-48). Headful mode (`headless = false`) opens
-  a separate Chrome window today.
+- The rendered page in the terminal interface, which shows its text. Headful
+  mode (`headless = false`) opens a separate Chrome window.
+- New tabs a page opens, drag and drop between Studio and a page, and the
+  candidates of an input method at the page's cursor.
 - Importing a real browser profile's cookies and history (BMUX-51).

@@ -38,7 +38,7 @@ offers **Retry project server** and leaves local Bmux available.
   a surface within the workspace. These selections are shared server state.
 - **+ New terminal**, **Split right** and **Split down** create server-owned
   shells and add their views. On an empty server, New terminal first creates a
-  workspace. Joined terminals initially observe read-only; use **Take control**
+  workspace. **+ Browser** adds a [browser pane](browser.md#in-studio). Joined terminals initially observe read-only; use **Take control**
   in a terminal header to acquire input/resize rights.
 - Tabs, close buttons, directional/cycle focus, zoom, balance and divider
   dragging send layout commands. Closing a named background tab is one command

@@ -1,0 +1,53 @@
+tools/browserbench.lua, 2026-12-31. Apple M5 Max, 18 cores, 128 GB, macOS 26;
+Chrome 159, headless. SDL's dummy video driver, so Studio drew in software.
+CPU is of one core, over a phase of 5 s. Chrome is all of its processes together.
+"stalled": animating, with a second viewer connected that reads nothing.
+"hidden": Studio in another mode. The page is at rest in the first run and
+animating in the second.
+
+The machine was busy with other work: the load at the start is in the first line
+of each. The second run is the same pane under about twice the load.
+
+First run
+
+page 1240 x 712 points at 1x; 60 samples a latency, 5 s a phase; load 50.81 79.81 103.77
+at rest     0.0 pictures/s    0.0 presents/s  CPU serve   0.6% chrome   0.4% studio   1.8%  MB serve 43 chrome 993 studio 96
+animating  60.0 pictures/s   60.0 presents/s  CPU serve   3.8% chrome  50.2% studio  32.4%  MB serve 87 chrome 1066 studio 154
+scrolling  38.7 pictures/s   38.7 presents/s  CPU serve   7.8% chrome  33.9% studio  25.4%  MB serve 89 chrome 1096 studio 154
+press     to the present: median 16.3 ms, p90 17.9, worst 76.1 (n=60)
+key       to the present: median 17.4 ms, p90 19.2, worst 94.2 (n=60)
+resize    to a picture of that size: median 80 ms, worst 101 (n=10)
+stalled    60.1 pictures/s   60.1 presents/s  CPU serve   4.4% chrome  41.9% studio  32.1%  MB serve 93 chrome 824 studio 160
+hidden      0.0 pictures/s    0.0 presents/s  CPU serve   0.6% chrome   0.0% studio   1.8%  MB serve 93 chrome 824 studio 170
+
+page 1240 x 708 points at 2x; 60 samples a latency, 5 s a phase; load 36.62 70.93 98.96
+at rest     0.0 pictures/s    0.0 presents/s  CPU serve   0.6% chrome   1.2% studio   2.0%  MB serve 44 chrome 1008 studio 167
+animating  59.7 pictures/s   59.7 presents/s  CPU serve   8.2% chrome 152.7% studio  92.4%  MB serve 98 chrome 1123 studio 270
+scrolling  37.8 pictures/s   37.8 presents/s  CPU serve  10.4% chrome  86.8% studio  60.8%  MB serve 102 chrome 1089 studio 271
+press     to the present: median 35.3 ms, p90 47.1, worst 127.6 (n=60)
+key       to the present: median 34.9 ms, p90 37.1, worst 77.3 (n=60)
+resize    to a picture of that size: median 80 ms, worst 90 (n=10)
+stalled    60.1 pictures/s   60.1 presents/s  CPU serve   8.2% chrome 141.2% studio  89.5%  MB serve 103 chrome 873 studio 289
+hidden      0.0 pictures/s    0.0 presents/s  CPU serve   0.6% chrome   0.2% studio   1.8%  MB serve 103 chrome 822 studio 288
+
+Second run
+
+page 1240 x 712 points at 1x; 60 samples a latency, 5 s a phase; load 114.37 82.82 95.62
+at rest     0.0 pictures/s    0.2 presents/s  CPU serve   0.8% chrome   5.4% studio   5.6%  MB serve 42 chrome 995 studio 99
+animating  57.8 pictures/s   57.8 presents/s  CPU serve   4.4% chrome  56.2% studio  38.2%  MB serve 76 chrome 1064 studio 157
+scrolling  36.9 pictures/s   36.9 presents/s  CPU serve   9.2% chrome  30.5% studio  28.9%  MB serve 78 chrome 1036 studio 160
+press     to the present: median 28.1 ms, p90 43.7, worst 69.1 (n=60)
+key       to the present: median 32.8 ms, p90 54.7, worst 88.6 (n=60)
+resize    to a picture of that size: median 83 ms, worst 123 (n=10)
+stalled    56.4 pictures/s   56.4 presents/s  CPU serve   5.2% chrome  49.2% studio  36.4%  MB serve 88 chrome 820 studio 172
+hidden      0.0 pictures/s    0.0 presents/s  CPU serve   0.8% chrome   5.4% studio   1.8%  MB serve 88 chrome 804 studio 172
+
+page 1240 x 708 points at 2x; 60 samples a latency, 5 s a phase; load 110.10 86.48 96.34
+at rest     0.0 pictures/s    0.2 presents/s  CPU serve   0.8% chrome   7.0% studio   5.4%  MB serve 47 chrome 1022 studio 183
+animating  18.3 pictures/s   18.3 presents/s  CPU serve   4.0% chrome  83.2% studio  30.0%  MB serve 98 chrome 1266 studio 272
+scrolling  20.6 pictures/s   20.6 presents/s  CPU serve   7.4% chrome  53.8% studio  38.2%  MB serve 99 chrome 1238 studio 276
+press     to the present: median 71.2 ms, p90 115.8, worst 204.5 (n=60)
+key       to the present: median 47.0 ms, p90 52.6, worst 63.0 (n=60)
+resize    to a picture of that size: median 82 ms, worst 92 (n=10)
+stalled    60.0 pictures/s   60.0 presents/s  CPU serve  10.2% chrome 139.4% studio 103.4%  MB serve 106 chrome 879 studio 313
+hidden      0.0 pictures/s    0.0 presents/s  CPU serve   0.8% chrome   5.2% studio   1.8%  MB serve 106 chrome 829 studio 335

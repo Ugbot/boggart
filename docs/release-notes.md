@@ -12,6 +12,8 @@ fresh install does and does not do: [first-run.md](first-run.md).
   ([approvals.md](approvals.md)).
 - **Web Push**, off until a browser subscribes: a notification that something
   waits for an answer, with the page closed ([web-push.md](web-push.md)).
+- **A browser pane in Studio**: the page an agent works on, to look at and use
+  yourself ([browser.md](browser.md#in-studio)).
 - **Learned workflows.** Repeated tasks can be mined into Lua, evaluated,
   promoted and rolled back. Nothing is promoted without passing its gates
   ([learning-promotion.md](learning-promotion.md)).
