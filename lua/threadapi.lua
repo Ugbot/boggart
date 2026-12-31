@@ -2388,7 +2388,7 @@ local function routes(C)
     return ok({ api = M.API, accepted = true, goal_id = opts.goal_id, thread_id = row.id,
       turn = turn_view(active[row.id]) }, 202)
   end, "run a goal as independent tasks, as a turn of a thread: {thread, task, tasks: [text | {task, name?, after?, "
-    .. "model?, backend?, machine?}], verify?, workers?, attempts?, deadline_s?, budget_usd?, approvals?}. Each task "
+    .. "skills?, model?, backend?, machine?}], verify?, workers?, attempts?, deadline_s?, budget_usd?, approvals?}. Each task "
     .. "has an agent, worktree and branch of its own, is reviewed, and merged on the goal's branch, where verify runs")
 
   -- the goal of a route below, with the turn that runs it (or waits to)

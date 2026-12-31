@@ -22,9 +22,10 @@
 --                goal first ran; edits not committed there are not in it)
 --   workers      how many tasks are worked on at once (2 unless asked)
 --   attempts     how often a task is tried before a person has to look
+--                (work done again after a conflict does not count)
 --   verify       the command that decides
 --   deadline_s, budget_usd   limits on the whole goal
---   tasks        { name, task, after = {names}, model, backend, machine,
+--   tasks        { name, task, after = {names}, skills = {names}, model, backend, machine,
 --                  state, attempt, limit, thread, branch, start, base, commit,
 --                  why, note, unsure, review = {verdict, summary, findings, commit,
 --                  thread}, integrated }
@@ -42,6 +43,11 @@
 -- A retry goes on from what is known. Rejected work is continued from its own
 -- commit with the findings; work that would not merge is done again on top of
 -- the merged tree; a review that gave no verdict is only reviewed again.
+--
+-- A task starts from what is merged by then, so only work that was done at the
+-- same time can conflict. A conflict does not use up an attempt: the work was
+-- good, and another task got in first. That happens at most once for each of
+-- the others, so it ends.
 --
 -- run() is one actor with one more per task being worked on, so a serve can
 -- stop one task (its actor and what that started) and leave the others alone.
@@ -139,6 +145,18 @@ function M.check(o)
       if t[k] ~= nil then
         if type(t[k]) ~= "string" or t[k] == "" or #t[k] > 200 then return nil, "`" .. k .. "` of " .. name .. " must be a name" end
         new[k] = t[k]
+      end
+    end
+    if t.skills ~= nil then
+      if type(t.skills) ~= "table" or #t.skills == 0 or #t.skills > 8 then
+        return nil, "`skills` of " .. name .. " must list 1 to 8 skill names"
+      end
+      new.skills = {}
+      for _, s in ipairs(t.skills) do
+        if type(s) ~= "string" or not s:match("^[%w_][%w_.-]*$") or #s > 100 then
+          return nil, "`skills` of " .. name .. " must list 1 to 8 skill names"
+        end
+        new.skills[#new.skills + 1] = s
       end
     end
     if t.after ~= nil then
@@ -443,20 +461,21 @@ local function lane(D, name)
     local function again(state, why, fields)
       fields = fields or {}
       fields.why = line(why, 1000)
-      fields.state = t.attempt < t.limit and "pending" or state
+      fields.state = t.attempt < (fields.limit or t.limit) and "pending" or state
       set(id, name, fields)
       return fields.state == "pending"
     end
     if t.state == "pending" then
-      local start = t.start
-      if not start then
-        local ig = g.split.integration
-        start = t.after and #t.after > 0 and ig and ig.commit or g.split.base
+      -- from what is merged by now, unless an earlier attempt is gone on with
+      local start, base, ig = t.start, t.base, g.split.integration
+      if not start or start == base then
+        start = ig and ig.commit or start or g.split.base
+        base = start
       end
-      t = set(id, name, { state = "running", attempt = t.attempt + 1, start = start, base = t.base or start,
+      t = set(id, name, { state = "running", attempt = t.attempt + 1, start = start, base = base,
         thread = false, branch = false, commit = false, review = false, why = false })
       local c, rec, krow = agent(D, { task = work_prompt(g, t), deadline_s = M.WORK_S, worktree = true, model = t.model,
-          backend = t.backend, placement = t.machine and { machine = t.machine } or nil,
+          skills = t.skills, backend = t.backend, placement = t.machine and { machine = t.machine } or nil,
           name = name .. (t.attempt > 1 and " (" .. t.attempt .. ")" or "") },
         { base = start }, function(r) set(id, name, { thread = r.thread, branch = r.branch }) end)
       local branch = c and (c.branch or krow and krow.managed and krow.branch) or nil
@@ -494,6 +513,7 @@ local function lane(D, name)
       if not conflicts then set(id, name, { state = "failed", why = why }); return end
       local ig = GS().get(id).split.integration
       if not again("conflict", why .. ": " .. table.concat(conflicts, ", "), { start = ig.commit, base = ig.commit,
+          limit = ig.commit ~= t.base and t.limit + 1 or nil,
           note = "This task was done and accepted before, on branch " .. t.branch .. " (commit " .. t.commit:sub(1, 12)
             .. "), but it does not merge with work that went in first. Your branch starts from the merged work. Do the task "
             .. "again on top of it; `git show " .. t.commit:sub(1, 12) .. "` has the earlier change. Conflicts:\n"

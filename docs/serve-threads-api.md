@@ -274,7 +274,7 @@ error?, cancel_requested?}`, where `state` is `queued`, `running`, `done`,
 | GET | `/threads/:id/children` | | 200 `{api, thread_id, children, running}` |
 | GET | `/goals` | | 200 `{api, goals:[{id, title, status, turns}]}` |
 | GET | `/goals/:id` | | 200 `{api, goal:{id, task, status, turns, max_turns, detail, plan, transitions, workers, attention, uncertain, effects, artifacts, tasks?, integration?}}`; 404 unknown |
-| POST | `/goals` | `{thread, task, tasks:[text \| {task, name?, after?, model?, backend?, machine?}], verify?, workers?, attempts?, deadline_s?, budget_usd?, approvals?}` | 202 `{api, accepted, goal_id, thread_id, turn}`; 400, or the 409s of a prompt (BSWARM-11) |
+| POST | `/goals` | `{thread, task, tasks:[text \| {task, name?, after?, skills?, model?, backend?, machine?}], verify?, workers?, attempts?, deadline_s?, budget_usd?, approvals?}` | 202 `{api, accepted, goal_id, thread_id, turn}`; 400, or the 409s of a prompt (BSWARM-11) |
 | POST | `/goals/:id/retry` | `{task?}` | 202 `{api, accepted, goal_id, turn}`; 409 while it runs and no task is named, or when it is met |
 | POST | `/goals/:id/stop` | `{task?}` | 202 `{api, accepted, goal_id, turn}`; 409 when it is not running |
 | GET | `/goals/locate/:thread` | | 200 `{api, goal_id, worker, review}`: the goal above a worker thread and that worker's review evidence; 404 when none |
@@ -835,9 +835,9 @@ hold for it, `POST /threads/:id/cancel` stops it, and what came of it is the
 turn's text. The steps:
 
 1. Each task gets an agent, a worktree and a branch of its own, started from
-   the thread's `HEAD` (edits not committed there are not in it). Two run at a
-   time; `workers` asks for up to four. `after: [names]` holds a task back until
-   those tasks are merged, and it then starts from the merged work.
+   the thread's `HEAD` (edits not committed there are not in it) and what is
+   merged by then. Two run at a time; `workers` asks for up to four. `after:
+   [names]` holds a task back until those tasks are merged.
 2. What an agent commits is reviewed by another agent. It is given the task and
    the diff, can read the files and has no tool that writes, runs a command or
    reaches the network. Only a clear yes accepts. A rejected task goes back to
@@ -851,9 +851,12 @@ turn's text. The steps:
    goal's branch is left to a person.
 
 A task is tried `attempts` times (2) before it waits for a person, up to 8 tasks
-in all. `machine` names a machine the task's agent runs on
+in all. Doing work again because another task was merged first is not a try. `machine` names a machine the task's agent runs on
 ([machines.md](machines.md)); its work comes back as a branch and is reviewed
-and merged here.
+and merged here. `skills` lists skills the task's agent carries out, as `spawn`
+takes them: their instructions and tools are the agent's, and a skill's check in
+code has to pass before the work counts as done
+([skills.md](skills.md)).
 
 `GET /goals/:id` then has `tasks` (each with `state`, `attempt`, `thread`,
 `branch`, `commit`, `why`, `integrated` and `review: {verdict, summary, findings,
@@ -875,7 +878,8 @@ merged, and a commit that was with the reviewer is only reviewed again.
 
 The turn queue of a serve is serial, so other threads' turns wait while a goal
 runs, as they do for any turn. The REPL's forms are `/goal split GOAL; TASK;
-TASK [; verify CMD]` and `/goal retry <id> [TASK]`.
+TASK [; verify CMD]` and `/goal retry <id> [TASK]`. [goal-benchmark.md](goal-benchmark.md)
+measures what splitting a goal gives.
 
 Every surface moves one selection over a goal (`lua/goalnav.lua`), stored
 with the goal (`meta.goal.nav`), so the REPL, the bmux Goals pane (Ctrl-B `G`)

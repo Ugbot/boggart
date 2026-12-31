@@ -126,6 +126,10 @@ F.finish(xpcall(function()
   eq((F.http("POST", "/goals", { thread = P.id, task = "x", verify = "true",
     tasks = { { name = "a", task = "a", after = { "b" } }, { name = "b", task = "b", after = { "a" } } } })), 400,
     "tasks that wait for each other")
+  for _, skills in ipairs({ {}, "tdd", { "../x" }, { 1 } }) do
+    eq((F.http("POST", "/goals", { thread = P.id, task = "x", verify = "true", tasks = { { task = "a", skills = skills } } })), 400,
+      "skills that are no list of names: " .. json.encode(skills))
+  end
   local s, b = F.http("GET", "/goals")
   eq(s == 200 and #b.goals, 0, "a refused goal is not stored")
 

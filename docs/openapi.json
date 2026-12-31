@@ -717,7 +717,7 @@
             "description": "no or a wrong bearer token"
           }
         },
-        "summary": "run a goal as independent tasks, as a turn of a thread: {thread, task, tasks: [text | {task, name?, after?, model?, backend?, machine?}], verify?, workers?, attempts?, deadline_s?, budget_usd?, approvals?}. Each task has an agent, worktree and branch of its own, is reviewed, and merged on the goal's branch, where verify runs",
+        "summary": "run a goal as independent tasks, as a turn of a thread: {thread, task, tasks: [text | {task, name?, after?, skills?, model?, backend?, machine?}], verify?, workers?, attempts?, deadline_s?, budget_usd?, approvals?}. Each task has an agent, worktree and branch of its own, is reviewed, and merged on the goal's branch, where verify runs",
         "tags": [
           "goals"
         ]
