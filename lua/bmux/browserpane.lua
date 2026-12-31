@@ -17,6 +17,10 @@
 --   p:click(x, y)         a click at a cell of the last :lines()
 --   p:lines(w, h)         { {text=, kind=}... }, at most h rows of at most w cells
 --   p:status()            one word or two for the pane's title
+--
+-- With pictures=true the front end draws the page itself (Studio): the address,
+-- history, find and devtools work as they do here, the page's text is not read,
+-- and p:look() takes the place of p:lines(). p:show_text(on) changes over.
 local Address = require 'bmux.browseraddress'
 local json = require 'json'
 local M = {}
@@ -36,7 +40,7 @@ function M.new(opts)
   assert(Address.session(opts.session), 'browser session required')
   assert(type(opts.send) == 'function', 'browser transport required')
   return setmetatable({ session = opts.session, home = opts.url, url = opts.url, send = opts.send,
-    changed = opts.changed or function() end, refs = opts.refs or ref_prefix(),
+    changed = opts.changed or function() end, refs = opts.refs or ref_prefix(), pictures = opts.pictures == true,
     state = 'new', turn = 0, items = {}, scroll = 0, shown = {} }, Pane)
 end
 
@@ -97,11 +101,12 @@ end
 function Pane:_fail(why)
   if why.code == 'not_found' then
     self.state, self.items, self.log, self.revision, self.heard = 'off', {}, nil, 0, 0
+    self.title = nil
     self.can_back, self.can_forward, self.selected, self.match = nil
     return
   end
   self.error = clean(why.message or 'the browser did not answer')
-  self.state = #self.items > 0 and 'ready' or 'failed'
+  self.state = (#self.items > 0 or self.pictures and self.title) and 'ready' or 'failed'
 end
 
 -- Still the same line of the page, whatever its value says now?
@@ -119,6 +124,13 @@ function Pane:_read(quiet)
   self:_ask('info', nil, function(why, at)
     if why then self.quiet = nil; fail(why); return end
     self.can_back, self.can_forward = at.can_back == true, at.can_forward == true
+    if self.pictures then
+      self.quiet, self.items, self.selected, self.match = nil, {}, nil, nil
+      self.revision = math.max(self.revision or 0, tonumber(at.revision) or self.heard or 0)
+      self.url, self.title, self.state = clean(at.url), clean(at.title), 'ready'
+      if self.devtools then self:_read_log() end
+      return
+    end
     local refs = quiet and self.shown_refs == self.refs and self.refs .. 'x' or self.refs
     self:_ask('snapshot', { refs = refs, follow = true }, function(why2, page)
       self.quiet = nil
@@ -174,6 +186,13 @@ function Pane:_catch_up()
   elseif self.state == 'ready' or self.state == 'failed' then self:_read(true) end
 end
 
+Pane.look = Pane._catch_up
+function Pane:show_text(on)
+  if self.pictures == not on then return end
+  self.pictures = not on
+  if self.state == 'ready' or self.state == 'loading' then self:load() end
+end
+
 function Pane:_act(action, args)
   self:_begin('loading')
   self:_ask(action, args, function(why)
@@ -227,7 +246,16 @@ function Pane:activate(index)
 end
 
 -- step: 1 for the next match, -1 for the previous one
+-- In the page itself the browser finds it, marks it and scrolls to it.
+local FIND = 'window.find(%s, false, %s, true)'
 function Pane:find(step)
+  if self.pictures then
+    if (self.needle or '') == '' or self.state ~= 'ready' then return end
+    self:_ask('eval', { js = FIND:format(json.encode(self.needle), step < 0) }, function(why, r)
+      if why then self:_fail(why) elseif r.value ~= true then self.error = 'Not found: ' .. clean(self.needle) end
+    end)
+    return
+  end
   local needle, n = (self.needle or ''):lower(), #self.items
   if needle == '' or n == 0 then return end
   local at = self.match or (step > 0 and 0 or n + 1)

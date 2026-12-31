@@ -23,6 +23,7 @@ function Toolbar:items()
   end
   if session then
     out[#out+1]={label='+ Local agent',command='bmux:new-local-agent'}
+    out[#out+1]={label='+ Browser',command='bmux:new-browser'}
     out[#out+1]={label='Workspaces',command='bmux:server-workspaces'}
     out[#out+1]={label='Sidebar',command='bmux:toggle-workspace-sidebar'}
     out[#out+1]={label='Tabs',command='bmux:toggle-workspace-tabs'}

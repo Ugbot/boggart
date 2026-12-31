@@ -3259,7 +3259,7 @@ set_tests_properties(bmux_team_panes PROPERTIES TIMEOUT 180)
 set_tests_properties(ctl_fleet PROPERTIES TIMEOUT 300)
 set_tests_properties(bmux_fleet_remove PROPERTIES TIMEOUT 300) # above its 60 s hang bounds
 
-set(_pane_suites studio_ghostty_import studio_terminal_image studio_terminal_inline_images studio_terminal_prompts studio_terminal_select studio_title studio_paste_attach studio_mcp_servers studio_mcp_asks studio_library_actions studio_roles studio_packs studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_box_glyphs studio_terminal_ligatures studio_attention studio_text_blend studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_dictation studio_talk studio_voice_settings studio_bmux studio_bmux_tree studio_bmux_layout studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard studio_fleet_board)
+set(_pane_suites studio_ghostty_import studio_terminal_image studio_terminal_inline_images studio_terminal_prompts studio_terminal_select studio_title studio_paste_attach studio_mcp_servers studio_mcp_asks studio_library_actions studio_roles studio_packs studio_terminal_remote studio_terminal_attached studio_terminal_native studio_terminal_shutdown studio_terminal_render studio_terminal_clusters studio_grid_text studio_box_glyphs studio_terminal_ligatures studio_attention studio_text_blend studio_agent_clusters studio_color_emoji studio_grapheme_edit studio_composer_motion studio_dictation studio_talk studio_voice_settings studio_bmux studio_bmux_tree studio_bmux_layout studio_browser_pane studio_browser_real studio_bmux_sessions studio_server_agents studio_fleet_agents studio_agent_control studio_fleet_workers studio_manual_agents studio_agent_hooks studio_provider_events studio_fleet_keyboard studio_fleet_board)
 set(_pane_suites_tail studio_bmux_sidebar studio_chooser studio_present_probe studio_transport_shutdown studio_project_scan studio_onboarding studio_chat_find studio_review_find studio_typing studio_thread_mru studio_thread_store studio_thread_popout
   studio_chat_images studio_composer_markdown studio_agent_panes studio_layout studio_worker_panes studio_service_url studio_story
   studio_tracker_mcp)
@@ -3334,6 +3334,9 @@ if(TARGET boggart-studio)
     set(_pane_shell_env)
     if(_pane_suite STREQUAL "studio_bmux_sessions" OR _pane_suite STREQUAL "studio_bmux_layout" OR _pane_suite STREQUAL "studio_server_agents")
       list(APPEND _pane_shell_env SHELL=/bin/sh)
+    endif()
+    if(_pane_suite STREQUAL "studio_browser_real")
+      list(APPEND _pane_shell_env BOGGART_SCALE=2) # two pixels a point, as on a Retina screen
     endif()
     if(_pane_suite STREQUAL "studio_color_emoji" OR _pane_suite STREQUAL "studio_terminal_image")
       list(APPEND _pane_shell_env BOGGART_STUDIO_FONTS=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/fonts/NotoColorEmoji-subset.ttf)

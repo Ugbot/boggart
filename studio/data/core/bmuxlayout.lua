@@ -47,10 +47,11 @@ function Session:_stage(snapshot)
         value=require('core.terminalview'){title=desc.title or agent and agent.name or 'Terminal '..desc.terminal_id,
           attachment={socket=self.socket,token=self.token,admission=self.attachments,id=agent and agent.terminal_id or desc.terminal_id,
             generation=agent and agent.terminal_generation or desc.generation,tail=32}}
-      -- what draws a page inside this window is still to be chosen; the pane
-      -- keeps its place and says where the same session can be used meanwhile
-      elseif desc.kind=='browser'then value=Notice(desc.title or 'Browser '..desc.session,
-        'Browser session '..desc.session..(desc.url and ' ('..desc.url..')'or '')..': shown by boggart bmux and boggart ctl browser')
+      elseif desc.kind=='browser'then
+        value=require('core.browserview'){session=desc.session,url=desc.url,title=desc.title,hub=self:browsers()}
+        -- whoever opened it here asked for the page; anyone else only looks
+        local url=self.opening[desc.session];self.opening[desc.session]=nil
+        if url then value.pane:go(url)end
       else value=Notice(desc.title or 'Agent '..tostring(desc.agent_id),'Agent view unavailable in this connection') end
       value.bmux_view_id=desc.id;value.bmux_layout=self;created[#created+1]=value
       if desc.kind=='agent'then value.bmux_agent_id=desc.agent_id;value.bmux_agent_signature=signature end
@@ -193,6 +194,34 @@ function Session:open_terminal(dir,opts)
     core.redraw=true
   end)
 end
+-- One connection and one stream of changes for every browser pane of this layout.
+function Session:browsers()
+  self.web=self.web or require('bmux.tuibrowser').new{opts={socket=self.socket,token=self.token}}
+  return self.web
+end
+-- An address, or @name for a session that is already there (an agent's, say).
+function Session:open_browser(text)
+  if self.sending or self.launching or self.client.status~='live'then core.error('The layout is busy; try again');return end
+  local Address=require 'bmux.browseraddress'
+  local session,url=text:match('^%s*@(.-)%s*$'),nil
+  if session then
+    if not Address.session(session)then core.error('Not a session name: %s',text);return end
+  else
+    local why;url,why=Address.parse(text)
+    if not url then core.error('%s',why);return end
+    session=require('bmux.tuibrowser').fresh(self.client.refs)
+  end
+  local w,s=selected(self.client:view())
+  if not s then
+    self:command('workspace_create',{title=self.project_title or 'Bmux'},function(why)if not why then self:open_browser(text)end end)
+    return
+  end
+  local pane=self:focused_pane()or s.focused_pane_id
+  self.opening[session]=url
+  local queued=self:command('pane_split',{workspace_id=w.id,surface_id=s.id,pane_id=pane,direction='right',
+    view={kind='browser',session=session,url=url,title='Web '..session}},function(why)if why then self.opening[session]=nil end end)
+  if not queued then self.opening[session]=nil end
+end
 function Session:disconnect()
   if self.closed then return end
   local content=self.active and self:content();self.closed=true;self.client:close()
@@ -211,6 +240,7 @@ function Session:disconnect()
     else local st=shell._stash.bmux;st.active=self.local_active;st.views=content:get_children()end
   end
   for _,v in pairs(self.pool)do close(v)end;self.pool={}
+  if self.web then self.web:close();self.web=nil end
   local ws=require 'shell.workspaces.bmux';if ws.session==self then ws.session=nil;ws.focused=self.local_active end
   if M.pending==self then M.pending=nil end
   core.redraw=true
@@ -252,7 +282,7 @@ end
 function M.join(socket,token,callback)
   if M.pending then M.pending:disconnect()end
   local Base=getmetatable(core.root_view.root_node);Base=Base.local_class or Base
-  local self=setmetatable({socket=socket,token=token,Base=Base,pool={},queue={},callback=callback,
+  local self=setmetatable({socket=socket,token=token,Base=Base,pool={},queue={},opening={},callback=callback,
     attachments=require('terminal.attach_queue').new()},Session)
   self.Class=require('core.bmuxlayoutnodes').new(Base)
   self.client=Client.new{socket=socket,token=token,on_change=function()self:_changed()end}

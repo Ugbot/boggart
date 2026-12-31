@@ -72,6 +72,17 @@ function UI:sync(leaves,refs)
   elseif self.stream then local s=self.stream;self.stream=nil;s:cancel()end
 end
 function UI:of(view)return view and self.panes[view.id]end
+-- For a front end that makes its own panes (Studio): the same connection and the
+-- same news for each.
+function UI:add(id,pane)self.panes[id]=pane;self:_follow()end
+function UI:drop(id)
+  local pane=self.panes[id];if pane then pane:close();self.panes[id]=nil end
+  if not next(self.panes)and self.stream then local s=self.stream;self.stream=nil;s:cancel()end
+end
+function UI:request(...)
+  if not self.client then self:_client()end
+  return self.client:request(...)
+end
 
 -- "web-1" and on: a name to read in `ctl browser list` and give an agent,
 -- not one already on a pane here.
@@ -80,6 +91,7 @@ local function fresh(refs)
   local n=1;while used['web-'..n]do n=n+1 end
   return 'web-'..n
 end
+M.fresh=fresh
 function UI:open(text)
   local app=self.app
   local session,url=text:match('^%s*@(.-)%s*$'),nil

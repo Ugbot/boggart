@@ -215,6 +215,12 @@ command.add(in_bmux, {
   end,
   ["bmux:new-local-agent"] = function()require('core.agentlauncher').choose()end,
   ["bmux:new-terminal"] = function() M.open() end,
+  ["bmux:new-browser"] = function()
+    if not M.session then core.error("A browser pane needs a server layout: use Join layout first"); return end
+    core.command_view:enter("Page address, or @session", function(text)
+      if M.session then M.session:open_browser(text) end
+    end)
+  end,
   ["bmux:split-right"] = function() M.open("right") end,
   ["bmux:split-down"] = function() M.open("down") end,
   ["bmux:close-terminal"] = function()

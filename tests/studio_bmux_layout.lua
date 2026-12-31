@@ -119,7 +119,7 @@ application.add_thread(function()
     edit('view_add',{workspace_id=w.id,surface_id=s.id,pane_id=left,view={kind='browser',session='docs',url='http://localhost:3000/'}})
     local web=layout.workspaces[1].surfaces[1].tree.a.views[2].id
     await(function()return joined.applied_revision==layout.revision end)
-    assert(joined.pool[web]:get_name()=='Browser docs'and joined.pool[web].detail:find('http://localhost:3000/',1,true))
+    assert(joined.pool[web]:get_name()=='Browser docs'and joined.pool[web].pane.home=='http://localhost:3000/')
     edit('view_close',{workspace_id=w.id,surface_id=s.id,pane_id=left,view_id=web})
     edit('pane_focus',{workspace_id=w.id,surface_id=s.id,pane_id=left,view_id=v2.bmux_view_id})
     await(function()return joined.applied_revision==layout.revision and joined.pool[web]==nil and core.active_view==v2 end)
