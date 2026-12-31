@@ -65,7 +65,11 @@ local LIVE = {
   end,
   ["Emulation.setDeviceMetricsOverride"] = function(p) metrics = p; return {}, changed end,
   ["Input.dispatchKeyEvent"] = function() return {}, changed end,
-  ["Input.insertText"] = function() return {}, changed end,
+  -- a refusal that repeats what was typed, as a browser's might
+  ["Input.insertText"] = function(p)
+    if p.text:find("REFUSED", 1, true) then return nil, "cannot insert " .. p.text end
+    return {}, changed
+  end,
   ["Input.imeSetComposition"] = function() return {}, changed end,
   ["Page.handleJavaScriptDialog"] = function()
     return {}, function()
@@ -83,6 +87,11 @@ local EVAL = {
     held_answers = {}
     send{ method = "Page.javascriptDialogOpening", sessionId = "S1", params = { type = "confirm", message = message, defaultPrompt = "" } }
     return 1
+  end,
+  -- did the page get this text? (seen() would answer with it)
+  ["^has%((.*)%)$"] = function(text)
+    for _, m in ipairs(seen) do if json.encode(m.params or {}):find(text, 1, true) then return true end end
+    return false
   end,
   ["^seen%(%)$"] = function()
     local out = { seen = seen, casting = cast ~= nil, changes = changes, casts = casts, sent = cast and cast.sent - casts * 1000 or 0,
@@ -152,7 +161,9 @@ local function handle(m)
       local arg = p.expression:match(pattern)
       if arg then reply{ result = { type = "object", value = run(arg) } }; return end
     end
-    if p.expression == "throw" then reply{ result = { type = "object" }, exceptionDetails = { text = "Uncaught", exception = { description = "Error: boom" } } }
+    if p.expression:find("window.find(", 1, true) then reply{ result = { type = "boolean", value = p.expression:find('"here"', 1, true) ~= nil } }
+    elseif p.expression:find("getSelection()", 1, true) then reply{ result = { type = "string", value = "chosen text" } }
+    elseif p.expression == "throw" then reply{ result = { type = "object" }, exceptionDetails = { text = "Uncaught", exception = { description = "Error: boom" } } }
     elseif p.expression:find("location.href", 1, true) then reply{ result = { type = "object", value = { url = entries[current].url, title = "Fake" } } }
     else reply{ result = { type = "number", value = 42 } } end
   elseif m.method == "Accessibility.getFullAXTree" then reply{ nodes = ax() }

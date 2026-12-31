@@ -1,7 +1,7 @@
 -- BMUX-48/49: the page itself, for a pane that shows it (lua/browserlive.lua): the
 -- pictures a viewer gets, what bounds them, and the pointer, wheel and key events
 -- it sends back. Against the stand-in browser, which hands out pictures under
--- Chrome's own rules; tests/browser_live_real.lua does the same with a real one.
+-- Chrome's own rules; tests/studio_browser_real.lua goes through this with a real one.
 if package.config:sub(1,1)=='\\'then return 0 end
 local uv=require 'uv';local proc=require 'proc';local json=require 'json'
 local Live=require 'browserlive'
@@ -70,7 +70,11 @@ do
   k=plan('key',{key='text',action='press',modifiers=8,unshifted=97,base_layout=97,text='a',command='selectAll'})
   assert(k.type=='rawKeyDown'and not k.text and k.modifiers==4 and k.commands[1]=='selectAll','a shortcut types nothing')
   k=plan('key',{key='text',action='press',modifiers=6,unshifted=113,base_layout=113,text='@'})
-  assert(k.type=='keyDown'and k.text=='@','AltGr makes a character')
+  assert(k.type=='keyDown'and k.text=='@'and k.modifiers==0,'AltGr makes a character')
+  k=plan('key',{key='text',action='press',modifiers=2,unshifted=51,base_layout=51,text='#'})
+  assert(k.type=='keyDown'and k.text=='#'and k.modifiers==0,'so does Option on a Mac')
+  k=plan('key',{key='text',action='press',modifiers=2,unshifted=102,base_layout=102,text='f'})
+  assert(k.type=='rawKeyDown'and k.modifiers==1,'Alt+F is a shortcut')
   k=plan('key',{key='enter',action='repeat',modifiers=0});assert(k.text=='\r'and k.autoRepeat)
   k=plan('key',{key='left',action='release',modifiers=2});assert(k.type=='keyUp'and k.key=='ArrowLeft'and k.modifiers==1)
   local m=plan('mouse',{action='press',x=10.5,y=20,button='right',modifiers=4})
@@ -254,6 +258,20 @@ local ok,failure=xpcall(function()
   local reader=connect(socket,(assert(tokens.mint('read','looks'))))
   local _,rs=reader.post('/browser/p/frames');assert(rs==403,'a read-only token watched: '..tostring(rs))
   _,rs=reader.input{kind='paste',value='x'};assert(rs==403,'a read-only token typed: '..tostring(rs))
+  -- nor does one that is for something else: a team, a shared session, a pane's
+  -- code mode, a pairing code that was not redeemed; a write token does both
+  c.eval('seen()')
+  for _,scope in ipairs{'team','follow','code','pair'}do
+    local secret=assert(scope=='pair'and tokens.pair('write',60)or scope~='pair'and tokens.mint(scope,'other'))
+    local other=connect(socket,secret)
+    for _,path in ipairs{'frames','input'}do
+      local answer,status=other.post('/browser/p/'..path,path=='input'and{events={{kind='paste',value='x'}}}or{})
+      assert(status==401 or status==403,'a '..scope..' token reached /'..path..': '..tostring(status)..' '..json.encode(answer))
+    end
+  end
+  assert(#c.eval('seen()').seen==0,'and nothing of it reached the page')
+  local writer=connect(socket,(assert(tokens.mint('write','types'))))
+  _,rs=writer.input{kind='paste',value='x'};assert(rs==200);writer.watch().request:cancel()
 
   -- the session ends: every viewer is told
   r,s=c.post('/browser/p/close');assert(s==200)
@@ -263,6 +281,56 @@ local ok,failure=xpcall(function()
   local pid=proc.run('pgrep -P '..daemon.pid,10).out:match('%d+');uv.kill(tonumber(pid),'sigkill')
   await(function()return d.ended end,'a browser that died')
   r,s=c.input{kind='paste',value='x'};assert(s==404 or s==502)
+
+  -- What a person types may be a password: it reaches the page and stays nowhere
+  -- else. Not in the store, the events, the answers or the serve's output, also
+  -- when it is refused, by the route or by the browser.
+  do
+    local quiet,qd=serve('quiet');local k=connect(quiet);local heard={}
+    local MARK,SHOWN='zqTypedSecretqz','zqSessionqz'
+    local events=k.client:request('GET','/events',nil,function()end,function(_,raw)heard[#heard+1]=raw end)
+    k.post('/browser/p/open',{url='http://fake/'})
+    k.post('/browser/'..SHOWN..'/info') -- a request's path is kept: what the search has to find
+    local viewer=k.watch()
+    local answers={}
+    local function types(want,...)
+      local v,status=k.input(...);assert(status==want,tostring(status)..' '..json.encode(v));answers[#answers+1]=json.encode(v)
+    end
+    local press={key='text',action='press',unshifted=122,base_layout=122}
+    types(200,{kind='key',value={key='text',action='press',unshifted=122,base_layout=122,text=MARK}})
+    types(200,{kind='paste',value=MARK});types(200,{kind='compose',value=MARK})
+    assert(k.eval('has('..MARK..')')==true,'the page got it')
+    k.eval('ask(sure?)');types(200,{kind='dialog',value={accept=true,text=MARK}})
+    press.command=MARK;types(400,{kind='key',value=press})
+    types(400,{kind='key',value={key=MARK,action='press'}});types(400,{kind='key',value={key='text',action=MARK,text=MARK}})
+    types(400,{kind=MARK,value=MARK});types(400,{kind='paste',value=MARK},{kind='size',value=MARK})
+    types(400,{kind='mouse',value={action='press',x=1,y=1,button=MARK}})
+    types(502,{kind='paste',value='REFUSED '..MARK})
+    local raw;k.client:request('POST','/browser/p/input',{events=MARK},function(_,_,status)raw=status end)
+    await(function()return raw end);assert(raw==400)
+    k.post('/browser/p/close');types(404,{kind='paste',value=MARK})
+    await(function()return viewer.ended end,'the viewer to end')
+    events:cancel();qd:kill('sigterm');qd:wait()
+    for what,text in pairs{answers=table.concat(answers),events=table.concat(heard),output=qd:result().out,
+      viewer=json.encode(viewer.said)}do assert(not text:find(MARK,1,true),'typed text is in the '..what..': '..text)end
+    local shown,typed=0,{}
+    local function look(at)
+      local d=assert(uv.fs_scandir(at))
+      while true do
+        local name,kind=uv.fs_scandir_next(d);if not name then break end
+        local path=at..'/'..name
+        if kind=='directory'then look(path)elseif kind=='file'then
+          local f=assert(io.open(path,'rb'));local text=f:read('a');f:close()
+          if text:find(SHOWN,1,true)then shown=shown+1 end
+          if text:find(MARK,1,true)then typed[#typed+1]=path end
+        end
+      end
+    end
+    look(dir..'/home/.quiet')
+    assert(shown>0,'the search finds what the store does keep')
+    assert(#typed==0,'typed text was kept in '..table.concat(typed,', '))
+    assert(#heard>0,'the events stream said something')
+  end
 
   -- a Chrome from before sendLastFrame: a viewer that was behind still ends up
   -- with the page as it is

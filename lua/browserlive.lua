@@ -254,10 +254,11 @@ local NAMED = {
   kp_enter = { "Enter", 13, "\r", "NumpadEnter" },
 }
 for i = 1, 12 do NAMED["f" .. i] = { "F" .. i, 111 + i } end
-for i = 0, 9 do NAMED["kp_" .. i] = { tostring(i), 96 + i, tostring(i), "Numpad" .. i } end
+-- the keypad's digits come with their text, or without it while NumLock is off
+for i = 0, 9 do NAMED["kp_" .. i] = { tostring(i), 96 + i, nil, "Numpad" .. i } end
 for name, k in pairs{ decimal = { ".", 110, "Decimal" }, divide = { "/", 111, "Divide" }, multiply = { "*", 106, "Multiply" },
   subtract = { "-", 109, "Subtract" }, add = { "+", 107, "Add" }, equal = { "=", 187, "Equal" } } do
-  NAMED["kp_" .. name] = { k[1], k[2], k[1], "Numpad" .. k[3] }
+  NAMED["kp_" .. name] = { k[1], k[2], nil, "Numpad" .. k[3] }
 end
 local PUNCTUATION = { [" "] = { "Space", 32 }, ["-"] = { "Minus", 189 }, ["="] = { "Equal", 187 }, ["["] = { "BracketLeft", 219 },
   ["]"] = { "BracketRight", 221 }, ["\\"] = { "Backslash", 220 }, [";"] = { "Semicolon", 186 }, ["'"] = { "Quote", 222 },
@@ -303,12 +304,16 @@ local function key(v)
     elseif at and at:match("^%d$") then out.code, out.windowsVirtualKeyCode = "Digit" .. at, at:byte()
     elseif PUNCTUATION[at] then out.code, out.windowsVirtualKeyCode = PUNCTUATION[at][1], PUNCTUATION[at][2] end
     if plain and plain:match("^%a$") then out.windowsVirtualKeyCode = plain:upper():byte() end
-  else return nil, "unknown key " .. tostring(v.key):sub(1, 40) end
+  else return nil, "unknown key: a named one, or text" end
   if v.action == "release" then out.type = "keyUp"; return out end
-  -- a shortcut types nothing: Ctrl or Cmd held, and not the Ctrl+Alt some
-  -- keyboards make a character with
-  local chord = out.modifiers & 4 ~= 0 or out.modifiers & 3 == 2
-  if text and text ~= "" and not chord then out.type, out.text = "keyDown", text
+  -- A shortcut types nothing: Ctrl or Cmd held, or Alt without another character
+  -- coming of it. Alt (Option on a Mac, Ctrl+Alt elsewhere) that did make one was
+  -- part of typing it, and a page told of it would take "#" for a shortcut.
+  local alt = out.modifiers & 1 ~= 0
+  local chord = out.modifiers & 4 ~= 0 or out.modifiers & 3 == 2 or alt and not named and text == scalar(v.unshifted)
+  if text and text ~= "" and not chord then
+    out.type, out.text = "keyDown", text
+    if alt and not named then out.modifiers = out.modifiers & ~3 end
   else out.type = "rawKeyDown" end
   if v.action == "repeat" then out.autoRepeat = true end
   if v.command then out.commands = { v.command } end
@@ -367,7 +372,7 @@ local function plan(events, size)
         bytes = bytes + #(v.text or "")
         add("Page.handleJavaScriptDialog", { accept = v.accept, promptText = v.text })
       else err = "dialog needs accept (true or false) and, for a prompt, text" end
-    else err = "unknown event kind " .. tostring(kind):sub(1, 40) end
+    else err = "unknown event kind: mouse, key, paste, compose, size or dialog" end
     if err then return nil, err end
     if bytes > M.MAX_TEXT then return nil, "more than " .. M.MAX_TEXT .. " bytes of text in one request" end
   end
@@ -398,14 +403,15 @@ function Live:input(events, done)
     else
       ok, why = self.b:post(t[1], t[2], function(reply)
         self.waiting, left = self.waiting - 1, left - 1
-        if reply.error then finish(nil, t[1] .. ": " .. tostring(reply.error.message)) end
+        if reply.error then finish(nil, t[1] .. " was refused (" .. tostring(math.tointeger(reply.error.code) or "?") .. ")") end
         if left == 0 and sent == #todo then finish(sent) end
       end)
       if ok then self.waiting, left = self.waiting + 1, left + 1 end
     end
     if not ok then failed = why; break end
     sent = sent + 1
-    if not (t.size or t[2].type == "mouseMoved") then self.moved = true end
+    -- what may leave the page different; moving over it and scrolling it do not
+    if not t.size and t[2].type ~= "mouseMoved" and t[2].type ~= "mouseWheel" then self.moved = true end
   end
   if self.moved then self.moved = nil; self.b:_moved() end
   if failed then finish(nil, failed)
