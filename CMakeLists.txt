@@ -2846,6 +2846,8 @@ if(NOT WIN32)
   # serves, merged and checked here; BOGGART_DRILL_MACHINES names real machines
   # goal_split: one goal as two tasks at once, each reviewed, merged on the goal's
   # branch and verified there; stop, retry and a serve restart (BSWARM-11)
+  # goal_bench: tools/goal_bench.lua, one agent against several on the same goal;
+  # goal_station: a split goal with LLM Station absent, there, down and failing (BSWARM-17)
   # trigger_github: a signed webhook starts `boggart review` or `boggart build`;
   # who may set it, which deliveries, the ask, the bounds, a restart (BTEAM-16)
   # embedsource: vectors from a local server or a model file, indexed by a serve
@@ -2854,7 +2856,7 @@ if(NOT WIN32)
           thread_resume thread_resume_busy serve_thread_place serve_two_repos serve_drain waitpoint_reenter serve_pair mcp_serve mcp_code_inbox mcp_code_program openapi_spec connect thread_move service_cli spawn_foreign_backend
           spawn_foreign_ask spawn_foreign_where usage_route thread_tool_output thread_commands tracker_routes fleet_actions
           thread_reuse_worktree serve_overlay_rules serve_sessions thread_held_prompt
-          serve_token_log spawn_machine spawn_split goal_split trigger_github embedsource)
+          serve_token_log spawn_machine spawn_split goal_split goal_bench goal_station trigger_github embedsource)
     add_test(NAME ${_tfs}
       COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
         BOGGART_TEST_BIN=$<TARGET_FILE:boggart>
@@ -3602,7 +3604,7 @@ boggart_finish_lua_suites(
   # what fails when the run itself is in a sandbox. To find them again (measured on macOS):
   # BOGGART_SANDBOX=workspace-write BOGGART_SANDBOX_NETWORK=loopback ./boggart test --profile quick
   HOST bmux_ctui_follow bmux_fleet_sandbox bmux_idle_cpu bmux_server_agents build_cmd control git_login goal_split
-    headless headless_inbox leftovers_check mcp mcp_pane mcp_project_approval no_color perm_hardening prompt
+    goal_bench goal_station headless headless_inbox leftovers_check mcp mcp_pane mcp_project_approval no_color perm_hardening prompt
     runjob serve_drain serve_pair serve_perm_holes session_status spawn_machine spawn_split ssh_route
     studio_readalong swarm_alone thread_bootstrap thread_resume thread_tool_output tracker_routes trigger_github)
 # testrun_exec_slow waits out a real 60 s timeout and a 125 s suite (BTEST-5).
