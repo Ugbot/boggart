@@ -177,12 +177,18 @@ same name overrides the cache. Lua's errors use `setjmp`/`longjmp`, which the
 build lowers to WebAssembly exception handling (`-mllvm -wasm-enable-sjlj`,
 `-lsetjmp`), and the configure probe checks exactly that.
 
-CI builds it on Linux with a pinned wasi-sdk and `BOGGART_WASM=ON`, and runs
-`wasm_core`. On the other runners the suite exits 77 (skipped). To repeat that
-job by hand, run the workflow's own "Install wasi-sdk" step (it checks the
-download against a pinned SHA-256) in a linux/amd64 container. Done in December
-2026 on Ubuntu 24.04: `stepcore` and `wasm_core` pass. The node host works with
-Node 18, which that release ships, and later.
+`wasm_core` runs with the other suites, and exits 77 (skipped) where the target
+was not built. On Linux (x86_64), with a pinned toolchain:
+
+```sh
+f=wasi-sdk-35.0-x86_64-linux.tar.gz
+curl -fsSLO "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/$f"
+echo "92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72  $f" | sha256sum -c - && tar -xzf "$f"
+export WASI_SDK_PATH="$PWD/wasi-sdk-35.0-x86_64-linux" BOGGART_WASM=ON
+```
+
+Done in December 2026 in an Ubuntu 24.04 container: `stepcore` and `wasm_core`
+pass. The node host works with Node 18, which that release ships, and later.
 
 ## Running the node host
 

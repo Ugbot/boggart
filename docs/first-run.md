@@ -94,7 +94,7 @@ no migration downwards, only the snapshot.
 | | macOS | Linux | Windows |
 |---|---|---|---|
 | release binaries | arm64, x86_64 | x86_64; static x86_64 and arm64 | x86_64 |
-| tested before a change lands | yes (arm64) | no: [container runs](research/qualification/README.md) from time to time | no: not while GitHub Actions is off |
+| tested before a change lands | yes (arm64 and x86_64) | no: [container runs](research/qualification/README.md) from time to time | no |
 | terminal agent and Studio | yes | yes (the static build has no Studio) | yes |
 | OS jail for commands | Seatbelt | Landlock and seccomp, kernel 5.13 or later | none |
 | `boggart update`, rollback, uninstall | yes | yes | no: unpack the zip |

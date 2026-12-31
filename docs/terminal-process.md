@@ -147,8 +147,8 @@ exists:
 - `pty_windows` (`tests/c/pty_windows.c`) is the runtime test: spawn, argv,
   environment and cwd, output, queued input, resize, exit code, kill, and a
   parent whose own output is redirected. It is registered only on Windows and
-  has not been run. The Windows step of `scripts/qualify.ps1` (BTEST-31) and
-  the Windows job in `ci.yml` run it along with the rest of ctest.
+  has not been run. The Windows step of `scripts/qualify.ps1` (BTEST-31) runs
+  it along with the rest of ctest.
 - `pty_windows_compile` and `pty_windows_link` run on other hosts where zig is
   installed. They cross-compile the transport with `zig cc` and link it with
   the runtime test, the terminal core and libuv for Windows. They show that it

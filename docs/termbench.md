@@ -282,10 +282,10 @@ parser this fast are over in 60 ms. That is why the gate takes 25 and looks at
 the fastest. A machine with every hardware thread busy throughout was not measured
 and may fail.
 
-Hosted CI runners apply
+A machine nobody has measured can use
 [`ci-budgets-hosted.json`](../tools/termbench/ci-budgets-hosted.json) instead
-(`-DBOGGART_TERMBENCH_BUDGETS=...` at configure). Nobody has measured them, so
-their floors are the permissive ones from before the parser had its fast paths.
+(`-DBOGGART_TERMBENCH_BUDGETS=...` at configure). Its floors are the permissive
+ones from before the parser had its fast paths.
 None of the floors is a cmux or Ghostty parity claim. The target writes its machine-specific result to
 `build/termbench-ci-report.json`. The local reference capture from 2026-10-17
 is saved as [termbench CI Mac report](benchmarks/2026-10-17-termbench-ci-macos.json).

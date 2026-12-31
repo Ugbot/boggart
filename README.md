@@ -153,14 +153,14 @@ cmake --build build          # writes ./boggart and ./boggart-studio
 ./boggart doctor             # checks the install and says what is missing
 ```
 
-Changes are tested on macOS before they reach `main`. Linux is checked from
-time to time in a container ([records](docs/research/qualification/README.md)).
-There is a workflow for macOS, Linux and Windows, but GitHub Actions is switched
-off for this repository, so treat Windows as untested for now.
+Changes are tested on macOS (Apple silicon and Intel) before they reach `main`.
+Linux is checked from time to time in a container
+([records](docs/research/qualification/README.md)). Nothing runs on Windows, so
+treat it as untested for now.
 
-On Linux, Studio also needs the X11, Wayland and OpenGL headers; [the CI
-file](.github/workflows/ci.yml) has the package list. Without SDL3 only the
-command line program is built.
+On Linux, Studio also needs the X11, Wayland and OpenGL headers;
+[linux.Dockerfile](scripts/qualify/linux.Dockerfile) has the package list. Without
+SDL3 only the command line program is built.
 
 | option | default | effect |
 |---|---|---|

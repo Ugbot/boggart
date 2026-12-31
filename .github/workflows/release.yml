@@ -3,8 +3,8 @@ name: release
 # Builds the two binaries -- boggart (CLI) and boggart-studio (desktop) -- for
 # Linux, macOS and Windows, and packages each into an archive you can download.
 #
-# ci.yml proves the code compiles and passes its suites. This file exists to
-# produce something a person can actually run, which is a different job with
+# The suites prove that the code works. This file exists to produce something
+# a person can actually run, which is a different job with
 # different failure modes: a binary that builds fine on a runner is useless if
 # it cannot find its Lua at startup, or if it links a library that only exists
 # on the machine that built it. Both of those are handled below and both are
@@ -81,7 +81,7 @@ jobs:
     steps:
       # Before checkout, so it governs the checkout: Git for Windows would
       # otherwise convert every .lua file to CRLF, and tools/bake_embedded.cmake
-      # bakes bytes. See the same step in ci.yml.
+      # bakes bytes.
       - name: Check out with LF line endings (windows)
         if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
@@ -118,8 +118,8 @@ jobs:
       # produces a boggart-studio that starts, initialises SDL, opens nothing
       # and appears to hang. Verified by building this file's old package list
       # in a container and enumerating SDL_GetVideoDriver: offscreen, dummy,
-      # evdev. Every name below is annotated in ci.yml, which asserts the
-      # outcome; the same assertion runs here.
+      # evdev. scripts/qualify/linux.Dockerfile says what each name is for; the
+      # outcome is asserted below.
       - name: Install deps (linux)
         if: runner.os == 'Linux'
         run: |
@@ -141,11 +141,9 @@ jobs:
         with:
           arch: x64
 
-      # Same cache, same three paths, same reasoning as ci.yml -- including the
-      # two ninja log files, without which the cache restores and then rebuilds
-      # everything anyway. The key carries the build type because this workflow
-      # builds Release and ci.yml builds RelWithDebInfo, and one set of objects
-      # must not be handed to the other.
+      # The two ninja log files are in it because without them the cache restores
+      # and then rebuilds everything anyway. The key carries the build type:
+      # Release objects must not be handed to any other build.
       - name: Cache the SDL3/libcurl build
         uses: actions/cache@v4
         with:
@@ -157,8 +155,7 @@ jobs:
 
       # ---- build -------------------------------------------------------------
       # Release, not the project's RelWithDebInfo default: this is the build
-      # people download, so it should be the small one. ci.yml still exercises
-      # the default.
+      # people download, so it should be the small one.
       #
       # No `shell:` here or below. The commands are the same three words on
       # every platform, so they run in each runner's own default shell -- bash

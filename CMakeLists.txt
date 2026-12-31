@@ -1626,8 +1626,7 @@ add_test(NAME terminal_unicode COMMAND terminal_unicode_test)
 # slowest machine of the landing gate reaches, so that losing half the speed fails
 # there: a 2013 Mac Pro for x86_64, Apple Silicon for arm64. The file has both and
 # the tool takes the ones of the machine it runs on. docs/termbench.md has the
-# measurements. A machine nobody measured, such as a hosted CI runner, names a
-# file of its own.
+# measurements. A machine nobody measured names a file of its own.
 set(BOGGART_TERMBENCH_BUDGETS "" CACHE STRING "Throughput floors, relative to the source tree (empty: ci-budgets.json)")
 set(_termbench_budgets "${BOGGART_TERMBENCH_BUDGETS}")
 if(NOT _termbench_budgets)
