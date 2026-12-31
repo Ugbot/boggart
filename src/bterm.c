@@ -524,7 +524,7 @@ void bt_restore(bterm *t) {
  * screen; 47 and 1047 copy the cursor only when the screen really changes. */
 void bt_alternate(bterm *t, bool enabled, unsigned mode) {
   if (mode == 1049 && enabled) bt_save(t);
-  if (mode == 1047 && !enabled && t->active) for (size_t y = 0; y < t->rows; y++) bt_wipe_row(t, y);
+  if (mode == 1047 && !enabled && t->active) bt_erase_display(t);
   bool switching = enabled != (t->active != 0);
   bt_cursor previous=bt_active(t)->cursor;
   if (switching) {
@@ -535,15 +535,14 @@ void bt_alternate(bterm *t, bool enabled, unsigned mode) {
     bt_end_link(t);
     t->active = enabled ? 1 : 0;
   }
-  if (mode == 1049 && enabled) for (size_t y = 0; y < t->rows && !t->failed; y++) {
-    /* Ghostty erases before the cursor (and its pen) follows onto the newly
-     * entered screen, so that clear carries no background colour; a repeat
-     * on the alternate screen erases with the pen like ED 2. */
-    if (switching) {
-      require(t, lpage_clear(bt_active(t)->screen, y, 0, t->columns, 0));
-      lpage_mark(bt_active(t)->screen, y, LP_MARK_NONE); lpage_continue(bt_active(t)->screen, y, false);
-      bt_images_wipe_row(t, y);
-    } else bt_wipe_row(t, y);
+  if (mode == 1049 && enabled) {
+    /* A newly entered screen is cleared without a background colour; a repeat on
+     * the alternate screen erases with the pen, like the ED 2 it is. Ghostty gives
+     * the first the background that was in use when the alternate screen was last
+     * left, which is some other program's. */
+    uint32_t bg = t->pen.bg;
+    if (switching) t->pen.bg = 0;
+    bt_erase_display(t); t->pen.bg = bg;
   }
   if (mode == 1049 && !enabled) bt_restore(t);
   else if (switching) bt_active(t)->cursor=previous;

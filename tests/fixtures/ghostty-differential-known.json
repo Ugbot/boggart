@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "fixture_cases_sha256": "0f60747749d6e1a764c80c7d64c737ff3f4e1deafd3c615ab9cefa458e2ed371",
+  "fixture_cases_sha256": "7f05273f5043fb4272e14f9805487d1c1042caf041d960282e265511da0976a8",
   "divergences": {
     "fuzz_20261222_001": "fuzz_20261222_001.screen[1][15][1][1]: expected 69, got 127468",
     "fuzz_20261222_009": "fuzz_20261222_009.scrollback[1][2][1][1]: expected 127, got 98",

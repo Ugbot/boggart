@@ -419,6 +419,31 @@ static void glyphs_at_edges(void) {
   CHECK(bterm_resize(t, 5, 4) && head_at(t, 0)); feed(t, "\033[2;1H\033[X"); CHECK(!head_at(t, 0));
   bterm_destroy(t);
 }
+/* BMUX-23: the erases that come with 1047 and 1049 are ED 2, and what an ED keeps. */
+static void screen_clears(void) {
+  bterm *t = bterm_create(6, 3, 4, NULL, NULL); CHECK(t);
+  /* ED 3 on the alternate screen leaves the primary screen's history alone. */
+  feed(t, "1\r\n2\r\n3\r\n4\033[?1049h\033[3J\033[?1049l"); CHECK(lpage_history_count(bterm_screen(t)) == 1);
+  feed(t, "\033[3J"); CHECK(lpage_history_count(bterm_screen(t)) == 0);
+  /* A pending wrap ends with the text it was for. One that came from the primary
+   * screen goes on to the new one. */
+  feed(t, "\033c\033[?1049habcdef"); CHECK(bterm_state(t).pending_wrap);
+  feed(t, "\033[?1049h"); CHECK(!bterm_state(t).pending_wrap && bterm_state(t).x == 5);
+  feed(t, "\033c\033[?1047habcdef\033[?1047l"); CHECK(!bterm_state(t).pending_wrap && bterm_state(t).x == 5);
+  feed(t, "\033cabcdef\033[?1049h"); CHECK(bterm_state(t).pending_wrap);
+  /* Clearing the unprotected text of a line does not end it. */
+  feed(t, "\033c\033Vabcdefgh\033W\033[1J"); CHECK(lpage_visible(bterm_screen(t), 0)->wrapped);
+  feed(t, "\033cabcdefgh\033V\033W\033[2J"); CHECK(lpage_visible(bterm_screen(t), 0)->wrapped); row_text(t, 0, "      ");
+  feed(t, "\033cabcdefgh\033V\033W\033[H\033[J"); CHECK(!lpage_visible(bterm_screen(t), 0)->wrapped);
+  /* ECH leaves protected text whole, also from the second half of a wide glyph.
+   * Ghostty erases that glyph, and says at the place that it should not. */
+  feed(t, "\033c\033V日\033Wab\033[1;2H\033[3X"); CHECK(lpage_get(bterm_screen(t), 0, 0)->width == 2); row_text(t, 1, "      ");
+  CHECK(!lpage_get(bterm_screen(t), 0, 2)->codepoint && !lpage_get(bterm_screen(t), 0, 3)->codepoint);
+  /* The background of the program that last used the alternate screen is not the
+   * next one's. Ghostty has it come back. */
+  feed(t, "\033c\033[?1049h\033[41m\033[?1049l\033[?1049h"); CHECK(!lpage_get(bterm_screen(t), 1, 1)->style);
+  bterm_destroy(t);
+}
 /* BMUX-23: 47, 1047 and 1049 show one alternate screen, so a save holds which screen
  * was up whatever number put it there, as in xterm. Ghostty keeps a flag for each
  * number, and this restore would leave the program's screen. */
@@ -486,7 +511,7 @@ int main(void) {
   CHECK(!bterm_create(0, 3, 0, NULL, NULL));
   basic(); regions(); styles_and_saves(); alternate_and_replies(); tabs(); fragmentation(); adversarial();
   reports(); side_margins(); charsets(); soft_reset(); selective_erase(); dcs_requests();
-  scroll_clear(); glyphs_at_edges(); saved_alternate(); saved_modes(); program_colors();
+  scroll_clear(); glyphs_at_edges(); screen_clears(); saved_alternate(); saved_modes(); program_colors();
   bterm *tiny = bterm_create(1, 1, 1, NULL, NULL); CHECK(tiny);
   feed(tiny, "abc\033[999S\033[999T\033[0;0H\033[0mX"); CHECK(bterm_state(tiny).x == 0);
   CHECK(lpage_history_count(bterm_screen(tiny)) == 1); bterm_destroy(tiny);

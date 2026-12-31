@@ -55,13 +55,21 @@ static void mode(bterm *t, unsigned p, bool private_mode, bool enabled) {
   if (bit == BT_FOCUS && enabled) bt_reply(t, t->focused ? "\033[I" : "\033[O", 3);
   if (bit == BT_ORIGIN) bt_home(t);
 }
+/* Erase the first n cells of a row that still runs on to the next. */
+static void erase_joined(bterm *t, size_t y, size_t n, bool selective) {
+  lpage_screen *s = bt_active(t)->screen;
+  bool wrapped = lpage_visible(s, y)->wrapped;
+  bt_erase_cells(t, y, 0, n, selective);
+  if (wrapped) lpage_wrap(s, y, true);
+}
 /* Rows an ED wipes lose their prompt marks (BMUX-27). The cursor row of ED 0
  * or ED 1 keeps its mark, like EL, because line editors redraw a prompt with
  * "\r\e[J"; only when that ED wipes the whole screen (ED 0 from home, ED 1
  * from the last cell) does the cursor row go too. */
 static void wipe(bterm *t, size_t y, bool selective) {
-  /* A protected row keeps its mark: its protected text is still there. */
-  if (bt_erase_protects(t, selective)) bt_erase_cells(t, y, 0, t->columns, selective);
+  /* A protected row keeps its mark and its soft wrap: its protected text is
+   * still there. */
+  if (bt_erase_protects(t, selective)) erase_joined(t, y, t->columns, selective);
   else bt_wipe_row(t, y);
 }
 /* An erase that reaches the right edge ends the line there: the row no longer
@@ -76,14 +84,6 @@ static void end_line(bterm *t, size_t y) {
   if (lpage_visible(bt_active(t)->screen, y)->wrapped) lpage_continue(bt_active(t)->screen, y + 1, false);
   lpage_wrap(bt_active(t)->screen, y, false);
   bt_active(t)->cursor.pending_wrap = false;
-}
-/* EL 1, and ED 1's cursor row: up to and including the cursor. From the last
- * column that is the whole row, but the row still runs on (see end_line). */
-static void erase_left(bterm *t, const bt_cursor *c, bool selective) {
-  lpage_screen *s = bt_active(t)->screen;
-  bool wrapped = lpage_visible(s, c->y)->wrapped;
-  bt_erase_cells(t, c->y, 0, c->x + 1, selective);
-  if (wrapped) lpage_wrap(s, c->y, true);
 }
 /* ED 22 (kitty): move what is on the screen into history, then clear. Only the
  * rows down to the last one that holds something move, so a nearly empty screen
@@ -114,35 +114,37 @@ static void scroll_clear(bterm *t) {
 /* selective: DECSED (CSI ? J), which leaves DECSCA-protected cells alone. */
 static void display_erase(bterm *t, unsigned p, bool selective) {
   bt_cursor c = bt_active(t)->cursor;
-  if (p == 3) { lpage_clear_history(t->buffers[0].screen); bt_images_clear_history(t); return; }
+  /* The alternate screen has no history, and a program there must not lose the
+   * person the primary screen's. */
+  if (p == 3) { if (!t->active) { lpage_clear_history(t->buffers[0].screen); bt_images_clear_history(t); } return; }
   if (p == 22) { scroll_clear(t); return; }
   if (p > 2) return;
+  bool whole = false;
   if (p == 0) {
-    if (c.y == 0 && c.x == 0) p = 2;
-    else {
-      end_line(t, c.y);
-      bt_erase_cells(t, c.y, c.x, t->columns - c.x, selective);
-      for (size_t y = c.y + 1; y < t->rows; y++) wipe(t, y, selective);
-    }
+    end_line(t, c.y);
+    bt_erase_cells(t, c.y, c.x, t->columns - c.x, selective);
+    for (size_t y = c.y + 1; y < t->rows; y++) wipe(t, y, selective);
+    whole = c.y == 0 && c.x == 0;
   } else if (p == 1) {
-    if (c.y + 1 >= t->rows && c.x + 1 >= t->columns) p = 2;
-    else {
-      for (size_t y = 0; y < c.y; y++) wipe(t, y, selective);
-      erase_left(t, &c, selective);
-    }
+    for (size_t y = 0; y < c.y; y++) wipe(t, y, selective);
+    erase_joined(t, c.y, c.x + 1, selective); /* up to and including the cursor */
+    whole = c.y + 1 >= t->rows && c.x + 1 >= t->columns;
+  } else for (size_t y = 0; y < t->rows; y++) wipe(t, y, selective);
+  if (whole && !bt_erase_protects(t, selective)) {
+    lpage_mark(bt_active(t)->screen, c.y, LP_MARK_NONE); bt_images_wipe_row(t, c.y);
   }
-  if (p == 2) for (size_t y = 0; y < t->rows; y++) wipe(t, y, selective);
   /* Every ED and EL ends a pending wrap, the ones that leave the text at the
    * edge included: what comes next prints there. */
   bt_active(t)->cursor.pending_wrap = false;
 }
+void bt_erase_display(bterm *t) { display_erase(t, 2, false); }
 /* selective: DECSEL (CSI ? K). */
 static void line_erase(bterm *t, unsigned p, bool selective) {
   bt_cursor *c = &bt_active(t)->cursor;
   if (p > 2) return;
   if (p != 1) end_line(t, c->y);
   if (p == 0) bt_erase_cells(t, c->y, c->x, t->columns - c->x, selective);
-  else if (p == 1) erase_left(t, c, selective);
+  else if (p == 1) erase_joined(t, c->y, c->x + 1, selective);
   else bt_erase_cells(t, c->y, 0, t->columns, selective);
   c->pending_wrap = false;
 }

@@ -258,6 +258,17 @@ CONFORMANCE = [
     # another glyph printed there after lines came between.
     ('ech_keeps_stray_spacer_head', 'x' * 23 + '日' + CSI + '2;1H' + CSI + 'L' + '本' + CSI + '2;1H' + CSI + 'X'),
     ('dch_keeps_stray_spacer_head', 'x' * 23 + '日' + CSI + '2;1H' + CSI + 'L' + '本' + CSI + '2;1H' + CSI + 'P'),
+    # 1047's reset and a second 1049 are ED 2: a pending wrap ends with the text.
+    ('alt_1049_again_ends_pending_wrap', CSI + '?1049h' + 'x' * 24 + CSI + '?1049hY'),
+    ('alt_1047_reset_ends_pending_wrap', CSI + '?1047h' + 'x' * 24 + CSI + '?1047lY'),
+    ('alt_1049_carries_pending_wrap', 'x' * 24 + CSI + '?1049hY'),
+    # A program on the alternate screen cannot clear the primary screen's history.
+    ('alt_ed_scrollback_keeps_primary', '\r\n'.join('line%d' % i for i in range(12)) + CSI + '?1049h' + CSI + '3J' + CSI + '?1049l'),
+    # Clearing the unprotected cells of a row does not end its soft wrap.
+    ('ed_protected_keeps_wrap', ESC + 'V' + 'x' * 30 + ESC + 'W' + 'y' * 30 + CSI + '2J'),
+    ('ed_above_protected_keeps_wrap', 'x' * 30 + ESC + 'V' + ESC + 'W' + CSI + '1J'),
+    ('ech_protected', ESC + 'V' + 'a日b' + ESC + 'W' + 'c日d' + CSI + '1;2H' + CSI + '6X'),
+    ('ed_home_protected_ends_wrap', 'x' * 30 + ESC + 'V' + ESC + 'W' + CSI + 'H' + CSI + 'J'),
     ('ech_after_el_clears_spacer_head', 'x' * 23 + '日' + CSI + '2;1H' + CSI + '2K' + '本' + CSI + '2;1H' + CSI + 'X'),
 ]
 
@@ -275,16 +286,31 @@ CSI_FINALS = 'ABCDEFGHJKLMPSTXZ@`abdefghlmnrsu'
 
 
 # What a live search adds. The committed streams predate it and must not change
-# under their recorded results. Three differences are decisions and are left out,
-# or every search would end on them: DEL, ED 22 on the alternate screen, and a
-# saved 1049 when another mode chose the screen; see docs/terminal-differential.md.
+# under their recorded results. Five differences are decisions and are left out,
+# or every search would end on them: DEL, ED 22 on the alternate screen, a saved
+# 1049 when another mode chose the screen, the background left on the alternate
+# screen by its last visitor, and ECH from the second half of a glyph that SPA
+# protects; see docs/terminal-differential.md.
 LIVE = ['\ufe0f', '\ufe0e', '\u2764', '\u231a', '\U0001f1ec', '\U0001f1e7', CSI + '1"q', CSI + '0"q']
 LIVE_MODES = ['?45', '?1045']
 LIVE_SAVED = ['6', '7', '25', '45', '69', '1045', '1049', '6;7', '69;45']
+LEAVES_ALTERNATE = re.compile('\x1b\\[[?](47|1047|1049)[lr]')
+# DECSCA ends SPA's hold on ECH. Text cut into a CSI makes SPA by itself: the
+# second byte of a letter such as Ж runs as one.
+ERASE_CHARS = re.compile('\x1b\\[[0-9;]*X')
 SCROLL_CLEAR = re.compile('\x1b\\[22(;[0-9]+)?J')
 
 
 def live_token(rng, columns, rows):
+    token = added_token(rng, columns, rows)
+    if SCROLL_CLEAR.fullmatch(token):
+        token = CSI + '?1049l' + token
+    if ERASE_CHARS.fullmatch(token):
+        token = CSI + '1"q' + CSI + '0"q' + token
+    return LEAVES_ALTERNATE.sub(CSI + '49m' + r'\g<0>', token)
+
+
+def added_token(rng, columns, rows):
     roll = rng.random()
     if roll < 0.12:
         return ''.join(rng.choice(LIVE) for _ in range(rng.randint(1, 3)))
@@ -297,9 +323,8 @@ def live_token(rng, columns, rows):
         chosen = CSI + '?1049' + rng.choice('hl') if modes == '1049' and final == 's' else ''
         return chosen + CSI + '?' + modes + final
     if roll < 0.28:
-        return CSI + '?1049l' + CSI + '22J'
-    token = fuzz_token(rng, columns, rows).replace('\x7f', '')
-    return CSI + '?1049l' + token if SCROLL_CLEAR.fullmatch(token) else token
+        return CSI + '22J'
+    return fuzz_token(rng, columns, rows).replace('\x7f', '')
 
 
 def fuzz_token(rng, columns, rows):
