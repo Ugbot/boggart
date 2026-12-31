@@ -45,7 +45,11 @@ function Client:_accept(input,expected)
   self.rejoining=nil
   return true
 end
-function Client:start(callback)
+-- A client that never joined asks again when the server did not answer in time:
+-- a machine with a lot to do refused nothing, and asking repeats nothing. One that
+-- was joined stays where it is until the person asks (r).
+M.JOIN_TRIES,M.JOIN_WAIT_MS=12,1000
+function Client:start(callback,try)
   callback=callback or function()end
   if self.closed or self.watch then callback(problem('Layout observation is already active or closed'));return end
   self.epoch=self.epoch+1;local epoch=self.epoch;local first=true
@@ -53,6 +57,15 @@ function Client:start(callback)
   local request
   request=self.transport:request('GET','/layout/stream',nil,function(why)
     if self.closed or epoch~=self.epoch then return end
+    if first and why and why.kind=='timeout'and not self.host_id and (try or 1)<M.JOIN_TRIES then
+      first=false;self.watch=nil;self.error=why
+      local timer=uv.new_timer();self.again=timer
+      timer:start(M.JOIN_WAIT_MS,0,function()
+        self.again=nil;timer:close()
+        if not self.closed and epoch==self.epoch then self:start(callback,(try or 1)+1)end
+      end)
+      self:_changed();return
+    end
     self.watch=nil;self.rejoining=nil;self.status='disconnected';self.error=why or problem('Layout stream ended')
     if first then first=false;callback(self.error) end
     self:_changed()
@@ -135,6 +148,7 @@ end
 function Client:close()
   if self.closed then return end
   self.closed=true;self.epoch=self.epoch+1;self.status='closed';self.watch=nil
+  if self.again then self.again:close();self.again=nil end
   self.transport:close();self:_changed()
 end
 return M

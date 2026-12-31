@@ -40,7 +40,7 @@ Press **Ctrl-B**, release it, then a command:
 | `c` | Request input control |
 | `!` | Explicitly take control from another client |
 | `v` | Release control and reattach read-only |
-| `r` | Refresh or reconnect observations |
+| `r` | Refresh or reconnect observations (a first connection that a busy server does not answer in time is tried again by itself) |
 | `u` | Retry the exact uncertain terminal command |
 | `?` | Help; Escape closes help |
 | `:` | Command palette (BMUX-53): every Ctrl-B action by name and key; type to filter (case-insensitive subsequence), Up/Down select, Enter runs it as its key would, Escape closes. "Reload config" re-reads the keybindings. In Threads, `:` lists the Threads actions and the repository's project commands |

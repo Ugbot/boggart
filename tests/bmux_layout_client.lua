@@ -58,6 +58,28 @@ local ok,err=xpcall(function()
   why=call(function(cb)c:rejoin(cb)end);assert(why and c.host_id==control.layout.host_id,'rejoin never replaces an active observation')
   stop()
 
+  -- a server with too much to do: a client that never joined asks again
+  assert(control.start{socket=socket})
+  Layout.JOIN_WAIT_MS=20
+  local slow,gone,never,asked=layout(),layout(),layout(),0
+  local direct=slow.transport.request
+  slow.transport.request=function(self,...)
+    local args=table.pack(...)
+    asked=asked+1
+    if asked<3 then uv.run('nowait');args[4]({kind='timeout',message='control request deadline exceeded'});return {done=true}end
+    return direct(self,...)
+  end
+  good(function(cb)slow:start(cb)end)
+  assert(asked==3 and slow.status=='live','it joins once the server answers')
+  asked=3;control.stop();await(function()return slow.status=='disconnected'end);uv.sleep(60);uv.run('nowait')
+  assert(asked==3,'one that was joined waits for the person')
+  gone.transport.request=function(_,_,_,_,cb)cb({kind='timeout',message='x'});return {done=true}end
+  gone:start();assert(gone.again and gone.status=='connecting');gone:close();assert(not gone.again and gone.status=='closed','closing stops the asking')
+  local tries=0;never.transport.request=function(_,_,_,_,cb)tries=tries+1;cb({kind='timeout',message='x'});return {done=true}end
+  Layout.JOIN_WAIT_MS=1
+  local late=call(function(cb)never:start(cb)end)
+  assert(late.kind=='timeout'and tries==Layout.JOIN_TRIES and never.status=='disconnected','and it stops in the end')
+  stop()
   assert(uv.fs_mkdir(dir..'/home',448))
   daemon=proc.start('exec env HOME='..q(dir..'/home')..' BOGGART_HOME='..q(dir..'/home/.boggart')..' '
     ..q(uv.exepath())..' serve --socket '..q(socket),60)
