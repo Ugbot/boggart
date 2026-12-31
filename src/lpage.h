@@ -31,6 +31,10 @@ typedef struct {
 typedef struct {
   const lpage_cell *cells; size_t columns; bool wrapped;
   uint8_t mark; /* LP_MARK_* */
+  /* The row above wrapped onto this one. It can outlive the wrap, or lack one:
+   * lines inserted between the two leave the row above wrapped onto a new line
+   * that is no part of it. */
+  bool continued;
   /* Content generation is independent of consumable damage flags. Multiple
    * renderers may acknowledge damage without invalidating another's cache. */
   uint64_t revision;
@@ -123,6 +127,11 @@ size_t lpage_history_count(const lpage_screen *screen);
 const lpage_row *lpage_history(const lpage_screen *screen, size_t index);
 void lpage_clear_history(lpage_screen *screen);
 void lpage_wrap(lpage_screen *screen, size_t row, bool wrapped);
+void lpage_continue(lpage_screen *screen, size_t row, bool continued);
+/* Cut the wide glyph over a cell in two, or turn the spacer head there into an
+ * ordinary cell. Each half becomes a blank that keeps its own style, hyperlink and
+ * protection. */
+void lpage_split(lpage_screen *screen, size_t row, size_t column);
 /* Set a visible row's semantic mark (LP_MARK_*); out-of-range rows and marks
  * are ignored. Changing it bumps the row's revision so replicas resend it. */
 void lpage_mark(lpage_screen *screen, size_t row, uint8_t mark);

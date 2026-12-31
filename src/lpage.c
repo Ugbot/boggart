@@ -206,7 +206,7 @@ void lpage_release_cell(lpage_screen *s, lpage_cell cell) {
 static void release_cells(lpage_screen *s,const row *r,size_t x,size_t end);
 static void blank_row(lpage_screen *s,row *r) {
   truncate_row(r,0);
-  r->view.columns=s->columns; r->view.wrapped=false; r->view.mark=LP_MARK_NONE; row_changed(s,r); r->kept=false;
+  r->view.columns=s->columns; r->view.wrapped=r->view.continued=false; r->view.mark=LP_MARK_NONE; row_changed(s,r); r->kept=false;
 }
 static row *new_row_capacity(lpage_screen *s,size_t capacity) {
   page **available=&s->available;
@@ -604,6 +604,9 @@ static bool fill(lpage_screen *s, row *r, size_t x, size_t n, uint32_t style, bo
  * scrolled-off row as it was (BMUX-23 differential corpus). Erase and edit
  * keep the reach the resize work relies on. */
 static bool clear_previous_head(lpage_screen *s,size_t y,uint32_t style,bool history) {
+  /* The head may stand for a glyph that has moved away since (Ghostty's
+   * splitCellBoundary). */
+  if (!at(s,y)->view.continued) return true;
   row *previous=y ? at(s,y-1) : history && s->history_count
     ? old_row(s,s->history_count-1) : NULL;
   if (previous && (previous->cells[s->columns-1].flags&LP_CELL_WIDE_HEAD))
@@ -1023,7 +1026,7 @@ static bool scroll_one(lpage_screen *s, size_t top, size_t bottom, bool up, bool
     if (allocated) free_row(s, blank);
     return false;
   }
-  blank->view.wrapped = false; blank->view.mark = LP_MARK_NONE;
+  blank->view.wrapped = blank->view.continued = false; blank->view.mark = LP_MARK_NONE;
   if (saves) {
     if (page) page->rows++; else if (!group_append(s)) return false;
     if (s->history_count == s->history_limit) {
@@ -1091,6 +1094,20 @@ void lpage_wrap(lpage_screen *s, size_t y, bool wrapped) {
     row *r = at(s, y); r->view.wrapped = wrapped; row_changed(s,r);
     if (!wrapped) r->cells[s->columns - 1].flags &= (uint8_t)~LP_CELL_WIDE_HEAD;
   }
+}
+void lpage_continue(lpage_screen *s, size_t y, bool continued) { if (y < s->rows) peek(s, y)->view.continued = continued; }
+void lpage_split(lpage_screen *s, size_t y, size_t x) {
+  row *r = y < s->rows ? peek(s, y) : NULL;
+  if (!r || x >= r->used) return;
+  lpage_cell *c = &r->cells[x];
+  if (c->flags & LP_CELL_WIDE_HEAD) { c->flags &= (uint8_t)~LP_CELL_WIDE_HEAD; row_changed(s, r); return; }
+  if (c->flags & LP_CELL_WIDE_TAIL) c--;
+  if (c->width != 2) return;
+  if (c->flags & LP_CELL_GRAPHEME) { graphemes_dirty_row(s, r); lgrapheme_release(s->graphemes, c->codepoint); }
+  for (unsigned half = 0; half < 2; half++) {
+    c[half].codepoint = 0; c[half].width = 1; c[half].flags &= LP_CELL_PROTECTED;
+  }
+  row_changed(s, r);
 }
 void lpage_mark(lpage_screen *s, size_t y, uint8_t mark) {
   if (y < s->rows && mark <= LP_MARK_OUTPUT) {

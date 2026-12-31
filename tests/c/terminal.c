@@ -376,6 +376,58 @@ static void scroll_clear(void) {
   feed(t, "\033[?1049halt\033[22J"); CHECK(lpage_history_count(bterm_screen(t)) == 0); row_text(t, 0, "      ");
   bterm_destroy(t);
 }
+/* BMUX-23: what a fresh differential fuzz found where a wide glyph meets an edge. */
+static void blank_at(bterm *t, size_t y, size_t x, const lpage_style *style) {
+  const lpage_cell *c = lpage_get(bterm_screen(t), y, x);
+  CHECK(!c->codepoint && c->width == 1 && !c->flags); equal_style(bterm_style(t, c->style), style);
+}
+static bool head_at(bterm *t, size_t y) {
+  return lpage_get(bterm_screen(t), y, lpage_columns(bterm_screen(t)) - 1)->flags & LP_CELL_WIDE_HEAD;
+}
+static void glyphs_at_edges(void) {
+  const lpage_style red = {LP_COLOR_INDEXED | 1, 0, 0, 0}, none = {0, 0, 0, 0};
+  bterm *t = bterm_create(8, 3, 4, NULL, NULL); CHECK(t);
+  /* Lines that move inside side margins cut a glyph lying across one. Each half
+   * becomes a blank in the colours the glyph had, the one that moves too. */
+  feed(t, "\033[31mZZ日\033[m"); equal_style(bterm_style(t, lpage_get(bterm_screen(t), 0, 2)->style), &red);
+  feed(t, "\033[?69h\033[4s\033[42m\033[1;4H\033[L"); blank_at(t, 0, 2, &red); blank_at(t, 1, 3, &red);
+  CHECK(bterm_style(t, lpage_get(bterm_screen(t), 0, 3)->style)->bg); /* the new line has the pen's background */
+  feed(t, "\033c\033[31mZZ日\033[m\033[?69h\033[1;3s\033[L"); blank_at(t, 0, 3, &red); blank_at(t, 1, 2, &red); blank_at(t, 0, 2, &none);
+  feed(t, "\033c\033[2;1H\033[31mZZ日\033[m\033[?69h\033[4s\033[1;4H\033[M"); blank_at(t, 1, 2, &red); blank_at(t, 0, 3, &red);
+  feed(t, "\033c\033[1\"qZZ日\033[0\"q\033[?69h\033[4s\033[S"); CHECK(lpage_get(bterm_screen(t), 0, 2)->flags == LP_CELL_PROTECTED);
+  /* A cluster goes with the glyph; the others on the line stay whole. */
+  feed(t, "\033cé日❤️日\033[?69h\033[5s\033[2;5H\033[L");
+  CHECK(lpage_get(bterm_screen(t), 0, 1)->width == 2 && lpage_usage(bterm_screen(t)).graphemes == 1);
+  feed(t, "\033[1;5H\033[L"); CHECK(lpage_usage(bterm_screen(t)).graphemes == 0); blank_at(t, 0, 3, &none);
+  /* The glyph a spacer head stands for moves when the region has the first columns. */
+  feed(t, "\033c\033[1;8H日\033[?69h\033[3;5s\033[1;3H\033[L"); CHECK(head_at(t, 0));
+  feed(t, "\033c\033[1;8H日\033[?69h\033[2;5s\033[1;2H\033[L"); CHECK(!head_at(t, 0));
+  /* ECH and DCH on a glyph that wrapped take the spacer head above with it, and
+   * leave one alone that belonged to another glyph. */
+  feed(t, "\033c\033[2;8H日\033[3;1H\033[X"); CHECK(!head_at(t, 1));
+  feed(t, "\033c\033[2;8H日\033[3;1H\033[P"); CHECK(!head_at(t, 1));
+  feed(t, "\033c\033[2;8H日\033[3;1H\033[2K日\033[3;1H\033[X"); CHECK(!head_at(t, 1)); /* EL keeps the line joined */
+  feed(t, "\033c\033[2;8H日\033[3;1H\033[L日\033[3;1H\033[X"); CHECK(head_at(t, 1));
+  feed(t, "\033c\033[2;8H日\033[3;1H\033[L日\033[3;1H\033[P"); CHECK(head_at(t, 1));
+  feed(t, "\033c\033[2;8H日\033[3;1H\033[J日\033[3;1H\033[X"); CHECK(!head_at(t, 1));
+  feed(t, "\033c\033[1;8H日\033[3;1H\033[1J\033[2;1H日\033[2;1H\033[X"); CHECK(!head_at(t, 0));
+  /* The join goes into history with its lines. */
+  feed(t, "\033c\033[2;8H日\033[3;1H\n\n\033[1;1H\033[X");
+  CHECK(!(lpage_history(bterm_screen(t), 1)->cells[7].flags & LP_CELL_WIDE_HEAD));
+  /* A resize that wraps the glyph joins the lines, and one that does not keeps them joined. */
+  feed(t, "\033cabcd日"); CHECK(bterm_resize(t, 5, 3) && head_at(t, 0));
+  CHECK(bterm_resize(t, 5, 4) && head_at(t, 0)); feed(t, "\033[2;1H\033[X"); CHECK(!head_at(t, 0));
+  bterm_destroy(t);
+}
+/* BMUX-23: 47, 1047 and 1049 show one alternate screen, so a save holds which screen
+ * was up whatever number put it there, as in xterm. Ghostty keeps a flag for each
+ * number, and this restore would leave the program's screen. */
+static void saved_alternate(void) {
+  bterm *t = bterm_create(6, 3, 4, NULL, NULL); CHECK(t);
+  feed(t, "main\033[?47h\033[?1049s\033[?1049r"); CHECK(bterm_state(t).alternate);
+  feed(t, "\033[?47l\033[?1047s\033[?1049h\033[?1047r"); CHECK(!bterm_state(t).alternate); row_text(t, 0, "main  ");
+  bterm_destroy(t);
+}
 /* BMUX-341: XTSAVE and XTRESTORE. */
 static void saved_modes(void) {
   replies r = {0}; bterm *t = bterm_create(10, 5, 0, reply, &r); CHECK(t);
@@ -434,7 +486,7 @@ int main(void) {
   CHECK(!bterm_create(0, 3, 0, NULL, NULL));
   basic(); regions(); styles_and_saves(); alternate_and_replies(); tabs(); fragmentation(); adversarial();
   reports(); side_margins(); charsets(); soft_reset(); selective_erase(); dcs_requests();
-  scroll_clear(); saved_modes(); program_colors();
+  scroll_clear(); glyphs_at_edges(); saved_alternate(); saved_modes(); program_colors();
   bterm *tiny = bterm_create(1, 1, 1, NULL, NULL); CHECK(tiny);
   feed(tiny, "abc\033[999S\033[999T\033[0;0H\033[0mX"); CHECK(bterm_state(tiny).x == 0);
   CHECK(lpage_history_count(bterm_screen(tiny)) == 1); bterm_destroy(tiny);

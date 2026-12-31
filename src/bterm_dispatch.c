@@ -73,6 +73,7 @@ static void end_line(bterm *t, size_t y) {
   /* A spacer head left at the edge is erased with the pen's background, as
    * Ghostty's cursorResetWrap clears it, not just unflagged. */
   if (lpage_get(bt_active(t)->screen, y, t->columns - 1)->flags & LP_CELL_WIDE_HEAD) bt_erase(t, y, t->columns - 1, 1);
+  if (lpage_visible(bt_active(t)->screen, y)->wrapped) lpage_continue(bt_active(t)->screen, y + 1, false);
   lpage_wrap(bt_active(t)->screen, y, false);
   bt_active(t)->cursor.pending_wrap = false;
 }

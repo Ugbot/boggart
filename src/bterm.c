@@ -67,7 +67,7 @@ static void erase(bterm *t, size_t y, size_t x, size_t n, bool reach) {
 void bt_erase(bterm *t, size_t y, size_t x, size_t n) { erase(t, y, x, n, false); }
 void bt_wipe_row(bterm *t, size_t y) {
   bt_erase(t, y, 0, t->columns);
-  lpage_mark(bt_active(t)->screen, y, LP_MARK_NONE);
+  lpage_mark(bt_active(t)->screen, y, LP_MARK_NONE); lpage_continue(bt_active(t)->screen, y, false);
   bt_images_wipe_row(t, y);
 }
 bool bt_erase_protects(bterm *t, bool selective) {
@@ -130,8 +130,23 @@ static void rect_shift(bterm *t, size_t top, size_t bottom, size_t left, size_t 
   }
   free(held);
 }
+/* Before lines move inside side margins: a wide glyph lying across one would be
+ * cut in two, so it becomes blanks first, in the colours it had (Ghostty's
+ * rowWillBeShifted). A spacer head goes too when the region has the last column,
+ * or one of the first two, where the glyph it stands for is. */
+static void cut_at_margins(bterm *t, size_t top, size_t bottom) {
+  lpage_screen *s = bt_active(t)->screen;
+  for (size_t y = top; y <= bottom; y++) {
+    if ((t->right + 1 == t->columns || t->left < 2) && lpage_get(s, y, t->columns - 1)->flags & LP_CELL_WIDE_HEAD)
+      lpage_split(s, y, t->columns - 1);
+    if (lpage_get(s, y, t->left)->flags & LP_CELL_WIDE_TAIL) lpage_split(s, y, t->left);
+    if (lpage_get(s, y, t->right)->width == 2) lpage_split(s, y, t->right);
+  }
+}
 void bt_scroll(bterm *t, size_t top, size_t bottom, int amount, bool history) {
-  if (bt_side_margins(t)) { rect_shift(t, top, bottom, t->left, t->right, -(int64_t)amount, 0); return; }
+  if (bt_side_margins(t)) {
+    cut_at_margins(t, top, bottom); rect_shift(t, top, bottom, t->left, t->right, -(int64_t)amount, 0); return;
+  }
   uint32_t id; if (!blank_id(t, &id)) return;
   lpage_screen *s = bt_active(t)->screen;
   require(t, lpage_scroll(s, top, bottom, amount, history && !t->active, id));
@@ -147,7 +162,7 @@ void bt_shift_lines(bterm *t, size_t top, size_t bottom, int amount) {
   bt_scroll(t, top, bottom, amount, false);
   if (bt_side_margins(t) || !amount) return;
   lpage_screen *s = bt_active(t)->screen;
-  for (size_t y = top; y <= bottom; y++) lpage_wrap(s, y, false);
+  for (size_t y = top; y <= bottom; y++) { lpage_wrap(s, y, false); lpage_continue(s, y, false); }
 }
 void bt_edit(bterm *t, size_t n, bool insert) {
   bt_buffer *b = bt_active(t);
@@ -280,7 +295,9 @@ static void wrap_row(bterm *t) {
 /* The line feed of an autowrap lands on the left margin whatever column the
  * cursor was in (Ghostty's printWrap), unlike CR's rule for a cursor left of it. */
 static void wrap_down(bterm *t) {
-  bt_index(t, false); bt_active(t)->cursor.x = t->left;
+  bt_buffer *b = bt_active(t); bool joined = b->cursor.x + 1 == t->columns;
+  bt_index(t, false); b->cursor.x = t->left;
+  if (joined) lpage_continue(b->screen, b->cursor.y, true);
 }
 /* What fills the last cell before a wide glyph wraps: a spacer head at the
  * screen edge (the page joins it to the next row), a plain blank at a margin.
@@ -524,7 +541,8 @@ void bt_alternate(bterm *t, bool enabled, unsigned mode) {
      * on the alternate screen erases with the pen like ED 2. */
     if (switching) {
       require(t, lpage_clear(bt_active(t)->screen, y, 0, t->columns, 0));
-      lpage_mark(bt_active(t)->screen, y, LP_MARK_NONE); bt_images_wipe_row(t, y);
+      lpage_mark(bt_active(t)->screen, y, LP_MARK_NONE); lpage_continue(bt_active(t)->screen, y, false);
+      bt_images_wipe_row(t, y);
     } else bt_wipe_row(t, y);
   }
   if (mode == 1049 && !enabled) bt_restore(t);
@@ -573,7 +591,7 @@ static void decaln(bterm *t) {
    * head on the scrollback row above alone (BMUX-23 fuzz). */
   for (size_t y = 0; y < t->rows && !t->failed; y++) {
     lpage_mark(b->screen, y, LP_MARK_NONE);
-    lpage_wrap(b->screen, y, false);
+    lpage_wrap(b->screen, y, false); lpage_continue(b->screen, y, false);
     for (size_t x = 0; x < t->columns && !t->failed; x++)
       require(t, lpage_put(b->screen, y, x, (lpage_cell){'E', id, 0, 1, 0, 0}));
   }
@@ -696,7 +714,7 @@ bool bterm_reset(bterm *t) {
     lpage_clear_history(b->screen);
     for (size_t y = 0; y < t->rows; y++) {
       require(t, lpage_erase(b->screen, y, 0, t->columns, 0));
-      lpage_mark(b->screen, y, LP_MARK_NONE);
+      lpage_mark(b->screen, y, LP_MARK_NONE); lpage_continue(b->screen, y, false);
     }
     lpage_damage_all(b->screen);
   }

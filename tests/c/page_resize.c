@@ -88,17 +88,17 @@ static void height_transfer(void) {
   }
 }
 static void heads(void) {
-  for (unsigned op=0;op<6;op++) {
+  for (unsigned op=0;op<8;op++) {
     lpage_screen *s=lpage_create(4,2,2); CHECK(s);
-    lpage_wrap(s,0,true);
+    lpage_wrap(s,0,true); lpage_continue(s,1,op<6);
     CHECK(lpage_put(s,0,3,(lpage_cell){0,0,0,1,LP_CELL_WIDE_HEAD,0}));
     CHECK(lpage_put(s,1,0,(lpage_cell){0x65e5,0,0,2,0,0}));
     CHECK(lpage_append_grapheme(s,1,0,0x301,2));
     CHECK(lpage_get(s,0,3)->flags&LP_CELL_WIDE_HEAD);
     if (op==0) CHECK(lpage_put(s,1,1,(lpage_cell){'Z',0,0,1,0,0}));
-    if (op==1) CHECK(lpage_erase(s,1,1,1,0));
+    if (op==1 || op==6) CHECK(lpage_erase(s,1,1,1,0));
     if (op==2) CHECK(lpage_insert_cells(s,1,1,1,0));
-    if (op==3) CHECK(lpage_delete_cells(s,1,1,1,0));
+    if (op==3 || op==7) CHECK(lpage_delete_cells(s,1,1,1,0));
     if (op==4) {
       CHECK(lpage_scroll(s,0,1,1,true,0));
       CHECK(lpage_put(s,0,1,(lpage_cell){'Z',0,0,1,0,0}));
@@ -108,8 +108,9 @@ static void heads(void) {
     } else if (op==5) CHECK(lpage_append_grapheme(s,1,0,0xfe0e,1));
     /* ICH and a cluster that narrows change their own row only; neither
      * insertBlanks nor printing VS15 reaches the previous row's spacer head in
-     * Ghostty (BMUX-23). */
-    if (op==2 || op==5) CHECK(lpage_get(s,0,3)->flags&LP_CELL_WIDE_HEAD);
+     * Ghostty (BMUX-23). Nor do ECH and DCH on a row the one above did not wrap
+     * onto (6 and 7). */
+    if (op==2 || op>=5) CHECK(lpage_get(s,0,3)->flags&LP_CELL_WIDE_HEAD);
     else if (op!=4) CHECK(!(lpage_get(s,0,3)->flags&LP_CELL_WIDE_HEAD));
     lpage_destroy(s);
   }

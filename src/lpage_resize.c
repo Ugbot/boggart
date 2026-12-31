@@ -77,6 +77,7 @@ static lpage_screen *crop(const lpage_screen *s,size_t columns,size_t rows,
     }
     if (!next_row_capacity(&out,capacity)) goto fail;
     lpage_wrap(dst,out.y,rebuild ? false : row->wrapped);
+    lpage_continue(dst,out.y,!rebuild && row->continued);
     lpage_mark(dst,out.y,row->mark);
     size_t n=columns<row->columns ? columns : row->columns;
     for (size_t x=0;x<n;x++) {
@@ -162,6 +163,7 @@ static lpage_screen *reflow(const lpage_screen *s,size_t columns,pin pins[3],
       if (pending) {
         lpage_wrap(dst,out.y,true);
         if (!next_row(&out)) goto fail;
+        lpage_continue(dst,out.y,true);
         x=0; pending=false;
       }
       if (!sx) carry_mark(dst,out.y,row->mark);

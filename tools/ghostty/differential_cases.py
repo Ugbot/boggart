@@ -11,6 +11,7 @@ Three families, all deterministic so a captured fixture can be rechecked:
 from __future__ import annotations
 from pathlib import Path
 import random
+import re
 
 ROOT = Path(__file__).resolve().parents[2]
 SESSIONS = ROOT / 'tests/fixtures/vt-sessions'
@@ -242,6 +243,22 @@ CONFORMANCE = [
     ('xtsave_decstr_keeps', CSI + '?7l' + CSI + '?7s' + CSI + '!p' + CSI + '?7r' + 'x' * 30),
     ('xtsave_alternate', 'main' + CSI + '?1049s' + CSI + '?1049h' + 'alt' + CSI + '?1049rX'),
     ('xtsave_unknown_mode', CSI + '?7;4242s' + CSI + '?7l' + CSI + '?4242;7r' + 'x' * 30),
+    ('xtsave_alternate_47', 'main' + CSI + '?47s' + CSI + '?47h' + 'alt' + CSI + '?47rX'),
+    # Lines that move inside side margins cut the wide glyph lying across one: each
+    # half becomes a blank that keeps its own pen, link and protection.
+    ('margin_il_cuts_wide', CSI + '4;31m' + 'ab日' + CSI + 'm' + CSI + '?69h' + CSI + '4;10s' + CSI + '42m' + CSI + '1;4H'
+     + CSI + 'L'),
+    ('margin_dl_cuts_wide_right', CSI + '2;1H' + CSI + '1"q' + 'ab日' + CSI + '0"q' + CSI + '?69h' + CSI + '1;3s' + CSI + '1;1H'
+     + CSI + '42m' + CSI + 'M'),
+    ('margin_su_cuts_cluster', OSC + '8;;https://example.com/g\x07' + 'ab\u2764' + CSI + '44m' + '\ufe0f' + CSI + 'm'
+     + OSC + '8;;\x07' + CSI + '?69h' + CSI + '4;10s' + CSI + '45m' + CSI + 'S'),
+    ('margin_shift_drops_spacer_head', 'x' * 23 + '日' + CSI + '?69h' + CSI + '2;5s' + CSI + '1;2H' + CSI + 'L'),
+    ('margin_shift_keeps_spacer_head', 'x' * 23 + '日' + CSI + '?69h' + CSI + '3;5s' + CSI + '1;3H' + CSI + 'L'),
+    # A spacer head goes with the glyph that wrapped onto the next row, not with
+    # another glyph printed there after lines came between.
+    ('ech_keeps_stray_spacer_head', 'x' * 23 + '日' + CSI + '2;1H' + CSI + 'L' + '本' + CSI + '2;1H' + CSI + 'X'),
+    ('dch_keeps_stray_spacer_head', 'x' * 23 + '日' + CSI + '2;1H' + CSI + 'L' + '本' + CSI + '2;1H' + CSI + 'P'),
+    ('ech_after_el_clears_spacer_head', 'x' * 23 + '日' + CSI + '2;1H' + CSI + '2K' + '本' + CSI + '2;1H' + CSI + 'X'),
 ]
 
 
@@ -258,11 +275,13 @@ CSI_FINALS = 'ABCDEFGHJKLMPSTXZ@`abdefghlmnrsu'
 
 
 # What a live search adds. The committed streams predate it and must not change
-# under their recorded results. DEL (an open product decision) is left out, or
-# every search would end on it; see docs/terminal-differential.md.
+# under their recorded results. Three differences are decisions and are left out,
+# or every search would end on them: DEL, ED 22 on the alternate screen, and a
+# saved 1049 when another mode chose the screen; see docs/terminal-differential.md.
 LIVE = ['\ufe0f', '\ufe0e', '\u2764', '\u231a', '\U0001f1ec', '\U0001f1e7', CSI + '1"q', CSI + '0"q']
 LIVE_MODES = ['?45', '?1045']
 LIVE_SAVED = ['6', '7', '25', '45', '69', '1045', '1049', '6;7', '69;45']
+SCROLL_CLEAR = re.compile('\x1b\\[22(;[0-9]+)?J')
 
 
 def live_token(rng, columns, rows):
@@ -274,12 +293,13 @@ def live_token(rng, columns, rows):
     if roll < 0.24:
         return rng.choice(['\b' * rng.randint(1, 4), CSI + str(rng.randint(1, columns * 3)) + 'D'])
     if roll < 0.27:
-        return CSI + '?' + rng.choice(LIVE_SAVED) + rng.choice('sr')
+        modes, final = rng.choice(LIVE_SAVED), rng.choice('sr')
+        chosen = CSI + '?1049' + rng.choice('hl') if modes == '1049' and final == 's' else ''
+        return chosen + CSI + '?' + modes + final
     if roll < 0.28:
-        # On the primary screen: Ghostty's alternate one keeps the rows as history
-        # no one can see, which is not a rule to copy.
         return CSI + '?1049l' + CSI + '22J'
-    return fuzz_token(rng, columns, rows).replace('\x7f', '')
+    token = fuzz_token(rng, columns, rows).replace('\x7f', '')
+    return CSI + '?1049l' + token if SCROLL_CLEAR.fullmatch(token) else token
 
 
 def fuzz_token(rng, columns, rows):
