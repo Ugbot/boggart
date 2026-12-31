@@ -13,6 +13,8 @@
 --     that fails leaves neither the bucket nor the core's copy changed
 --   * file bodies are blobs named by their hash: fetched on first read, put
 --     once, shared by a fork, checked on the way in
+--   * a host's base lies under the session's files: read through, never stored,
+--     and the turn's result lists what the session wrote over it
 --   * a call to a tool the host declared is an effect; one the host suspends
 --     is persisted, survives the core, and is resumed from its results
 local json = require("json")
@@ -56,7 +58,7 @@ end
 local function run_turn(bucket, session, prompt, replies, opts)
   opts = opts or {}
   local init = json.decode(sc.host_init(json.encode({ session = session, prompt = prompt,
-    parent = opts.parent, tools = opts.tools, results = opts.results })))
+    parent = opts.parent, tools = opts.tools, results = opts.results, base = opts.base and true or nil })))
   if not init.ok then return { errors = { init.error } }, {}, {} end
   local kinds, requests, ix = {}, {}, 0
   local comps = json.array
@@ -76,6 +78,10 @@ local function run_turn(bucket, session, prompt, replies, opts)
         opts.calls = opts.calls or {}
         opts.calls[#opts.calls + 1] = eff
         for k, v in pairs(opts.answers and opts.answers[eff.name] or { suspended = true }) do c[k] = v end
+      elseif eff.kind == "file.read" then
+        local body = opts.base[eff.path]
+        if type(body) == "table" then for k, v in pairs(body) do c[k] = v end
+        else c.value = body and b64.encode(body) end
       elseif eff.kind == "store.get" then
         c.value = bucket[eff.key]
       elseif eff.kind == "store.put" then
@@ -262,6 +268,52 @@ do
   ok(b["sessions/bl/state.db"] == before, "neither changed the stored session")
 end
 
+-- ---- a base under the session's files -------------------------------------------
+do
+  local b, base = {}, { ["src/a.lua"] = "local x = 1\nlocal y = 1\n", ["bin"] = "\xff\xfe", ["aa"] = "aaa",
+    ["gone"] = { ok = false, error = "HTTP 502" }, ["odd"] = { value = "not base64!" } }
+  local function results(session, ix)
+    local out = {}
+    for i, c in ipairs(state_of(b, session).messages[ix].content) do out[i] = c.content end
+    return out
+  end
+  res, kinds = run_turn(b, "ba", "x", { use({ "read", { path = "./src/a.lua" } }, { "read", { path = "none" } },
+    { "read", { path = "bin" } }, { "read", { path = "gone" } },
+    { "edit", { path = "src/a.lua", old = "local x = 1", new = "local x = 2" } },
+    { "edit", { path = "src/a.lua", old = "= 1\n", new = "= 3\n" } }, { "read", { path = "src/a.lua" } },
+    { "write", { path = "new.txt", content = "" } }), say("ok") }, { base = base })
+  ok(#res.errors == 0, "a turn over a base: " .. json.encode(res.errors))
+  local got = results("ba", 3)
+  ok(got[1] == base["src/a.lua"] and got[2] == "no such file: none", "a file of the base is read, one it lacks is not there")
+  ok(got[3]:find("not a UTF-8", 1, true) and got[4] == "cannot read gone: HTTP 502", "a binary file and a base that fails are said plainly")
+  ok(got[7] == "local x = 2\nlocal y = 3\n", "an edit is made on the base's text, the next one on the result: " .. got[7])
+  ok(#res.files == 2 and res.files[1].path == "new.txt" and res.files[1].size == 0 and res.files[2].path == "src/a.lua"
+    and res.files[2].sha == hash.sha256(got[7]) and nblobs(b) == 2, "only what was written is stored and listed")
+  res, kinds = run_turn(b, "ba", "x", { use({ "read", { path = "src/a.lua" } }), say("ok") }, { base = base })
+  ok(table.concat(kinds, ",") == "store.get,model.call,store.get,model.call,store.put" and results("ba", 7)[1] == got[7],
+    "a later turn reads its own copy, not the base's")
+  ok(#res.files == 2, "and still lists every file of the session")
+
+  res = run_turn(b, "be", "x", { use({ "edit", { path = "src/a.lua", old = "zzz", new = "" } },
+    { "edit", { path = "src/a.lua", old = "= 1", new = "" } }, { "edit", { path = "aa", old = "aa", new = "b" } },
+    { "edit", { path = "aa", old = "", new = "b" } }, { "edit", { path = "aa", old = "aaa" } },
+    { "edit", { path = "../aa", old = "a", new = "b" } }, { "edit", { path = "none", old = "a", new = "b" } }), say("ok") }, { base = base })
+  got = results("be", 3)
+  ok(got[1] == "`old` not found in src/a.lua" and got[2]:find("more than once", 1, true) and got[3]:find("more than once", 1, true),
+    "an edit whose text is absent or not unique is refused")
+  ok(got[4]:find("non-empty", 1, true) and got[5]:find("`new` must", 1, true) and got[6]:find("escapes", 1, true)
+    and got[7] == "no such file: none", "and one with bad input")
+  ok(res.files and next(res.files) == nil, "refused edits change nothing")
+
+  res = run_turn(b, "bo", "x", { use({ "read", { path = "odd" } }), say("ok") }, { base = base })
+  ok(res.errors[1] and res.errors[1]:find("no base64", 1, true) and res.files == nil, "a host that sends no base64 fails the turn")
+  res = run_turn(b, "bs", "x", { use({ "read", { path = "aa" } }), say("ok") }, { base = base, suspend_kind = "file.read" })
+  ok(res.errors[1] and res.errors[1]:find("cannot be suspended", 1, true), "reading the base cannot be suspended")
+  res, kinds = run_turn(b, "bn", "x", { use({ "read", { path = "aa" } }), say("ok") })
+  ok(results("bn", 3)[1] == "no such file: aa" and not table.concat(kinds, ","):find("file.read", 1, true),
+    "without a base the host is not asked")
+end
+
 -- A failed put of the image leaves the core on what was stored, not ahead of it.
 do
   local c = sc.new({ session = "pf" })
@@ -309,8 +361,8 @@ do -- answered at once: the call is an effect and the result goes to the model
     and o.calls[1].key ~= o.calls[2].key, "the effect carries the tool, its input and a key of its own")
   local names = {}
   for i, t in ipairs(reqs[1].tools) do names[i] = t.name end
-  ok(table.concat(names, ",") == "read,write,run,approve", "the model is shown the host's tools: " .. table.concat(names, ","))
-  ok(reqs[1].tools[3].input_schema.required == nil, "an empty required list is left out, not sent as an object")
+  ok(table.concat(names, ",") == "read,write,edit,run,approve", "the model is shown the host's tools: " .. table.concat(names, ","))
+  ok(reqs[1].tools[4].name == "run" and reqs[1].tools[4].input_schema.required == nil, "an empty required list is left out, not sent as an object")
   local r = reqs[2].messages[3].content
   ok(r[1].content == '{"code":0}' and not r[1].is_error, "a structured result reaches the model as JSON text")
   ok(r[2].content == "denied" and r[2].is_error, "a failed host tool is a tool error, not a failed turn")

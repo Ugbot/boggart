@@ -108,6 +108,29 @@ if res and res.suspended[1] then
     and st.messages[3].content[1].tool_use_id == "tu_run", "the result answers the call it was suspended on")
 end
 
+-- a base under the session: read from the host, edited, and only the change kept
+local base = bucket .. "-base"
+os.execute(string.format("mkdir -p %q", base .. "/src"))
+do
+  local f = assert(io.open(base .. "/src/greet.txt", "wb")); f:write("hello, world\n"); f:close()
+end
+res, code, out = host("w3", "change the greeting", dir .. "base1.json", string.format("--base %q", base))
+ok(code == 0 and res and res.reply == "Changed the greeting."
+  and table.concat(res.host.effects, ",") == "store.get,model.call,file.read,model.call,file.read,model.call,store.put,store.put",
+  "a file of the base is read from the host: " .. out)
+ok(res and type(res.files) == "table" and #res.files == 1 and res.files[1].path == "src/greet.txt" and res.files[1].size == 20
+  and res.files[1].sha == require("hash_c").sha256("good morning, world\n"), "the result lists what the session changed")
+st = state_of("w3")
+ok(st and st.files["src/greet.txt"] == "good morning, world\n" and st.messages[3].content[1].content == "hello, world\n",
+  "the edit is stored and the model saw the base's text")
+-- a link in the base that leads out of it is an error the model sees
+os.execute(string.format("mv %q %q && ln -s %q %q", base .. "/src/greet.txt", bucket .. "/out.txt", bucket .. "/out.txt", base .. "/src/greet.txt"))
+res, code, out = host("w4", "change the greeting", dir .. "base1.json", string.format("--base %q", base))
+st = state_of("w4")
+ok(code == 0 and st and st.messages[3].content[1].content:find("escapes the bucket", 1, true) and #res.files == 0,
+  "a link out of the base is not followed: " .. out)
+os.execute(string.format("rm -rf %q", base))
+
 res, code = host("../escape", "x", "tests/fixtures/stepcore/turn1.json")
 ok(code ~= 0 and res and res.errors[1] and res.errors[1]:find("plain id", 1, true),
   "a refused session id fails the host with the reason")

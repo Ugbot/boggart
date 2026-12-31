@@ -1,0 +1,45 @@
+[
+  {
+    "type": "message",
+    "role": "assistant",
+    "stop_reason": "tool_use",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "tu_read",
+        "name": "read",
+        "input": {
+          "path": "src/greet.txt"
+        }
+      }
+    ]
+  },
+  {
+    "type": "message",
+    "role": "assistant",
+    "stop_reason": "tool_use",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "tu_edit",
+        "name": "edit",
+        "input": {
+          "path": "src/greet.txt",
+          "old": "hello",
+          "new": "good morning"
+        }
+      }
+    ]
+  },
+  {
+    "type": "message",
+    "role": "assistant",
+    "stop_reason": "end_turn",
+    "content": [
+      {
+        "type": "text",
+        "text": "Changed the greeting."
+      }
+    ]
+  }
+]

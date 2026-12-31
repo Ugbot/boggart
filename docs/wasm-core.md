@@ -2,9 +2,9 @@
 
 The step core is the agent turn loop as a step function, built as a
 WebAssembly module so a host with no machine of its own can run it: a node
-process today, a worker runtime later. It runs a real turn (model call, `read`
-and `write` tool calls, tools the host declares, persisted state), but it is a
-small core of its own, not yet the full boggart runtime. "What is not here yet"
+process today, a worker runtime later. It runs a real turn (model call, `read`,
+`write` and `edit` tool calls, tools the host declares, persisted state), but it
+is a small core of its own, not yet the full boggart runtime. "What is not here yet"
 below lists the gaps.
 
 | Piece | File |
@@ -22,7 +22,7 @@ below lists the gaps.
 instance cannot block like that, so the wait becomes a return to the host:
 
 ```
-step(completions) -> { pending = [effect...], done, reply, turns, tool_calls, suspended, errors }
+step(completions) -> { pending = [effect...], done, reply, turns, tool_calls, suspended, files, errors }
 ```
 
 The host calls `step` with the results of effects that have finished. The core
@@ -43,11 +43,13 @@ never enters it: the host attaches credentials when it makes the call.
 | `store.get` | `key`, `encoding` | the stored body, or absent |
 | `store.put` | `key`, `body`, `encoding` | `true` |
 | `model.call` | `request`: an Anthropic Messages body (`model`, `system`, `tools`, `messages`) | the Messages response |
+| `file.read` | `path`, `encoding` | the body of a file of the base, or absent (below) |
 | `tool.call` | `key`, `tool_use_id`, `name`, `input` | the tool's result, or `suspended: true` beside `ok` in place of one |
 
 A completion is `{ id, ok, value }` or `{ id, ok = false, error }`. A failed
 effect ends the turn with the reason, and nothing is persisted. The exception
-is `tool.call`: its failure is a tool error the model sees, and the turn goes on.
+is `tool.call` and `file.read`: their failure is a tool error the model sees, and
+the turn goes on.
 
 Session state lives under `sessions/<id>/state.db`, and it is a SQLite
 database: `meta` (version, session, turn count), `messages` (the transcript,
@@ -71,6 +73,23 @@ Images and blobs are bytes and effects are JSON, so every store effect carries
 keeps the raw file in the bucket: the image is a plain database any SQLite can
 open (`tests/wasm_core.lua` opens it with the native binary).
 
+When a turn has been stored, its last step lists the session's files as `files`,
+`[{ path, sha, size }, ...]`, so a host can pass them on without opening the
+image. Their bodies are the blobs of those names.
+
+## A base under the files
+
+With `base: true` in the init config the session's files lie over a base the
+host has, such as a repository at one commit. When the model reads or edits a
+path the session has not written, the core asks for it with `file.read` and the
+host answers with the body as base64, or with no value when there is no such
+file. The base is never stored with the session: only a file the session wrote
+is, so `files` is then the list of what it changed. The core has no tool that
+deletes or lists files; a host can declare one that lists its base.
+
+The host must give the same base on every invocation of a session. If the base
+moved in between, an edit already stored would silently undo what moved.
+
 The session id is the host's to give (`session` in the init config); the one
 recorded in the image only guards against loading the wrong object. A fork
 shares its parent's stored image until its first turn commits. Its host passes
@@ -88,7 +107,8 @@ in the core's own copy too.
 
 A host adds tools of its own with `tools` in the init config, an array in the
 Messages API's shape (`name`, `description`, `input_schema`). The model is
-shown them after `read` and `write`. They are not part of the stored session:
+shown them after the core's own `read`, `write` and `edit`, whose names it
+cannot use. They are not part of the stored session:
 the host declares them on every invocation. A call to one is a `tool.call`
 effect, and the host answers it in one of two ways:
 
@@ -134,7 +154,7 @@ files, so a database can only be in memory. After `_initialize`:
 | Export | |
 |---|---|
 | `bog_alloc(n)`, `bog_free(p)` | buffers for arguments |
-| `bog_init(ptr, len) -> ptr` | config JSON `{ session, prompt or results, parent?, tools?, model?, system?, max_tokens? }` in; `{ ok, error? }` out |
+| `bog_init(ptr, len) -> ptr` | config JSON `{ session, prompt or results, parent?, tools?, base?, model?, system?, max_tokens? }` in; `{ ok, error? }` out |
 | `bog_step(ptr, len) -> ptr` | completions JSON array in; the step result out |
 | `bog_result_len() -> n` | byte length of the last result |
 
@@ -181,7 +201,8 @@ non-zero when the turn reported errors.
 `--tools <file>` declares host tools. This host cannot run any: `--answers
 <file>` maps a tool's name to the completion its calls get, and a tool without
 an entry is suspended. `--results <file>` in place of `--prompt` resumes, and
-`--parent <id>` names the session a fork came from:
+`--parent <id>` names the session a fork came from. `--base <dir>` puts a
+directory under the session's files:
 
 ```
 node tools/wasm/node_host.mjs --core build/boggart-core.wasm --bucket /tmp/bucket \
@@ -201,8 +222,8 @@ node tools/wasm/node_host.mjs --core build/boggart-core.wasm --bucket /tmp/bucke
   moved to the yielding path.
 - The node host answers model calls from recordings only; a live HTTP call
   with a host-held key is the next host feature.
-- The core's own tools are `read` and `write` on session files. There is no
-  `edit`, no search, no shell, no approvals and no swarm in the module; a host
+- The core's own tools are `read`, `write` and `edit` on session files. There is
+  no listing or deleting of files, no search, no shell, no approvals and no swarm in the module; a host
   can declare a shell or an approval as a tool of its own.
 - Effects are issued one at a time, host tool calls and blob puts included.
 - No bucket concurrency control yet (single writer, conditional put).

@@ -21,6 +21,8 @@
 --   model.call { request }           -> an Anthropic Messages response table
 --   tool.call  { key, tool_use_id, name, input } -> the tool's result, or
 --                                       suspended = true in place of one
+--   file.read  { path, encoding }    -> a file of the base, or nil when absent;
+--                                       asked only when config.base is set
 --
 -- A session's state is a SQLite database (meta, messages, files, calls) that
 -- the core runs in memory: loaded from the stored image with db.deserialize at
@@ -32,6 +34,12 @@
 -- File bodies are not in the image: files maps a path to a SHA-256, and the
 -- body is its own object, blobs/<sha256>, fetched on first read and stored
 -- once however many sessions and forks hold it.
+--
+-- A host may put a base under the session's files (config.base): a repository
+-- at one commit, say. A path the session has not written is then read from the
+-- host, which must give the same base on every invocation. Only what the
+-- session writes is ever stored, and the result of a turn lists it (files), so
+-- a host can carry the changes back to where the base came from.
 --
 -- A host may declare tools of its own. The core cannot run them, so a call is
 -- a tool.call effect, and the host may answer that the result will come later
@@ -69,7 +77,8 @@ CREATE TABLE messages(seq INTEGER PRIMARY KEY, role TEXT NOT NULL, content TEXT 
 ]] .. FILES .. CALLS
 
 -- Tools the model sees. They work on the session's virtual files, which live
--- in the persisted state: the core has no filesystem.
+-- in the persisted state, over the host's base when there is one: the core has
+-- no filesystem.
 M.TOOLS = {
   { name = "read", description = "Read a file from the session workspace.",
     input_schema = { type = "object", properties = { path = { type = "string" } }, required = { "path" } } },
@@ -77,6 +86,10 @@ M.TOOLS = {
     input_schema = { type = "object",
       properties = { path = { type = "string" }, content = { type = "string" } },
       required = { "path", "content" } } },
+  { name = "edit", description = "Replace one piece of text in a file of the session workspace. `old` must be in the file exactly once.",
+    input_schema = { type = "object",
+      properties = { path = { type = "string" }, old = { type = "string" }, new = { type = "string" } },
+      required = { "path", "old", "new" } } },
 }
 
 -- A path is a key into the virtual file table, not an OS path, but "a/./b"
@@ -141,19 +154,50 @@ local function write_file(st, path, body)
     .. "ON CONFLICT(path) DO UPDATE SET sha = excluded.sha, size = excluded.size", { path, sha, #body }))
 end
 
+-- A file as the session sees it: its own copy, else the base's. nil, why when
+-- there is no text to give, which is the model's to deal with.
+local function read_file(core, st, path)
+  local rows = must(st.conn:query("SELECT sha FROM files WHERE path = ?", { path }))
+  local body
+  if rows[1] then
+    body = load_blob(st, rows[1].sha)
+  elseif core.base then
+    local res = perform({ kind = "file.read", path = path, encoding = "base64" })
+    if res.suspended == true then error("effect file.read cannot be suspended; only tool.call can", 0) end
+    -- Not "no such file": the model would write a new one over it.
+    if res.ok == false then return nil, "cannot read " .. path .. ": " .. tostring(res.error) end
+    if res.value ~= nil and res.value ~= json.null then
+      body = type(res.value) == "string" and b64.decode(res.value) or nil
+      if not body then error("file.read of " .. path .. " returned no base64", 0) end
+    end
+  end
+  if not body then return nil, "no such file: " .. path end
+  -- A host may give any bytes; the transcript is JSON text.
+  if not utf8.len(body) then return nil, "not a UTF-8 text file: " .. path end
+  return body
+end
+
 -- The core's own tools. Returns content, is_error.
-local function run_tool(st, name, input)
+local function run_tool(core, st, name, input)
   input = type(input) == "table" and input or {}
-  if name ~= "read" and name ~= "write" then return "unknown tool: " .. tostring(name), true end
+  if name ~= "read" and name ~= "write" and name ~= "edit" then return "unknown tool: " .. tostring(name), true end
   local path, perr = norm_path(input.path)
   if not path then return perr, true end
-  if name == "read" then
-    local rows = must(st.conn:query("SELECT sha FROM files WHERE path = ?", { path }))
-    if not rows[1] then return "no such file: " .. path, true end
-    local body = load_blob(st, rows[1].sha)
-    -- A host may put any bytes in a blob; the transcript is JSON text.
-    if not utf8.len(body) then return "not a UTF-8 text file: " .. path, true end
-    return body, false
+  if name ~= "write" then
+    local body, why = read_file(core, st, path)
+    if not body then return why, true end
+    if name == "read" then return body, false end
+    local old, new = input.old, input.new
+    if type(old) ~= "string" or old == "" then return "`old` must be a non-empty string", true end
+    if type(new) ~= "string" then return "`new` must be a string", true end
+    local from, to = body:find(old, 1, true)
+    if not from then return "`old` not found in " .. path, true end
+    -- from + 1, so that a piece of text that overlaps itself counts as two
+    if body:find(old, from + 1, true) then
+      return "`old` matches more than once in " .. path .. "; add context to make it unique", true
+    end
+    write_file(st, path, body:sub(1, from - 1) .. new .. body:sub(to + 1))
+    return "edited " .. path, false
   end
   if type(input.content) ~= "string" then return "content must be a string", true end
   write_file(st, path, input.content)
@@ -263,7 +307,7 @@ local function run_calls(core, st, content)
         if res.suspended == true and res.ok ~= false then waiting = true
         else c.content, c.is_error = result_of(res) end
       else
-        c.content, c.is_error = run_tool(st, b.name, b.input)
+        c.content, c.is_error = run_tool(core, st, b.name, b.input)
       end
       calls[#calls + 1] = c
     end
@@ -350,7 +394,7 @@ end
 -- its end, so a turn lost mid-way leaves the last whole one -- in the bucket
 -- and in this core's own copy.
 local function turn(core, job)
-  core.reply, core.suspended = nil, {}
+  core.reply, core.suspended, core.files = nil, {}, nil
   if not core.state then core.state = hydrate(core) end
   local st = core.state
   local mark, turns = #st.messages, st.turns
@@ -409,6 +453,7 @@ local function turn(core, job)
     core.state = nil
     error(perr, 0)
   end
+  core.files = must(st.conn:query("SELECT path, sha, size FROM files ORDER BY path"))
   if err then core.suspended = waiting_calls(st); return end
   local last = st.messages[#st.messages]
   local text = {}
@@ -473,7 +518,7 @@ function M.new(config)
   local tools, host_tools = tool_list(config.tools)
   return setmetatable({
     session = config.session, parents = parents, model = config.model or "default",
-    system = config.system, max_tokens = config.max_tokens or 1024,
+    system = config.system, max_tokens = config.max_tokens or 1024, base = config.base == true,
     tools = tools, host_tools = host_tools, suspended = {},
     actors = {}, waiting = {}, next_effect = 0, errors = {}, tool_calls = {},
   }, Core)
@@ -548,6 +593,8 @@ function Core:step(completions)
     pending = pending, done = #live == 0,
     errors = self.errors, reply = self.reply, tool_calls = self.tool_calls,
     turns = self.state and self.state.turns or nil, suspended = self.suspended,
+    -- The files the session holds as stored: with a base, what it changed.
+    files = #live == 0 and self.files or nil,
   }
 end
 
@@ -555,7 +602,7 @@ end
 
 local host_core = nil
 
--- config: { session, prompt | results, parent?, tools?, model?, system?,
+-- config: { session, prompt | results, parent?, tools?, base?, model?, system?,
 -- max_tokens? }. Starts the turn, or carries on a suspended one.
 function M.host_init(config_json)
   local ok, err = pcall(function()
@@ -582,6 +629,7 @@ function M.host_step(completions_json)
     if #r.errors == 0 then r.errors = json.array end
     if #r.tool_calls == 0 then r.tool_calls = json.array end
     if #r.suspended == 0 then r.suspended = json.array end
+    if r.files and #r.files == 0 then r.files = json.array end
     return json.encode(r)
   end)
   if not ok then return json.encode({ done = true, pending = json.array, errors = { tostring(res) } }) end

@@ -6,7 +6,7 @@
 //
 //   node tools/wasm/node_host.mjs --core build/boggart-core.wasm \
 //     --bucket <dir> --session <id> --prompt <text> --replies <file.json> \
-//     [--parent <id>] [--tools <file.json> --answers <file.json>]
+//     [--parent <id>] [--tools <file.json> --answers <file.json>] [--base <dir>]
 //
 // --results <file.json> in place of --prompt carries on a suspended session:
 // an array of { key, ok, value?, error? }, one per answered tool call.
@@ -23,6 +23,9 @@
 // shape. This host cannot run any, so --answers maps a tool's name to the
 // completion its calls get ({ "ok": true, "value": "..." } or
 // { "suspended": true }); a tool with no entry is suspended.
+//
+// --base puts a directory under the session's files: what the session has not
+// written is read from there. Nothing is ever written to it.
 //
 // Prints one JSON line: the core's final result plus what the host did.
 // Exits 0 when the turn finished without errors, 1 otherwise.
@@ -111,6 +114,13 @@ function perform(eff) {
       if (replyIx >= replies.length) return { ok: false, error: 'no recorded reply left' };
       return { ok: true, value: replies[replyIx++] };
     }
+    case 'file.read': {
+      const p = bucketPath(args.base, eff.path);
+      if (!fs.existsSync(p)) return { ok: true };
+      // Nor may a link in it lead out of it.
+      bucketPath(fs.realpathSync(args.base), fs.realpathSync(p));
+      return { ok: true, value: fs.readFileSync(p).toString('base64') };
+    }
     case 'tool.call':
       host.calls.push({ key: eff.key, name: eff.name, input: eff.input });
       return { ok: true, ...(Object.hasOwn(answers, eff.name) ? answers[eff.name] : { suspended: true }) };
@@ -122,7 +132,7 @@ function perform(eff) {
 // JSON.stringify leaves out the options that were not given.
 const init = call('bog_init', {
   session: args.session, parent: args.parent, prompt: args.prompt,
-  results: readJson(args.results), tools: readJson(args.tools),
+  results: readJson(args.results), tools: readJson(args.tools), base: args.base ? true : undefined,
 });
 let res;
 if (!init.ok) {
