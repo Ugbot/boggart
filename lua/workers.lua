@@ -1126,7 +1126,7 @@ end
 local function sess_state()
   return { usage = sess.usage, _turns = sess._turns, _tools = sess._tools,
     context_limit = sess.context_limit, _compacted_n = sess._compacted_n,
-    _tool_select = sess._tool_select, told = given - #(sess.inbox or {}) }
+    _tool_select = sess._tool_select, usd = require("limits").spent(sess), told = given - #(sess.inbox or {}) }
 end
 -- cfg.live_transcript: the owner keeps the transcript as the turn goes
 -- (session_turn), so every checkpoint run_on makes posts what changed: the
@@ -1663,6 +1663,9 @@ function M.session_fields(S)
   for _, k in ipairs(SESSION_KEYS) do out[k] = plain(S[k]) end
   -- a role bundle or a shape given as a table means nothing over there
   for _, k in ipairs({ "role", "task_shape" }) do if type(out[k]) ~= "string" then out[k] = nil end end
+  -- the ledger does not cross: what is left of the budget goes over, and
+  -- take_state charges what was spent there
+  out.budget_usd, S._usd_there = require("limits").left(S), nil
   return out
 end
 
@@ -1686,6 +1689,10 @@ local function take_state(S, st)
   if type(st) ~= "table" then return end
   for _, k in ipairs({ "usage", "_turns", "_tools", "context_limit", "_compacted_n", "_tool_select" }) do
     if st[k] ~= nil then S[k] = st[k] end
+  end
+  if tonumber(st.usd) then
+    require("limits").charge(S, st.usd - (S._usd_there or 0))
+    S._usd_there = st.usd
   end
 end
 M.take_state = take_state

@@ -174,6 +174,18 @@ function M.over_budget(sess)
   return nil
 end
 
+-- What may still be spent before a budget of sess or of any ancestor is
+-- reached, in USD (0: nothing). nil when there is no budget.
+function M.left(sess)
+  M.over_budget(sess) -- puts a budget set on the session on its node
+  local n, left = type(sess) == "table" and sess.spend or nil, nil
+  while n do
+    if n.budget then left = math.min(left or math.huge, math.max(0, n.budget - (n.tree - (n.base or 0)))) end
+    n = n.parent
+  end
+  return left
+end
+
 -- What sess and everything it spawned has spent so far, in estimated USD:
 -- the per-node cost a Fleet row shows (BMUX-338). nil before any spend.
 function M.spent(sess)

@@ -209,6 +209,46 @@ do
   ok(#(rec.session.inbox or {}) == 0 and result ~= nil, "nothing is left unread")
 end
 
+-- ---- what a child spends on its actor counts here (lua/limits.lua) -------------
+-- $3 a request. "go on" asks for a tool every time, any other task answers.
+local SPENDER = [=[
+table.insert(require("api").PRICING, 1, { "", 3.0, 3.0 })
+local n = 0
+return {
+  stream = function(body)
+    n = n + 1
+    local more = require("json").encode(body.messages[1]):find("go on", 1, true)
+    return { role = "assistant", usage = { input_tokens = 1000000, output_tokens = 0 }, content = {
+      more and { type = "tool_use", id = "s" .. n, name = "read", input = { path = "none-" .. n } }
+        or { type = "text", text = "an answer" } } }, more and "tool_use" or "end_turn"
+  end,
+}
+]=]
+do
+  local limits, setup = require("limits"), bog.thread.child_actor_setup
+  bog.thread.child_actor_setup = SPENDER
+  table.insert(bog.api.PRICING, 1, { "budgettest-3", 3.0, 3.0 })
+  local function spends(p, usd, what)
+    local before = limits.spent(bog.session) or 0
+    p.max_attempts = 1
+    local rec = run_child(p)
+    local own = limits.spent(rec.session) or 0
+    ok(own == usd, what .. ": it spent $" .. usd .. " (" .. own .. ")")
+    ok((limits.spent(bog.session) or 0) - before == usd, what .. ": and so did the one that spawned it")
+    return rec
+  end
+  spends({ task = "answer", model = "budgettest-3" }, 3, "a child that answers at once")
+  local rec = spends({ task = "go on", model = "budgettest-3", budget_usd = 5 }, 6, "a child over its own budget stops")
+  ok(tostring(rec.exit and rec.exit.why or rec.answer_text):find("budget", 1, true), "for that reason")
+  local restore = limits.limit_usd(bog.session, 8)
+  spends({ task = "go on", model = "budgettest-3" }, 9, "a child stops at its spawner's budget")
+  ok(limits.over_budget(bog.session) ~= nil and limits.left(bog.session) == 0, "which the spawner sees is spent")
+  spends({ task = "go on", model = "budgettest-3" }, 0, "and the next one asks nothing")
+  restore()
+  ok(limits.left(bog.session) == nil, "with no budget there is nothing to be left of")
+  bog.thread.child_actor_setup = setup
+end
+
 -- ---- a child kept on main: the guard is what it hits --------------------------
 bog.thread.child_actors = false
 bog.thread.child_actor_setup = nil

@@ -1118,6 +1118,7 @@ local function actor_turn(rec, task, sink)
   end
   actor_turns[rec.id] = nil
   c:close()
+  workers.take_state(s, c.state)
   if c.err then return false, c.err end
   if type(c.messages) == "table" then s.messages = workers.lay_tail(s.messages or {}, 1, c.messages) end
   if o.checkpoint then pcall(o.checkpoint) end
