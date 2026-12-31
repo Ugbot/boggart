@@ -74,8 +74,10 @@ local function plan(...)
 end
 local yes = { verdict(true, "as asked") }
 local OUTSIDE = F.repo .. "/outside.txt"
--- outside every temp folder, all of which the sandbox leaves writable
-local UNBOXED = os.getenv("HOME") .. "/build_workers-" .. require("uv").os_getpid() .. ".txt"
+-- outside every temp folder, all of which the sandbox leaves writable. Not the
+-- home folder: a check of a commit has one of its own, in /tmp
+local BESIDE, NOWHERE = dofile("tests/jail_fixture.lua")("build_workers")
+local UNBOXED = (BESIDE or F.root) .. "/unboxed.txt"
 local function escaped(what) return F.root .. "/escaped-" .. what end
 
 -- A worker is told the other parts by name, so "- beta: " is alpha's prompt. The
@@ -164,6 +166,10 @@ local function asked(what)
 end
 
 F.finish(xpcall(function()
+  local _ <close> = setmetatable({}, { __close = function()
+    os.remove(UNBOXED)
+    if BESIDE then require("uv").fs_rmdir(BESIDE) end
+  end })
   -- CI passes for whatever head was pushed
   F.write(F.D .. "/view.sh", "head=$(git --git-dir=" .. q(F.origin) .. " for-each-ref --format='%(objectname)' refs/heads/build/ | head -n 1)\n"
     .. "printf '{\"number\":7,\"url\":\"https://github.com/o/r/pull/7\",\"state\":\"OPEN\",\"headRefOid\":\"%s\",\"headRefName\":\"b\","
@@ -370,8 +376,8 @@ F.finish(xpcall(function()
     saved("assert(require('toolpolicy').set({ scope = 'global', provider = 'builtin', tool = 'bash', verdict = 'allow' }))")
     local O = build("ISSUE-BOXED", "--workers 2 --dry-run --verify " .. q("test -f boxed.txt"))
     eq(O.code, 0, "a worker's command may write in its worktree: " .. F.oneline(O.said))
-    eq(sys.stat(UNBOXED), nil, "and nowhere else")
-    os.remove(UNBOXED)
+    if BESIDE then eq(sys.stat(UNBOXED), nil, "and nowhere else")
+    else io.write("build_workers: a write outside the worktree skipped: ", NOWHERE, "\n") end
     local N = build("ISSUE-NET", "--workers 2 --local-fixes 0 --sandbox-network deny --verify " .. q("sh probe.sh " .. F.mport))
     eq(N.code, 1, "a check a worker wrote that opens a connection fails"); eq(N.r.stage, "verify", "at the verify")
     ck(tostring((find(N.journal(), "verify") or {}).reason):find("sandbox (workspace-write, network deny)", 1, true),
