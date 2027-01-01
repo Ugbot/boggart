@@ -58,7 +58,7 @@ os.execute(string.format("chmod 700 %q %q %q", root, root .. "/home", root .. "/
 local reqlog = root .. "/requests.jsonl"
 local env = string.format("env -u BOGGART_SERVE_TOKEN -u BOGGART_HEADLESS_POLICY HOME=%q BOGGART_HOME=%q GIT_CONFIG_NOSYSTEM=1 "
   .. "GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t "
-  .. "GIT_COMMITTER_EMAIL=t@example.invalid BOGGART_PERM_MODE=auto BOGGART_SERVE_QUESTION_TIMEOUT=4 "
+  .. "GIT_COMMITTER_EMAIL=t@example.invalid BOGGART_PERM_MODE=auto "
   .. "ANTHROPIC_API_KEY=test-key", root .. "/home", root .. "/bh")
 
 local function init_repo(path, files)
@@ -105,6 +105,7 @@ ck(mport ~= nil, "stand-in server started")
 env = env .. string.format(" ANTHROPIC_BASE_URL=http://127.0.0.1:%d", mport or 0)
 
 local pid, base, token, out
+local starts = 0
 local function stop_serve()
   if not pid then return end
   os.execute(string.format("kill -TERM %d 2>/dev/null", pid))
@@ -114,7 +115,8 @@ local function stop_serve()
   pid = nil
 end
 local function start_serve()
-  out = root .. "/serve.log"
+  starts = starts + 1
+  out = root .. "/serve" .. starts .. ".log"
   local p = io.popen(string.format("(cd %q && exec %s %q serve --port 0 --model claude-test-local >>%q 2>&1 </dev/null) & echo $!",
     root, env, bin, out), "r")
   pid = tonumber(p:read("l")); p:close()
@@ -291,6 +293,11 @@ local result_ok, err = xpcall(function()
   ck(json.encode(type(b) == "table" and b.items or {}):find("you chose b) blue", 1, true),
     "the answer is in the thread's history")
 
+  -- the next one is left alone until its deadline. Only this one has a short
+  -- deadline: on a loaded machine the calls above take longer than it lasts.
+  stop_serve()
+  env = env .. " BOGGART_SERVE_QUESTION_TIMEOUT=2"
+  if not start_serve() then return end
   s = http("POST", "/threads/" .. B.id .. "/prompt", { text = "ask again" })
   eq(s, 202, "prompt B to ask again")
   ck(wait_for(function() return find_event(B.id, "question:expired") end, 150),
