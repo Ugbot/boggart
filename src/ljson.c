@@ -313,7 +313,7 @@ static void dec_string(dec *d) {
       case 'r': jbuf_ch(d->L, b, '\r'); d->i += 2; break;
       case 't': jbuf_ch(d->L, b, '\t'); d->i += 2; break;
       case 'u': {
-        unsigned n;
+        unsigned n = 0;   /* dec_err does not return, which the compiler cannot see */
         if (d->i + 6 > d->n || !hex4(d->s + d->i + 2, &n)) dec_err(d, "bad \\u escape");
         if (n >= 0xD800 && n <= 0xDBFF) {
           unsigned n2;
