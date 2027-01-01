@@ -2091,7 +2091,10 @@ M.PRICING = {
   { "claude-haiku",      1.0,  5.0 },  -- Haiku 4.5
   { "claude-fable-5-2",  8.0, 40.0 },  -- Fable 5.2
   { "claude-fable",     10.0, 50.0 },  -- Fable 5 / 5.1
-  { "deepseek",      0.30,  1.20 }, -- DeepSeek v4 -- order-of-magnitude estimate
+  -- DeepSeek at its peak price; half that outside 01:00-04:00 and 06:00-10:00
+  -- UTC on weekdays
+  { "deepseek-v4-pro", 1.32, 3.96 },
+  { "deepseek",      0.30,  1.20 }, -- deepseek-flash
   default = { 3.0, 15.0 },          -- unknown remote model: assume Sonnet-class
 }
 
@@ -2607,33 +2610,30 @@ function M.context_fraction(sess)
   return used / M.context_limit(sess), used
 end
 
--- The { input, output } price (USD per 1M tokens) for a model id, matched by
--- substring against M.PRICING with a sane default. Estimate, not a quote.
+-- The { input, output } price (USD per 1M tokens) of a model id, and whether it
+-- is KNOWN: the catalog row's own price (models import / refresh, and an alias
+-- that another machine serves), then a M.PRICING row, matched by substring.
+-- Falling through to PRICING.default is a guess and reports known = false.
+-- Estimate, not a quote.
 local function price_for(model)
-  model = tostring(model or ""):lower()
-  for _, row in ipairs(M.PRICING) do
-    if model:find(row[1], 1, true) then return row[2], row[3] end
-  end
-  return M.PRICING.default[1], M.PRICING.default[2]
-end
-M.price_for = price_for
-
--- The { input, output } price for a model on a route, and whether it is KNOWN:
--- a local endpoint is free, then the catalog row's own price (models import /
--- refresh), then a M.PRICING row. Falling through to PRICING.default is a guess
--- and reports known = false, so a USD budget (BSWARM-47) can refuse a model it
--- cannot price rather than enforce a ceiling against a made-up rate.
-function M.price_known(model, rt)
-  if call_provider(rt) == "local" then return 0, 0, true end
   local okc, row = pcall(function() return require("catalog").model(model) end)
-  if okc and type(row) == "table" and tonumber(row.input_price) and tonumber(row.output_price) then
-    return tonumber(row.input_price), tonumber(row.output_price), true
-  end
+  local pin, pout = okc and type(row) == "table" and tonumber(row.input_price), okc and row and tonumber(row.output_price)
+  -- a catalog may say -1 for "varies"
+  if pin and pout and pin >= 0 and pout >= 0 then return pin, pout, true end
   local m = tostring(model or ""):lower()
   for _, r in ipairs(M.PRICING) do
     if m:find(r[1], 1, true) then return r[2], r[3], true end
   end
   return M.PRICING.default[1], M.PRICING.default[2], false
+end
+M.price_for = price_for
+
+-- The same for a model on a route: a local endpoint is free. A USD budget
+-- (BSWARM-47) refuses a model whose price is not known rather than enforce a
+-- ceiling against a made-up rate.
+function M.price_known(model, rt)
+  if call_provider(rt) == "local" then return 0, 0, true end
+  return price_for(model)
 end
 
 -- Estimated USD of one call's reported usage (the msg.usage shape), priced as
@@ -2651,7 +2651,7 @@ end
 -- (sess.usage.input / output / cached, as run_on records them). Returns nil for
 -- a LOCAL endpoint -- your own server has no per-token cost, so the UI can show
 -- "local" rather than a fake $0.00 -- and 0 when nothing has been billed yet.
--- This is an ESTIMATE off M.PRICING: a ballpark for "what am I spending?", not
+-- This is an ESTIMATE off list prices (price_for): a ballpark for "what am I spending?", not
 -- an invoice. Purely additive and side-effect-free, so it is safe to call from
 -- the status bar every frame and never touches the request/stream path. The CLI
 -- shares this file, so it can print the same figure.

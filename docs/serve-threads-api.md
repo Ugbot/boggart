@@ -1904,9 +1904,10 @@ cache-write tokens and an estimated cost:
   "by_thread": [{ "thread_id": "t_...", "title": "...", ... }] }
 ```
 
-Costs use the same per-model price table as `/cost` (`api.PRICING`, USD per
-million tokens; cache reads at 0.1x and writes at 1.25x the input rate): they
-are estimates, not a bill. A call to a local endpoint costs 0 and counts under
+Costs use the same prices as `/cost` and budgets: the catalog's price of the
+model, or the built-in table (`api.PRICING`, USD per million tokens); cache
+reads at 0.1x and writes at 1.25x the input rate. They are estimates, not a
+bill. A call to a local endpoint costs 0 and counts under
 `local_calls`; a call whose endpoint reported no usage counts as 0 tokens under
 `unreported_calls`; records written before the provider was recorded group as
 `unknown`. A call belongs to a thread when it was made under the thread's

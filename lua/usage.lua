@@ -5,8 +5,8 @@
 -- thread. The serve route GET /usage and the cTUI/REPL `/usage` command both
 -- call M.summary, so they always show the same totals for the same range.
 --
--- Costs are estimates off api.PRICING (USD per 1M tokens, matched by model
--- id), the same table `/cost` uses: not an invoice. A call recorded against a
+-- Costs are estimates from the prices `/cost` and budgets use (api.price_for:
+-- the catalog's price of a model, else api.PRICING): not an invoice. A call recorded against a
 -- local endpoint (provider "local") costs 0 and is counted under local_calls.
 -- Records written before the provider field existed group as "unknown".
 local M = {}
@@ -67,10 +67,16 @@ local function add(b, d, cost)
 end
 
 -- The estimated USD for one call's tokens. 0 for a local endpoint.
-function M.call_cost(d)
+-- prices, when given, keeps what was looked up: one table for many calls
+function M.call_cost(d, prices)
   if d.provider == "local" then return 0 end
   local api = bog.api or require("api")
-  local pin, pout = api.price_for(d.model)
+  local p = prices and prices[d.model or ""]
+  if not p then
+    p = { api.price_for(d.model) }
+    if prices then prices[d.model or ""] = p end
+  end
+  local pin, pout = p[1], p[2]
   return (num(d.in_tokens) * pin + num(d.out_tokens) * pout
     + num(d.cache_read) * pin * api.CACHE_READ_RATIO
     + num(d.cache_write) * pin * api.CACHE_WRITE_RATIO) / 1e6
@@ -113,13 +119,13 @@ function M.summary(opts)
   local by_sid, titles = thread_index()
   local total = bucket()
   total.local_calls = 0
-  local providers, models, threads = {}, {}, {}
+  local providers, models, threads, prices = {}, {}, {}, {}
   local function fold(r)
     local d = decode(r.payload)
     local provider = (type(d.provider) == "string" and d.provider ~= "") and d.provider or "unknown"
     local model = (type(d.model) == "string" and d.model ~= "") and d.model or "unknown"
     d.provider = provider
-    local cost = M.call_cost(d)
+    local cost = M.call_cost(d, prices)
     add(total, d, cost)
     if provider == "local" then total.local_calls = total.local_calls + 1 end
     providers[provider] = providers[provider] or bucket()

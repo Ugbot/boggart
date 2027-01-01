@@ -110,6 +110,20 @@ do
   ok(known and pin == 3.0 and pout == 3.0, "budgettest-3 is priced at $3/M")
   local _, _, k2 = bog.api.price_known("mystery-model-xyz")
   eq(k2, false, "an unlisted model is not priced (it would fall to the default guess)")
+  local _, v4 = bog.api.price_known("deepseek-v4-pro")
+  local _, flash = bog.api.price_known("deepseek-flash")
+  ok(v4 == 3.96 and flash == 1.20, "deepseek-v4-pro is not priced as deepseek-flash")
+  -- an alias has the price stored with it, in a budget and in every report
+  local n = require("catalog").import({ providers = { far = { url = "https://far.example", wire = "anthropic" } },
+    models = { budgetalias = { provider = "far", input_price = 2.0, output_price = 8.0 },
+      budgetvaries = { provider = "far", input_price = -1e6, output_price = -1e6 } } }, "user")
+  ok(n, "the catalog takes the alias")
+  eq(select(2, bog.api.price_known("budgetalias")), 8.0, "a budget counts an alias at its own price")
+  local call = { model = "budgetalias", provider = "far", in_tokens = 1e6, out_tokens = 1e6 }
+  eq(require("usage").call_cost(call), 10.0, "so does /usage")
+  eq(require("usage").call_cost(call, { budgetalias = { 1, 1 } }), 2.0, "which looks a price up once per report")
+  eq(bog.api.cost({ model = "budgetalias", usage = { input = 1e6, output = 1e6 } }), 10.0, "and /cost")
+  eq(select(3, bog.api.price_known("budgetvaries")), false, "a catalog price below nothing is no price")
 end
 
 -- ===== 1. a child over budget_usd stops after round 2 =======================
