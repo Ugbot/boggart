@@ -6,6 +6,6 @@ return {
     .. "use the code_review skill's two-axis (Standards + Spec) process.",
   skills = { "core", "code_review" },
   -- Intent, not a vendor: the user's catalog binds `critic` to a model.
-  -- Unbound, this falls through to the default and behaves as it always did.
+  -- Unbound, it runs on the default the user bound, or on the session's model.
   role = "critic",
 }

@@ -511,7 +511,7 @@ works for someone with five providers and someone on one local model, which is
 what makes a shared spec worth having. A binding may be an ordered fallback
 chain. Precedence, most specific first: **this call** (`spawn{model=}`,
 `opts.model`) → **this agent** (spec's explicit model) → **its role** → **the
-default**. An explicit model id works at every level, so roles are sugar, never
+default** the user bound, or the session's model. An explicit model id works at every level, so roles are sugar, never
 a cage.
 
 **One behaviour change worth knowing:** naming a *catalogued* model

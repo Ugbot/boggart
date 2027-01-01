@@ -133,7 +133,8 @@ do
      "the /cost and /doctor line: " .. tostring(R.compaction_line(s)))
 
   -- the seeded binding: shipped in the catalog, and held to the endpoint rule
-  local seeded = R._seeded_utility()
+  local seeded = require("json").decode(boggart.embedded(catalog.SEED)).roles.utility
+  seeded = type(seeded) == "table" and seeded[1] or seeded
   ck(type(seeded) == "string" and seeded ~= "", "the catalog seeds a utility role")
   if seeded then
     catalog.bind_role("utility", seeded)

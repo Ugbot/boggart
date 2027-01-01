@@ -52,9 +52,24 @@ eq(#route.resolve_chain("role:utility"), 1, "a single binding is a one-entry cha
 -- ---- an unbound role must not fail ----------------------------------------
 -- The portability property: an agent asking for a role this machine has never
 -- heard of still runs, on the default.
+ok(C.role_is_seeded("default"), "a new catalog's default is the seed's")
+local was = bog.session
+bog.session = { model = "glm-5.3" }
 local unbound = route.resolve("role:nobody-bound-this")
-eq(unbound.model, "claude-opus-5-5", "an unbound role falls through to the default")
+eq(unbound.model, "glm-5.3", "an unbound role goes where the session goes, not where the seed guesses")
+eq(unbound.url, route.resolve("glm-5.3").url, "with that model's endpoint")
 eq(unbound.role, "nobody-bound-this", "while recording what was asked for")
+eq(route.current().role, nil, "and only there")
+bog.session = { model = "glm-5.3", route = { model = "here", url = "http://127.0.0.1:9", wire = "anthropic" } }
+eq(route.resolve("role:nobody-bound-this").url, "http://127.0.0.1:9", "a session's own route counts")
+bog.session = { model = "role:nobody-bound-this" }
+eq(route.resolve("role:nobody-bound-this").model, "claude-opus-5-5", "a session on an unbound role is on the default")
+C.bind_role("default", "grok-4.6")
+bog.session = { model = "glm-5.3" }
+ok(not C.role_is_seeded("default"), "a default the user bound is not the seed's")
+eq(route.resolve("role:nobody-bound-this").model, "grok-4.6", "and an unbound role takes it")
+C.bind_role("default", "claude-opus-5-5")
+bog.session = was
 
 -- ---- the precedence chain -------------------------------------------------
 -- call > agent spec's model > agent spec's role > whatever the parent is on.

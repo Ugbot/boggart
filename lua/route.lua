@@ -154,13 +154,19 @@ function M.resolve_chain(spec)
     -- an unbound role falls through to the default rather than failing: an
     -- agent asking for "critic" on a machine that has never heard of one
     -- should still run.
-    local dflt = require("catalog").role("default")
-    if dflt then
-      local out = M.resolve_chain(dflt)
-      for _, r in ipairs(out) do r.role = role_name end
-      return out
+    -- The default is the one the user bound. What every catalog is seeded with
+    -- is a guess, and the model the session is on is a choice: following the
+    -- guess sent a reviewer to a vendor its machine has no key for.
+    local catalog = require "catalog"
+    local dflt = catalog.role("default")
+    if not dflt or catalog.role_is_seeded("default") then
+      local own = bog.session and (bog.session.route or bog.session.model)
+      local a_role = type(own) == "string" and (own:match("^role:") or own:match("^@"))
+      if own and own ~= "" and not a_role then dflt = own end
     end
-    return { cur }
+    local out = dflt and M.resolve_chain(dflt) or { cur }
+    for _, r in ipairs(out) do r.role = role_name end
+    return out
   end
 
   -- a preset: the user's own snapshot of an endpoint
@@ -353,16 +359,6 @@ end
 -- surprise, and a 401 without a key), and a session behind ANTHROPIC_BASE_URL
 -- would send a claude-haiku id to a server that has never heard of it. A
 -- binding the user made is honoured wherever it points.
-local function seeded_utility()
-  local ok, text = pcall(function() return boggart.embedded(require("catalog").SEED) end)
-  if not ok or type(text) ~= "string" then return nil end
-  local okj, seed = pcall(require("json").decode, text)
-  local spec = okj and type(seed) == "table" and type(seed.roles) == "table" and seed.roles.utility
-  if type(spec) == "table" then spec = spec[1] end
-  return type(spec) == "string" and spec or nil
-end
-M._seeded_utility = seeded_utility
-
 local function endpoint_key(r)
   local url = r.url or "https://api.anthropic.com"
   local host = tostring(url):lower():match("^%a[%w+.-]*://([^/]+)") or tostring(url)
@@ -382,7 +378,7 @@ function M.utility_for(own)
   own = own or M.current()
   local role = require("catalog").role("utility")
   if role and #role == 1 and M.UTILITY_OFF[role[1]] then return nil end
-  local seeded = role and #role == 1 and role[1] == seeded_utility()
+  local seeded = role and require("catalog").role_is_seeded("utility")
   if role and not seeded then return M.resolve(role), "utility role" end
   local a = M.alias("cheap") or M.alias("fast")
   if a then return a, "cheap preset" end

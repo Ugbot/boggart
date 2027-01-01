@@ -517,7 +517,7 @@ function M.new_agent(p)
   -- is on this machine. The same definition then works for someone with five
   -- providers and someone running one local model, which is the property that
   -- makes a shared spec worth having. An unbound role falls through to
-  -- `default` rather than failing (see route.resolve_chain).
+  -- the user's `default`, or to 5, rather than failing (route.resolve_chain).
   --
   -- A fork (spawn{ fork = true }) puts the parent's own route at 4: it is on
   -- whatever its parent is on, which is not necessarily the root session.

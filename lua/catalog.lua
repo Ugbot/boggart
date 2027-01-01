@@ -348,6 +348,20 @@ end
 -- Cheap (dozens of rows) and idempotent, so boot runs it every time.
 M.PRIOR_SEED_ROLES = { default = { ["claude-opus-5"] = true } }
 
+-- Is this role still bound to what the seed bound it to? That is a guess, and a
+-- caller with a choice of the user's to go by takes the choice.
+function M.role_is_seeded(name)
+  local cur = M.role(name)
+  if not cur or #cur ~= 1 then return false end
+  local prior = M.PRIOR_SEED_ROLES[name]
+  if prior and prior[cur[1]] then return true end
+  local okt, text = pcall(function() return boggart.embedded(M.SEED) end)
+  local okj, seed = pcall(json.decode, okt and text or "")
+  local spec = okj and type(seed) == "table" and type(seed.roles) == "table" and seed.roles[name]
+  if type(spec) == "table" then spec = spec[1] end
+  return spec == cur[1]
+end
+
 function M.merge_seed(text)
   if not bog.db then return false end
   text = text or boggart.embedded(M.SEED)
