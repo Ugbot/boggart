@@ -3377,6 +3377,7 @@ local function routes(C)
     -- a person's refresh is a gh call like the poll's (BMUX-276): inside the
     -- TTL of the last read it answers from that, and it counts in the budget
     local last = poller and poller:fresh(row.id)
+    if last and P().unlinked(row, last.url) then last = nil end
     if not last and poller and not op_of[row.id] and not poller:take() then
       return op_err("rate_limited", "too many pull request reads in the last minute; try again shortly")
     end
@@ -3384,6 +3385,9 @@ local function routes(C)
       if last then on_done({ pr = pr_out(last), cached = true }); return { pending = true } end
       return require("threadlife").async(function() return P().status(row) end, function(st, c, w)
         if not st then return on_done(nil, c, w) end
+        if P().unlinked(TS().get(row.id), st.url) then       -- while gh was reading it
+          return on_done(nil, "not_found", "pull request #" .. tostring(st.number) .. " was unlinked from this thread")
+        end
         apply_status(row.id, st)
         if poller then poller:observe(row.id, st) end
         on_done({ pr = pr_out(st) })

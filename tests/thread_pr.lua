@@ -221,6 +221,18 @@ F.finish(xpcall(function()
     spawn = function(work, done) later = done end })
   q6:tick(); q6:wake("t_w"); later(st)
   eq(q6:tick(), 1, "a push during a read: read again on the next tick")
+  -- a PR unlinked while it is being read: that read's answer is dropped, so no
+  -- refresh answers from it and a PR opened on the branch later is still found
+  local merged = {}
+  for k, v in pairs(st) do merged[k] = v end
+  merged.state = "merged"
+  local told = 0
+  local q8 = P.Poller.new({ list = function() return { { id = "t_u" } } end, now = function() return now end,
+    spawn = function(work, done) later = done end, on_status = function() told = told + 1 end })
+  q8:tick(); q8:forget("t_u"); later(merged)
+  eq(q8:fresh("t_u"), nil, "unlinked during a read: a refresh does not answer from that read")
+  eq(told, 0, "and nobody is told of it")
+  eq(q8:tick(), 1, "and the branch is looked up again")
 
   -- ---- failing checks -> the agent ---------------------------------------------------------
   view()
@@ -511,6 +523,48 @@ F.finish(xpcall(function()
       eq(sp:fresh(A.id), nil, name .. ": a refresh reads again")
     end
   end
+  -- ---- a PR unlinked while a refresh reads it, or just after one did ---------------------
+  local function call(method, path)
+    for _, r in ipairs(require("control").routes) do
+      local cap = r.method == method and path:match(r.pattern)
+      if cap then
+        local code, body = r.fn({ method = method, path = path, body = "{}", authenticated = true }, path:match(r.pattern))
+        return code, json.decode(body)
+      end
+    end
+  end
+  local life = require("threadlife")
+  local real_async, answer = life.async, nil
+  life.async = function(_, on_done) answer = on_done; return { pending = true } end
+  local url = "https://github.com/o/r/pull/77"
+  local read77 = {}
+  for k, v in pairs(st) do read77[k] = v end
+  read77.number, read77.url, read77.state = 77, url, "open"
+  local function link77()
+    local m = ts.get(A.id).meta
+    m.prs, m.prs_unlinked = { { number = 77, url = url, state = "open" } }, nil
+    ts.set(A.id, { meta = m })
+  end
+  local function refresh()
+    local code, b = call("POST", "/threads/" .. A.id .. "/pr/refresh")
+    eq(code, 202, "the refresh is accepted")
+    return b.op and b.op.id
+  end
+  local function op_of(id) return select(2, call("GET", "/threads/" .. A.id .. "/ops/" .. tostring(id))).op or {} end
+  link77(); sp:forget(A.id)
+  local id = refresh()
+  assert(P.unlink(A.id, { number = 77 })); sp:forget(A.id)
+  answer(read77)
+  eq(op_of(id).code, "not_found", "unlinked while a refresh reads it: the refresh does not report it")
+  eq(sp:fresh(A.id), nil, "nor does the next one")
+  link77(); sp:observe(A.id, read77)
+  eq((op_of(refresh()).result or {}).cached, true, "a linked PR read just now is answered from that read")
+  assert(P.unlink(A.id, { number = 77 }))
+  answer = nil
+  refresh()
+  ok(answer ~= nil, "unlinked since that read: the refresh asks gh")
+  if answer then answer(nil, "not_found", "none") end
+  life.async = real_async
   api.stop()
   uv.os_unsetenv("BOGGART_PR_POLL_TICK_S")
 

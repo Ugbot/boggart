@@ -768,7 +768,10 @@ function Poller:tick()
       self.o.spawn(function()
         if lookup then return M.lookup(row, function() return self:take() end) end
         return M.status(row)
-      end, function(st, code, why) self:done(id, st, code, why, lookup) end)
+      end, function(st, code, why)
+        -- forgotten meanwhile: that answer is about the PR that was unlinked
+        if self.w[id] == e then self:done(id, st, code, why, lookup) end
+      end)
     end
   end
   return started
