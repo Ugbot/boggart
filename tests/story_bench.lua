@@ -83,6 +83,31 @@ ok(sm.q("SELECT COUNT(*) AS n FROM st_entity WHERE book = ?", { bench.SCRATCH })
 ok(sm.q("SELECT COUNT(*) AS n FROM st_proposal WHERE book = ?", { bench.SCRATCH })[1].n == 0, "with its proposals")
 ok(sm.q("SELECT COUNT(*) AS n FROM st_entity WHERE book <> ?", { bench.SCRATCH })[1].n == mine, "the real book is untouched")
 
+-- ---- canon: the canon check on labelled passages ------------------------------------------------------------
+local asked = 0
+local function reader_of(answer)
+  return function(user, system)
+    asked = asked + 1
+    ok(system == require("story.extract").CHECK_SYSTEM, "canon: the checker's own instructions")
+    for _, c in ipairs(bench.CANON) do if user:find(c.text, 1, true) then return answer(c, user), "end_turn" end end
+  end
+end
+local function quote(c) return '"' .. c.text:match("^[^%.]+") .. '"' end
+local cr = assert(bench.run_canon(reader_of(function(c, user)
+  ok(not c.breaks or user:find("\n" .. c.breaks .. " (", 1, true), "canon: the fact " .. tostring(c.breaks) .. " is put to the model")
+  return c.breaks and ("CONTRADICTS " .. c.breaks .. ": " .. quote(c)) or "NO"
+end)))
+ok(asked == #bench.CANON and cr.total == #bench.CANON_FACTS and cr.clean == cr.total, "canon: a call a passage, half of them clean")
+ok(cr.found == cr.total and cr.false_alarms == 0 and cr.unread == 0, "canon: a right reader scores full marks")
+has(bench.report_canon(cr, "x"), "found 12 of 12 contradictions, 0 false alarms", "canon: the report")
+local eager = assert(bench.run_canon(reader_of(function(c, user)
+  return "CONTRADICTS " .. (user:match("\n(F%d+) %(") or "F1") .. ": " .. quote(c)
+end)))
+ok(eager.false_alarms >= eager.clean and eager.found < eager.total, "canon: one that always objects does not")
+local dumb = assert(bench.run_canon(reader_of(function() return "" end)))
+ok(dumb.found == 0 and dumb.unread == #bench.CANON, "canon: an empty answer is not a pass")
+ok(sm.q("SELECT COUNT(*) AS n FROM st_fact WHERE book = ?", { bench.SCRATCH })[1].n == 0, "canon: the scratch book is cleaned up")
+
 -- ---- slop and degradation over the book's chapters -------------------------------------------------------
 local clean = "Vera crossed the yard and counted the crates. The guard looked at the list and nodded. "
   .. "She took the stairs two at a time, past the kitchens, and found Moth asleep on the ledger.\n"

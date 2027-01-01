@@ -723,6 +723,9 @@ design honest:
 - **FlawedFictions-style injected contradictions** in a fixture book measure
   detector recall (`suite=detect`), and the same slips written as prose and
   read back by extraction measure the write-back path (`suite=prose`).
+- **The canon check of new prose** (`lua/story/canoncheck.lua`) on fixed
+  passages, half of which break exactly one fact (`suite=canon [model=]`, a
+  call a passage, only when asked): what it finds and what it wrongly stops.
 - **A judged quality score** on a fixed rubric (`suite=judge`, a model call
   per text, only when asked) sits beside the deterministic numbers.
 - **EQ-Bench-style slop and chapter-over-chapter degradation** compare

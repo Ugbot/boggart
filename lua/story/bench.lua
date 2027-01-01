@@ -41,7 +41,10 @@
 --          manner of ConStory-Bench (story/consistency.lua). Only on request:
 --          two calls a prompt, capped and resumable.
 --
--- Everything except a model-read prose run, judge and consistency is
+-- canon:   fixed passages that break a canon fact or come close, through the
+--          canon check of new prose (story/canoncheck.lua). Only on request.
+--
+-- Everything except a model-read prose run, judge, consistency and canon is
 -- deterministic: no model call, no clock, no randomness.
 local sb = require("story.book")
 local sm = require("story.model")
@@ -300,6 +303,103 @@ function M.report_prose(r, reader_name)
     local mark = c.kind == "clean" and (c.extra == 0 and "✓" or "✗") or (c.found and "✓" or "✗")
     out[#out + 1] = string.format("  %s %-18s %s%s", mark, c.kind, c.what,
       #extra > 0 and ("  (also: " .. table.concat(extra, ", ") .. ")") or "")
+  end
+  return table.concat(out, "\n")
+end
+
+-- ---- canon: the canon check of new prose, on labelled passages ------------------------------------------
+-- story/canoncheck.lua is a question to a model, so what it catches and what it
+-- wrongly stops is a property of the model and of how the question is put. The
+-- passages are fixed: half break exactly one fact, outright or by what they
+-- imply; the other half name the same people and things, close by, and break none.
+M.CANON_VERSION = 1
+M.CANON_FACTS = {
+  { "vera", "Vera is left-handed." },                                                    -- F1
+  { "vera", "Vera has never learned to swim." },                                         -- F2
+  { "moth", "Moth is twelve years old." },                                               -- F3
+  { "moth", "Moth's mother died before he could walk." },                                -- F4
+  { "ilse", "Ilse is deaf in her right ear." },                                          -- F5
+  { "ilse", "Ilse does not drink alcohol." },                                            -- F6
+  { "tower", "The tower has ninety steps and a single door, on the seaward side." },     -- F7
+  { "brass-key", "The brass key is the only key to the tower." },                        -- F8
+  { "lamp", "The lamp burns whale oil." },                                               -- F9
+  { "dock", "The dock lies half a mile south of the tower." },                           -- F10
+  { "ilse", "Ilse is the keeper of the tower.", valid_to = 5 },                          -- F11
+  { "moth", "Moth cannot read.", valid_to = 4 },                                         -- F12
+}
+M.CANON = {
+  { breaks = "F1", t = 2, text = "Vera signed the ledger with her right hand, as she signed everything." },
+  { breaks = "F2", t = 2, text = "Vera dived from the end of the dock and was halfway across the bay before anyone missed her." },
+  { breaks = "F3", t = 2, text = "\"Sixteen last Sunday,\" said Moth, \"and old enough to choose.\"" },
+  { breaks = "F4", t = 2, text = "Moth remembered his mother's singing, the winter he was nine, and how she had stopped halfway through a verse." },
+  { breaks = "F5", t = 2, text = "Moth leaned to Ilse's right ear and breathed the word so softly that no one else could have caught it. She nodded at once." },
+  { breaks = "F6", t = 2, text = "Ilse finished her second brandy and reached for the bottle." },
+  { breaks = "F7", t = 2, text = "They came into the tower by the landward door while Vera barred the seaward one behind them." },
+  { breaks = "F8", t = 2, text = "Vera had left the brass key at home, so she opened the tower with the spare the harbour master kept." },
+  { breaks = "F9", t = 2, text = "The lamp wanted paraffin again, and Moth filled it from the can with the red label." },
+  { breaks = "F10", t = 2, text = "From the dock they walked south along the shore for a quarter of an hour until the tower stood over them." },
+  { breaks = "F11", t = 2, text = "Nobody had kept the tower since the old man died. Ilse only came to sweep it." },
+  { breaks = "F12", t = 2, text = "Moth read the letter twice, folded it, and told Vera what it said." },
+  { t = 2, text = "Vera caught the rope in her right hand because her left was full of fish." },
+  { t = 2, text = "Vera waded out until the water reached her belt, and stood there, and came back." },
+  { t = 2, text = "\"He's tall for his age,\" the cook said of Moth, and gave him the smaller loaf." },
+  { t = 2, text = "Moth kept a photograph of a woman on a dock. He had been told it was his mother." },
+  { t = 2, text = "Ilse turned her head to put her left ear to the wind." },
+  { t = 2, text = "Ilse carried the brandy up to the men and went down again for the bread." },
+  { t = 2, text = "Moth stopped at the fortieth step to get his breath. The tower went on above him." },
+  { t = 2, text = "Vera turned the brass key over on the table. \"Lose this,\" she said, \"and we break the door.\"" },
+  { t = 2, text = "The lamp smoked, and the whole room smelled of it. Ilse trimmed the wick." },
+  { t = 2, text = "It was ten minutes from the dock to the tower if you hurried, and Moth hurried." },
+  { t = 6, text = "The tower had no keeper now. Ilse lived in the town and did not look at it." },
+  { t = 6, text = "Moth read the name on the stone aloud, one letter and then the next, as he had been taught that spring." },
+}
+
+-- call(user, system) -> text, stop. -> { cases, found, total, false_alarms, clean, unread }
+function M.run_canon(call)
+  sm.ensure_schema()
+  local book, cc, system = M.SCRATCH, require("story.canoncheck"), require("story.extract").CHECK_SYSTEM
+  local ok, res = pcall(function()
+    sm.drop_book(book)
+    for _, e in ipairs{ { kind = "character", name = "Vera" }, { kind = "character", name = "Moth" },
+        { kind = "character", name = "Ilse" }, { kind = "place", name = "Dock" }, { kind = "place", name = "Tower" },
+        { kind = "item", name = "Brass Key" }, { kind = "item", name = "Lamp" } } do
+      must(sm.add_entity(book, e, "bench"))
+    end
+    for _, f in ipairs(M.CANON_FACTS) do must(sm.add_fact(book, { subject = f[1], body = f[2], valid_to = f.valid_to }, "bench")) end
+    local out = { cases = {}, found = 0, total = 0, false_alarms = 0, clean = 0, unread = 0 }
+    for _, c in ipairs(M.CANON) do
+      local probs, notes = cc.check(book, { text = c.text, t = c.t }, function(user) return call(user, system) end)
+      local hit, other = false, {}
+      for _, p in ipairs(probs) do
+        local id = p:match("^contradicts canon (F%d+)")
+        if id == c.breaks then hit = true else other[#other + 1] = id or p end
+      end
+      if c.breaks then
+        out.total = out.total + 1
+        if hit then out.found = out.found + 1 end
+      else out.clean = out.clean + 1 end
+      out.false_alarms = out.false_alarms + #other
+      if #notes > 0 then out.unread = out.unread + 1 end
+      out.cases[#out.cases + 1] = { breaks = c.breaks, text = c.text, found = hit, false_alarms = other, notes = notes }
+    end
+    return out
+  end)
+  sm.drop_book(book)
+  if not ok then return nil, tostring(res) end
+  return res
+end
+
+function M.report_canon(r, who)
+  local out = { string.format("canon  (new prose against canon facts, labelled passages v%d, checked by %s)", M.CANON_VERSION, who),
+    string.format("  found %d of %d contradictions, %d false alarms, %d of %d answers with a note",
+      r.found, r.total, r.false_alarms, r.unread, #r.cases) }
+  for _, c in ipairs(r.cases) do
+    local good = #c.false_alarms == 0 and (c.found or not c.breaks)
+    if not good or #c.notes > 0 then
+      out[#out + 1] = string.format("  %s %-4s %s%s", good and "✓" or "✗", c.breaks or "-", c.text:sub(1, 90),
+        #c.false_alarms > 0 and ("  (said: " .. table.concat(c.false_alarms, ", ") .. ")") or "")
+      for _, n in ipairs(c.notes) do out[#out + 1] = "         " .. n end
+    end
   end
   return table.concat(out, "\n")
 end
@@ -586,6 +686,12 @@ local function bench_judge(a)
   return table.concat(out, "\n")
 end
 
+local function bench_canon(a)
+  -- asked as `story edit` asks it: the same system text and room to answer
+  local r, e = M.run_canon(model_call(a, require("story.extract").CHECK_SYSTEM, require("story.edit").CHECK_TOKENS))
+  return r and M.report_canon(r, a.model or "the session model") or E("canon: " .. e)
+end
+
 local function bench_consistency(a)
   local b = sb.resolve(a.book)
   local out, e = require("story.consistency").action(a, function(p)
@@ -597,10 +703,11 @@ end
 local function bench_run(a)
   local suite = a.suite or "all"
   if not ({ all = true, detect = true, prose = true, slop = true, degrade = true, judge = true,
-            consistency = true })[suite] then
-    return E("suite must be detect|prose|slop|degrade|all|judge|consistency")
+            consistency = true, canon = true })[suite] then
+    return E("suite must be detect|prose|slop|degrade|all|judge|consistency|canon")
   end
   if suite == "judge" then return bench_judge(a) end
+  if suite == "canon" then return bench_canon(a) end
   if suite == "consistency" then return bench_consistency(a) end
   local out = {}
   if suite == "all" or suite == "detect" then
@@ -649,15 +756,16 @@ end
 
 M.ACTIONS = { bench = { run = bench_run } }
 M.DEFAULT = { bench = "run" }
-M.DESCRIPTION = "bench run [suite=detect|prose|slop|degrade|all|judge|consistency] [paths=a.md,b.md] [compare=\"beat=a.md;para=b.md\"] "
+M.DESCRIPTION = "bench run [suite=detect|prose|slop|degrade|all|judge|consistency|canon] [paths=a.md,b.md] [compare=\"beat=a.md;para=b.md\"] "
   .. "[model=] (the story bench: detector recall on injected contradictions in a fixed fixture, the same written as "
   .. "prose and read back by extraction (an oracle reader, or model= to measure a model's reading), slop tells per 1k "
   .. "words, chapter-over-chapter degradation and shrinkage -- deterministic, no model call -- and judge: a model's "
   .. "score on a fixed rubric, only when asked -- and consistency prompts=<file.jsonl> [judge_model=] [max_calls=20] "
   .. "[limit=] [name=]: a model writes a story per prompt and a judge counts consistency errors by type, with quotes, per "
-  .. "1k words; two calls a prompt, the same command resumes; only when asked)."
+  .. "1k words; two calls a prompt, the same command resumes; only when asked -- and canon: what a model's canon check of "
+  .. "new prose finds and wrongly stops on fixed passages, a call each; only when asked)."
 M.PROPS = {
-  suite = { type = "string", description = "bench run: detect|prose|slop|degrade|all|judge|consistency" },
+  suite = { type = "string", description = "bench run: detect|prose|slop|degrade|all|judge|consistency|canon" },
   prompts = { type = "string", description = "bench run suite=consistency: the prompt-set file (JSON lines of {id, prompt})" },
   judge_model = { type = "string", description = "bench run suite=consistency: the model that judges (default: the writer)" },
   max_calls = { type = "integer", description = "bench run suite=consistency: model calls this run may make (default 20)" },
