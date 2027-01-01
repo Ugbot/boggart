@@ -3682,6 +3682,11 @@ endforeach()
 if(TEST thread_lifehard)
   set_tests_properties(thread_lifehard PROPERTIES TIMEOUT 600)
 endif()
+# It slows every git call on purpose: 94 s on a loaded Mac, and past 300 s in a
+# translated x86-64 container beside other work.
+if(TEST thread_offloop)
+  set_tests_properties(thread_offloop PROPERTIES TIMEOUT 900)
+endif()
 # A TMPDIR per test, /tmp/bt-<build>/<test>: short enough for a Unix socket
 # however long the one ctest was started with, and removed with everything in it
 # by the leftovers test (tests/leftovers.lua) after the last test of a run.

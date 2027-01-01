@@ -94,8 +94,28 @@ ctest --test-dir build -V -R '^(jail_linux|exec_jail|exec_jail_cwd|coordinator_s
 must show no `skipped` and no `applied no sandbox here`. A build tree in a temp
 directory is skipped as well: the jail leaves those writable.
 
+### x86-64 from an ARM machine
+
+`docker build --platform linux/amd64` and `docker run --platform linux/amd64`
+give an x86-64 container on an ARM machine, and the recipe above works in it.
+Its programs are translated, and they run on the ARM kernel. Apple's translator
+offers no Landlock, so every jail suite skips there and the x86-64 half of
+`src/ljail.c` is not tested.
+
+```sh
+scripts/qualify/x86-vm.sh /tmp/x86-vm
+```
+
+builds `HEAD` in such a container, then boots Debian's x86-64 kernel with the
+result under QEMU and runs the suites that need a sandbox. A second argument is
+a `ctest -R` pattern for other suites. It is emulation all the way down: it
+shows that the code is right on that kernel, not how fast it is.
+
 ## Records
 
+- [2027-01-01, Linux x86-64 container on an ARM machine](2027-01-01-linux-7-0-14-linuxkit-6284a57f1a.md):
+  fail, two suites: one real fault and one time limit, both fixed since. Translated
+  code and a virtual display; the sandbox suites ran on an x86-64 kernel in QEMU.
 - [2026-12-30, Linux arm64 container](2026-12-30-linux-7-0-14-linuxkit-869b3ff932.md):
   partial, no failures. Virtual display, not a physical host.
 - [2026-12-24, Linux arm64 container](2026-12-24-linux-7-0-14-linuxkit-44df2f7970.md):
