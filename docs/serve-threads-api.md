@@ -844,7 +844,11 @@ turn's text. The steps:
    an agent with the findings, on top of its own commit.
 3. Accepted work is merged on the goal's branch, a thread of its own under the
    goal, so its diff, push and pull request routes are the usual ones. A task
-   that conflicts with one merged before it is done again on top of that one.
+   that conflicts with one merged before goes to an agent again, in a worktree
+   that has the merged work with the task's own on top, and conflict markers
+   where the two meet. Work that stops merging while it waits for its review goes
+   back the same way first, and so does an answer that leaves markers in. With a
+   git older than 2.38 the task is done again on top of the merged work.
 4. Once every task is merged, `verify` runs in that tree, admitted as a `bash`
    call. Without one, the project's own test command is used. The goal is `met`
    when it passes. The thread's own branch never moves: taking the work from the
@@ -859,8 +863,8 @@ code has to pass before the work counts as done
 ([skills.md](skills.md)).
 
 `GET /goals/:id` then has `tasks` (each with `state`, `attempt`, `thread`,
-`branch`, `commit`, `why`, `integrated` and `review: {verdict, summary, findings,
-commit}`) and `integration` (`thread`, `branch`, `commit` and `verify: {command,
+`branch`, `commit`, `why`, `integrated`, `clash`, the files that had conflict
+markers, and `review: {verdict, summary, findings, commit}`) and `integration` (`thread`, `branch`, `commit` and `verify: {command,
 ok, code, output, commit, at, seconds}`, the output cut to its last 4,000
 bytes). A task's state is `pending`, `running`, `reviewing`, `accepted`,
 `rejected`, `failed`, `conflict`, `unreviewed`, `stopped` or, when its goal was

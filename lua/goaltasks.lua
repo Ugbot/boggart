@@ -28,7 +28,9 @@
 --   tasks        { name, task, after = {names}, skills = {names}, model, backend, machine,
 --                  state, attempt, limit, thread, branch, start, base, commit,
 --                  why, note, unsure, review = {verdict, summary, findings, commit,
---                  thread}, integrated }
+--                  thread}, integrated,
+--                  carry = the commit of an attempt that did not merge, which the
+--                  next one goes on with, clash = {paths} it did not merge in }
 --   integration  { thread, branch, cwd, commit, verify = {command, ok, code,
 --                  output, commit, at, seconds} }
 --
@@ -85,6 +87,12 @@ local function K() return require("threadkids") end
 local function clean(s, max) return require("threadsource").clean(s, max) end
 local function line(s, max) return (clean(s, max):gsub("%s*\n%s*", " ")) end
 local function sleep(s) require("proc").sleep(s) end
+
+local function bullets(list)
+  local out = {}
+  for _, f in ipairs(list or {}) do out[#out + 1] = "- " .. f end
+  return table.concat(out, "\n")
+end
 
 -- git(dir, args) -> output | nil, why. A child process with a deadline; every
 -- caller is an actor, so the loop goes on while git runs.
@@ -344,6 +352,10 @@ local function review_prompt(g, t, stat, diff, tree)
     L[#L + 1] = string.format("Only the first %d of %d bytes are shown.", M.DIFF_MAX, whole_size)
       .. (tree and " Read the files for the rest." or " Do not accept what you could not see.")
   end
+  if t.clash then
+    L[#L + 1] = "It met other tasks' work that was merged first in these files, and its author settled that there. See "
+      .. "that nothing of either side was lost:\n" .. bullets(t.clash)
+  end
   L[#L + 1] = "Accept it when it does the task and breaks nothing it touches. Do not ask for work the task does not ask "
     .. "for: other agents do the other parts, and the merged result is tested as a whole."
   return table.concat(L, "\n")
@@ -375,6 +387,33 @@ local function review(D, g, t, repo)
 end
 
 -- ---- the merged tree -------------------------------------------------------------------
+
+-- meets(repo, ours, theirs) -> tree, paths | nil. What merging two commits
+-- gives, without a checkout: the merged files as a git tree, with conflict
+-- markers where the two meet, and the paths that holds for. nil with a git that
+-- cannot say (before 2.38).
+local function meets(repo, ours, theirs)
+  local out, code = require("ship").run_git(repo,
+    { "-c", "core.quotePath=false", "merge-tree", "--write-tree", "--name-only", "--no-messages", ours, theirs })
+  if not out or code ~= 0 and code ~= 1 then return nil end
+  local tree, paths = nil, {}
+  for l in out:gmatch("[^\n]+") do
+    if tree then paths[#paths + 1] = l else tree = l:match("^%x+$"); if not tree then return nil end end
+  end
+  if not tree or code == 1 and #paths == 0 then return nil end
+  return tree, paths
+end
+
+-- unsettled(repo, t, head) -> the paths of its clash that still have markers.
+local function unsettled(repo, t, head)
+  local args, out, seen = { "-c", "core.quotePath=false", "diff", "--check", t.base, head, "--" }, {}, {}
+  for _, p in ipairs(t.clash) do args[#args + 1] = ":(literal)" .. p end
+  for l in tostring(require("ship").run_git(repo, args) or ""):gmatch("[^\n]+") do
+    local p = l:match("^(.-):%d+: leftover conflict marker")
+    if p and not seen[p] then seen[p] = true; out[#out + 1] = p end
+  end
+  return out
+end
 
 -- The goal's own branch, in a managed worktree of its own: a thread like any
 -- other, so it is read, pushed and turned into a pull request as one.
@@ -413,7 +452,7 @@ local function merge(D, t)
       approve = true, confirmed = true }
     if not report then
       local b = partial and partial.branches and partial.branches[1]
-      if b and b.state == "conflict" then return nil, "it does not merge with the work already in", b.conflicts end
+      if b and b.state == "conflict" then return nil, "it does not merge", b.conflicts end
       return nil, tostring(iwhy or code)
     end
     if report.branches[1].sha ~= t.commit then return nil, "its branch moved while it was merged" end
@@ -447,10 +486,13 @@ end
 
 -- ---- one task ----------------------------------------------------------------------------
 
-local function bullets(list)
-  local out = {}
-  for _, f in ipairs(list or {}) do out[#out + 1] = "- " .. f end
-  return table.concat(out, "\n")
+-- For an attempt whose files are an earlier one's, merged with what is in.
+local function settle_note(paths)
+  return "This task is already done. Your working directory has that work, on top of other tasks' work that was merged "
+    .. "first, as changes that are not committed yet (`git diff HEAD`). Do not do it again. "
+    .. (#paths > 0 and "The two meet in these files, which have conflict markers in them:\n" .. bullets(paths)
+      .. "\nKeep what both sides did, take every marker out, and see that the project's checks pass."
+      or "See that the project's checks pass, and mend what does not.")
 end
 
 -- lane(D, name): the task from where it stands to merged, or to a state that
@@ -468,6 +510,16 @@ local function lane(D, name)
       set(id, name, fields)
       return fields.state == "pending"
     end
+    -- clashed(t, ig, paths): its change does not merge with what is in. The
+    -- note is for an attempt that cannot have the merge laid out for it.
+    local function clashed(x, ig, paths)
+      return again("conflict", "it does not merge with the work already in" .. (#paths > 0 and ": " or "") .. table.concat(paths, ", "),
+        { start = ig.commit, base = ig.commit, carry = x.commit, limit = ig.commit ~= x.base and x.limit + 1 or nil,
+          note = "This task was done before, on branch " .. x.branch .. " (commit " .. x.commit:sub(1, 12)
+            .. "), but it does not merge with work that went in first. Your branch starts from the merged work. Do the task "
+            .. "again on top of it; `git show " .. x.commit:sub(1, 12) .. "` has the earlier change. Conflicts:\n"
+            .. bullets(paths) })
+    end
     if t.state == "pending" then
       -- from what is merged by now, unless an earlier attempt is gone on with
       local start, base, ig = t.start, t.base, g.split.integration
@@ -475,12 +527,18 @@ local function lane(D, name)
         start = ig and ig.commit or start or g.split.base
         base = start
       end
+      -- what an earlier attempt did and could not merge is laid out for this
+      -- one, here where its repository is
+      local tree, paths
+      if t.carry and start == base and not t.machine then tree, paths = meets(row.repo, start, t.carry) end
       t = set(id, name, { state = "running", attempt = t.attempt + 1, start = start, base = base,
-        thread = false, branch = false, commit = false, review = false, why = false })
+        thread = false, branch = false, commit = false, review = false, why = false,
+        clash = tree and #paths > 0 and paths or start ~= base and t.clash or false,
+        note = tree and settle_note(paths) or nil })
       local c, rec, krow = agent(D, { task = work_prompt(g, t), deadline_s = M.WORK_S, worktree = true, model = t.model,
           skills = t.skills, backend = t.backend, placement = t.machine and { machine = t.machine } or nil,
           name = name .. (t.attempt > 1 and " (" .. t.attempt .. ")" or "") },
-        { base = start }, function(r) set(id, name, { thread = r.thread, branch = r.branch }) end)
+        { base = start, tree = tree }, function(r) set(id, name, { thread = r.thread, branch = r.branch }) end)
       local branch = c and (c.branch or krow and krow.managed and krow.branch) or nil
       local head = branch and sha(row.repo, "refs/heads/" .. branch) or nil
       if not c then
@@ -498,9 +556,25 @@ local function lane(D, name)
         if not again("failed", "its branch no longer contains the commit it started from",
             { note = "An earlier attempt rewrote the history of its branch. Only add commits." }) then return end
       else
-        set(id, name, { state = "reviewing", branch = branch, commit = head })
+        local left = t.clash and unsettled(row.repo, t, head) or {}
+        if #left == 0 then
+          set(id, name, { state = "reviewing", branch = branch, commit = head })
+        elseif not again("conflict", "conflict markers are left in " .. table.concat(left, ", "), { start = head,
+            note = "Your branch starts from an earlier attempt at this, which left conflict markers in these files. Settle "
+              .. "them: keep what both sides did, and take every marker out.\n" .. bullets(left) }) then
+          return
+        end
       end
     elseif t.state == "reviewing" then
+      -- work that no longer merges is not worth a review yet
+      local ig = g.split.integration
+      if ig and ig.commit and ig.commit ~= t.base then
+        local tree, paths = meets(row.repo, ig.commit, t.commit)
+        if tree and #paths > 0 then
+          if not clashed(t, ig, paths) then return end
+          goto continue
+        end
+      end
       local r, why = review(D, g, t, row.repo)
       if not r then set(id, name, { state = "unreviewed", why = line(tostring(why), 1000) }); return end
       if r.verdict == "accepted" then
@@ -518,18 +592,11 @@ local function lane(D, name)
         return
       end
       if not conflicts then set(id, name, { state = "failed", why = why }); return end
-      local ig = GS().get(id).split.integration
-      if not again("conflict", why .. ": " .. table.concat(conflicts, ", "), { start = ig.commit, base = ig.commit,
-          limit = ig.commit ~= t.base and t.limit + 1 or nil,
-          note = "This task was done and accepted before, on branch " .. t.branch .. " (commit " .. t.commit:sub(1, 12)
-            .. "), but it does not merge with work that went in first. Your branch starts from the merged work. Do the task "
-            .. "again on top of it; `git show " .. t.commit:sub(1, 12) .. "` has the earlier change. Conflicts:\n"
-            .. bullets(conflicts) }) then
-        return
-      end
+      if not clashed(t, GS().get(id).split.integration, conflicts) then return end
     else
       return
     end
+    ::continue::
   end
 end
 
@@ -729,7 +796,7 @@ local function retry_one(g, t)
   if t.integrated then
     -- in, but the merged tree failed its check: more work on top of it
     local ig, v = g.split.integration, verified(g.split)
-    t.integrated, t.state, t.start, t.base = nil, "pending", ig.commit, ig.commit
+    t.integrated, t.state, t.start, t.base, t.carry = nil, "pending", ig.commit, ig.commit, nil
     t.note = "This task is done and merged, and your branch starts from the merged work. It is open again because "
       .. (v and "the check of the merged tree, `" .. line(v.command, 200) .. "`, failed. The end of its output:\n" .. v.output
         or "a person asked for it.")

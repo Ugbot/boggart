@@ -91,7 +91,8 @@ end
 -- of its own; that needs a parent thread with a repository.
 -- parent_thread (the row it goes under) and base (the commit its tree is cut
 -- from, instead of the parent's HEAD) are for a host that starts children
--- itself (lua/goaltasks.lua); no tool passes them on.
+-- itself (lua/goaltasks.lua); no tool passes them on. So is tree: a git tree
+-- its files are then set to, as changes it finds and its commit takes in.
 function M.prepare(p)
   p = p or {}
   local parent = p.parent_thread or M.parent_thread_for(p.parent_id)
@@ -129,6 +130,13 @@ function M.prepare(p)
     row, why = TS().create_worktree{ repo = prow.repo, title = title, base = head,
       parent_thread = parent, model = p.model, sandbox = meta.sandbox }
     if not row then return nil, "child worktree: " .. tostring(why) end
+    if p.tree then
+      local out, code = require("ship").run_git(row.cwd, { "read-tree", "--reset", "-u", p.tree })
+      if code ~= 0 then
+        pcall(TS().discard, row.id)
+        return nil, "child worktree: git read-tree: " .. tostring(out or code)
+      end
+    end
     local merged = type(row.meta) == "table" and row.meta or {}
     for k, v in pairs(meta) do merged[k] = v end
     row = TS().set(row.id, { state = "running", meta = merged }) or row

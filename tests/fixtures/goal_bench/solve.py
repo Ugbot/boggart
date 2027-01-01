@@ -145,18 +145,27 @@ Tessaro is the cheapest, arrives in time, and what it wants in advance is under 
 """
 
 
-def put(path, text, how="w"):
+def put(path, text):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, how, encoding="utf-8") as f:
+    with open(path, "w", encoding="utf-8") as f:
         f.write(text)
+
+
+def add(path, line):
+    """One more line in a list others add to as well; where a merge met there, both sides stay."""
+    have = []
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            have = [l for l in f.read().split("\n")[:-1] if not l.startswith(("<<<<<<< ", "=======", ">>>>>>> "))]
+    put(path, "\n".join(have + [line] * (line not in have)) + "\n")
 
 
 for arg in sys.argv[1:]:
     name = arg.split(":")[-1]
     if name in MODULES:
         put("kit/%s.py" % name, MODULES[name])
-        put("kit/__init__.py", EXPORTS[name] + "\n", "a")
-        put("CHANGES.md", "- %s: see BRIEF.md\n" % name, "a")
+        add("kit/__init__.py", EXPORTS[name])
+        add("CHANGES.md", "- %s: see BRIEF.md" % name)
     elif name in SHEETS:
         text = "# %s\n\n" % name + "".join("- %s: %s [%s]\n" % f for f in SHEETS[name])
         put("sheets/%s.md" % name, text.replace("Ida Brekke", "Jonas Lie") if arg.startswith("slip:") else text)

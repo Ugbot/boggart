@@ -60,11 +60,13 @@ end
 -- timeline(events, workers, t0, t1) -> numbers. events: { at, task, from, to, why }
 -- in order; tasks: { [name] = {after...} } of every task. An agent is at work
 -- while its task is running or reviewing. The time of an attempt whose work was
--- thrown away (it failed, or did not merge and was done again) is lost; an
--- attempt that a review sent back is continued, so it is not.
+-- thrown away (it failed, or never got in) is lost, and so is the time spent on
+-- work that did not merge, from then until it was accepted again; an attempt
+-- that a review sent back is continued, so it is not.
 local AGENT = { running = true, reviewing = true }
 function M.timeline(events, tasks, workers, t0, t1)
   local state, since, attempt = {}, {}, {}
+  local kept = {}   -- the time of work that did not merge, which the next attempt goes on with
   local r = { agent_s = 0, lost_s = 0, blocked_s = 0, alone_s = 0, conflicts = 0, sent_back = 0, failed = 0, peak = 0 }
   local names = {}
   for name in pairs(tasks) do names[#names + 1] = name; state[name], attempt[name] = "pending", 0 end
@@ -95,7 +97,15 @@ function M.timeline(events, tasks, workers, t0, t1)
       if e.from == "reviewing" and e.to ~= "accepted" and why:find("^review:") then
         r.sent_back = r.sent_back + 1
       elseif e.from == "accepted" or (AGENT[e.from] and e.to ~= "accepted" and e.to ~= "reviewing") then
-        if why:find("does not merge", 1, true) then r.conflicts = r.conflicts + 1 else r.failed = r.failed + 1 end
+        if why:find("does not merge", 1, true) then
+          r.conflicts = r.conflicts + 1
+          if kept[e.task] then r.lost_s = r.lost_s + attempt[e.task] else kept[e.task] = attempt[e.task] end
+        else
+          r.failed = r.failed + 1
+          r.lost_s = r.lost_s + attempt[e.task]
+        end
+        attempt[e.task] = 0
+      elseif e.to == "accepted" and kept[e.task] then
         r.lost_s = r.lost_s + attempt[e.task]
         attempt[e.task] = 0
       end
@@ -106,7 +116,7 @@ function M.timeline(events, tasks, workers, t0, t1)
   -- nor was what never got in of any use
   for _, n in ipairs(names) do
     if AGENT[state[n]] then attempt[n] = attempt[n] + (t1 - (since[n] or t0)) end
-    if state[n] ~= "accepted" then r.lost_s = r.lost_s + attempt[n] end
+    if state[n] ~= "accepted" then r.lost_s = r.lost_s + attempt[n] + (kept[n] or 0) end
   end
   r.wall_s = t1 - t0
   r.useful = r.wall_s > 0 and (r.agent_s - r.lost_s) / r.wall_s or 0

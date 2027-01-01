@@ -442,7 +442,7 @@ defs.spawn = {
       name = type(a.name) == "string" and a.name or nil,
       deadline_s = tonumber(a.deadline_s), budget_usd = tonumber(a.budget_usd),
       budget_usd_unpriced = a.budget_usd_unpriced,
-      parent_thread = host and host.parent_thread, base = host and host.base,
+      parent_thread = host and host.parent_thread, base = host and host.base, tree = host and host.tree,
       workdir = host and host.workdir, workdir_shared = host and host.workdir and true or nil,
       only = host and host.only, perm_base = host and host.perm_base,
     })
@@ -465,6 +465,7 @@ defs.spawn = {
 -- that starts children itself (lua/goaltasks.lua). host:
 --   parent_thread  the thread row the child goes under
 --   base           the commit its worktree is cut from
+--   tree           a git tree its worktree's files are set to (threadkids.prepare)
 --   workdir        the directory it works in when it has no worktree: another's,
 --                  so the tests declared there do not judge this child
 --   only           a set of tool names it is held to

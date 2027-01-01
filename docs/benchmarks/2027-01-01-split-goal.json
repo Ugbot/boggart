@@ -1,0 +1,351 @@
+{
+ "date": "2027-01-01",
+ "model": "deepseek-v4-pro",
+ "machine": "Apple silicon Mac, macOS",
+ "workers": 3,
+ "rounds": 1,
+ "runs": [
+  {
+   "agent_s": 608.4,
+   "alone_s": 608.4,
+   "arm": "serial",
+   "asks": 0,
+   "blocked_s": 3.91,
+   "conflicts": 0,
+   "detail": "4 of 4 tasks merged; `python3 check.py --all` passed",
+   "events": [
+    {
+     "at": 0,
+     "from": "pending",
+     "task": "duration",
+     "to": "running"
+    },
+    {
+     "at": 66.8,
+     "from": "running",
+     "task": "duration",
+     "to": "reviewing"
+    },
+    {
+     "at": 99.6,
+     "from": "reviewing",
+     "task": "duration",
+     "to": "accepted"
+    },
+    {
+     "at": 103.1,
+     "from": "pending",
+     "task": "wildcard",
+     "to": "running"
+    },
+    {
+     "at": 230.2,
+     "from": "running",
+     "task": "wildcard",
+     "to": "reviewing"
+    },
+    {
+     "at": 344.8,
+     "from": "reviewing",
+     "task": "wildcard",
+     "to": "accepted"
+    },
+    {
+     "at": 345.2,
+     "from": "pending",
+     "task": "table",
+     "to": "running"
+    },
+    {
+     "at": 424.2,
+     "from": "running",
+     "task": "table",
+     "to": "reviewing"
+    },
+    {
+     "at": 455.7,
+     "from": "reviewing",
+     "task": "table",
+     "to": "accepted"
+    },
+    {
+     "at": 456.1,
+     "from": "pending",
+     "task": "report",
+     "to": "running"
+    },
+    {
+     "at": 561.8,
+     "from": "running",
+     "task": "report",
+     "to": "reviewing"
+    },
+    {
+     "at": 612.7,
+     "from": "reviewing",
+     "task": "report",
+     "to": "accepted"
+    }
+   ],
+   "failed": 0,
+   "goal": "software",
+   "lost_s": 0,
+   "met": true,
+   "missed": {},
+   "need_person": 0,
+   "of": 69,
+   "peak": 1,
+   "round": 1,
+   "score": 69,
+   "sent_back": 0,
+   "spent": {
+    "cache_read_tokens": 732416,
+    "calls": 68,
+    "input_tokens": 77123,
+    "models": [
+     "deepseek-v4-pro"
+    ],
+    "output_tokens": 71560,
+    "usd": 0.2087
+   },
+   "useful": 0.99,
+   "wall_s": 614.35,
+   "workers": 1
+  },
+  {
+   "agent_s": 855.9,
+   "alone_s": 262.27,
+   "arm": "parallel",
+   "asks": 0,
+   "blocked_s": 298.99,
+   "conflicts": 3,
+   "detail": "4 of 4 tasks merged; `python3 check.py --all` passed",
+   "events": [
+    {
+     "at": 0,
+     "from": "pending",
+     "task": "duration",
+     "to": "running"
+    },
+    {
+     "at": 0,
+     "from": "pending",
+     "task": "wildcard",
+     "to": "running"
+    },
+    {
+     "at": 0,
+     "from": "pending",
+     "task": "table",
+     "to": "running"
+    },
+    {
+     "at": 70.3,
+     "from": "running",
+     "task": "table",
+     "to": "reviewing"
+    },
+    {
+     "at": 87.1,
+     "from": "running",
+     "task": "duration",
+     "to": "reviewing"
+    },
+    {
+     "at": 98.2,
+     "from": "reviewing",
+     "task": "table",
+     "to": "accepted"
+    },
+    {
+     "at": 98.3,
+     "from": "running",
+     "task": "wildcard",
+     "to": "reviewing"
+    },
+    {
+     "at": 141,
+     "from": "reviewing",
+     "task": "duration",
+     "to": "accepted"
+    },
+    {
+     "at": 141.5,
+     "from": "accepted",
+     "task": "duration",
+     "to": "pending",
+     "why": "it does not merge with the work already in: CHANGES.md, kit/__init__.py"
+    },
+    {
+     "at": 141.5,
+     "from": "pending",
+     "task": "duration",
+     "to": "running"
+    },
+    {
+     "at": 180,
+     "from": "reviewing",
+     "task": "wildcard",
+     "to": "accepted"
+    },
+    {
+     "at": 180.4,
+     "from": "accepted",
+     "task": "wildcard",
+     "to": "pending",
+     "why": "it does not merge with the work already in: CHANGES.md, kit/__init__.py"
+    },
+    {
+     "at": 180.4,
+     "from": "pending",
+     "task": "wildcard",
+     "to": "running"
+    },
+    {
+     "at": 194.9,
+     "from": "running",
+     "task": "duration",
+     "to": "reviewing"
+    },
+    {
+     "at": 207,
+     "from": "running",
+     "task": "wildcard",
+     "to": "reviewing"
+    },
+    {
+     "at": 248.6,
+     "from": "reviewing",
+     "task": "duration",
+     "to": "accepted"
+    },
+    {
+     "at": 268.7,
+     "from": "reviewing",
+     "task": "wildcard",
+     "to": "accepted"
+    },
+    {
+     "at": 269.1,
+     "from": "accepted",
+     "task": "wildcard",
+     "to": "pending",
+     "why": "it does not merge with the work already in: kit/__init__.py"
+    },
+    {
+     "at": 269.1,
+     "from": "pending",
+     "task": "wildcard",
+     "to": "running"
+    },
+    {
+     "at": 318.9,
+     "from": "running",
+     "task": "wildcard",
+     "to": "reviewing"
+    },
+    {
+     "at": 397.6,
+     "from": "reviewing",
+     "task": "wildcard",
+     "to": "accepted"
+    },
+    {
+     "at": 397.9,
+     "from": "pending",
+     "task": "report",
+     "to": "running"
+    },
+    {
+     "at": 482.8,
+     "from": "running",
+     "task": "report",
+     "to": "reviewing"
+    },
+    {
+     "at": 510.7,
+     "from": "reviewing",
+     "task": "report",
+     "to": "accepted"
+    }
+   ],
+   "failed": 0,
+   "goal": "software",
+   "lost_s": 323.9,
+   "met": true,
+   "missed": {},
+   "need_person": 0,
+   "of": 69,
+   "peak": 3,
+   "round": 1,
+   "score": 69,
+   "sent_back": 0,
+   "spent": {
+    "cache_read_tokens": 1075456,
+    "calls": 110,
+    "input_tokens": 112440,
+    "models": [
+     "deepseek-v4-pro"
+    ],
+    "output_tokens": 97219,
+    "usd": 0.2904
+   },
+   "useful": 1.04,
+   "wall_s": 511.53,
+   "workers": 3
+  },
+  {
+   "agent_s": 474.62,
+   "alone_s": 474.62,
+   "arm": "whole",
+   "asks": 0,
+   "blocked_s": 0,
+   "conflicts": 0,
+   "detail": "1 of 1 tasks merged; `python3 check.py --all` passed",
+   "events": [
+    {
+     "at": 0,
+     "from": "pending",
+     "task": "all",
+     "to": "running"
+    },
+    {
+     "at": 380.7,
+     "from": "running",
+     "task": "all",
+     "to": "reviewing"
+    },
+    {
+     "at": 474.6,
+     "from": "reviewing",
+     "task": "all",
+     "to": "accepted"
+    }
+   ],
+   "failed": 0,
+   "goal": "software",
+   "lost_s": 0,
+   "met": true,
+   "missed": {},
+   "need_person": 0,
+   "of": 69,
+   "peak": 1,
+   "round": 1,
+   "score": 69,
+   "sent_back": 0,
+   "spent": {
+    "cache_read_tokens": 930944,
+    "calls": 27,
+    "input_tokens": 37555,
+    "models": [
+     "deepseek-v4-pro"
+    ],
+    "output_tokens": 64329,
+    "usd": 0.1726
+   },
+   "useful": 1.0,
+   "wall_s": 475.95,
+   "workers": 1
+  }
+ ]
+}
