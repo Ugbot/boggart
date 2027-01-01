@@ -29,7 +29,8 @@ local M = {}
 
 M.VERSION = 1
 M.MAX_CALLS, M.MAX_TOKENS = 20, 8000
-M.GIVE_UP = 3     -- failed calls in a row: the endpoint is down, stop spending the cap on it
+M.GIVE_UP = 3     -- failed calls in a row (the endpoint is down), or judgements in a row nobody can use:
+                  -- stop spending the cap on it
 
 M.TYPES = {
   { "timeline", "events in an impossible order, durations that do not add up, two places at once" },
@@ -227,7 +228,7 @@ function M.run(o, write, judge)
   else run = { head = head, stories = {}, judged = {} }; put(head) end
 
   local info = { path = path, name = name, calls = 0, failed = {} }
-  local in_a_row = 0
+  local in_a_row, unusable = 0, 0
   -- one paid call -> text, stop | nil when it failed (kept in info.failed)
   local function pay(fn, user, id, what)
     info.calls = info.calls + 1
@@ -241,7 +242,9 @@ function M.run(o, write, judge)
   for i = 1, todo do
     local p = set[i]
     local function stopped()
-      if info.calls >= o.max_calls then info.capped = true elseif in_a_row >= M.GIVE_UP then info.gave_up = true end
+      if info.calls >= o.max_calls then info.capped = true
+      elseif in_a_row >= M.GIVE_UP then info.gave_up = "failed calls in a row"
+      elseif unusable >= M.GIVE_UP then info.gave_up = "judgements in a row that could not be used" end
       return info.capped or info.gave_up
     end
     if not run.stories[p.id] then
@@ -267,7 +270,9 @@ function M.run(o, write, judge)
           local row = { kind = "judgement", id = p.id, errors = j.errors, dropped = j.dropped }
           run.judged[p.id] = row
           put(row)
+          unusable = 0
         else
+          unusable = unusable + 1
           info.failed[#info.failed + 1] = { id = p.id, what = "judgement", why = why }
         end
       end
@@ -308,7 +313,7 @@ function M.report(s, info)
   if info.capped then
     out[#out + 1] = string.format("  stopped at the cap of %d call(s); the same command goes on from here", info.calls)
   elseif info.gave_up then
-    out[#out + 1] = string.format("  stopped after %d failed calls in a row; the same command goes on from here", M.GIVE_UP)
+    out[#out + 1] = string.format("  stopped after %d %s; the same command goes on from here", M.GIVE_UP, info.gave_up)
   end
   out[#out + 1] = string.format("  %d call(s) made. Record: %s", info.calls, info.path)
   out[#out + 1] = "  Summary: " .. info.summary_path

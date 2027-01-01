@@ -961,18 +961,22 @@ end
 -- the whole request over the field. The third result is
 -- { {token, logprob, bytes} } or nil: a caller must do without.
 -- opts.max_tokens is how long the answer may be. The request asks for that and
--- THINK_TOKENS more: a model that thinks first spends its allowance on that,
--- and when the limit was the size of the answer it then said nothing. Never
--- more than the model can write, or than its window has room for.
+-- room to think: a model that thinks first spends its allowance on that, and
+-- when the limit was the size of the answer it then said nothing. The room is
+-- THINK_TOKENS and THINK_PER_READ for each token the model is given to read (a
+-- judge of a 5000-word story was cut off at 16000). Never more than the model
+-- can write, or than its window has room for.
 M.THINK_TOKENS = 12000
+M.THINK_PER_READ = 3
 local function request_limit(rt, model, answer, system, user)
   local window = require("window")
   local okc, row = pcall(function() return require("catalog").model(model) end)
   local most = tonumber(rt and rt.max_output) or okc and row and tonumber(row.max_output) or nil
-  local want = answer + M.THINK_TOKENS
+  local reads = math.ceil((#tostring(system or "") + #tostring(user or "")) / 4)
+  local want = answer + M.THINK_TOKENS + M.THINK_PER_READ * reads
   if most and most > 0 then want = math.min(want, most) end
   return window.reply_tokens(want, require("api").context_limit({ model = model }, rt),
-    math.ceil((#tostring(system or "") + #tostring(user or "")) / 4 * window.ESTIMATE_MARGIN))
+    math.ceil(reads * window.ESTIMATE_MARGIN))
 end
 
 function M.model_impl(system, user, opts)

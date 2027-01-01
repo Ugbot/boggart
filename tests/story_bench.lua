@@ -275,6 +275,11 @@ do
   put(B .. "/five.jsonl", ('{"prompt":"Oda again"}\n'):rep(5))
   has(go{ name = "down", prompts = "five.jsonl" }, "stopped after 3 failed calls in a row", "a dead endpoint does not eat the cap")
   ok(#calls == 3, "it is asked three times, not five")
+  answers["write ferry"] = FERRY
+  answers["judge ferry"] = function() return '{"type":"detail","a":"', "max_tokens" end
+  has(go{ name = "cut", prompts = "five.jsonl" }, "stopped after 3 judgements in a row that could not be used",
+    "nor does a judge that is cut off every time")
+  ok(#calls == 6, "three stories and three judgements, not five -- got " .. #calls)
   has(go{ name = "../../x" }, home .. "/consistency/x.jsonl", "a run's name cannot leave the folder")
 
   ok(select(2, cy.parse_set('{"id":"a","prompt":"x"}\n{"id":"a","prompt":"y"}')) == "two prompts have the id a", "ids are unique")

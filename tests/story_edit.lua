@@ -503,7 +503,10 @@ do
     for l in io.lines(log) do last = json.decode(l).body.max_tokens end
     return last
   end
-  ok(room() == 5 + sd.THINK_TOKENS, "the request leaves room to think (" .. tostring(room()) .. ")")
+  ok(room() > 5 + sd.THINK_TOKENS and room() < 5 + sd.THINK_TOKENS + 100, "the request leaves room to think (" .. tostring(room()) .. ")")
+  local short = room()
+  ask(("a long story "):rep(1000))
+  ok(room() > short + 9000, "and more when there is more to read (" .. tostring(room()) .. ")")
   route.model = "m-900"
   assert(require("catalog").import_json(json.encode{ models = { ["m-900"] = { label = "m", max_output = 900 } } }, "import"))
   ask("hello")
