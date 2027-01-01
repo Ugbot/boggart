@@ -236,7 +236,7 @@ function M.run(o, write, judge)
     if ok and trim(text) ~= "" then in_a_row = 0; return trim(text), stop end
     in_a_row = in_a_row + 1
     info.failed[#info.failed + 1] = { id = id, what = what,
-      why = ok and "an empty answer" or tostring(text):gsub("%s+", " "):sub(1, 160) }
+      why = ok and (dec.cut(stop) and "cut off before it answered" or "an empty answer") or tostring(text):gsub("%s+", " "):sub(1, 160) }
   end
   local todo = math.min(#set, o.limit or #set)
   for i = 1, todo do

@@ -276,6 +276,8 @@ do
   has(go{ name = "down", prompts = "five.jsonl" }, "stopped after 3 failed calls in a row", "a dead endpoint does not eat the cap")
   ok(#calls == 3, "it is asked three times, not five")
   answers["write ferry"] = FERRY
+  answers["judge ferry"] = function() return "", "max_tokens" end
+  has(go{ name = "mute", limit = 1 }, "no judgement: cut off before it answered", "thinking up to the limit is not an empty answer")
   answers["judge ferry"] = function() return '{"type":"detail","a":"', "max_tokens" end
   has(go{ name = "cut", prompts = "five.jsonl" }, "stopped after 3 judgements in a row that could not be used",
     "nor does a judge that is cut off every time")

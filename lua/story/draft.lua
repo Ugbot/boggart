@@ -964,10 +964,10 @@ end
 -- room to think: a model that thinks first spends its allowance on that, and
 -- when the limit was the size of the answer it then said nothing. The room is
 -- THINK_TOKENS and THINK_PER_READ for each token the model is given to read (a
--- judge of a 5000-word story was cut off at 16000). Never more than the model
+-- judge of a 5000-word story thought for 16000 to 43000). Never more than the model
 -- can write, or than its window has room for.
 M.THINK_TOKENS = 12000
-M.THINK_PER_READ = 3
+M.THINK_PER_READ = 5
 local function request_limit(rt, model, answer, system, user)
   local window = require("window")
   local okc, row = pcall(function() return require("catalog").model(model) end)
