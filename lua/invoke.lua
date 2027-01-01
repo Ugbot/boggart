@@ -860,7 +860,11 @@ function M.call(context, name, args, options)
           end
         end
       end
-      if not approved then return nil,failure('permission_error',refusal or 'approval required or rejected') end
+      if not approved then
+        -- the reason is what lets a model do something else instead of guessing
+        return nil,failure('permission_error',refusal
+          or 'approval required or rejected'..(type(asks[1].why)=="string" and ': '..asks[1].why or ''))
+      end
     end
     -- Approval/authorization callbacks may yield. Recheck live restrictions
     -- and extract resources again at the actual effect boundary, without a

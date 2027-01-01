@@ -85,6 +85,7 @@ do
   ck(denied(out), "auto+approve_all global: perm_base{smart,deny} agent is refused write (got "
     .. tostring(out) .. ")")
   ck(not exists(W .. "/one.txt"), "...and nothing was written")
+  ck(out:find("outside the workspace", 1, true), "...and the refusal says why (got " .. tostring(out) .. ")")
   local out2 = write(plain, W .. "/two.txt")
   ck(not denied(out2) and exists(W .. "/two.txt"),
     "a sibling without perm_base runs under the global state and may write (got " .. tostring(out2) .. ")")
