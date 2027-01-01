@@ -21,6 +21,10 @@ local function pump(seconds,done)
   repeat uv.run('nowait');if done and done()then return true end;uv.sleep(2)until uv.hrtime()>end_at
   return done==nil
 end
+-- Every wait ends on its event; this only bounds a hang. Recovering a stale
+-- socket takes the 3 s it is given to settle, a retry, and however long a loaded
+-- machine needs to start a process.
+local HANG=60
 local function spawned()return uv.fs_lstat(marker)~=nil end
 local function project(name)
   local path=dir..'/'..name;assert(uv.fs_mkdir(path,448));package.loaded.core.project_dir=path
@@ -43,7 +47,7 @@ local function starting(name,prepare,hold)
   local early=done
   raw:close() -- no loop turn: a probe never sees the path missing
   local server=serve_session(paths)
-  pump(8,function()return done end)
+  pump(HANG,function()return done end)
   local state=Local.status(path)
   server:stop()
   return early,why,info,state
@@ -86,6 +90,6 @@ assert(not state.spawned and not spawned(),'a dropped connection never gets a se
 local path,paths=project('stale')
 local raw=uv.new_pipe(false);assert(raw:bind(paths.socket));assert(uv.fs_chmod(paths.socket,384))
 Local.ensure(function()end)
-assert(pump(8,spawned),'a stale socket is recovered by spawning the project daemon')
+assert(pump(HANG,spawned),'a stale socket is recovered by spawning the project daemon')
 Local.cancel(path);raw:close();pump(0.1)
 print('bmux local probe: starting listeners are awaited, stale sockets recovered')
