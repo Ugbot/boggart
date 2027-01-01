@@ -173,10 +173,15 @@ function M.run(o)
   -- nobody is there to answer: an ask is counted and refused
   local approve = bog.approve
   bog.approve = function() asks = asks + 1; return false end
+  -- a person starts a goal in its repository, and the permission guard goes by
+  -- that: from any other folder the agents' own trees are outside the workspace
+  local home = assert(uv.cwd())
+  assert(uv.chdir(repo))
   local t0 = now()
   local okr, r = pcall(require("goal").run, { task = S.goal, tasks = tasks, verify = S.verify, workers = workers,
     repo = repo, cwd = repo, deadline_s = M.DEADLINE_S, budget_usd = o.usd })
   local t1 = now()
+  assert(uv.chdir(home))
   bog.approve = approve
   bog.events.off(heard)
 
