@@ -722,7 +722,6 @@ local function book_of(a)
   return b
 end
 
-M.CHECK_TOKENS = 3000   -- room for a check's answer, thinking included
 function M.caller(a)
   -- writing: this call writes the prose, so its token log-probabilities are
   -- worth having; the checks' are not, and they get the checker's instructions
@@ -733,7 +732,7 @@ function M.caller(a)
       lp = (a.logprobs == true or a.logprobs == "true") and true or "auto"
     end
     return sd.model_impl(writing and sd.SYSTEM or require("story.extract").CHECK_SYSTEM, user,
-      { model = a.model, max_tokens = writing and 3000 or M.CHECK_TOKENS, logprobs = lp })
+      { model = a.model, max_tokens = sd.SHORT_TOKENS, logprobs = lp })
   end
 end
 

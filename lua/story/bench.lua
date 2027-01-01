@@ -666,7 +666,7 @@ end
 
 local function bench_judge(a)
   local b = sb.resolve(a.book)
-  local call = model_call(a, M.JUDGE_SYSTEM, 400)
+  local call = model_call(a, M.JUDGE_SYSTEM, require("story.draft").SHORT_TOKENS)
   local who = a.model or "the session model"
   local out = { string.format("judge  (rubric v%d, judged by %s; a model's opinion: run it more than once)", M.RUBRIC_VERSION, who) }
   if a.compare and a.compare ~= "" then
@@ -688,7 +688,7 @@ end
 
 local function bench_canon(a)
   -- asked as `story edit` asks it: the same system text and room to answer
-  local r, e = M.run_canon(model_call(a, require("story.extract").CHECK_SYSTEM, require("story.edit").CHECK_TOKENS))
+  local r, e = M.run_canon(model_call(a, require("story.extract").CHECK_SYSTEM, require("story.draft").SHORT_TOKENS))
   return r and M.report_canon(r, a.model or "the session model") or E("canon: " .. e)
 end
 

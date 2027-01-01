@@ -385,7 +385,7 @@ end
 local function caller(a)
   return function(user)
     local sd = require("story.draft")
-    return sd.model_impl(sd.SYSTEM, user, { model = a.model, max_tokens = 1200 })
+    return sd.model_impl(sd.SYSTEM, user, { model = a.model, max_tokens = sd.SHORT_TOKENS })
   end
 end
 

@@ -783,8 +783,9 @@ end
 -- ---- running it ---------------------------------------------------------------------------------------------------
 local function caller(a)
   return function(user, system)
-    return require("story.draft").model_impl(system or M.SYSTEM, user,
-      { model = a and a.model, max_tokens = system and 400 or 4000 })
+    local sd = require("story.draft")
+    return sd.model_impl(system or M.SYSTEM, user,
+      { model = a and a.model, max_tokens = system and sd.SHORT_TOKENS or 4000 })
   end
 end
 M.caller = caller

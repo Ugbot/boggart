@@ -251,7 +251,7 @@ end
 local function take_turn(book, s, action, opts)
   if s.voices == "each" then return require("story.actors").take_turn(M, book, s, action, opts) end
   local okc, text, stop = pcall(M.model_impl, M.SYSTEM, packet(book, s, action),
-    { model = opts and opts.model or s.model, max_tokens = 1200 })
+    { model = opts and opts.model or s.model, max_tokens = require("story.draft").SHORT_TOKENS })
   if not okc then error("the model call failed: " .. tostring(text)) end
   if dec.cut(stop) then error(dec.CUT .. "; the turn was not kept, so take it again", 0) end
   local r = M.parse_reply(text)

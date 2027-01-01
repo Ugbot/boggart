@@ -230,7 +230,7 @@ function M.take_turn(P, book, s, action, opts)
   local answered, ending = 0, 0
   for _, who in ipairs(cast) do
     local okc, text, stop = pcall(P.model_impl, M.SYSTEM, M.packet(book, s, who, turn, at),
-      { model = opts and opts.model or s.model, max_tokens = 700 })
+      { model = opts and opts.model or s.model, max_tokens = require("story.draft").SHORT_TOKENS })
     local why = not okc and tostring(text) or dec.cut(stop) and dec.CUT or (trim(text) == "" and "an empty answer") or nil
     if why then
       turn.failed[#turn.failed + 1] = { who = who, why = (why:gsub("%s+", " ")):sub(1, 200) }

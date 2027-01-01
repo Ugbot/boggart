@@ -960,6 +960,10 @@ end
 -- A hosted route is not asked by default because reasoning models there reject
 -- the whole request over the field. The third result is
 -- { {token, logprob, bytes} } or nil: a caller must do without.
+-- The room a short answer gets (a check's verdict, one turn of a play). Most of
+-- it is for thinking: a model that thinks first spends its whole allowance on
+-- that when the limit is the size of the answer, and then says nothing.
+M.SHORT_TOKENS = 3000
 function M.model_impl(system, user, opts)
   local api = require("api")
   local rt = opts.model and require("route").resolve(opts.model) or nil
