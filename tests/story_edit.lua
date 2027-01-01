@@ -479,7 +479,7 @@ do
   local srv = assert(io.popen(string.format("python3 %s %s 30 %s", q(sys.cwd() .. "/tests/fixtures/http/logprobs_server.py"),
     q(log), q(dir .. "/script.json")), "r"))
   local port = assert(tonumber(srv:read("l")), "stand-in server started")
-  local route = { model = "m", url = "http://127.0.0.1:" .. port, wire = "openai" }
+  local route = { model = "m-any", url = "http://127.0.0.1:" .. port, wire = "openai" }
   local function ask(user, lp) return real_model("s", user, { model = route, max_tokens = 5, logprobs = lp }) end
   local function sent()
     local out = {}
@@ -497,6 +497,17 @@ do
   ok(text == "Yes" and lp == nil, "a caller that did not ask gets none, though the server sent them")
   local s = sent()
   ok(#s == 5 and s[1] and s[2] and s[3] and not s[4] and not s[5], "the field goes out only when asked for")
+  -- the answer's size is not the request's limit: a model may think first
+  local function room()
+    local last
+    for l in io.lines(log) do last = json.decode(l).body.max_tokens end
+    return last
+  end
+  ok(room() == 5 + sd.THINK_TOKENS, "the request leaves room to think (" .. tostring(room()) .. ")")
+  route.model = "m-900"
+  assert(require("catalog").import_json(json.encode{ models = { ["m-900"] = { label = "m", max_output = 900 } } }, "import"))
+  ask("hello")
+  ok(room() == 900, "but asks for no more than the model can write (" .. tostring(room()) .. ")")
   os.execute("curl -s http://127.0.0.1:" .. port .. "/quit >/dev/null")
   srv:close()
 end

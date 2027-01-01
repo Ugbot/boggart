@@ -960,10 +960,21 @@ end
 -- A hosted route is not asked by default because reasoning models there reject
 -- the whole request over the field. The third result is
 -- { {token, logprob, bytes} } or nil: a caller must do without.
--- The room a short answer gets (a check's verdict, one turn of a play). Most of
--- it is for thinking: a model that thinks first spends its whole allowance on
--- that when the limit is the size of the answer, and then says nothing.
-M.SHORT_TOKENS = 3000
+-- opts.max_tokens is how long the answer may be. The request asks for that and
+-- THINK_TOKENS more: a model that thinks first spends its allowance on that,
+-- and when the limit was the size of the answer it then said nothing. Never
+-- more than the model can write, or than its window has room for.
+M.THINK_TOKENS = 12000
+local function request_limit(rt, model, answer, system, user)
+  local window = require("window")
+  local okc, row = pcall(function() return require("catalog").model(model) end)
+  local most = tonumber(rt and rt.max_output) or okc and row and tonumber(row.max_output) or nil
+  local want = answer + M.THINK_TOKENS
+  if most and most > 0 then want = math.min(want, most) end
+  return window.reply_tokens(want, require("api").context_limit({ model = model }, rt),
+    math.ceil((#tostring(system or "") + #tostring(user or "")) / 4 * window.ESTIMATE_MARGIN))
+end
+
 function M.model_impl(system, user, opts)
   local api = require("api")
   local rt = opts.model and require("route").resolve(opts.model) or nil
@@ -976,6 +987,7 @@ function M.model_impl(system, user, opts)
   end
   -- sched.drive: inside a turn (the tool) this calls straight through; from
   -- `boggart story draft run` it becomes a one-shot actor on the loop.
+  local limit = opts.max_tokens and request_limit(rt, model, opts.max_tokens, system, user)
   local sampler, want = opts.sampler, false
   if opts.logprobs then
     local okr, cur = pcall(function() return rt or require("route").current() end)
@@ -989,7 +1001,7 @@ function M.model_impl(system, user, opts)
     local function ask(smp)
       return api.stream_async({
         model = model,
-        max_tokens = opts.max_tokens, system = system, sampler = smp,
+        max_tokens = limit, system = system, sampler = smp,
         messages = { { role = "user", content = content } }, stream = true,
       }, nil, nil, rt)
     end

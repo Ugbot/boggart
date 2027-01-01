@@ -90,6 +90,7 @@ M.CHECK_SYSTEM = "You check one passage of a novel against facts you are given. 
   .. "and quote the passage exactly."
 M.CHUNK = 12
 M.MAX_KNOWN = 200
+M.MAX_FACTS = 60
 
 -- ---- what the book is called and where a chapter is ----------------------------------------------------------
 local function chapter_of(b, path)
@@ -154,7 +155,21 @@ local function name_state(book, known, name)
 end
 
 -- ---- the prompt and the answer ------------------------------------------------------------------------------
-function M.prompt(paras, known)
+-- The canon facts about whoever and whatever the paragraphs name, so that what
+-- somebody learns can be given as the fact it is: a sentence of the model's own
+-- seldom has the words canon has.
+local function known_facts(book, paras)
+  local text, out = {}, {}
+  for _, p in ipairs(paras) do text[#text + 1] = p.text end
+  local ids = require("story.canoncheck").named(book, table.concat(text, "\n"))
+  for _, f in ipairs(sm.q([[SELECT id, subject, body FROM st_fact WHERE book = ? AND status = 'canon'
+                            ORDER BY importance DESC, CAST(SUBSTR(id, 2) AS INTEGER)]], { book })) do
+    if f.subject and ids[f.subject] and #out < M.MAX_FACTS then out[#out + 1] = f.id .. ": " .. f.body end
+  end
+  return out
+end
+
+function M.prompt(paras, known, facts)
   local names = {}
   for i = 1, math.min(#known.list, M.MAX_KNOWN) do names[#names + 1] = "- " .. known.list[i] end
   local body = {}
@@ -163,6 +178,13 @@ function M.prompt(paras, known)
     .. "Nothing implied, nothing you expect to happen later. Use the known names below for anyone or anything "
     .. "already known; name something new only if the paragraph introduces it.\n\n"
     .. (#names > 0 and ("## Known names\n" .. table.concat(names, "\n") .. "\n\n") or "")
+    .. (facts and #facts > 0 and ("## Known facts\n" .. table.concat(facts, "\n") .. "\n\n") or "")
+    .. "## What goes where\n- event: something happens. What it changes goes in `deltas`.\n"
+    .. "- fact: something is true in the story.\n"
+    .. "- knows: somebody knows something, or finds it out. \"Anna knew the safe was empty\" is knows, with the holder "
+    .. "Anna and the fact \"The safe is empty.\"; it is not a fact about Anna. When the narration tells the reader "
+    .. "something that none of the characters know, that is knows with the holder reader. What they know is one of the "
+    .. "known facts: give its id. It is not: list it as a fact too, in the same words.\n\n"
     .. "## Answer\nOne JSON object per line, nothing else. `a` is the paragraph's id; `quote` is a short EXACT "
     .. "quote from that paragraph that shows the item.\n"
     .. '{"a":"A3","kind":"entity","type":"character|place|item|faction|group|other","name":"...","quote":"..."}\n'
@@ -170,7 +192,7 @@ function M.prompt(paras, known)
     .. '"X field=value"],"quote":"..."}\n'
     .. '{"a":"A3","kind":"fact","subject":"a known name or empty","body":"one sentence","modality":"true|claimed|'
     .. 'rumour|belief|joke","holder":"who claims/believes it, if not true","quote":"..."}\n'
-    .. '{"a":"A3","kind":"knows","holder":"a name, or reader","fact":"the fact, as one sentence","how":"witnessed|'
+    .. '{"a":"A3","kind":"knows","holder":"a name, or reader","fact":"F3, or the fact as one sentence","how":"witnessed|'
     .. 'told|read|inferred|rumour","from":"who told them, if told","quote":"..."}\n\n'
     .. "## Paragraphs\n" .. table.concat(body, "\n\n")
 end
@@ -453,9 +475,43 @@ function M.extract(ctx, paras)
     return nil
   end
 
+  -- what a paragraph states is true. -> the proposal's id, when it is one
+  local function state_fact(p, it, quote)
+    local body = trim(it.body)
+    if body ~= "" then
+      local ret = fact_by_body(book, body, "retconned")
+      if ret then
+        finding(p, { kind = "retconned-on-page", key = "retconned-on-page:" .. p.id .. ":" .. ret.id, severity = "error",
+          message = string.format("%s states %s, which canon retconned (now %s): %s", p.id, ret.id,
+            tostring(ret.superseded_by), body),
+          remedy = "bring the paragraph in line with " .. tostring(ret.superseded_by) .. " (story edit run op=fix span=" .. p.id .. ")" })
+      elseif fact_by_body(book, body, "canon") then
+        stats.present = stats.present + 1
+      else
+        local subj = trim(it.subject)
+        local sid = subj ~= "" and use_name(p, subj, "other", quote) or nil
+        local modality = sm.MODALITY[it.modality or ""] and it.modality or "true"
+        local holder = trim(it.holder)
+        if (modality == "claimed" or modality == "belief") and holder == "" then modality = "rumour" end
+        if holder ~= "" then use_name(p, holder, "character", quote) end
+        -- what the page states as true about a canon entity, against canon on it
+        local cf, cq
+        if modality == "true" and sid then cf, cq = M.check_fact(ctx, p, body, sid) end
+        if cf then
+          finding(p, { kind = "contradicts-fact", key = "contradicts-fact:" .. p.id .. ":" .. cf.id, severity = "error",
+            message = string.format("%s: \"%s\" contradicts %s (%s)", p.id, cq, cf.id, cf.body),
+            remedy = "fix the prose (story edit run op=fix span=" .. p.id .. ") or retcon " .. cf.id })
+        end
+        return (propose(p, "fact", "add", { body = body, subject = subj ~= "" and subj or nil, modality = modality,
+            holder = holder ~= "" and holder or nil, source = ctx.path .. ":" .. p.first },
+          "fact: " .. body, { quote = quote, result = cf and ("contradicts canon " .. cf.id .. ": " .. cf.body) or nil }))
+      end
+    end
+  end
+
   -- names the chunk uses for known entities, settled before the model reads it
   stats.aliases = #M.alias_sweep(ctx, paras, propose)
-  local okc, text, stop = pcall(ctx.call, M.prompt(paras, ctx.known))
+  local okc, text, stop = pcall(ctx.call, M.prompt(paras, ctx.known, known_facts(ctx.b.name, paras)))
   if not okc then return nil, "the extraction call failed: " .. tostring(text) end
   -- used as it stands, the paragraphs after the cut would be marked as read
   if dec.cut(stop) then
@@ -556,36 +612,7 @@ function M.extract(ctx, paras)
           end
         end
       elseif it.kind == "fact" then
-        local body = trim(it.body)
-        if body ~= "" then
-          local ret = fact_by_body(book, body, "retconned")
-          if ret then
-            finding(p, { kind = "retconned-on-page", key = "retconned-on-page:" .. p.id .. ":" .. ret.id, severity = "error",
-              message = string.format("%s states %s, which canon retconned (now %s): %s", p.id, ret.id,
-                tostring(ret.superseded_by), body),
-              remedy = "bring the paragraph in line with " .. tostring(ret.superseded_by) .. " (story edit run op=fix span=" .. p.id .. ")" })
-          elseif fact_by_body(book, body, "canon") then
-            stats.present = stats.present + 1
-          else
-            local subj = trim(it.subject)
-            local sid = subj ~= "" and use_name(p, subj, "other", quote) or nil
-            local modality = sm.MODALITY[it.modality or ""] and it.modality or "true"
-            local holder = trim(it.holder)
-            if (modality == "claimed" or modality == "belief") and holder == "" then modality = "rumour" end
-            if holder ~= "" then use_name(p, holder, "character", quote) end
-            -- what the page states as true about a canon entity, against canon on it
-            local cf, cq
-            if modality == "true" and sid then cf, cq = M.check_fact(ctx, p, body, sid) end
-            if cf then
-              finding(p, { kind = "contradicts-fact", key = "contradicts-fact:" .. p.id .. ":" .. cf.id, severity = "error",
-                message = string.format("%s: \"%s\" contradicts %s (%s)", p.id, cq, cf.id, cf.body),
-                remedy = "fix the prose (story edit run op=fix span=" .. p.id .. ") or retcon " .. cf.id })
-            end
-            propose(p, "fact", "add", { body = body, subject = subj ~= "" and subj or nil, modality = modality,
-                holder = holder ~= "" and holder or nil, source = ctx.path .. ":" .. p.first },
-              "fact: " .. body, { quote = quote, result = cf and ("contradicts canon " .. cf.id .. ": " .. cf.body) or nil })
-          end
-        end
+        state_fact(p, it, quote)
       elseif it.kind == "knows" then
         local holder = trim(it.holder)
         local fbody = trim(it.fact)
@@ -601,6 +628,11 @@ function M.extract(ctx, paras)
             local ok, pl = pcall(json.decode, r.payload)
             if ok and pl.body and qnorm(pl.body):gsub("[%.%s]+$", "") == nb then fq = r.id end
           end
+        end
+        -- new, and not listed as a fact as well: known, so it is true
+        if not f and not fq and it.how ~= "rumour" and fbody ~= "" and not fbody:match("^F%d+$") then
+          local _, about = require("story.canoncheck").named(book, fbody)
+          fq = state_fact(p, { body = fbody, subject = about[1] }, quote)
         end
         if (hid or holder ~= "") and (f or fq) and t then
           local at = hid == sm.READER and pos or t
@@ -783,9 +815,8 @@ end
 -- ---- running it ---------------------------------------------------------------------------------------------------
 local function caller(a)
   return function(user, system)
-    local sd = require("story.draft")
-    return sd.model_impl(system or M.SYSTEM, user,
-      { model = a and a.model, max_tokens = system and sd.SHORT_TOKENS or 4000 })
+    return require("story.draft").model_impl(system or M.SYSTEM, user,
+      { model = a and a.model, max_tokens = system and 400 or 4000 })
   end
 end
 M.caller = caller

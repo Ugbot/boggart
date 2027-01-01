@@ -732,7 +732,7 @@ function M.caller(a)
       lp = (a.logprobs == true or a.logprobs == "true") and true or "auto"
     end
     return sd.model_impl(writing and sd.SYSTEM or require("story.extract").CHECK_SYSTEM, user,
-      { model = a.model, max_tokens = sd.SHORT_TOKENS, logprobs = lp })
+      { model = a.model, max_tokens = writing and 3000 or 400, logprobs = lp })
   end
 end
 

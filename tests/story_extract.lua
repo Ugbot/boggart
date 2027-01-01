@@ -291,5 +291,30 @@ A{ noun = "extract", action = "run", n = 8, checks = false }
 ok(#checked == nck, "checks=false makes no model check")
 iserr(A{ noun = "extract", action = "run" }, "run needs a chapter")
 
+-- ---- what somebody knows, in a model's own words ---------------------------------------------------------------------
+put(B .. "/chapters/09.md", "# Nine\n\nMoth knew what the key was for. He knew the station had been sold, too.\n")
+EXTRACT = { lines{
+  { a = "A0", kind = "knows", holder = "Moth", fact = "F1", how = "told", quote = "Moth knew what the key was for" },
+  { a = "A0", kind = "knows", holder = "Moth", fact = "Titan Station has been sold.", quote = "He knew the station had been sold" },
+  { a = "A0", kind = "knows", holder = "Moth", fact = "F99", quote = "Moth knew what the key was for" } } }
+CHECKS = {}
+-- the anchor of the paragraph is only known once the prompt is made
+local plain = sd.model_impl
+sd.model_impl = function(system, user, o)
+  local t, stop = plain(system, user, o)
+  if system == sx.SYSTEM then t = t:gsub("A0", user:match("%[(A%d+)%] Moth knew") or "A0") end
+  return t, stop
+end
+A{ noun = "extract", action = "run", n = 9 }
+sd.model_impl = plain
+has(prompts[#prompts], "## Known facts\n", "the prompt has the canon facts about who and what the paragraphs name")
+has(prompts[#prompts], "F1: The brass key opens the red door.", "each with its id")
+hasnt(prompts[#prompts], "The door is red.", "and none about anything else")
+local p9 = A{ noun = "proposal", action = "list", group = "ch09" }
+has(p9, "Moth learns F1 (The brass key opens the red door.)", "knowing a fact by its id is a learning")
+has(p9, "fact: Titan Station has been sold.", "a new fact somebody knows is proposed as a fact")
+has(p9, "(Titan Station has been sold.)", "and the learning with it")
+hasnt(p9, "F99", "an id that is no fact is nothing")
+
 io.write(string.format("story_extract: %d passed, %d failed\n", passed, failed))
 if failed > 0 then os.exit(1) end

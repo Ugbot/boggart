@@ -173,7 +173,7 @@ end
 -- Each case is one chapter over the clean fixture: its prose, the scenes it
 -- needs, what a perfect reader extracts from it (each item located by its
 -- quote) and what a perfect reader answers to the model checks.
-M.PROSE_VERSION = 1
+M.PROSE_VERSION = 2
 M.PROSE = {
   { kind = "clean", what = "Vera hands Moth the key, as canon has it", chapter = 4,
     text = "Vera put the brass key in Moth's hand at the foot of the tower.",
@@ -194,16 +194,16 @@ M.PROSE = {
     text = "Vera knew the tower was flooding, and said nothing.",
     items = { { kind = "knows", holder = "Vera", fact = "The tower is flooding.", how = "inferred",
                 quote = "Vera knew the tower was flooding" } } },
-  { kind = "contradicts-fact", what = "The page says the key opens the dock gate", chapter = 6,
-    text = "Everyone on the quay knew the brass key opened the dock gate.",
-    items = { { kind = "fact", subject = "brass key", body = "The brass key opens the dock gate.",
-                quote = "the brass key opened the dock gate" } },
-    checks = { canon = 'CONTRADICTS F1: "the brass key opened the dock gate"' } },
+  { kind = "contradicts-fact", what = "The page says the key opens the dock gate and nothing else", chapter = 6,
+    text = "Everyone on the quay knew the brass key opened the dock gate and no other door.",
+    items = { { kind = "fact", subject = "brass key", body = "The brass key opens the dock gate and no other door.",
+                quote = "the brass key opened the dock gate and no other door" } },
+    checks = { canon = 'CONTRADICTS F1: "the brass key opened the dock gate and no other door"' } },
   { kind = "pov-leak", what = "Moth, the POV, acts on what the key opens before he is told", chapter = 3,
     scene = { pov = "moth", t = 3, title = "Before the telling" },
-    text = "Moth turned the brass key over in his fingers and looked up at the tower door as if it were already open to him.",
+    text = "Moth ran for the tower with the brass key in his fist. The door up there would not keep him out now.",
     items = {},
-    checks = { pov = 'LEAK F1 {A}: "looked up at the tower door as if it were already open to him"' } },
+    checks = { pov = 'LEAK F1 {A}: "The door up there would not keep him out now"' } },
 }
 
 local function scratch_root()
@@ -666,7 +666,7 @@ end
 
 local function bench_judge(a)
   local b = sb.resolve(a.book)
-  local call = model_call(a, M.JUDGE_SYSTEM, require("story.draft").SHORT_TOKENS)
+  local call = model_call(a, M.JUDGE_SYSTEM, 400)
   local who = a.model or "the session model"
   local out = { string.format("judge  (rubric v%d, judged by %s; a model's opinion: run it more than once)", M.RUBRIC_VERSION, who) }
   if a.compare and a.compare ~= "" then
@@ -688,7 +688,7 @@ end
 
 local function bench_canon(a)
   -- asked as `story edit` asks it: the same system text and room to answer
-  local r, e = M.run_canon(model_call(a, require("story.extract").CHECK_SYSTEM, require("story.draft").SHORT_TOKENS))
+  local r, e = M.run_canon(model_call(a, require("story.extract").CHECK_SYSTEM, 400))
   return r and M.report_canon(r, a.model or "the session model") or E("canon: " .. e)
 end
 
