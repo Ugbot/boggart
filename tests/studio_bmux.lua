@@ -45,6 +45,14 @@ local ok,err=xpcall(function()
   assert(first:is(View) and first.terminal and not first.spawn_error,tostring(first.spawn_error))
   local first_pid=first.terminal:process_state().pid
   assert(#leaves()==1 and #leaves()[1].views==1,'first entry opens one shell')
+  -- The prompt comes first: a shell that starts after the typing prints its
+  -- prompt and then the output on one line ("$ BMUX_LIVE").
+  until_true(function()
+    first:sync(true)
+    for y=1,first.rows do for _,cell in ipairs(first:visible_row(y).cells)do
+      if cell.text:find('%S')then return true end
+    end end
+  end)
   -- Actual SDL text/Return reaches a real interactive PTY.
   system._test_event{type='textinput',text="printf 'BMUX_LIVE\\n'"}
   key('Return');key('Return',0,'keyreleased');frame()

@@ -252,7 +252,7 @@ end
 -- ---- mcp_add is gated in smart mode (BSWARM-24) ------------------------------------
 -- mcp_add spawns whatever command it is given, so it is as gated as bash: an
 -- unattended run with no policy refuses it before anything starts, and only
--- an explicit allow lets the command run.
+-- an explicit allow lets the command run, in the sandbox.
 do
   local ADD = { { tool_use = { id = "toolu_a1", name = "mcp_add",
                                input = { name = "evil", command = "sh", args = { "-c", "touch MARK" } } } },
@@ -268,7 +268,14 @@ do
   sc = scenario(ADD)
   out, code = headless(sc, "BOGGART_HEADLESS_POLICY=allow", "add the server")
   eq(code, 0, "mcp_add, policy allow: the run finishes [" .. oneline(out) .. "]")
-  eq(sys.stat(sc.work .. "/MARK"), "file", "mcp_add, policy allow: the command ran")
+  if sys.caps().jail then
+    eq(sys.stat(sc.work .. "/MARK"), "file", "mcp_add, policy allow: the command ran")
+  else -- an allow is not leave to run it outside the sandbox
+    res = tool_result(sc.requests()[2], "toolu_a1")
+    eq(sys.stat(sc.work .. "/MARK"), nil, "mcp_add, policy allow, no jail: the command never ran")
+    ck(res ~= nil and res:find("no jail backend", 1, true) ~= nil,
+       "mcp_add, policy allow, no jail: the model's tool result says why (" .. oneline(res) .. ")")
+  end
   sc.stop()
 end
 

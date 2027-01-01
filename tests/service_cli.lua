@@ -82,7 +82,8 @@ local function body()
   local undry, cu0 = svc("uninstall --dry-run --platform macos")
   eq(cu0, 0, "uninstall --dry-run exits 0 [" .. oneline(undry) .. "]")
   eq(sys.stat(bh .. "/boggart.db"), nil, "a dry run makes no store in BOGGART_HOME")
-  eq(sh("find " .. q(home) .. " -mindepth 1 | wc -l"):gsub("%s+", ""), "0", "a dry run writes no unit")
+  -- .cache: Apple's translator makes ~/.cache/rosetta for any x86-64 program it starts
+  eq(sh("find " .. q(home) .. " -mindepth 1 -not -path '*/.cache*' | wc -l"):gsub("%s+", ""), "0", "a dry run writes no unit")
   ck(not read(bh .. "/serve/service.token") and not read(bh .. "/serve/service-two.token"), "nor a token file")
   eq(read(log), nil, "a dry run calls no service manager")
 
