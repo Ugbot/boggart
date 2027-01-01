@@ -810,6 +810,9 @@ function M.wait_extras(id)
 end
 
 -- checkpoint_turn(row[, opts]) -> {n, sha, reused} | nil, why. Never raises.
+-- A turn that should have a checkpoint and could not get one is logged and
+-- reported (thread:checkpoint_failed): it cannot be reverted to, and its
+-- changes show in the next turn's diff.
 -- opts.foreign (a provider name): the turn was a foreign agent's (Claude
 -- Code, Codex) in the thread's worktree, reported by its Stop hook
 -- (BMUX-153). Boggart holds none of its conversation, so the turn records no
@@ -824,6 +827,12 @@ function M.checkpoint_turn(row, opts)
   local n = last and (last.n + 1) or ((math.tointeger(meta.turns) or 0) + 1)
   local ref = "refs/boggart/" .. row.id .. "/turn-" .. n
   local head = git1(row.cwd, { "rev-parse", "--verify", "-q", "HEAD" })
+  local function lost(why)
+    why = tostring(why)
+    if bog.log then bog.log("threadops: turn " .. n .. " of " .. row.id .. " has no checkpoint: " .. why) end
+    emit("thread:checkpoint_failed", { thread_id = row.id, turn = n, error = why, foreign = opts.foreign })
+    return nil, why
+  end
   local sha, reused
   if last and head and last.head == head then
     local tree = git.snapshot(row.cwd)
@@ -834,7 +843,7 @@ function M.checkpoint_turn(row, opts)
   end
   if not sha then
     local okc, cp, cerr = pcall(git.checkpoint, row.cwd, ref)
-    if not okc or not cp then return nil, tostring(okc and cerr or cp) end
+    if not okc or not cp then return lost(okc and cerr or cp) end
     sha = cp
   end
   local rec
@@ -846,7 +855,7 @@ function M.checkpoint_turn(row, opts)
       msg_count = #msgs, session_id = row.session_id, msg_hash = msg_digest(msgs, #msgs) }
   end
   local okr, rerr = ts().turn_record(row.id, n, rec)
-  if not okr then return nil, rerr end
+  if not okr then return lost(rerr) end
   -- a multi-repo thread checkpoints every repository at the same ref name
   -- (BMUX-221); one that fails is left without turn n, and a revert to n
   -- reports it as skipped

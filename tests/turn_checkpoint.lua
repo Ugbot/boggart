@@ -12,6 +12,8 @@
 --     to turn N together, keeping a pre-revert ref to undo it
 --   * the next turn after a revert is N+1, and the rows survive a store
 --     reopen (a restart): turn diffs and revert still work
+--   * a temp folder that is gone is made again; a turn whose checkpoint fails
+--     all the same is reported (thread:checkpoint_failed)
 --
 -- Skips (77) when git is not on PATH.
 local uv = require("uv")
@@ -318,6 +320,29 @@ local result_ok, err = xpcall(function()
   eq(pub and pub.state, "idle", "idle again")
   eq(sid, tostring(ts.get(t.id).session_id), "with its own session")
   eq(uv.cwd(), W, "in its worktree")
+  T.unbind()
+
+  -- ---- a serve can outlive its temp folder ----------------------------------------
+  local t2 = assert(T.open({ repo = repo, title = "temp folder" }))
+  local lost
+  local sub = bog.events.on("thread:checkpoint_failed", function(_, d) if d.thread_id == t2.id then lost = d end end)
+  local was = {}
+  local function temp_is(dir)
+    for _, k in ipairs({ "TMPDIR", "TMP", "TEMP" }) do was[k] = was[k] or os.getenv(k) or ""; uv.os_setenv(k, dir) end
+  end
+  temp_is(real .. "/gone/tmp")
+  turn(t2.id, "one", function() write(t2.cwd .. "/x.txt", "1\n") end)
+  eq(ts.last_turn(t2.id).n, 1, "a turn is checkpointed though the temp folder is gone")
+  eq(sys.stat(real .. "/gone/tmp"), "dir", "the folder is made again")
+  eq(lost, nil, "and nothing is reported")
+  write(real .. "/file", "")
+  temp_is(real .. "/file")
+  turn(t2.id, "two", function() write(t2.cwd .. "/x.txt", "2\n") end)
+  eq(ts.last_turn(t2.id).n, 1, "with no temp folder to be had the turn gets no checkpoint")
+  eq(lost and lost.turn, 2, "the event names the turn")
+  ok(lost and tostring(lost.error):find("temp index dir", 1, true), "and the reason: " .. tostring(lost and lost.error))
+  for k, v in pairs(was) do if v == "" then uv.os_unsetenv(k) else uv.os_setenv(k, v) end end
+  bog.events.off(sub)
   T.unbind()
 end, debug.traceback)
 uv.chdir(original)

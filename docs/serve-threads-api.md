@@ -1971,7 +1971,9 @@ is running.
   `thread:pr_feedback_sent`, `thread:pr_replied`, `thread:pr_unlinked`
 - `thread:settled` when the serve settles a thread itself (BMUX-191)
 - checkpoints: `thread:checkpoint` (`{thread_id, turn, sha, reused?}`) at each
-  turn end, `thread:reverted` (the revert result) after a revert
+  turn end, `thread:checkpoint_failed` (`{thread_id, turn, error}`) when that
+  turn could not get one (it cannot be reverted to, and its changes show in the
+  next turn's diff), `thread:reverted` (the revert result) after a revert
 
 `thread:updated` is also sent when a background refresh changes the thread's
 `dirty` or `diff` answer, so a client holding the list refetches it instead

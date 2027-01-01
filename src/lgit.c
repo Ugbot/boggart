@@ -32,6 +32,7 @@
 #include "lua.h"
 #include "lauxlib.h"
 #include "lwork.h"
+#include "bogpaths.h"
 
 /* ---- a growable byte buffer the read callbacks append into ---------------- */
 
@@ -472,6 +473,11 @@ static int snapshot_tree(const char *dir, char tree[80], char *err, size_t errle
   { char tmpl[1100];
     snprintf(tmpl, sizeof tmpl, "%s/bog-snap-XXXXXX", base);
     rc = uv_fs_mkdtemp(NULL, &req, tmpl, NULL);
+    if (rc == UV_ENOENT) { /* a clean-up took the temp dir from under a long-lived process: make it again */
+      uv_fs_req_cleanup(&req);
+      rc = boggart_mkdir_p(base);
+      if (rc == 0) rc = uv_fs_mkdtemp(NULL, &req, tmpl, NULL);
+    }
     if (rc < 0) {
       uv_fs_req_cleanup(&req);
       snprintf(err, errlen, "could not create a temp index dir in %s: %s", base, uv_strerror(rc));
