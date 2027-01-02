@@ -23,7 +23,7 @@
 local json = require("json")
 local F = dofile("tests/serve_fixture.lua")("goal_split")
 local ck, eq = F.ck, F.eq
-F.model_life = 235   -- seconds: it answers for every serve below
+F.model_life = 1800   -- seconds: it answers for every serve below, and ends with the suite
 
 local GO, NEVER = F.root .. "/go", F.root .. "/never"
 local BROKEN = F.root .. "/broken"   -- while it is there, the declared test of one repository fails
@@ -97,7 +97,7 @@ local function ended(id)
   return F.wait_for(function()
     local g = goal(id)
     return g and g.status ~= "running" and g
-  end, 900)
+  end, 3000)
 end
 local function states(g)
   local out = {}

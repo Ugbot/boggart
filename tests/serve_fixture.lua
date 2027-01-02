@@ -110,12 +110,18 @@ return function(name)
     F.env = F.env .. string.format(" ANTHROPIC_BASE_URL=http://127.0.0.1:%d", F.mport or 0)
   end
 
+  -- Stops it and waits until it is gone: a serve that still exists still holds
+  -- its threads, so the next one would find them taken. It is killed only when
+  -- it hangs.
   function F.stop_serve()
     if not F.pid then return end
-    os.execute(string.format("kill -TERM %d 2>/dev/null", F.pid))
-    local waited = 0
-    while waited < 80 and os.execute(string.format("kill -0 %d 2>/dev/null", F.pid)) do F.sleep(0.1); waited = waited + 1 end
-    os.execute(string.format("kill -KILL %d 2>/dev/null", F.pid))
+    local function there() return os.execute(string.format("kill -0 %d 2>/dev/null", F.pid)) end
+    for _, signal in ipairs({ "TERM", "KILL" }) do
+      if not there() then break end
+      os.execute(string.format("kill -%s %d 2>/dev/null", signal, F.pid))
+      local at = deadline(60)
+      while before(at) and there() do F.sleep(0.1) end
+    end
     F.pid = nil
     F.write(F.pidfile, "")
   end
