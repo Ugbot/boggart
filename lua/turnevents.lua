@@ -371,6 +371,8 @@ function M.run(S, text, c, o)
 
   local err_text = turn_err
   if type(turn_err) == "table" and turn_err.boggart_error then err_text = tostring(turn_err) end
+  -- cut off by a limit: it did not run to its end, whatever it answered
+  if err_text == nil and limits.CUT[stop] then err_text = "the turn was stopped by its limit: " .. stop end
   local exit_code = 0
   if err_text ~= nil then exit_code = 1
   elseif #c.refused > 0 then exit_code = 3 end

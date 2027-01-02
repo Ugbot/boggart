@@ -1727,12 +1727,13 @@ local function run_one_turn(text)
   -- No agent record (no store, or it failed): still checkpoint the session.
   if opts.checkpoint == nil then opts.checkpoint = function() pcall(bog.save_session) end end
 
+  local cut -- the limit that stopped the turn before it was done
   local co = coroutine.create(function()
-    local ok, e = pcall(bog.api.run_on, S, text, function(t)
+    local ok, e, stop = pcall(bog.api.run_on, S, text, function(t)
       started = true
       on_delta(t)                -- stream block by block, rendered at each boundary
     end, opts)
-    if not ok then turn_err = e end
+    if not ok then turn_err = e else cut = require("limits").CUT[stop] end
   end)
   bog.sched.add(myid, co)
 
@@ -1813,7 +1814,7 @@ local function run_one_turn(text)
   end
   if deco then io.write(CURSOR_SHOW); io.flush() end -- restore the cursor for the prompt
   print_turn_error(ok and turn_err == nil, turn_err or (not ok and "scheduler error") or nil)
-  last_turn_failed = abort or not ok or turn_err ~= nil
+  last_turn_failed = abort or not ok or turn_err ~= nil or cut == true
   if bog.thread and bog.thread.session_finished then
     pcall(bog.thread.session_finished, S,
       abort and "killed" or (last_turn_failed and "error" or "done"))
@@ -2404,8 +2405,8 @@ if bog.mode == "extension" then
   return require("modes").run(bog.extension_mode, bog)
 end
 
--- --effort / --context-window / --max-output (or BOGGART_EFFORT,
--- BOGGART_CONTEXT_WINDOW, BOGGART_MAX_OUTPUT): the session settings an
+-- --effort / --context-window / --max-output / --max-rounds (or BOGGART_EFFORT,
+-- BOGGART_CONTEXT_WINDOW, BOGGART_MAX_OUTPUT, BOGGART_MAX_ROUNDS): the session settings an
 -- interactive user sets with slash commands, for a run that has nobody to type
 -- them (lua/runflags.lua). Every mode that runs a conversation reads them; a
 -- spawned agent or a swarm coordinator inherits them from this session. A bad

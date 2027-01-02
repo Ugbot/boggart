@@ -15,6 +15,7 @@ BOGGART_EFFORT=high BOGGART_CONTEXT_WINDOW=131072 BOGGART_MAX_OUTPUT=32000 ./bog
 | `--effort <level>` | `BOGGART_EFFORT` | reasoning effort: `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |
 | `--context-window <n>` | `BOGGART_CONTEXT_WINDOW` | the model's window in tokens; compaction runs at the window minus 15% (at least 16k tokens) |
 | `--max-output <n>` | `BOGGART_MAX_OUTPUT` | longest reply in tokens; default the catalog's figure for the model, else 16,000 |
+| `--max-rounds <n>` | `BOGGART_MAX_ROUNDS` | tool rounds one turn may take; default 80 |
 | `--perm <mode>` | `BOGGART_PERM_MODE` | [permission mode](policy.md#non-interactive-defaults): `auto`, `edits`, `smart` (default), `manual`, `chat` |
 | `--memory <tier>` | `BOGGART_MEMORY` | how a long conversation is compacted: `summary` (default), `local`, or a registered backend's name |
 
@@ -30,7 +31,16 @@ the window would allow more, for cheaper turns on a 1M-token model.
 
 Each request's reply limit is lowered to the room the prompt leaves in the
 window (never below 1,024), so a provider that enforces prompt + reply <=
-window is never sent a request it must refuse. Sub-agents inherit all three.
+window is never sent a request it must refuse. Sub-agents inherit all four.
+
+A turn ends when the model stops asking for tools. `--max-rounds` is the
+backstop for one that never does: after that many rounds it is stopped. Five
+rounds before, the model is told to save its work, commit it if it was asked
+to, and say what is left. A long task needs more than the default 80; give it
+a wall clock too (`--deadline`, with `--output-format json`). A run cut off by
+its rounds, its output tokens, its deadline or its budget exits 1, and its
+result object has `ok: false` and the limit as `stop`.
+
 A value that is not a known level, a known mode or a positive whole number
 stops the run with exit status 2 before any request is sent. `--perm` holds for
 an interactive session too, without being saved; the variable does not.

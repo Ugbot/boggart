@@ -2597,6 +2597,7 @@ function M.inherit_limits(parent, child_model, narrow)
   out.context_limit = lower(same and tonumber(parent.context_limit) or nil, narrow.context_limit)
   out.max_tokens = lower(same and tonumber(parent.max_tokens) or nil, narrow.max_tokens)
   out.effort = parent.effort
+  out.max_rounds = tonumber(parent.max_rounds) -- a property of the run too
   -- The memory tier is a property of the run, not of the model: a child of a
   -- graph-memory session compacts into its own graph too.
   out.memory = parent.memory
@@ -3276,6 +3277,10 @@ end
 -- normal turn (< ~20 rounds) never notices; low enough that a furnace stops.
 -- Overridable per turn (opts.max_rounds) or per session (sess.max_rounds).
 M.MAX_ROUNDS = 80
+-- With this many rounds left the model is told, once, so that it can save what
+-- it has rather than be stopped in the middle of it. A turn that was given
+-- fewer than twice as many is not told.
+M.WRAP_UP_ROUNDS = 5
 
 -- run_on(sess, user_text, on_text, opts): run one user turn to completion.
 -- opts: { async, system=fn, tools=fn, run_tool=fn(name,input), on_tool=fn(name,input),
@@ -3500,6 +3505,7 @@ function M.run_on(sess, user_text, on_text, opts)
   local max_rounds = tonumber(opts.max_rounds or sess.max_rounds) or M.MAX_ROUNDS
   local token_budget = tonumber(opts.token_budget or sess.token_budget)
   local rounds = 0
+  local told = false -- that the rounds are running out
   local paused = 0 -- pause_turn resumes so far this turn
   local resume_pause = false -- this round resumes the reply the server paused
   -- Wall clock and money (lua/limits.lua): a tool is not started once the
@@ -3688,6 +3694,14 @@ function M.run_on(sess, user_text, on_text, opts)
 
     -- (compaction would rewrite the paused reply the server is to resume)
     if not resume_pause then M.maybe_compact(sess, opts) end
+    -- after compaction, which would fold the notice into its summary
+    if not resume_pause and not told and rounds > max_rounds - M.WRAP_UP_ROUNDS
+       and max_rounds >= 2 * M.WRAP_UP_ROUNDS then
+      told = true
+      append_user(sess, string.format("[boggart] %d tool rounds are left in this turn, this one included; "
+        .. "then it is stopped as unfinished. Finish now: save your work, commit it if the task asks for a "
+        .. "commit, and end by saying what is done and what is not.", max_rounds - rounds + 1))
+    end
     resume_pause = false
 
     -- MCP servers that died or changed their tool list since the last request

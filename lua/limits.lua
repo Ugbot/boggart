@@ -27,6 +27,10 @@ function M.now_ms()
   return os.time() * 1000
 end
 
+-- The stops that cut a turn off before it was done, as against the model ending
+-- it: its rounds, output tokens, time or money ran out.
+M.CUT = { max_rounds = true, token_budget = true, deadline = true, budget_usd = true }
+
 -- ---- deadline ---------------------------------------------------------------
 
 -- The absolute deadline for an agent that asks for `deadline_s` under `parent`

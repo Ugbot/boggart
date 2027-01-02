@@ -661,6 +661,7 @@ function M.new_agent(p)
                 messages = resumed_messages or {},
                 context_limit = inherited.context_limit,
                 max_tokens = inherited.max_tokens,
+                max_rounds = inherited.max_rounds,
                 memory = inherited.memory,
                 -- a per-child budget when the coordinator set one; the turn
                 -- loop in api.lua already enforces token_budget and reports
@@ -1130,7 +1131,7 @@ M.actor_turn = actor_turn
 
 -- The child's turn with its exit contract: up to max_attempts runs, each
 -- failure fed back for the next. -> ok, text, why, stop, delivered, verified
-local LIMITS = { max_rounds = true, token_budget = true, deadline = true, budget_usd = true, timeout = true }
+local LIMITS = setmetatable({ timeout = true }, { __index = require("limits").CUT })
 local function attempts(rec, task)
   local max_attempts = rec.max_attempts or 2
   local text, ok, delivered, verified, why, stop = "", false, true, nil, nil, nil

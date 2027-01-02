@@ -158,7 +158,7 @@ static const struct { const char *name; const char *arity; } CORE_FLAGS[] = {
   { "--headless", "none" }, { "--eval", "value" }, { "--reset", "optional" },
   { "--resume", "optional" }, { "-p", "value" }, { "--prompt", "value" },
   { "--model", "value" }, { "--effort", "value" }, { "--context-window", "value" },
-  { "--max-output", "value" }, { "--memory", "value" }, { "--port", "value" },
+  { "--max-output", "value" }, { "--max-rounds", "value" }, { "--memory", "value" }, { "--port", "value" },
   { "--host", "value" }, { "--token", "value" }, { "--socket", "value" },
   { "--bmux-session", "value" }, { "--output-format", "value" }, { "--tui", "none" },
   { "--role", "value" }, { "--deadline", "value" }, { "--perm", "value" }, { "--sandbox", "value" },
@@ -357,13 +357,16 @@ static void configure(lua_State *L, int argc, char **argv) {
     } else if (strcmp(a, "--model") == 0 && i + 1 < argc) {
       model = argv[++i];
     } else if ((strcmp(a, "--effort") == 0 || strcmp(a, "--context-window") == 0
-                || strcmp(a, "--max-output") == 0 || strcmp(a, "--memory") == 0) && i + 1 < argc) {
+                || strcmp(a, "--max-output") == 0 || strcmp(a, "--max-rounds") == 0
+                || strcmp(a, "--memory") == 0) && i + 1 < argc) {
       /* Session settings for a run with nobody to type /effort: set as raw
-       * strings on boggart.effort / .context_window / .max_output / .memory.
+       * strings on boggart.effort / .context_window / .max_output / .max_rounds /
+       * .memory.
        * lua/runflags.lua validates them and owns what they mean. */
       const char *field = strcmp(a, "--effort") == 0 ? "effort"
                         : strcmp(a, "--context-window") == 0 ? "context_window"
                         : strcmp(a, "--memory") == 0 ? "memory"
+                        : strcmp(a, "--max-rounds") == 0 ? "max_rounds"
                         : "max_output";
       lua_pushstring(L, argv[++i]);
       lua_setfield(L, -2, field);
@@ -621,6 +624,7 @@ static void print_core_help(void) {
         "      --effort <level>       reasoning effort: minimal|low|medium|high|xhigh|max\n"
         "      --context-window <n>   context window in tokens (compaction, reply room)\n"
         "      --max-output <n>       longest reply in tokens (default: the model's, else 16000)\n"
+        "      --max-rounds <n>       tool rounds one turn may take (default 80)\n"
         "      --memory <tier>        compaction memory: summary (default) | local (graph in the\n"
         "                             local store) | <name> (a graph backend an extension installs)\n"
         "      --perm <mode>          permission mode: auto | edits | smart | manual | chat;\n"
@@ -663,6 +667,7 @@ static void print_core_help(void) {
         "  BOGGART_EFFORT             as --effort\n"
         "  BOGGART_CONTEXT_WINDOW     as --context-window\n"
         "  BOGGART_MAX_OUTPUT         as --max-output\n"
+        "  BOGGART_MAX_ROUNDS         as --max-rounds\n"
         "  BOGGART_MEMORY             as --memory\n"
         "  BOGGART_GRAPH_AUTOEXPAND   0 stops graph memory expanding records on its own\n"
         "  BOGGART_IDLE_TIMEOUT       seconds a model stream may be silent (default 600)\n"
@@ -774,7 +779,8 @@ static void print_swarm_help(void) {
     "options:\n"
     "  --tui                  watch the agents full-screen\n"
     "  --resume               first redeliver messages an earlier run left undelivered\n"
-    "  --model, --effort, --context-window, --max-output, --memory, --sandbox\n"
+    "  --model, --effort, --context-window, --max-output, --max-rounds, --memory,\n"
+    "  --sandbox\n"
     "                         as in boggart --help\n\n"
     "environment:\n"
     "  BOGGART_MAX_AGENTS     how many agents may run (default 16)\n");

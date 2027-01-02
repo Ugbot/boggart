@@ -33,6 +33,9 @@ do
   eq(s.context_limit, 32768, "env context window")
   eq(s.max_tokens, 2048, "env reply limit")
 
+  eq(assert(RF.read({ max_rounds = "200" }, env{ BOGGART_MAX_ROUNDS = "9" })).max_rounds, 200, "flag round limit")
+  eq(assert(RF.read({}, env{ BOGGART_MAX_ROUNDS = "300" })).max_rounds, 300, "env round limit")
+
   s = assert(RF.read({ effort = "max" }, env{ BOGGART_EFFORT = "low", BOGGART_MAX_OUTPUT = "999" }))
   eq(s.effort, "max", "a flag beats the environment")
   eq(s.max_tokens, 999, "an unflagged setting still comes from the environment")
@@ -56,6 +59,8 @@ do
   refused({ context_window = "64k" }, nil, "--context-window")
   refused({ max_output = "1.5" }, nil, "--max-output")
   refused({}, { BOGGART_MAX_OUTPUT = "lots" }, "BOGGART_MAX_OUTPUT")
+  refused({ max_rounds = "0" }, nil, "--max-rounds")
+  refused({}, { BOGGART_MAX_ROUNDS = "many" }, "whole number of rounds")
   refused({}, { BOGGART_CONTEXT_WINDOW = "" .. "1e6" }, "BOGGART_CONTEXT_WINDOW")
 end
 
@@ -225,7 +230,7 @@ else
   -- --help documents them
   local hp = io.popen(string.format("%q --help 2>&1", bin), "r")
   local help = hp:read("a"); hp:close()
-  for _, w in ipairs({ "--effort", "--context-window", "--max-output",
+  for _, w in ipairs({ "--effort", "--context-window", "--max-output", "--max-rounds", "BOGGART_MAX_ROUNDS",
                        "BOGGART_EFFORT", "BOGGART_CONTEXT_WINDOW", "BOGGART_MAX_OUTPUT" }) do
     ck(help:find(w, 1, true) ~= nil, "--help mentions " .. w)
   end

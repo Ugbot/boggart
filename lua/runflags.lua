@@ -4,12 +4,13 @@
 -- Reasoning effort, the context window and the reply limit are session fields
 -- that an interactive user sets with /effort and /context. A headless (stdin)
 -- or one-shot (-p) run has no prompt to type them at, so a benchmark or a CI
--- job could not set them at all. These are the same three settings, read once
--- at start-up:
+-- job could not set them at all. These are those settings, and the limit
+-- on one turn's tool rounds (api.MAX_ROUNDS), read once at start-up:
 --
 --   --effort <level>         BOGGART_EFFORT          minimal|low|medium|high|xhigh|max
 --   --context-window <n>     BOGGART_CONTEXT_WINDOW  tokens, a positive integer
 --   --max-output <n>         BOGGART_MAX_OUTPUT      tokens, a positive integer
+--   --max-rounds <n>         BOGGART_MAX_ROUNDS      tool rounds in one turn
 --
 -- A flag beats the environment. A bad value is an error, not a silent
 -- default: a benchmark run that quietly ignored its settings would measure the
@@ -39,7 +40,9 @@ M.SETTINGS = {
   { key = "effort",         flag = "--effort",         env = "BOGGART_EFFORT" },
   { key = "context_window", flag = "--context-window", env = "BOGGART_CONTEXT_WINDOW" },
   { key = "max_output",     flag = "--max-output",     env = "BOGGART_MAX_OUTPUT" },
+  { key = "max_rounds",     flag = "--max-rounds",     env = "BOGGART_MAX_ROUNDS", unit = "rounds" },
 }
+local FIELDS = { context_window = "context_limit", max_output = "max_tokens", max_rounds = "max_rounds" }
 
 -- Values of BOGGART_TOOLS that mean "no profile": every tool is offered.
 M.TOOLS_OFF = { full = true, all = true, default = true, none = true }
@@ -84,10 +87,10 @@ local function positive_int(s)
 end
 
 -- read(flags, getenv) -> settings | nil, err
---   flags   a table with any of effort / context_window / max_output as the
+--   flags   a table with any of effort / context_window / max_output / max_rounds as the
 --           raw strings given on the command line (the `boggart` table)
 --   getenv  os.getenv, or a stub in a test
--- settings is { effort?, context_limit?, max_tokens? }, using the session's
+-- settings is { effort?, context_limit?, max_tokens?, max_rounds? }, using the session's
 -- field names. sources, the second result, names where each one came from
 -- (the flag or the variable), keyed the same way, for messages about them.
 -- mode (default bog.mode) decides whether a memory backend that is not
@@ -125,9 +128,9 @@ function M.read(flags, getenv, mode)
       else
         local n = positive_int(raw)
         if not n then
-          return nil, string.format("%s: %q is not a positive whole number of tokens", from, raw)
+          return nil, string.format("%s: %q is not a positive whole number of %s", from, raw, s.unit or "tokens")
         end
-        local field = (s.key == "context_window") and "context_limit" or "max_tokens"
+        local field = FIELDS[s.key]
         out[field], sources[field] = n, from
       end
     end
@@ -152,6 +155,7 @@ function M.apply(sess, settings, sources)
   if settings.memory then sess.memory = settings.memory end
   if settings.context_limit then sess.context_limit = settings.context_limit end
   if settings.max_tokens then sess.max_tokens = settings.max_tokens end
+  if settings.max_rounds then sess.max_rounds = settings.max_rounds end
   return sess
 end
 
