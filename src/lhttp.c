@@ -794,7 +794,7 @@ int boggart_http_start(void *vctx, CURL *easy, boggart_xfer *x) {
 
 void boggart_http_stop(void *vctx, CURL *easy) {
   hctx *ctx = (hctx *)vctx;
-  if (ctx && easy) curl_multi_remove_handle(ctx->multi, easy);
+  if (ctx && ctx->multi && easy) curl_multi_remove_handle(ctx->multi, easy);
 }
 
 /* Neutralise the raw curl-on-libuv handles this module leaves on luv's shared
@@ -807,14 +807,14 @@ void boggart_http_stop(void *vctx, CURL *easy) {
  * timers to free (they're embedded in the calloc'd ctx, not luv_handle_t), but
  * luv_close_cb early-returns on a NULL data -- so we stop the timers and NULL
  * their data, and loop_gc then closes them as harmless no-ops. We deliberately
- * do NOT free the ctx (loop_gc still touches &ctx->timer while closing) nor
- * curl_multi_cleanup (its poll sockets reference the multi); leaking both at
- * exit is fine. Idempotent, and a no-op when no HTTP was ever done.
+ * do NOT free the ctx: loop_gc still touches &ctx->timer while closing, and a
+ * request or another module's transfer may outlive this call and points at it.
  *
- * Known gap: a poll socket still open for an in-flight request at exit carries
- * non-luv data too (sockctx*) and would fault the same way; a normal exit has
- * none (completed transfers already closed their polls). Tracking live polls to
- * neutralise them as well is the follow-up if that edge case ever bites. */
+ * The multi itself is freed. It holds the connections kept alive for the next
+ * request, the TLS sessions and the name resolver's threads, and a worker is
+ * one agent of many in a process that runs for weeks: left behind, each agent
+ * that had finished kept its socket to the model open. Idempotent, and a no-op
+ * when no HTTP was ever done. */
 void boggart_http_shutdown(lua_State *L) {
   hctx *ctx = get_ctx(L, 0);
   if (!ctx) return;
@@ -839,6 +839,27 @@ void boggart_http_shutdown(lua_State *L) {
       uv_close((uv_handle_t *)&sc->poll, on_poll_close); /* frees sc later */
     sc = next;
   }
+  /* A request still in flight ends here, as an error for whoever asks: nothing
+   * drives it any more. Another module's transfer only leaves the multi; its
+   * done is not called, as for boggart_http_stop. */
+  CURL **live = curl_multi_get_handles(ctx->multi);
+  for (CURL **e = live; e && *e; e++) {
+    boggart_xfer *x = NULL;
+    curl_easy_getinfo(*e, CURLINFO_PRIVATE, (char **)&x);
+    curl_multi_remove_handle(ctx->multi, *e);
+    if (x && !x->done) {
+      httpreq *r = (httpreq *)x;
+      r->added = 0;
+      r->completed = 1;
+      r->result = CURLE_ABORTED_BY_CALLBACK;
+    }
+  }
+  curl_free(live);
+  /* a resolver thread stuck in a slow lookup is let go, not waited for: the
+   * caller may be a kill */
+  curl_multi_setopt(ctx->multi, CURLMOPT_QUICK_EXIT, 1L);
+  curl_multi_cleanup(ctx->multi);
+  ctx->multi = NULL;
   /* Flush the deferred close callbacks so the handles are gone before the
    * caller's next step (a worker's run-out uv_run, or lua_close's loop_gc).
    * Bounded: a handful of iterations clears any pending close. */

@@ -2167,6 +2167,8 @@ list(APPEND BOGGART_LUA_SUITES looplag)
 add_test(NAME memtags COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/memtags BOGGART_MEMTAGS=1 BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/memtags.lua)
 set_tests_properties(memtags PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 60)
 list(APPEND BOGGART_LUA_SUITES http_body)
+# worker_http_close: a finished, stopped or killed worker leaves no connection open
+list(APPEND BOGGART_LUA_SUITES worker_http_close)
 # stream_idle: an agent waiting on a slow reply sleeps; http and https only
 list(APPEND BOGGART_LUA_SUITES stream_idle)
 # linked_libs: on macOS the binary loads only the system's libraries

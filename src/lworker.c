@@ -114,8 +114,8 @@
  * edge everything else here rides, so no thread touches another's lua_State and
  * the lua_close race cannot arise. kill() also does the cooperative stop, so a
  * worker blocked in C (recv, sys.exec) is still woken. A worker asleep in
- * uv.run runs too few instructions per wake to reach the hook, so uv.run is a
- * safepoint of its own (wk_uv_run). The honest residual: a
+ * uv.run or http.pump runs too few instructions per wake to reach the hook, so
+ * both are safepoints of their own (wk_sleep). The honest residual: a
  * worker wedged in a C call that runs no VM instructions (a stuck syscall) is
  * not preemptible in-process -- that is the nuclear-teardown case, not this one.
  *
@@ -871,13 +871,15 @@ static void wk_bridge_hooks(lua_State *L) {
   lua_pop(L, 1);
 }
 
-/* uv.run as a safepoint. A turn on a worker sleeps in uv.run("once") and runs
- * a few hundred instructions per wake, so the count hook could be minutes of
- * sleeping away: kill() woke the loop, the source went straight back to sleep,
- * and the join held the main loop until the model server hung up. Checked
- * before the sleep too, for a kill that landed since the last one. Not while
- * booting: like the hook, it starts with the source. */
-static int wk_uv_run(lua_State *L) {
+/* uv.run and http.pump as safepoints. A turn on a worker sleeps in
+ * uv.run("once") and runs a few hundred instructions per wake, so the count
+ * hook could be minutes of sleeping away: kill() woke the loop, the source went
+ * straight back to sleep, and the join held the main loop until the model
+ * server hung up. A tool that cannot yield waits for its request in a loop
+ * around http.pump(50), which runs even fewer. Checked before the sleep too,
+ * for a kill that landed since the last one. Not while booting: like the hook,
+ * it starts with the source. */
+static int wk_sleep(lua_State *L) {
   worker *h = (worker *)lua_touserdata(L, lua_upvalueindex(2));
   if (h->armed) wk_safepoint(L, h);
   int n = lua_gettop(L);
@@ -888,14 +890,14 @@ static int wk_uv_run(lua_State *L) {
   return lua_gettop(L);
 }
 
-static void wk_bridge_uv_run(lua_State *L, worker *h) {
+static void wk_bridge_sleep(lua_State *L, worker *h, const char *lib, const char *fn) {
   luaL_getsubtable(L, LUA_REGISTRYINDEX, LUA_LOADED_TABLE);
-  lua_getfield(L, -1, "uv");
+  lua_getfield(L, -1, lib);
   if (lua_istable(L, -1)) {
-    lua_getfield(L, -1, "run");
+    lua_getfield(L, -1, fn);
     lua_pushlightuserdata(L, h);
-    lua_pushcclosure(L, wk_uv_run, 2);
-    lua_setfield(L, -2, "run");
+    lua_pushcclosure(L, wk_sleep, 2);
+    lua_setfield(L, -2, fn);
   }
   lua_pop(L, 2);
 }
@@ -953,7 +955,8 @@ static void worker_main(void *arg) {
   boggart_open_libs(L);
   wk_open_self(L, h);
   wk_bridge_hooks(L);
-  wk_bridge_uv_run(L, h);
+  wk_bridge_sleep(L, h, "uv", "run");
+  wk_bridge_sleep(L, h, "http", "pump");
 
   if (boggart_boot(L, "worker", h->version) != 0) {
     const char *e = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1)
