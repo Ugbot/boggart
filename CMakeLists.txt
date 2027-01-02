@@ -3030,7 +3030,7 @@ if(NOT WIN32)
     COMMAND ${CMAKE_COMMAND} -E env ${_tops_env} GIT_CONFIG_NOSYSTEM=1
       $<TARGET_FILE:boggart> --eval tests/bmux_threads_client.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
-  set_tests_properties(bmux_threads_client PROPERTIES TIMEOUT 90)
+  set_tests_properties(bmux_threads_client PROPERTIES TIMEOUT 300)
   # the Threads home in the bmux cTUI, driven through tmux send-keys and
   # capture-pane: thread, prompt (stand-in model), approve, diff, commit, push
   # to a bare origin, PR against a fake gh. Skips (77) without tmux.

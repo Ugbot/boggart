@@ -20,7 +20,7 @@ local dir = SG.root
 local socket = dir .. '/sock'
 local daemon, client
 local function await(check, label)
-  local deadline = uv.hrtime() + 20e9
+  local deadline = uv.hrtime() + 60e9   -- an op here is several git and gh processes
   repeat uv.run('nowait'); if check() then return true end; uv.sleep(5) until uv.hrtime() > deadline
   error((label or 'deadline') .. '\n' .. (read_file(dir .. '/serve.log') or ''))
 end
