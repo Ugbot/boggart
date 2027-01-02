@@ -282,6 +282,37 @@ do
   eq(note({ paths = { 'c', 'd' }, hunks = {}, safety_ref = 'r' }), 'Discarded 2 file(s); previous state at r', 'files only')
 end
 
+-- an op can end, and say so on the feed, before the reply that it started:
+-- the late reply does not replace what became of it
+do
+  local row = { id = 't1', title = 'one', branch = 'b' }
+  local function race(act, event, data)
+    local ui = require('bmux.tuithreads').new({ opts = {} })
+    ui.refresh = function() end
+    ui.turns.t1 = { list = { { n = 1 } } }
+    local reply
+    local function send(_, _, ...)
+      for _, a in ipairs({ ... }) do if type(a) == 'function' then reply = a end end
+    end
+    ui.client = { commit = send, push = send, revert = send }
+    act(ui)
+    if event then ui:event({ event = event, thread_id = 't1', data = data }) end
+    reply(nil, { accepted = true, op = { id = 'op_7' } })
+    return tostring(ui.message)
+  end
+  local function push(ui) ui:push(row); ui.confirm.run() end
+  local function commit(ui) ui:commit(row); ui.editor.submit('msg'); ui.confirm.run() end
+  local function revert(ui) ui:revert(row); ui.confirm.run() end
+  local done = { op = 'op_7', result = { sha = 'abcdef1234', branch = 'b' } }
+  eq(race(push), 'Push started (op_7)', 'the reply alone says it started')
+  ck(race(commit, 'thread:committed', done):find('^Committed'), 'a commit that ended first stays reported')
+  ck(race(push, 'thread:pushed', done):find('^Pushed'), '... a push too')
+  eq(race(push, 'thread:op_failed', { op = 'op_7', kind = 'push', error = 'no remote' }), 'push failed: no remote', '... and a failure')
+  ck(race(revert, 'thread:reverted', { turn = 1 }):find('^Reverted'), '... and a revert, whose event names no op')
+  eq(race(push, 'thread:committed', { op = 'op_6', result = done.result }), 'Push started (op_7)',
+    'the end of an earlier op does not hide this one')
+end
+
 -- an ask that belongs to no thread (a code-mode run's) shows in an open inbox
 do
   local ui, reads = require('bmux.tuithreads').new({ opts = {} }), 0

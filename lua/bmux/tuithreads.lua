@@ -33,7 +33,8 @@ M.DIFF_MODES = { 'branch', 'uncommitted', 'turn', 'commits' }
 
 function M.new(app) return setmetatable({ app = app, index = 1, logs = {}, diffs = {}, asks = {}, histories = {},
   scroll = {}, pane = 'turn', threads = {}, rows = {}, inbox = {}, inbox_index = 1, turns = {},
-  dmode = 'branch', turn_pick = {}, commit_lists = {}, prompt_history = {}, filter = nil, repo_pick = {} }, UI) end
+  dmode = 'branch', turn_pick = {}, commit_lists = {}, prompt_history = {}, filter = nil, repo_pick = {},
+  waiting = {} }, UI) end
 require('bmux.tuipolicy').install(UI)   -- the tool rules screen
 
 function UI:note(text) self.message = text; self.app.dirty = true end
@@ -335,6 +336,9 @@ function UI:move_turn(row, delta)
   t.follow = t.cursor == #t.list
 end
 
+-- events that end an op and leave a note about it
+local ENDED = { ['thread:committed'] = true, ['thread:pushed'] = true, ['thread:pr_opened'] = true,
+  ['thread:cleaned'] = true, ['thread:rejected'] = true, ['thread:reverted'] = true, ['thread:op_failed'] = true }
 local REFRESH = { ['permission:ask'] = true, ['permission:resolved'] = true, ['tool:result'] = true,
   ['file:write'] = true, ['file:edit'] = true, ['question:asked'] = true, ['question:answered'] = true,
   ['question:expired'] = true, ['question:resolved'] = true }
@@ -370,6 +374,7 @@ function UI:event(e)
   if name == 'thread:reverted' then self.logs[id] = { e }; self.histories[id] = nil end
   local d = type(e.data) == 'table' and e.data or {}
   local r = type(d.result) == 'table' and d.result or {}
+  if ENDED[name] and self.waiting[id] then self.waiting[id].ended = type(d.op) == 'string' and d.op or true end
   if name == 'thread:rejected' then
     local ps, hs = type(d.paths) == 'table' and #d.paths or 0, type(d.hunks) == 'table' and #d.hunks or 0
     local n = 0
@@ -392,9 +397,10 @@ function UI:event(e)
       or ': type yes to revert anyway'), function(text)
       self.editor = nil
       if text ~= (files and 'files' or 'yes') then self:note('Not reverted'); return end
+      local news = self:expect(id)
       self.client:revert(id, pr.n, pr.force, function(e2, v2)
         if self.closed then return end
-        if e2 then self:note('Revert refused: ' .. problem_text(e2)) else self:reverted(pr.row, v2) end
+        if e2 then self:note('Revert refused: ' .. problem_text(e2)) else self:reverted(pr.row, v2, news) end
       end, files, not files)
     end)
   elseif name == 'thread:op_failed' then self:note(tostring(d.kind or 'op') .. ' failed: ' .. tostring(d.error or d.code or ''))
@@ -668,13 +674,26 @@ function UI:ask_confirm(text, run, detail)
 end
 
 -- ---- actions ---------------------------------------------------------------------------
-local function accepted(self, what)
+-- The reply that an op started and the event that it ended come over two
+-- connections, so the event can be first: "started" would then replace what
+-- became of it, for good. UI:expect(id) is called as the request goes out;
+-- what it returns says whether the reply is still news, and the op's id.
+function UI:expect(id)
+  local wait = {}; self.waiting[id] = wait
+  return function(value)
+    local op = type(value) == 'table' and type(value.op) == 'table' and value.op.id or nil
+    return not (wait.ended == true or (op and wait.ended == op)), op
+  end
+end
+
+local function accepted(self, what, id)
+  local news = self:expect(id)
   return function(why, value)
     if self.closed then return end
     if why then self:note(what .. ' refused: ' .. problem_text(why))
     else
-      local op = type(value) == 'table' and type(value.op) == 'table' and value.op.id
-      self:note(what .. ' started' .. (op and (' (' .. op .. ')') or ''))
+      local new, op = news(value)
+      if new then self:note(what .. ' started' .. (op and (' (' .. op .. ')') or '')) end
     end
     self:refresh()
   end
@@ -1044,7 +1063,7 @@ function UI:commit(row)
     local files = row.dirty and 'every uncommitted change' or 'the worktree'
     self:ask_confirm('Commit ' .. files .. ' on ' .. row.branch .. where(self, row) .. '?', function()
       self.confirm = nil
-      self.client:commit(row.id, message, accepted(self, 'Commit'), self.repo_pick[row.id])
+      self.client:commit(row.id, message, accepted(self, 'Commit', row.id), self.repo_pick[row.id])
     end)
   end)
 end
@@ -1052,7 +1071,7 @@ end
 function UI:push(row)
   self:ask_confirm('Push ' .. row.branch .. ' to origin' .. where(self, row) .. '?', function()
     self.confirm = nil
-    self.client:push(row.id, accepted(self, 'Push'), self.repo_pick[row.id])
+    self.client:push(row.id, accepted(self, 'Push', row.id), self.repo_pick[row.id])
   end)
 end
 
@@ -1063,7 +1082,7 @@ function UI:pull_request(row)
       self.confirm = nil
       local fields = { repo = self.repo_pick[row.id] }
       if title:find('%S') then fields.title = title end
-      self.client:pr(row.id, fields, accepted(self, 'Pull request'))
+      self.client:pr(row.id, fields, accepted(self, 'Pull request', row.id))
     end)
   end)
 end
@@ -1076,6 +1095,7 @@ function UI:revert(row)
   if not turn then self:load_turns(row.id); self:note('Loading turns; press R again'); return end
   local n = math.tointeger(turn.n)
   if not n then return end
+  local news
   local function done(why, value)
     if self.closed then return end
     if why and why.code == 'unpushed_commits' then
@@ -1085,27 +1105,29 @@ function UI:revert(row)
         self.editor = nil
         if text ~= 'yes' then self:note('Not reverted'); return end
         self.pending_revert = { id = row.id, n = n, row = row, force = true }
+        news = self:expect(row.id)
         self.client:revert(row.id, n, true, function(e2, v2)
           if self.closed then return end
-          if e2 then self:note('Revert refused: ' .. problem_text(e2)) else self:reverted(row, v2) end
+          if e2 then self:note('Revert refused: ' .. problem_text(e2)) else self:reverted(row, v2, news) end
         end)
       end)
       return
     end
-    if why then self:note('Revert refused: ' .. problem_text(why)) else self:reverted(row, value) end
+    if why then self:note('Revert refused: ' .. problem_text(why)) else self:reverted(row, value, news) end
   end
   self:ask_confirm('Revert ' .. row.title .. ' to turn ' .. n .. '? Files and conversation after it are dropped', function()
     self.confirm = nil
     self.pending_revert = { id = row.id, n = n, row = row }
+    news = self:expect(row.id)
     self.client:revert(row.id, n, false, done)
   end)
 end
 
 -- the revert runs as an op on the server (BMUX-237); thread:reverted says
 -- when it is done (see UI:event), thread:op_failed when it failed
-function UI:reverted(row, value)
-  local op = type(value) == 'table' and type(value.op) == 'table' and value.op.id
-  self:note('Reverting ' .. row.title .. (op and (' (' .. op .. ')') or '') .. '...')
+function UI:reverted(row, value, news)
+  local new, op = news(value)
+  if new then self:note('Reverting ' .. row.title .. (op and (' (' .. op .. ')') or '') .. '...') end
   self:refresh()
 end
 
@@ -1153,7 +1175,7 @@ end
 function UI:cleanup(row)
   self:ask_confirm('Clean up ' .. row.title .. ' if it has landed (worktree and branch removed)?', function()
     self.confirm = nil
-    local done = accepted(self, 'Clean up')
+    local done = accepted(self, 'Clean up', row.id)
     self.client:cleanup(row.id, function(why, value)
       if self.closed then return end
       -- the serve stays bound to the thread its last turn ran in; leaving it
@@ -1172,12 +1194,12 @@ function UI:cleanup(row)
 end
 
 -- ---- the PR after it is opened (BMUX-46, BMUX-199, BMUX-201) ----
-function UI:pr_refresh(row) self.client:pr_refresh(row.id, accepted(self, 'PR status')) end
+function UI:pr_refresh(row) self.client:pr_refresh(row.id, accepted(self, 'PR status', row.id)) end
 
 function UI:pr_fix(row)
   self:ask_confirm('Send the failing checks of PR #' .. tostring(row.pr.number) .. ' to the agent?', function()
     self.confirm = nil
-    self.client:pr_fix(row.id, accepted(self, 'Send failing checks'))
+    self.client:pr_fix(row.id, accepted(self, 'Send failing checks', row.id))
   end)
 end
 
@@ -1198,7 +1220,7 @@ function UI:merge(row)
   local c = row.pr.checks
   local warn = c and (c.failed > 0 and (c.failed .. ' check(s) failing') or c.pending > 0 and (c.pending .. ' check(s) pending')) or nil
   local function go(force)
-    self.client:merge(row.id, { method = 'squash', force = force or nil }, accepted(self, 'Merge'))
+    self.client:merge(row.id, { method = 'squash', force = force or nil }, accepted(self, 'Merge', row.id))
   end
   if warn then
     self:edit('Merge PR #' .. tostring(row.pr.number) .. ' with ' .. warn .. '? Type yes to merge anyway', function(text)
@@ -1286,7 +1308,7 @@ function UI:discard(row)
   end
   self:ask_confirm('Discard ' .. what .. ' back to the base? (a pre-reject ref keeps it)', function()
     self.confirm = nil
-    self.client:reject(row.id, body, accepted(self, 'Discard'))
+    self.client:reject(row.id, body, accepted(self, 'Discard', row.id))
   end)
 end
 
@@ -1334,7 +1356,7 @@ function UI:actions(row)
   if row.turn or (row.queued or 0) > 0 then
     add('Q', 'Queue' .. ((row.queued or 0) > 0 and (' (' .. row.queued .. ')') or ''), function() self:open_queue(row) end)
   end
-  if row.turn then add('i', 'Cancel turn', function() self.client:cancel(row.id, accepted(self, 'Cancel')) end) end
+  if row.turn then add('i', 'Cancel turn', function() self.client:cancel(row.id, accepted(self, 'Cancel', row.id)) end) end
   if row.wait and row.wait.kind == 'interrupted' then
     add('E', 'Resume', function()
       self.client:resume(row.id, function(why, value)
