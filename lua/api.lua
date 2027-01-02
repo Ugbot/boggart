@@ -3695,12 +3695,18 @@ function M.run_on(sess, user_text, on_text, opts)
     -- (compaction would rewrite the paused reply the server is to resume)
     if not resume_pause then M.maybe_compact(sess, opts) end
     -- after compaction, which would fold the notice into its summary
-    if not resume_pause and not told and rounds > max_rounds - M.WRAP_UP_ROUNDS
-       and max_rounds >= 2 * M.WRAP_UP_ROUNDS then
-      told = true
-      append_user(sess, string.format("[boggart] %d tool rounds are left in this turn, this one included; "
-        .. "then it is stopped as unfinished. Finish now: save your work, commit it if the task asks for a "
-        .. "commit, and end by saying what is done and what is not.", max_rounds - rounds + 1))
+    local left = max_rounds - rounds + 1
+    if not resume_pause and max_rounds >= 2 * M.WRAP_UP_ROUNDS then
+      if left == 1 then
+        append_user(sess, "[boggart] This is the last tool round of this turn: what you call now is run, and you "
+          .. "do not see the result. If your work is not saved, or the task asks for a commit and there is none, "
+          .. "do that now and nothing else. Otherwise end by saying what is done and what is not.")
+      elseif left <= M.WRAP_UP_ROUNDS and not told then
+        told = true
+        append_user(sess, string.format("[boggart] %d tool rounds are left in this turn, this one included; "
+          .. "then it is stopped as unfinished. Save your work first, and commit it if the task asks for a "
+          .. "commit; check or polish only after that. End by saying what is done and what is not.", left))
+      end
     end
     resume_pause = false
 

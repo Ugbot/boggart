@@ -36,7 +36,7 @@ window is never sent a request it must refuse. Sub-agents inherit all four.
 A turn ends when the model stops asking for tools. `--max-rounds` is the
 backstop for one that never does: after that many rounds it is stopped. Five
 rounds before, the model is told to save its work, commit it if it was asked
-to, and say what is left. A long task needs more than the default 80; give it
+to, and say what is left; the last round is named as the last one. A long task needs more than the default 80; give it
 a wall clock too (`--deadline`, with `--output-format json`). A run cut off by
 its rounds, its output tokens, its deadline or its budget exits 1, and its
 result object has `ok: false` and the limit as `stop`.

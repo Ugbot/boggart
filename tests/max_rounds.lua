@@ -20,7 +20,7 @@ if not (bin and bin ~= "" and package.config:sub(1, 1) == "/" and py and py ~= "
 end
 
 local tmp = os.tmpname(); os.remove(tmp); sys.mkdir_p(tmp)
-local NOTICE = "tool rounds are left in this turn"
+local NOTICE, LAST = "tool rounds are left in this turn", "This is the last tool round"
 
 -- n replies that each list a directory, every one a different directory so the
 -- loop guard has nothing to say
@@ -71,6 +71,7 @@ eq(code, 1, "a run stopped by its rounds exits 1")
 ck(out:find("max of 12 tool rounds", 1, true) ~= nil, "and says so [" .. out:sub(-300) .. "]")
 for i, r in ipairs(reqs) do
   eq(count(r, NOTICE), i >= 8 and 1 or 0, "request " .. i .. " of 12 carries the notice " .. (i >= 8 and "once" or "not at all"))
+  eq(count(r, LAST), i == 12 and 1 or 0, "request " .. i .. " of 12 " .. (i == 12 and "is" or "is not") .. " called the last round")
 end
 ck(reqs[8] and reqs[8]:find("5 tool rounds are left", 1, true) ~= nil, "the notice gives the number left")
 
@@ -90,6 +91,12 @@ out, code, reqs = run("--max-rounds 6 -p 'two steps'", busy(2, "c"))
 eq(code, 0, "a run that finishes exits 0")
 eq(#reqs, 3, "two tool rounds and the answer")
 eq(count(table.concat(reqs), NOTICE), 0, "a limit this short is not announced")
+
+-- told of the last round, a model that ends there has finished
+out, code, reqs = run("--max-rounds 10 -p 'nine steps'", busy(9, "d"))
+eq(#reqs, 10, "nine tool rounds and the answer")
+eq(count(reqs[10] or "", LAST), 1, "the answer was given in the last round")
+eq(code, 0, "which is a finished run")
 
 -- a spawned agent runs under the run's limit
 local sess = { model = "m", max_rounds = 33, messages = {} }
