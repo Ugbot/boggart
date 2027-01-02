@@ -117,7 +117,7 @@ to their effectful aliases. `gold.re` remains available as pure helpers;
 `tools.search(q, {limit, offset})` and `tools.describe(name | {names})` enter
 `registry.search` and `registry.describe` the same way. They rank with the
 hybrid index in `lua/toolindex.lua` and return one-line signatures and
-schemas. `describe` adds a `declaration`: the tool's whole input type, one field
+schemas; `search` with no query lists every tool by name with its arguments. `describe` adds a `declaration`: the tool's whole input type, one field
 a line with its description, where an object shape used more than once (or a
 `$ref`) is written once as a named type and referred to by name. A tool a model saved carries a `saved` block (scope, revision, calls,
 failures, staleness); see [workflow-ui](workflow-ui.md). `tools.save{name, fn,

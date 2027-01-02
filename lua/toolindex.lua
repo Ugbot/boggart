@@ -503,15 +503,43 @@ local function usage_stats()
   return by
 end
 
+-- call_form(name, def) -> "name(path, limit?)": the arguments by name alone.
+function M.call_form(name, def)
+  local sig = M.signature(name, { input_schema = type(def) == "table" and def.input_schema or nil })
+  local inside = sig:match("^[^(]*%((.*)%)$")
+  if not inside then return name .. "(...)" end -- cut at SIG_BYTES
+  local args = {}
+  for arg in (", " .. inside):gmatch(", ([%w_%-%.]+%??):") do args[#args + 1] = arg end
+  return name .. "(" .. table.concat(args, ", ") .. ")"
+end
+
+function M.listing(opts, visible)
+  local limit, offset = bounded_int(opts.limit, 100, 1, 200), bounded_int(opts.offset, 0, 0, 100000)
+  local cat = M.registry_catalog(visible)
+  table.sort(cat, function(a, b) return a.name < b.name end)
+  local results = {}
+  for i = offset + 1, math.min(#cat, offset + limit) do
+    results[#results + 1] = { name = cat[i].name, signature = M.call_form(cat[i].name, cat[i]) }
+  end
+  return { query = "", total = #cat, offset = offset, results = results }
+end
+
 -- search(query, opts, visible) -> { query=, total=, offset=, results = {
 --   { name=, signature=, score=, saved=? }, ... } }
 -- opts.limit (default 10, at most 50), opts.offset (default 0). `saved` is
 -- set on tools a model wrote (saved_info above), so they rank in the same list
 -- as provider tools but are told apart.
+--
+-- With no query, or an empty one, it lists the tools instead: it is the first
+-- thing a model asks. By name, each with its call and no description (default
+-- limit 100, at most 200).
 function M.search(query, opts, visible)
   opts = type(opts) == "table" and opts or {}
-  if type(query) ~= "string" or not query:find("%S") then
-    error("Tool error: [validation_error] tools.search needs a query string", 0)
+  if query == nil or type(query) == "string" and not query:find("%S") then
+    return M.listing(opts, visible)
+  end
+  if type(query) ~= "string" then
+    error("Tool error: [validation_error] tools.search takes a query string, not a " .. type(query), 0)
   end
   local limit = bounded_int(opts.limit, 10, 1, 50)
   local offset = bounded_int(opts.offset, 0, 0, 100000)

@@ -168,7 +168,7 @@ function M.list_tools(ctx)
   end
   for _, t in ipairs(agent_tools(ctx)) do
     if not seen[t.name] and allowed(ctx, t.name) then
-      out[#out + 1] = { name = t.name, description = t.description,
+      out[#out + 1] = { name = t.name, description = t.describe and t.describe() or t.description,
                         inputSchema = t.input_schema, annotations = annotations(t.name),
                         _meta = t.meta }
     end

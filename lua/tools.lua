@@ -1156,6 +1156,11 @@ end
 -- executor pool (lua/execpool.lua) charges a pooled program's calls here, in
 -- this process, with the same run object, so a worker cannot spend past them.
 local function budgeted_call(run, name, args)
+  -- said where the call is judged: a worker passes it on (invoke.forward)
+  if args~=nil and type(args)~="table" and not require("invoke").forward then
+    return deliver(run,name,M.err(M.ERR.validation,"tools.call takes the arguments as one table, "
+      .."tools.call(%q, { ... }), not a %s",tostring(name),type(args)))
+  end
   if run.inflight>=run.fanout then
     return deliver(run,name,M.err(M.ERR.resource,"tools.call fan-out cap: %d calls are already in flight in this run; "
       .."finish those before starting more",run.fanout))
@@ -3454,9 +3459,32 @@ local function tool_lua(a)
     out[#out+1]=value
     if rep and rep.on_print then pcall(rep.on_print,value) end
   end
+  -- the sandbox's own encoder: it knows the null and the empty list its decode
+  -- hands out, which are plain tables to ours
+  local encode = env.json.encode
+  -- A table of plain data is printed as the JSON it would be returned as: its
+  -- address tells nobody anything, and a program that printed one had to be
+  -- sent again. Anything else (a cycle, a function in it, too much) prints as
+  -- it did, and does not fail the run as returning it would.
+  local function plain(v, left, depth)
+    local kind = type(v)
+    left.n = left.n - 1
+    if left.n < 0 or depth > 32 then return false end -- a cycle ends here too
+    if kind ~= "table" then return kind == "string" or kind == "number" or kind == "boolean" end
+    if debug.getmetatable(v) ~= nil and v ~= json.array then return false end
+    for k, x in next, v do
+      if type(k) ~= "string" and type(k) ~= "number" or not plain(x, left, depth + 1) then return false end
+    end
+    return true
+  end
+  local function shown(v)
+    if type(v) ~= "table" or not plain(v, { n = 20000 }, 0) then return tostring(v) end
+    local okj, s = pcall(encode, v)
+    return okj and s or tostring(v)
+  end
   env.print = function(...)
     local n, parts = select("#", ...), {}
-    for i = 1, n do parts[i] = tostring((select(i, ...))) end
+    for i = 1, n do parts[i] = shown((select(i, ...))) end
     append_output(table.concat(parts, "\t"))
   end
   env.io = { write = function(...)
@@ -3498,7 +3526,7 @@ local function tool_lua(a)
     local plain,why=pcall(M.restricted_data,v)
     if not plain then return "Tool error: "..tostring(why) end
     if type(v) == "table" then
-      local okj, s = pcall(json.encode, v)
+      local okj, s = pcall(encode, v)
       rets[#rets + 1] = okj and s or tostring(v)
     else
       rets[#rets + 1] = tostring(v)

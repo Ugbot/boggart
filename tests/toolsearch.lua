@@ -316,6 +316,25 @@ do
   end
   ok(not bad, "every registered tool has a declaration (" .. tostring(bad) .. ")")
 
+  -- asked for nothing, search lists what there is, by name
+  local list = prog([[local a, b = tools.search(), tools.search("  ", {limit = 2, offset = 1})
+    local r = a.results
+    for i = 2, #r do if r[i - 1].name >= r[i].name then return "out of order at " .. r[i].name end end
+    for _, x in ipairs(r) do if x.name == "plan_step" then a.step = x.signature end end
+    return a.total .. "|" .. #r .. "|" .. tostring(a.step) .. "|" .. #b.results .. "|"
+      .. tostring(b.results[1].name == r[2].name)]])
+  local all, shown, step, two, paged = tostring(list):match("^(%d+)|(%d+)|(.-)|(%d+)|(.*)$")
+  ok(tonumber(all) and tonumber(all) > 50 and tonumber(shown) == math.min(100, tonumber(all)),
+     "an empty search lists the tools (" .. tostring(list) .. ")")
+  ok(step and step:find("^plan_step%(") and not step:find("%-%-") and not step:find(": "), "each with its arguments, by name")
+  ok(two == "2" and paged == "true", "and pages like any search")
+  ok(tostring(prog([[return tools.search({"plan"})]])):find("validation_error", 1, true), "a table is not a query")
+  ok(prog([[print(tools.describe("plan_step"))]]):find('^%[{"declaration"'), "printing a table prints its data")
+  ok(prog([[local v = json.decode('{"none":null,"n":[1]}'); v.list = json.array; print(v); return v]])
+     == '{"list":[],"n":[1],"none":null}\n{"list":[],"n":[1],"none":null}', "null and json.array print and return as themselves")
+  ok(prog([[local t = {}; t.me = t; print(t); return "on"]]):find("^table: .*on$"), "a table in itself prints, and the run goes on")
+  ok(prog([[print({ f = print }, { 1, 2 }, "x")]]):find("^table: [^\t]+\t%[1,2%]\tx$"), "one with a function in it as before")
+
   -- policy: what the caller may not run is not listed or described
   local st = require("perm").state()
   local saved = st.tool_policy

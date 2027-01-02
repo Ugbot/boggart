@@ -24,10 +24,12 @@ The `boggart-code` server lists five tools: `exec`, `wait`, `cancel`,
 
 ## Inside the program
 
-- `tools.search(query)` finds tools; `tools.describe(name)` gives a schema.
+- `exec`'s description names the tools. `tools.search(query)` finds one,
+  `tools.search()` lists them all; `tools.describe(name)` gives a schema.
+- No `require`: `tools` and `json` are already there.
 - `tools.call(name, args)` runs a tool and returns its text.
 - `json.encode` / `json.decode` for structured data.
-- `print()` and the returned value are the run's output.
+- `print()` and the returned value are the run's output; a table prints as JSON.
 
 ```lua
 local listing = tools.call("list", { path = "src" })

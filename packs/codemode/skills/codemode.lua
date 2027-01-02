@@ -11,7 +11,8 @@ return {
 When a step needs more than two or three tool calls whose results you would
 only filter or join, write one program for the `lua` tool instead:
 
-- `tools.search(query)` and `tools.describe(name)` find a tool and its schema.
+- `tools.search(query)` and `tools.describe(name)` find a tool and its schema;
+  `tools.search()` lists them all. No `require`: `tools` and `json` are there.
 - `tools.call(name, args)` runs it and returns its text.
 - `json.encode` / `json.decode` move structured data; `print()` and the
   returned value are what you get back.

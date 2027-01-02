@@ -140,7 +140,11 @@ allow-list above, `code` is code mode (`--code-mode` is the same thing).
 not apply. The client sends a Lua program instead of picking tools one call at a
 time. The program runs in the same sandbox and under the same budgets as the
 `lua` tool, with `tools.call`, `tools.search`, `tools.describe` and `json` in
-scope. Gated tools inside it follow the headless permission rules, except on a
+scope. `exec`'s description names the tools a program can call, so a client
+need not look them up first: the ones that read a project and any that an
+extension, an MCP server or a model added come with their arguments, the rest
+by name, in 2,000 bytes (clients cut a description at 2 KB). `tools.search()`
+lists them all. A printed table shows its data as JSON. Gated tools inside it follow the headless permission rules, except on a
 serve: with `BOGGART_HEADLESS_POLICY` unset or `inbox`, a gated call in a
 program sent to `POST /mcp/code` parks in the [approval inbox](approvals.md)
 (BBONE-173). The held reply comes back when it parks: `status` stays `running`

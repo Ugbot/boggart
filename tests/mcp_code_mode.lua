@@ -89,6 +89,31 @@ do
   eq(by.exec and by.exec._meta and by.exec._meta["anthropic/alwaysLoad"], true, "exec is alwaysLoad")
   eq(by.wait and by.wait._meta and by.wait._meta["anthropic/alwaysLoad"], true, "wait is alwaysLoad")
   ok(by.cancel and by.cancel._meta == nil, "cancel is not alwaysLoad")
+  -- exec says what there is to call, in the 2 KB a client reads
+  local function described()
+    for _, t in ipairs(rpc("tools/list", {}).result.tools) do if t.name == "exec" then return t.description end end
+  end
+  local d = described()
+  ok(#d <= 2000, "exec's description fits (" .. #d .. ")")
+  ok(d:find("read(path, max_lines?, start_line?, whole?)", 1, true) ~= nil, "it has read with its arguments")
+  ok(d:find("_json()", 1, true) ~= nil, "and a tool that is not boggart's own: " .. d)
+  ok(d:find("[ ,]write[,;]") or d:find("[ ,]write$"), "the rest by name")
+  ok(not d:find("[ ,(]bash[,;(]") and not d:find("plan_wave", 1, true), "nothing a program may not run")
+  local st = require("perm").state()
+  local saved = st.tool_policy
+  st.tool_policy = { code_search = "deny" }
+  ok(not described():find("code_search(", 1, true), "nor what policy turns off")
+  st.tool_policy = saved
+  for i = 1, 60 do
+    bog.tools.register("_many_tools_of_one_service_" .. i, { description = "one of many", effect = "pure",
+      input_schema = { type = "object", properties = { account = { type = "string" }, page = { type = "integer" } } },
+      run = function() return "" end })
+  end
+  d = described()
+  ok(#d <= 2000, "with many tools it still fits (" .. #d .. ")")
+  ok(d:find("; %d+ more: tools%.search%(%)$"), "and says how many are not in it: " .. d:sub(-60))
+  ok(d:find("read(path", 1, true) ~= nil, "without losing the first ones")
+  for i = 1, 60 do bog.tools.registry["_many_tools_of_one_service_" .. i] = nil end
   local _, err = call("read", { path = "CMakeLists.txt" })
   ok(err and tostring(err.message):find("not available", 1, true), "read cannot be called directly")
 end
@@ -102,6 +127,14 @@ do
   eq(v.output, "3", "exec: output is the returned value")
   ok(type(v.run_id) == "string" and type(v.task_id) == "string", "exec: run_id and task_id")
   eq(v.has_more, false, "exec: one page")
+
+  r = call("exec", { program = "return tools.call('list', 'src')", intent = "a string for the arguments" })
+  v = r.structuredContent or {}
+  eq(v.error and v.error.kind, "validation_error", "arguments that are not a table: validation_error")
+  ok(v.error and v.error.message:find('tools.call("list", { ... })', 1, true), "which shows the call: " .. json.encode(v.error or {}))
+  r = call("exec", { program = "for _, n in ipairs({ 'read', 'list', 'kv', 'write' }) do print(tools.describe(n)[1].name) end",
+                     intent = "describe four" })
+  eq((r.structuredContent or {}).output, "read\nlist\nkv\nwrite", "describing one tool after another is no loop")
 
   r = call("exec", { program = "return 1" })
   eq(r.isError, true, "exec without intent is an error")

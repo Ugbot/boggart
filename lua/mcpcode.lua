@@ -102,8 +102,8 @@ end
 -- Kept under 2 KB: clients truncate or drop longer server instructions.
 M.INSTRUCTIONS = table.concat({
   "boggart code mode. Do work by sending a Lua program to exec, not by calling tools one at a time.",
-  "In the program: tools.call(name, args) runs a boggart tool and returns its text;",
-  "tools.search(query) and tools.describe(name) find tools and their schemas;",
+  "In the program: tools.call(name, args) runs a boggart tool and returns its text; exec's description",
+  "lists them, tools.search(query) finds one and tools.describe(name) gives its schema;",
   "tools.save{name=, fn=<the function>, description=, input_schema=} keeps a function as a tool;",
   "json.encode/decode; print() and the returned value become the run's output.",
   "exec answers with a run: status running|done|failed|cancelled|timeout, run_id, task_id, and a page",
@@ -662,16 +662,67 @@ local function cursor_offset(run, cursor)
 end
 
 -- --------------------------------------------------------------------------
+local EXEC = "Run a Lua program against boggart's tools and return its run. In the program, with no require: "
+  .. "tools.call(name, {args}) returns the tool's text, json.encode/decode, print() and the returned value "
+  .. "are the output. Do a whole step in one program: loop, filter and join there. A failed tools.call raises "
+  .. "its typed error (catch it with pcall). tools.search(words) -> {results={{name,signature}},total}; "
+  .. "tools.describe(name) has the schema. intent: a few words on what it is for. "
+  .. "Answers within wait_ms with status done|failed|timeout and the first page of output, "
+  .. "or running and a run_id for wait."
+
+-- What exec says it can call. A client that has to look the tools up first
+-- spends a program or two on it in every task, so the description has them:
+-- the calls that read a project, then every tool that is not one of boggart's
+-- own (an extension's, an MCP server's, a saved one: a name alone says little),
+-- each with its arguments, then the names of the rest. Only what a program may
+-- run is there, and the whole fits DESCRIPTION_MAX: clients cut a description
+-- at 2 KB without a word.
+M.DESCRIPTION_MAX = 2000
+M.FIRST = { "read", "list", "code_search", "symbol_search", "find_references" }
+function M.exec_description()
+  local tools, TI, invoke = bog.tools, require("toolindex"), require("invoke")
+  local cat = TI.registry_catalog(function(name)
+    return invoke.permits(name) and not tools.code_mode_refusal(name) and name:sub(1, 7) ~= "skill__"
+  end)
+  local by, added, rest = {}, {}, {}
+  for _, c in ipairs(cat) do by[c.name] = c end
+  local text = EXEC .. "\nTools:"
+  local sep = " "
+  local more = "; %d more: tools.search()"
+  local function put(s)
+    if #text + #sep + #s + #more + 4 > M.DESCRIPTION_MAX then return false end
+    text, sep = text .. sep .. s, ", "
+    return true
+  end
+  for _, name in ipairs(M.FIRST) do
+    if by[name] and put(TI.call_form(name, by[name])) then by[name] = nil end
+  end
+  for _, c in ipairs(cat) do
+    if by[c.name] then
+      local own = tools.EFFECTS[c.name] ~= nil
+      table.insert(own and rest or added, c.name)
+    end
+  end
+  local left = 0
+  for _, name in ipairs(added) do
+    if not put(TI.call_form(name, by[name])) and not put(name) then left = left + 1 end
+  end
+  for _, name in ipairs(rest) do
+    if left > 0 or not put(name) then left = left + 1 end
+  end
+  if left > 0 then text = text .. string.format(more, left) end
+  return text
+end
+
 local exec = {
   name = "exec",
   direct = true, -- turns the scheduler itself; must not be driven from inside it
   meta = { ["anthropic/alwaysLoad"] = true },
-  description = "Run a Lua program against boggart's tools and return its run. The program calls "
-    .. "tools.call(name, args) (text back), tools.search(query), tools.describe(name), json.*; "
-    .. "print() and the returned value are its output. intent says in a few words what it is for. "
-    .. "Answers within wait_ms with status done|failed|timeout and the first page of output, "
-    .. "or status running and a run_id to follow with wait. Pass task_id to group runs. "
-    .. "A failed tools.call raises its typed error (catch it with pcall).",
+  description = EXEC,
+  describe = function()
+    local ok, text = pcall(M.exec_description)
+    return ok and text or EXEC
+  end,
   input_schema = { type = "object", properties = {
     program = { type = "string", description = "Lua source, at most 64 KiB" },
     intent = { type = "string", description = "what this run is for, a few words" },
