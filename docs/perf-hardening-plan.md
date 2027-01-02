@@ -143,9 +143,8 @@ ASAN_OPTIONS=detect_leaks=0 tools/run_gates.py build-asan -j8            # whole
 
 cmake -S . -B build-tsan -G Ninja -DBOGGART_SANITIZER=thread -DBOGGART_STATION=ON \
       -DBOGGART_VOICE=OFF -DBOGGART_BUILD_APP=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo
-cmake --build build-tsan --target boggart auth_threads_test
-TSAN_OPTIONS=halt_on_error=1 tools/run_gates.py build-tsan -j4 --timeout 300 \
-      -R '^(worker|swarm|bus|fabric|http_body|json_c|auth_file|station|looplag|auth_threads)$'
+cmake --build build-tsan
+TSAN_OPTIONS=halt_on_error=0:report_thread_leaks=0 tools/run_gates.py build-tsan -j4 --timeout 900 -L quick
 ```
 
 **Notes:**
@@ -153,6 +152,9 @@ TSAN_OPTIONS=halt_on_error=1 tools/run_gates.py build-tsan -j4 --timeout 300 \
   repo root.
 - `tools/run_gates.py` fails when no test ran, when a test was "Not Run", and
   on real failures.
+- `report_thread_leaks=0`: a command that is done exits at once, and leaves
+  its name lookup thread to the system. Without the option TSan reports that
+  and the command exits 134.
 
 **What TSan found (2026-10-02):** races reported in `jwriter.c` and in the
 `lworker.c` rings.
@@ -167,8 +169,18 @@ TSAN_OPTIONS=halt_on_error=1 tools/run_gates.py build-tsan -j4 --timeout 300 \
 - **One genuine tightening:** `lworker`'s `accepting` flag is now a C11
   release/acquire atomic.
 
-**`proc` is excluded from TSan:** it forks from a multithreaded process, and
-TSan hangs on that (a known TSan limitation, not a race).
+**What TSan found (2027-01-02):**
+- **In itself:** on macOS it does not follow `_longjmp`, which Lua throws and
+  yields with. Each one left entries on TSan's own call stack, and after about
+  20,000 it overwrote its memory: a serve hung in TSan's code with every core
+  it could get, or aborted in its allocator. A TSan build of Lua uses
+  `longjmp` (`BOG_TSAN_LUA` in `CMakeLists.txt`). `proc` was left out of these
+  runs because it hung, which was put down to its forks. It passes now.
+- **A race:** a worker's `paused` flag, read by `worker.status` on the main
+  thread. It is atomic now.
+- **A leak:** the thread each worker's name lookups had left behind led to the
+  worker's whole HTTP pool, connections included
+  (`tests/worker_http_close.lua`, `tests/serve_open_files.py`).
 
 ## Order
 

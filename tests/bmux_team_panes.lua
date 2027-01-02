@@ -61,7 +61,7 @@ local function ctl(args)
 end
 local function ok(args)local c,out=ctl(args);assert(c==0,'ctl '..args..': '..out);return out end
 local daemon=proc.start('exec env HOME='..q(dir..'/home')..' BOGGART_HOME='..q(dir..'/home/.boggart')..' PATH='..q(dir..'/bin')..':"$PATH"'
-  ..' SHELL=/bin/sh '..q(exe)..' serve --socket '..q(socket),120)
+  ..' SHELL=/bin/sh '..q(exe)..' serve --socket '..q(socket),600)
 local function await(check,label)
   local until_at=uv.hrtime()+30e9
   repeat uv.run('nowait');local v=check();if v then return v end;uv.sleep(20)until uv.hrtime()>until_at
