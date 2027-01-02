@@ -255,19 +255,22 @@ print("RACE " .. require("json").encode({ made = made, gone = gone }))
     r = type(r) == "table" and r.result and r.result.structuredContent or {}
     F.eq(sc, 200, "exec with the write token")
     F.eq(r.status, "done", "the run is done [" .. F.oneline(json.encode(r)) .. "]")
+    local _, one = F.http("GET", "/runs/" .. tostring(r.run_id))
+    r.listed = type(one) == "table" and one.run and one.run.caller
     return r
   end
   local r1 = exec_as(wtok)
   F.eq(r1.caller, "token:" .. tostring(wid), "the run names its token as the caller")
   local own = exec_as(F.token)
-  F.ck(tostring(own.caller):find("^human:"), "the serve's own token is the local principal (" .. tostring(own.caller) .. ")")
+  F.ck(tostring(own.listed):find("^human:"), "the serve's own token is the local principal (" .. tostring(own.listed) .. ")")
+  F.eq(own.caller, nil, "whose name the reply leaves out")
   F.stop_serve()
   F.write(F.out, "")
   if not F.start_serve() then return end
   local r2 = exec_as(wtok)
   F.eq(r2.caller, r1.caller, "the same token is the same caller after a restart")
   F.ck(r2.run_id ~= r1.run_id, "a run id is not used again after a restart")
-  F.eq(exec_as(F.token).caller, own.caller, "and the local principal is still the local principal")
+  F.eq(exec_as(F.token).listed, own.listed, "and the local principal is still the local principal")
   F.stop_serve()
   out = F.eval([[
     local n, runs = 0, {}

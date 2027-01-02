@@ -225,9 +225,11 @@ at a time, because the worker waits for each answer.
   after its reply went or while the reply is still held. Naming a `wait`
   that is in flight, it ends that wait at once and the run goes on (over HTTP
   the wait is answered when the run or its `wait_ms` ends).
-- **The caller.** Every run names who asked for it: `caller` in each reply, in
-  each `show_required_actions` entry, on its OTLP span, and as the `account` of
-  every invocation log row the run writes. On serve it comes from the bearer,
+- **The caller.** Every run names who asked for it: `caller` in `GET /runs`, on
+  its OTLP span, and as the `account` of every invocation log row the run
+  writes. A reply and a `show_required_actions` entry say it too when the
+  request came with a token; otherwise it is this machine's own account, and
+  that name stays out of what the model reads. On serve it comes from the bearer,
   never from what the client says about itself: the principal a scoped token is
   bound to, else `token:<id>` (`boggart serve tokens list`), and
   `caller_token` names the token. This is who `decided_by` names when the same

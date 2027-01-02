@@ -496,6 +496,11 @@ local function park_hooks(run, program)
   }
 end
 
+-- Whose run it is, for a reply: who a token speaks for. Without one it is this
+-- machine's own account, whose name is no business of the model that reads the
+-- reply (and of its provider); GET /runs and the log name it.
+local function shown_caller(run) return run.caller.token and run.caller.id or nil end
+
 -- The reply for a run: its state and one page of its output from `offset`.
 local function view(run, offset, page_bytes)
   local out = run.output or ""
@@ -503,7 +508,7 @@ local function view(run, offset, page_bytes)
   local has_more = last < #out
   local v = {
     run_id = run.id, task_id = run.task_id, intent = run.intent, goal = run.goal,
-    caller = run.caller.id, caller_token = run.caller.token,
+    caller = shown_caller(run), caller_token = run.caller.token,
     status = run.status,
     elapsed_ms = math.floor((run.ended_ms or now_ms()) - run.started_ms),
     output = text, offset = offset, total_bytes = #out, has_more = has_more,
@@ -885,7 +890,7 @@ local show_required_actions = {
         end
         for _, r in ipairs(refused or {}) do
           actions[#actions + 1] = { kind = "permission", run_id = run.id, task_id = run.task_id,
-            caller = run.caller.id, run_status = run.status, tool = r.tool, message = r.message,
+            caller = shown_caller(run), run_status = run.status, tool = r.tool, message = r.message,
             resolve = "allow " .. r.tool .. " for this server (BOGGART_HEADLESS_POLICY, or a perm rule "
               .. "for the tool), then run the program again" }
         end

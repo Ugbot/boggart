@@ -158,8 +158,10 @@ do
     ok(n >= 2, "caller: the program and its tool call are logged")
     eq(bad, 0, "caller: every row of the run is charged to " .. want)
   end
-  local mine = call(ctx, "exec", { program = "return 1", intent = "stdio" })
-  eq(mine.caller, me, "caller: over stdio it is the person this process runs for")
+  local mine = call(ctx, "exec", { program = "return 1", intent = "stdio", task_id = "cm" })
+  eq(mine.caller, nil, "caller: over stdio a reply does not tell the model the account's name")
+  local rows = log.query{ run_id = call(ctx, "end_task", { task_id = "cm" }).log_run_id }
+  eq(rows[1] and rows[1].account, me, "caller: the log charges it to the person this process runs for")
   eq(mine.caller_token, nil, "caller: with no token")
 
   -- a refusal says whose run needs the approval
