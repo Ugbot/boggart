@@ -80,7 +80,7 @@ local function lower(alignment,options,ti,probe)
  local body=child(index,fn,'body')
  local parameters=options.parameters and options.parameters[ti] or {}
  local used,allowed,required,calls,call_by_node,checks,loops={},{},{},{},{},{},{}
- local required_seen,break_guards={},{}
+ local required_seen,break_guards,returns={},{},{}
  local function require_key(key,node,origin)
   if not identifier(key) then fail('invalid_parameter') end
   if not required_seen[key] then required_seen[key]=true;required[#required+1]={key=key,required=true,origin=origin,node=node,source_hash=index.source_hash} end
@@ -202,6 +202,17 @@ local function lower(alignment,options,ti,probe)
    local stmts=block and named(index,block) or {}
    if not loop or block.field~='body' or (loop.kind~='for_statement' and loop.kind~='while_statement') or stmts[#stmts]~=n then fail('unsupported_syntax') end
   end
+  if n.kind=='return_statement' and not closure and n.id~=top.id then
+   -- A return before the end makes every write it can skip conditional on the
+   -- predicates guarding it: the ones after it, and the ones of a loop it is in.
+   local up,at=nodes[n.parent],{node=n,guards={},loops={}}
+   while up and up.id~=body.id do
+    if loop_kinds[up.kind] then at.loops[up.id]=true end
+    if up.kind=='if_statement' or up.kind=='elseif_statement' then at.guards[#at.guards+1]=child(index,up,'condition') end
+    up=nodes[up.parent]
+   end
+   if #at.guards>0 then returns[#returns+1]=at end
+  end
   if n.kind=='break_statement' or n.kind=='goto_statement' then
    -- A break, or a goto to its loop's continue label, makes every later write
    -- in the loop conditional on the branch predicates guarding it, so those
@@ -299,13 +310,21 @@ local function lower(alignment,options,ti,probe)
   for i,call in ipairs(calls)do if sites[i]~=call.node then fail('source_correspondence_required') end end
  end
  -- The source's calls form a grammar: sequence, one arm of an if (or none when
- -- there is no else), and zero or more loop iterations. Each observed trace must
+ -- there is no else), zero or more loop iterations, and a return that ends the
+ -- run where it stands. Each observed trace must
  -- be exactly one derivation of it, which maps every invocation to the lexical
  -- call site that made it. Straight-line source derives only the identity map.
  local function has_call(seq)
   for _,item in ipairs(seq)do
-   if item.kind=='call' or item.kind=='loop' then return true end
+   if item.kind=='call' or item.kind=='loop' and has_call(item.body) then return true end
    if item.kind=='branch' then for _,arm in ipairs(item.arms)do if has_call(arm) then return true end end end
+  end
+  return false
+ end
+ local function has_return(seq)
+  for _,item in ipairs(seq)do
+   if item.kind=='return' or item.kind=='loop' and has_return(item.body) then return true end
+   if item.kind=='branch' then for _,arm in ipairs(item.arms)do if has_return(arm) then return true end end end
   end
   return false
  end
@@ -313,6 +332,9 @@ local function lower(alignment,options,ti,probe)
   local seq={}
   if not n then return seq end
   if call_by_node[n.id] then return {{kind='call',call=call_by_node[n.id]}} end
+  -- A helper closure makes no call, and its return ends only the helper.
+  if closure_of[n.id] then return seq end
+  if n.kind=='return_statement' then return {{kind='return'}} end
   -- A break ends the innermost loop's derivation where it stands; the matcher
   -- resumes after that loop. Lua scoping guarantees it is inside one.
   if n.kind=='break_statement' then return {{kind='break'}} end
@@ -326,29 +348,39 @@ local function lower(alignment,options,ti,probe)
     else arms[#arms+1]=grammar(child(index,alt,'consequence')) end
    end
    if not has_else then arms[#arms+1]={} end
-   -- An arm holding only a break or a continue still shapes the trace, so it is kept.
+   -- An arm holding only a break, a continue or a return still shapes the trace, so it is kept.
    for _,arm in ipairs(arms)do if #arm>0 then return {{kind='branch',arms=arms}} end end
    return seq
   end
   if loop_kinds[n.kind] then
-   -- A loop with no call in it is invisible, breaks included. A repeat body
-   -- always runs once, then zero or more times.
+   -- A loop with no call in it is invisible, breaks included, unless it can
+   -- return. A repeat body always runs once, then zero or more times.
    local inner=grammar(child(index,n,'body'))
-   return has_call(inner) and {{kind='loop',body=inner,once=n.kind=='repeat_statement'}} or seq
+   return (has_call(inner) or has_return(inner)) and {{kind='loop',body=inner,once=n.kind=='repeat_statement'}} or seq
   end
   for _,id in ipairs(n.children)do
    for _,item in ipairs(grammar(nodes[id]))do seq[#seq+1]=item end
   end
   return seq
  end
- local top=grammar(body)
+ local flow=grammar(body)
+ -- What comes after the last call ends the run one way or another.
+ while flow[#flow] and not has_call({flow[#flow]}) do flow[#flow]=nil end
  local control=false
- for _,item in ipairs(top)do if item.kind~='call' then control=true end end
+ for _,item in ipairs(flow)do if item.kind~='call' then control=true end end
  if probe then probe.control=control end
  local steps=trace.steps
  if #steps>128 then fail('resource_limit') end
  local acc,mapping,mapping_key,budget={},nil,nil,0
  local match
+ local function finish(pos)
+  if pos~=#steps+1 then return end
+  local parts={};for i=1,#steps do parts[i]=acc[i] end
+  local key=table.concat(parts,',')
+  if mapping_key and mapping_key~=key then fail('ambiguous_source_correspondence') end
+  if not mapping_key then mapping_key=key;mapping={};for i=1,#steps do mapping[i]=acc[i] end end
+ end
+ -- finish is the end of the run, reached at the end of the source or by a return;
  -- exit is the continuation after the innermost enclosing loop, taken by break;
  -- skip is the end of the current iteration, taken by a continue goto.
  match=function(seq,k,pos,cont,exit,skip)
@@ -361,6 +393,8 @@ local function lower(alignment,options,ti,probe)
    if step and step.descriptor and step.descriptor.id==item.call.name then
     acc[pos]=item.call.occurrence;after(pos+1);acc[pos]=nil
    end
+  elseif item.kind=='return' then
+   finish(pos)
   elseif item.kind=='break' then
    exit(pos)
   elseif item.kind=='continue' then
@@ -378,13 +412,7 @@ local function lower(alignment,options,ti,probe)
    iterate(pos,item.once)
   end
  end
- match(top,1,1,function(pos)
-  if pos~=#steps+1 then return end
-  local parts={};for i=1,#steps do parts[i]=acc[i] end
-  local key=table.concat(parts,',')
-  if mapping_key and mapping_key~=key then fail('ambiguous_source_correspondence') end
-  if not mapping_key then mapping_key=key;mapping={};for i=1,#steps do mapping[i]=acc[i] end end
- end)
+ match(flow,1,1,finish)
  if not mapping then fail('source_correspondence_required') end
  local known={}
  for _,entry in ipairs(trace.evidence or {})do if entry.event_id then known[entry.event_id]=true end end
@@ -440,6 +468,12 @@ local function lower(alignment,options,ti,probe)
    elseif n.kind=='assignment_statement' then
     local rhs=deps(child(index,n,nil,'expression_list'))
     local ancestor=nodes[n.parent]
+    for _,at in ipairs(returns)do
+     local skipped=n.span.start_byte>at.node.span.start_byte
+     local up=ancestor
+     while not skipped and up and up.id~=body.id do skipped=at.loops[up.id];up=nodes[up.parent] end
+     if skipped then for _,guard in ipairs(at.guards)do union(rhs,deps(guard)) end end
+    end
     while ancestor and ancestor.id~=body.id do
      -- A write under a branch or a conditional loop depends on its predicate.
      if ancestor.kind=='if_statement' or ancestor.kind=='elseif_statement' or ancestor.kind=='while_statement' or ancestor.kind=='repeat_statement' then union(rhs,deps(child(index,ancestor,'condition'))) end

@@ -351,6 +351,83 @@ replay('compiled-flow-repeat-break',rbc,{all=all,stopped=stopped,first=first})
 local guarded=false
 for _,b in ipairs(rbc.manifest.bindings)do if b.consumer==2 and b.producer==2 and b.loop_carried then guarded=true end end
 check(guarded,'a write past a break depends on the predicate guarding the break')
+-- A return before the end ends the run where it stands. A guard clause ahead of
+-- the last call leaves a trace without that call, and the candidate returns at
+-- the same point on replay.
+local return_source=[[return {run=function(ctx)
+ local roster=ctx:call('flow.roster',{team=ctx:resolve('team')})
+ local sent={}
+ for _,person in ipairs(roster.result) do
+  local paged=ctx:call('flow.page',{to=person})
+  if not paged.result then return {sent=sent,stopped=person} end
+  sent[#sent+1]=person
+ end
+ if #sent==0 then return {sent=sent} end
+ local logged=ctx:call('flow.log',{entry=sent[#sent]})
+ return {sent=sent,logged=logged.result}
+end}]]
+local rei=assert(ast.index(return_source,'1'))
+local r_all={{'flow.roster'},{'flow.page'},{'flow.page'},{'flow.log'}}
+local r_stopped={{'flow.roster'},{'flow.page'},{'flow.page'}}
+local rec,rewhy=compile_traces(rei,{r_all,r_stopped,empty})
+check(rec,'a source with early returns compiles: '..tostring(rewhy and rewhy.code))
+check(rec.manifest.control_flow=='source_derived','the returns are matched by source derivation')
+local early_runs=replay('compiled-flow-return',rec,{all=r_all,stopped=r_stopped,empty=empty})
+check(early_runs.stopped.result.stopped=='Bo' and #early_runs.stopped.result.sent==1,'a return in the loop ends the run at the same person')
+check(early_runs.empty.result.logged==nil,'the guard clause returns before the last call')
+check(#early_runs.all.result.sent==2 and early_runs.all.result.logged,'and everyone answering runs to the end')
+-- What is logged was only written past the return, so it depends on the page that decides it.
+local return_guarded=false
+for _,b in ipairs(rec.manifest.bindings)do if b.consumer==3 and b.producer==2 then return_guarded=true end end
+check(return_guarded,'a write past a return depends on the predicate guarding it')
+-- Without the guard clause only the return in the loop can end a run before the
+-- last call, so a run that paged nobody has no derivation; without either, nor
+-- has one that ends after a page.
+local function without(source,text)
+ local from,to=assert(source:find(text,1,true))
+ return source:sub(1,from-1)..source:sub(to+1)
+end
+local no_guard=without(return_source,'if #sent==0 then return {sent=sent} end')
+check(compile_traces(assert(ast.index(no_guard,'1')),{r_all,r_stopped}),'the return in the loop alone explains a run that stops there')
+refused(nil,select(2,compile_traces(assert(ast.index(no_guard,'1')),{r_all,empty})),'source_correspondence_required')
+local no_return=without(no_guard,'if not paged.result then return {sent=sent,stopped=person} end')
+refused(nil,select(2,compile_traces(assert(ast.index(no_return,'1')),{r_all,r_stopped})),'source_correspondence_required')
+-- After a return nothing runs: a trace that made a call past one is refused.
+local past=[[return {run=function(ctx)
+ local roster=ctx:call('flow.roster',{team=ctx:resolve('team')})
+ if #roster.result==0 then
+  local alert=ctx:call('flow.alert',{team=roster.result})
+  return {alert=alert.result}
+ end
+ local logged=ctx:call('flow.log',{entry=roster.result})
+ return {logged=logged.result}
+end}]]
+local pai=assert(ast.index(past,'1'))
+local linked=function(name,input)return {name,link={producer=1,output='',input=input}} end
+check(compile_traces(pai,{{{'flow.roster'},linked('flow.alert','/team')},{{'flow.roster'},linked('flow.log','/entry')}}),'either way out compiles')
+refused(nil,select(2,compile_traces(pai,{{{'flow.roster'},linked('flow.log','/entry')},{{'flow.roster'},linked('flow.alert','/team'),linked('flow.log','/entry')}})),'source_correspondence_required')
+-- A loop that makes no call still ends the run when it returns, and a helper's
+-- return ends only the helper.
+local quiet=[[return {run=function(ctx)
+ local roster=ctx:call('flow.roster',{team=ctx:resolve('team')})
+ local function first(list) if #list>0 then return list[1] end return nil end
+ for _,person in ipairs(roster.result) do
+  if person==first(roster.result) then return {found=person} end
+ end
+ local logged=ctx:call('flow.log',{entry=first(roster.result)})
+ return {logged=logged.result}
+end}]]
+check(compile_traces(assert(ast.index(quiet,'1')),{empty,{{'flow.roster'},{'flow.log'}}}),'a return in a loop without calls explains the trace that ends there')
+-- With a break instead the source is straight-line, and its traces must match.
+refused(nil,select(2,compile_traces(assert(ast.index((quiet:gsub('return {found=person}','break')),'1')),{empty,{{'flow.roster'},{'flow.log'}}})),'incomplete_alignment')
+-- A return with no call after it changes nothing: the source is straight-line.
+local tail=[[return {run=function(ctx)
+ local roster=ctx:call('flow.roster',{team=ctx:resolve('team')})
+ if #roster.result==0 then return {} end
+ return {roster=roster.result}
+end}]]
+local tac=assert(compile_traces(assert(ast.index(tail,'1')),{empty,empty}))
+check(tac.manifest.control_flow~='source_derived','a return after the last call is not control flow between calls')
 -- BRAIN-53: `goto continue` to a label ending a for or while body skips the
 -- rest of one iteration. A roster paged person by person, logging only those
 -- reached, leaves a trace with two pages in a row; only the derivation that

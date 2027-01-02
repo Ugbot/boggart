@@ -147,7 +147,8 @@ write later in the same loop also depends on the `if` predicates guarding a `bre
 since the write only happens when the loop did not stop. `goto` is supported only
 as a continue: `goto name` where `::name::` is the last statement of the innermost
 `for` or `while` body. It is lowered as written, ends the iteration where it stands,
-and makes later writes in the loop depend on its guards as a `break` does. Any
+and makes later writes in the loop depend on its guards as a `break` does. A `return`
+before the end of the function does the same to every write after it. Any
 other label or `goto` (one into the middle of a body, one out of a loop, or a
 continue in a `repeat`, whose `until` sees the body's locals) stays refused as
 `unsupported_syntax`. Capability calls inside these
@@ -196,7 +197,8 @@ reports `incomplete_alignment` or `ambiguous_alignment`, and the compiler sets t
 result aside. Instead, the source's calls are read as a grammar (sequence; at most
 one arm of each `if`, or none when there is no `else`; zero or more iterations of a
 `for` or `while` loop, one or more of a `repeat` loop; a `break` ends its loop's
-iterations where it stands, a continue `goto` the current iteration), and each trace must be exactly one derivation of it. The derivation
+iterations where it stands, a continue `goto` the current iteration, a `return` the
+run), and each trace must be exactly one derivation of it. The derivation
 maps every observed invocation to the lexical call site that made it:
 
 - A trace with no derivation is refused as `source_correspondence_required`.
@@ -239,7 +241,10 @@ iteration pages without logging derives only through the break, and the candidat
 stops at the same person on replay. Without the `break` that trace is refused.
 Written with `goto continue` instead, a trace with two pages in a row derives only
 through the continue, and the candidate skips the same person and pages the rest;
-the same trace is refused for the `break` and the no-jump versions.
+the same trace is refused for the `break` and the no-jump versions. With
+`return` in the loop, and a guard clause (`if #sent==0 then return {sent=sent} end`)
+before a last call, a run that stops in the loop and one that ends at the guard both
+derive, and the candidate returns at the same points.
 The same candidate also goes through `learning.evaluate`'s isolated interpreter
 on fresh rosters of two, three (a size no trace showed) and zero people; each
 run makes one notify/log pair per person, or the alert alone, and is verified.
