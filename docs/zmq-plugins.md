@@ -40,7 +40,8 @@ The host binds a ROUTER and each plugin connects a DEALER. Each message is one
 msgpack map in one frame, after the identity frame on the ROUTER side. The
 msgpack codec (`zmq.pack` / `zmq.unpack`) is in every build. Sockets need
 `-DBOGGART_ZMQ=ON`, and without it `zplugin.serve` and `zplugin.connect` return
-`nil, "zmq not built ..."`.
+`nil, "zmq not built ..."`. A DEALER remakes a dropped connection by itself; `sock:on_reconnect(fn)`
+says when it has, for a protocol that has to greet its peer again.
 
 The host and plugin halves (`zplugin.host{send=...}`,
 `zplugin.plugin(spec, {send=...})`) take a `send` function. The protocol logic

@@ -10,6 +10,7 @@
  *   local s = zmq.socket("DEALER", { identity = "node-1" })   -- or ROUTER, REQ, REP
  *   s:connect("tcp://127.0.0.1:5555")                         -- or s:bind(...)
  *   s:on_message(function(frames, sock) ... end)              -- from the loop
+ *   s:on_reconnect(function(sock) ... end)                    -- a lost connection was made again
  *   s:send({ "", zmq.pack{ type = "HEARTBEAT" } })            -- multipart
  *   local frames, err = s:recv(100)                           -- or pull, bounded
  *   s:close()
@@ -357,6 +358,10 @@ typedef struct lzsock {
   lua_State *ML;            /* main thread: callbacks run there */
   int cb_ref, self_ref;
   lua_State *owner_L;       /* for untrack */
+  void *mon;                /* PAIR on the socket's monitor while on_reconnect is set */
+  bzmq_watch *mw;
+  int rc_ref, rc_self;
+  int lost;                 /* a connection went, and none was made since */
 } lzsock;
 
 static const struct { const char *name; int type; } k_types[] = {
@@ -378,7 +383,22 @@ static void lz_drop_refs(lzsock *s) {
   if (s->self_ref != LUA_NOREF) { luaL_unref(L, LUA_REGISTRYINDEX, s->self_ref); s->self_ref = LUA_NOREF; }
 }
 
+static void lz_mon_stop(lzsock *s) {
+  lua_State *L = s->ML;
+  if (s->mw) { bzmq_watch_stop(s->mw); s->mw = NULL; }
+  if (s->mon) {
+    if (s->sock) zmq_socket_monitor(s->sock, NULL, 0);
+    zmq_close(s->mon);
+    s->mon = NULL;
+  }
+  s->lost = 0;
+  if (!L) return;
+  if (s->rc_ref != LUA_NOREF) { luaL_unref(L, LUA_REGISTRYINDEX, s->rc_ref); s->rc_ref = LUA_NOREF; }
+  if (s->rc_self != LUA_NOREF) { luaL_unref(L, LUA_REGISTRYINDEX, s->rc_self); s->rc_self = LUA_NOREF; }
+}
+
 static void lz_close(lzsock *s) {
+  lz_mon_stop(s);
   if (s->w) { bzmq_watch_stop(s->w); s->w = NULL; }
   lz_drop_refs(s);
   if (s->sock) { zmq_close(s->sock); s->sock = NULL; }
@@ -434,7 +454,7 @@ static int l_socket(lua_State *L) {
 
   lzsock *s = (lzsock *)lua_newuserdatauv(L, sizeof(lzsock), 0);
   memset(s, 0, sizeof(*s));
-  s->cb_ref = s->self_ref = LUA_NOREF;
+  s->cb_ref = s->self_ref = s->rc_ref = s->rc_self = LUA_NOREF;
   s->type = type;
   s->ref = 1;
   lua_rawgeti(L, LUA_REGISTRYINDEX, LUA_RIDX_MAINTHREAD);
@@ -629,11 +649,12 @@ static int lz_ready(void *ud) {
     int top = lua_gettop(L);
     if (!lua_checkstack(L, 8)) return 0;
     lua_pushcfunction(L, lz_traceback);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, s->self_ref);  /* held here: the handler may close it */
     lua_rawgeti(L, LUA_REGISTRYINDEX, s->cb_ref);
     int r = recv_frames(L, s);
     if (r == 0) { lua_settop(L, top); return 0; }
     if (r < 0) { lua_settop(L, top); continue; }
-    lua_rawgeti(L, LUA_REGISTRYINDEX, s->self_ref);
+    lua_pushvalue(L, top + 2);
     if (lua_pcall(L, 2, 0, top + 1) != LUA_OK) {
       const char *why = lua_tostring(L, -1);
       fprintf(stderr, "zmq: on_message handler failed: %s\n", why ? why : "?");
@@ -668,6 +689,80 @@ static int l_on_message(lua_State *L) {
       lua_pushliteral(L, "zmq: cannot watch the socket on the uv loop");
       return 2;
     }
+  }
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+/* One event of the socket's monitor: 0 when none is queued. */
+static int lz_mon_event(lzsock *s) {
+  uint16_t ev = 0;
+  for (int first = 1, more = 1; more; first = 0) {
+    zmq_msg_t m;
+    zmq_msg_init(&m);
+    if (zmq_msg_recv(&m, s->mon, ZMQ_DONTWAIT) < 0) { zmq_msg_close(&m); return 0; }
+    if (first && zmq_msg_size(&m) >= sizeof ev) memcpy(&ev, zmq_msg_data(&m), sizeof ev);
+    more = zmq_msg_more(&m);
+    zmq_msg_close(&m);
+  }
+  return ev ? ev : -1;
+}
+
+static int lz_mon_ready(void *ud) {
+  lzsock *s = (lzsock *)ud;
+  lua_State *L = s->ML;
+  for (int n = 0; n < LZ_BATCH; n++) {
+    int ev = s->mon ? lz_mon_event(s) : 0;
+    if (ev == 0) return 0;
+    if (ev == ZMQ_EVENT_DISCONNECTED) s->lost = 1;
+    if (ev != ZMQ_EVENT_CONNECTED || !s->lost) continue;
+    s->lost = 0;
+    int top = lua_gettop(L);
+    if (!lua_checkstack(L, 8)) return 0;
+    lua_pushcfunction(L, lz_traceback);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, s->rc_self);   /* held here: the handler may close it */
+    lua_rawgeti(L, LUA_REGISTRYINDEX, s->rc_ref);
+    lua_pushvalue(L, top + 2);
+    if (lua_pcall(L, 1, 0, top + 1) != LUA_OK) {
+      const char *why = lua_tostring(L, -1);
+      fprintf(stderr, "zmq: on_reconnect handler failed: %s\n", why ? why : "?");
+    }
+    lua_settop(L, top);
+  }
+  return 1;
+}
+
+/* s:on_reconnect(fn | nil): fn(sock) runs from the loop when a connection that
+ * was lost has been made again. libzmq does that by itself and says nothing,
+ * and what the peer had sent on the old connection is gone: a protocol that
+ * re-sends on a greeting has to greet again. It does not keep the loop alive. */
+static int l_on_reconnect(lua_State *L) {
+  static unsigned seq;
+  lzsock *s = check_open(L);
+  lz_mon_stop(s);
+  if (lua_isnoneornil(L, 2)) { lua_pushboolean(L, 1); return 1; }
+  luaL_checktype(L, 2, LUA_TFUNCTION);
+  char ep[64];
+  int zero = 0;
+  snprintf(ep, sizeof ep, "inproc://boggart-monitor-%u", ++seq);
+  if (zmq_socket_monitor(s->sock, ep, ZMQ_EVENT_CONNECTED | ZMQ_EVENT_DISCONNECTED) != 0)
+    return push_zerr(L, "monitor");
+  s->mon = zmq_socket(bzmq_context(L), ZMQ_PAIR);
+  if (!s->mon || zmq_setsockopt(s->mon, ZMQ_LINGER, &zero, sizeof zero) != 0 || zmq_connect(s->mon, ep) != 0) {
+    int r = push_zerr(L, "monitor");
+    lz_mon_stop(s);
+    return r;
+  }
+  lua_pushvalue(L, 2);
+  s->rc_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+  lua_pushvalue(L, 1);
+  s->rc_self = luaL_ref(L, LUA_REGISTRYINDEX);
+  s->mw = bzmq_watch_start(L, s->mon, lz_mon_ready, s, 0);
+  if (!s->mw) {
+    lz_mon_stop(s);
+    lua_pushnil(L);
+    lua_pushliteral(L, "zmq: cannot watch the socket on the uv loop");
+    return 2;
   }
   lua_pushboolean(L, 1);
   return 1;
@@ -768,7 +863,8 @@ int luaopen_boggart_zmq(lua_State *L) {
       { "bind", l_bind }, { "connect", l_connect }, { "unbind", l_unbind },
       { "disconnect", l_disconnect }, { "endpoint", l_endpoint },
       { "identity", l_identity }, { "type", l_type }, { "send", l_send },
-      { "recv", l_recv }, { "on_message", l_on_message }, { "ref", l_ref },
+      { "recv", l_recv }, { "on_message", l_on_message },
+      { "on_reconnect", l_on_reconnect }, { "ref", l_ref },
       { "pump", l_pump }, { "events", l_events }, { "close", l_close },
       { "closed", l_is_closed }, { NULL, NULL }
     };
