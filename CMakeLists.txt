@@ -2997,6 +2997,11 @@ if(NOT WIN32)
       $<TARGET_FILE:boggart> --eval tests/thread_cli_modes.lua
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   set_tests_properties(thread_cli_modes PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+  # a serve that ran many agents has no more files open than one that ran a few
+  add_test(NAME serve_open_files
+    COMMAND python3 tests/serve_open_files.py $<TARGET_FILE:boggart>
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(serve_open_files PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
   # `boggart acp` (BTEAM-59/60): an ACP client on a pipe -- initialize, two
   # sessions in two cwds, permission asks, a cancel, session/load replay,
   # session/list, models, and the t3code-order fixture
