@@ -307,7 +307,7 @@ struct worker {
   int armed;                 /* worker-thread only: booted, the safepoints are live */
   int dying;                 /* worker-local: a kill is unwinding; re-raise at
                               * every safepoint until the outer pcall returns */
-  int paused;                /* worker-local: set while blocked in the pause gate */
+  atomic_int paused;         /* set by the worker while blocked in the pause gate; status() reads it */
   int ok;                    /* 1 = source completed, 0 = error */
   int result_kind;           /* WKS_STR / WKS_NUM / -1 = nil */
   char *result_str; size_t result_len;
@@ -795,9 +795,9 @@ static void wk_safepoint(lua_State *L, worker *h) {
     wk_raise_kill(L, h); /* unwinds the source pcall */
   }
   if (bog_sem_trywait(&h->pause_sem) == 0) {
-    h->paused = 1;
+    atomic_store_explicit(&h->paused, 1, memory_order_relaxed);
     bog_sem_wait(&h->resume_sem); /* parks the thread until resume/stop/kill */
-    h->paused = 0;
+    atomic_store_explicit(&h->paused, 0, memory_order_relaxed);
     /* a kill delivered while parked takes effect the moment we wake */
     if (bog_sem_trywait(&h->kill_sem) == 0) {
       h->killed = 1;
@@ -1451,7 +1451,7 @@ static int l_status(lua_State *L) {
   worker *h = *check_handle(L);
   if (h->joined) lua_pushliteral(L, "joined");
   else if (wk_exited(h)) lua_pushstring(L, h->killed ? "killed" : (h->ok ? "done" : "error"));
-  else if (h->paused) lua_pushliteral(L, "paused"); /* best-effort display read */
+  else if (atomic_load_explicit(&h->paused, memory_order_relaxed)) lua_pushliteral(L, "paused");
   else lua_pushliteral(L, "running");
   return 1;
 }
