@@ -217,6 +217,11 @@ ctest --test-dir build -N -L live    # list the live probes
 ctest --test-dir build -L slow       # the minutes-long suites
 ```
 
+A test that is not a Lua suite (a C test, a script) is labelled at the end of `CMakeLists.txt`: `quick;gate`, or
+`gate` for the ones that take seconds (`_gate_only` there). `tests/test_registration.lua` fails on a test without a
+label, because neither `-L gate` nor `boggart test` would run it. Boggart's own profile `full` is every test but the
+`live` ones: what a commit must pass before it lands.
+
 A label that matches nothing makes ctest exit 0 with no tests run. A gate must check that tests ran, not only
 the exit code.
 

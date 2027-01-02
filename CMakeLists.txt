@@ -3682,6 +3682,21 @@ if(_boggart_all_tests)
   # the output they captured. serve_token_log turns this off again.
   set_property(TEST ${_boggart_all_tests} APPEND PROPERTY ENVIRONMENT "BOGGART_SERVE_PRINT_TOKEN=1")
 endif()
+# The Lua suites got their labels above. A test of any other kind (a C test, a
+# script, the shipped program run on a fixture) is quick, or in `gate` only when
+# it takes seconds; without a label neither `-L gate` nor `boggart test` runs it.
+set(_gate_only termbench_baseline termbench_system termbench_attach_burst acp acp_sessions vscode_extension
+  bmux_threads_tmux bmux_thread_modes_tmux bmux_inbox_tmux bmux_review_tmux
+  studio_termbench_latency studio_termbench_flood studio_manual_agents_server)
+foreach(_t IN LISTS _boggart_all_tests)
+  get_test_property(${_t} LABELS _labels)
+  if(_labels)
+  elseif(_t IN_LIST _gate_only)
+    set_tests_properties(${_t} PROPERTIES LABELS gate)
+  else()
+    set_tests_properties(${_t} PROPERTIES LABELS "quick;gate")
+  endif()
+endforeach()
 # A ctest TIMEOUT only ends a hang; what a suite measures it checks itself. On a
 # loaded machine suites reached 50 to 100% of caps set for an idle one
 # (gitwatch 120 of 120 s, thread_lifehard 161 of 180, terminal_client 16 of 20:

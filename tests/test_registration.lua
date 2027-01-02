@@ -147,6 +147,12 @@ while true do
 end
 ok(lua_suites > 200, "found the Lua suites in the listing", lua_suites)
 ok(#live >= 1, "at least one live probe is labelled live")
+-- Any other test too: without one of these `-L gate` and `boggart test` leave it out.
+for name, p in pairs(tests) do
+  local chosen = false
+  for _, l in ipairs(type(p.LABELS) == "table" and p.LABELS or {}) do chosen = chosen or l == "gate" or l == "live" or l == "slow" end
+  ok(chosen, name .. " is labelled gate, live or slow")
+end
 
 -- BTEST-30: testhome/ outlives a run, so the session the control suite's
 -- fired trigger created was still there and its empty-store check failed. A FRESH suite's home
