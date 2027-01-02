@@ -3729,6 +3729,17 @@ foreach(_t IN LISTS _boggart_all_tests)
     set_tests_properties(${_t} PROPERTIES LABELS "quick;gate")
   endif()
 endforeach()
+# `threads` as well: the suites whose code hands work between threads, agents
+# above all. The thread sanitizer runs these (docs/perf-hardening-plan.md). By
+# name, so a new one is in it without being listed.
+foreach(_t IN LISTS _boggart_all_tests)
+  get_test_property(${_t} LABELS _labels)
+  if("quick" IN_LIST _labels OR _t STREQUAL "proc")
+    if(_t MATCHES "worker|swarm|spawn|agent|goal|offloop|actor|steer|^team|_kill|kill_|race|async|_pool|watch|^bus|^proc$|jwriter|sys_work|http|^json_c$|^auth_|looplag|stream_idle|serve_open_files")
+      set_property(TEST ${_t} APPEND PROPERTY LABELS threads)
+    endif()
+  endif()
+endforeach()
 # A ctest TIMEOUT only ends a hang; what a suite measures it checks itself. On a
 # loaded machine suites reached 50 to 100% of caps set for an idle one
 # (gitwatch 120 of 120 s, thread_lifehard 161 of 180, terminal_client 16 of 20:

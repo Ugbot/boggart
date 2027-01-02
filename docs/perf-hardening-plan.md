@@ -144,7 +144,7 @@ ASAN_OPTIONS=detect_leaks=0 tools/run_gates.py build-asan -j8            # whole
 cmake -S . -B build-tsan -G Ninja -DBOGGART_SANITIZER=thread -DBOGGART_STATION=ON \
       -DBOGGART_VOICE=OFF -DBOGGART_BUILD_APP=OFF -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build-tsan
-TSAN_OPTIONS=halt_on_error=0:report_thread_leaks=0 tools/run_gates.py build-tsan -j4 --timeout 900 -L quick
+TSAN_OPTIONS=halt_on_error=0:report_thread_leaks=0 tools/run_gates.py build-tsan -j4 --timeout 900 -L '^threads$'
 ```
 
 **Notes:**
@@ -152,6 +152,9 @@ TSAN_OPTIONS=halt_on_error=0:report_thread_leaks=0 tools/run_gates.py build-tsan
   repo root.
 - `tools/run_gates.py` fails when no test ran, when a test was "Not Run", and
   on real failures.
+- `threads` marks the suites whose code hands work between threads, by their
+  names (`CMakeLists.txt`). All of `quick` runs under TSan too, in about 45
+  minutes; the suites that hold the program to a time limit then fail on it.
 - `report_thread_leaks=0`: a command that is done exits at once, and leaves
   its name lookup thread to the system. Without the option TSan reports that
   and the command exits 134.
