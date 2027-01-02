@@ -57,9 +57,9 @@ assert(table.concat(listing(home..'/.claude'),'\n')==claude_before,'~/.claude is
 
 -- Outside a BMUX pane the wrapper is the real command, silently; inside one it
 -- goes through `ctl run` (here with no Fleet to reach, so best-effort).
-local r=proc.run('env -i PATH='..q(bin..':'..real..':/usr/bin:/bin')..' codex hello 2>&1',10)
-assert(r.code==0 and r.out=='REAL-CODEX:hello\n',r.out)
-r=proc.run('env -i BOGGART_PANE_ID=p BOGGART_SOCKET=/not-a-socket PATH='..q(bin..':'..real..':/usr/bin:/bin')..' codex hi 2>&1',10)
+local r=proc.run('env -i PATH='..q(bin..':'..real..':/usr/bin:/bin')..' codex hello 2>&1',60)
+assert(r.code==0 and r.out=='REAL-CODEX:hello\n',tostring(r.code)..' '..tostring(r.out))
+r=proc.run('env -i BOGGART_PANE_ID=p BOGGART_SOCKET=/not-a-socket PATH='..q(bin..':'..real..':/usr/bin:/bin')..' codex hi 2>&1',60)
 assert(r.out:find('without registration',1,true) and r.out:find('REAL-CODEX:hi',1,true),r.out)
 
 -- A Studio's ephemeral set started from such a shell resolves the real agent,

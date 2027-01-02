@@ -100,7 +100,7 @@ if prof and select(2, git.read(repo, { "rev-parse", "HEAD" }, { wrap = jail.argv
   eq(ran(), "", "nor does it in a jail")
   ok(s.dirty and s.files == 2, "and the jailed read counts the changes (" .. tostring(s.files) .. " files)")
   -- which is how Fleet reads a sandboxed agent's directory
-  local host = require("bmux.agents").new({}, { clients = function() return 0 end }, "h")
+  local host = require("bmux.agents").new({}, { clients = function() return 0 end, close_streams = function() end }, "h")
   local wrap = {}
   host.git = { get = function(_, _, w) wrap[#wrap + 1] = w or false end }
   host.sessions.boxed = { sandbox = { mode = "workspace-write" } }
@@ -109,6 +109,8 @@ if prof and select(2, git.read(repo, { "rev-parse", "HEAD" }, { wrap = jail.argv
   for _, id in ipairs({ "boxed", "codex", "open" }) do host:_git({ id = id, cwd = repo, state = "alive" }) end
   ok(wrap[1] and wrap[1][2] == "jail" and wrap[2] and wrap[2][2] == "jail", "Fleet reads a sandboxed agent's directory in a jail")
   eq(wrap[3], false, "and any other as it is")
+  host.git, host.sessions = nil, {}
+  host:close()   -- or its clock goes on in the rest of this file
   -- it is the jail that git runs in, whatever it would run: a write is refused
   local out, code = git.read(repo, { "-c", "alias.w=!touch '" .. root .. "/escaped'", "w" }, { wrap = jail.argv(prof, {}) })
   ok(code ~= 0 and not sys.stat(root .. "/escaped"), "what git starts there cannot write (" .. tostring(out) .. ")")
