@@ -85,6 +85,14 @@ if(NOT BOGGART_SANITIZER STREQUAL "none")
     endif()
   endif()
   message(STATUS "boggart: sanitizer ${BOGGART_SANITIZER} on boggart's own targets")
+  # The thread sanitizer follows setjmp/longjmp, but on macOS not _longjmp, which
+  # Lua throws and yields with. Each one left entries on the sanitizer's own call
+  # stack, and after some 20,000 it overwrote its memory: hangs and aborts in a
+  # program without a fault.
+  if(BOGGART_SANITIZER STREQUAL "thread")
+    set(BOG_TSAN_LUA "-DLUAI_THROW(L,c)=longjmp((c)->b, 1)"
+      "-DLUAI_TRY(L,c,f,ud)=if (setjmp((c)->b) == 0) ((f)(L, ud))")
+  endif()
 endif()
 function(boggart_apply_sanitizer)
   if(BOG_SAN_FLAGS)
@@ -3516,6 +3524,9 @@ get_property(_san_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 list(FILTER _san_targets INCLUDE REGEX "_test$")
 boggart_apply_sanitizer(boggart_core boggart boggart-extra-test boggart-studio termctl_smoke lua_vendor cjson_vendor luv_lua boggart_vt boggart_pty freetype png_static zlibstatic boggart_unicode
                         ${_san_targets})
+if(BOG_TSAN_LUA)
+  target_compile_options(lua_vendor PRIVATE ${BOG_TSAN_LUA})
+endif()
 if(BOG_SAN_FLAGS)
   # two checks measure the program from outside, where the sanitizer shows
   foreach(_t browser_live linked_libs)
