@@ -1,0 +1,4 @@
+# <pack> <version> <hash of its files>, one line for each version that has been on main.
+# An installed version never changes: a home that has it refuses other files under the same number.
+# So a line is never edited. Change a pack, raise its version, add a line (tests/codemode_pack.lua prints it).
+codemode 0.1.4 1aa3e0d53faa5f074ce107526e980ddc2f7e8b9cfcf848c37d8e706172031537

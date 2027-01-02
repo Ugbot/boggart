@@ -5,6 +5,7 @@
 --   * pack:codemode, found on BOGGART_PACK_PATH in this tree, loads as an
 --     extension at its manifest's version; the loader activates its skill and
 --     its entry registers `boggart codemode`
+--   * packs/VERSIONS has the pack's files under its version
 --   * config snippets for claude, codex and json name the binary and
 --     `mcp --code-mode`; a path with quotes and spaces stays one word / one
 --     string; an unknown client or a bad server name is refused
@@ -39,6 +40,13 @@ local rec = ext.load(bog, { mode = "eval", quiet = true, env = env })[1]
 eq(rec and rec.ok, true, "pack:codemode loads [" .. tostring(rec and rec.error) .. "]")
 eq(rec and rec.version, manifest.version, "at its manifest's version")
 eq(loader.active().codemode, manifest.version, "the loader activated the pack's declared parts")
+-- A home that has this version refuses other files under the same number, so
+-- a changed pack needs a new one. Only an older home shows that; packs/VERSIONS
+-- shows it here.
+local installed = assert(loader.install(packs .. "/codemode"))
+local line = ("codemode %s %s"):format(installed.version, installed.hash)
+ck(("\n" .. (slurp("packs/VERSIONS") or "")):find("\n" .. line .. "\n", 1, true),
+   "packs/VERSIONS has these files under another version or not at all: give packs/codemode a new version and add\n    " .. line)
 local _, allow, unknown = require("skills").resolve({ "codemode" })
 ck(not (unknown and #unknown > 0), "the codemode skill resolves")
 ck(allow and (allow.lua or (type(allow[1]) == "string" and table.concat(allow, ","):find("lua", 1, true))),
