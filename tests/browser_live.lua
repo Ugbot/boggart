@@ -243,7 +243,8 @@ local ok,failure=xpcall(function()
   for _=1,30 do c.eval('change(20)')end -- 600 changes, 1.2 GB of pictures if all were made
   seen=c.eval('seen()');assert(seen.sent<=4 and seen.waiting==true,'made '..seen.sent..' pictures')
   local grown=rss(daemon)-before
-  assert(grown<64*1024,'the serve grew by '..grown..' KiB behind a viewer that reads nothing')
+  -- a sanitizer keeps freed memory back, up to 256 MB of it
+  assert(grown<(os.getenv('BOGGART_TEST_SANITIZER') and 320 or 64)*1024,'the serve grew by '..grown..' KiB behind a viewer that reads nothing')
   -- one that keeps up, beside it, sees everything it can take
   local w=c.watch();await(function()return w.last end);n=#w.frames;c.eval('change(1)')
   await(function()return #w.frames>n end,'a viewer beside a stalled one')

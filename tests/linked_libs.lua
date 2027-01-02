@@ -4,6 +4,7 @@
 -- did not start anywhere else. Skipped off macOS and without the tools.
 local t = bog.test
 local bin = require("uv").exepath()
+local sanitizer = os.getenv("BOGGART_TEST_SANITIZER") -- its runtime is the compiler's
 local p = io.popen("uname -s; xcrun -f otool 2>/dev/null")
 local os_name, tool = p:read("l"), p:read("l")
 p:close()
@@ -19,7 +20,8 @@ t.it("loads only the system's libraries", function()
     local lib = line:match("^%s+(%S+)")
     if lib then
       n = n + 1
-      t.ok(lib:find("^/usr/lib/") or lib:find("^/System/"), lib .. " is the system's")
+      t.ok(lib:find("^/usr/lib/") or lib:find("^/System/")
+        or (sanitizer and lib:find("^@rpath/libclang_rt%.")), lib .. " is the system's")
     end
   end
   out:close()
