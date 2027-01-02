@@ -151,7 +151,7 @@ jobs:
             build/_deps
             build/.ninja_log
             build/.ninja_deps
-          key: rel-${{ matrix.os }}-sdl3.4.14-curl8.20.0-${{ hashFiles('CMakeLists.txt') }}
+          key: rel-${{ matrix.os }}-sdl3.4.14-curl8.24.0-${{ hashFiles('CMakeLists.txt') }}
 
       # ---- build -------------------------------------------------------------
       # Release, not the project's RelWithDebInfo default: this is the build

@@ -145,8 +145,12 @@ endif()
 # curl's own lib/CMakeLists.txt defines the CURL::libcurl alias in-tree and
 # puts CURL_STATICLIB in the static target's INTERFACE_COMPILE_DEFINITIONS, so
 # the link line below is identical on all three platforms.
-set(BOGGART_CURL_VERSION 8.20.0)
-set(BOGGART_CURL_SHA256 63fe2dc148ba0ceae89922ef838f7e5c946272c2e78b7c59fab4b79d3ce2b896)
+#
+# Not below 8.21: 8.20 never reads the socket its resolver thread wakes it on,
+# so an event loop turns without a pause for as long as a transfer runs
+# (tests/stream_idle.lua).
+set(BOGGART_CURL_VERSION 8.24.0)
+set(BOGGART_CURL_SHA256 fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174)
 
 set(BUILD_CURL_EXE     OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS  OFF CACHE BOOL "" FORCE)
@@ -157,9 +161,15 @@ set(ENABLE_CURL_MANUAL OFF CACHE BOOL "" FORCE)
 set(CURL_USE_LIBPSL    OFF CACHE BOOL "" FORCE)
 set(USE_LIBIDN2        OFF CACHE BOOL "" FORCE)
 set(USE_NGHTTP2        OFF CACHE BOOL "" FORCE)
-set(CURL_DISABLE_LDAP  ON  CACHE BOOL "" FORCE)
-set(CURL_DISABLE_LDAPS ON  CACHE BOOL "" FORCE)
-set(HTTP_ONLY          ON  CACHE BOOL "" FORCE)
+# http and https only: a URL may come from a model. A scheme curl adds later
+# has to be named here; tests/stream_idle.lua lists what the build answers to.
+foreach(_proto DICT FILE FTP GOPHER IMAP IPFS LDAP LDAPS MQTT POP3 RTSP SMTP TELNET TFTP WEBSOCKETS)
+  set(CURL_DISABLE_${_proto} ON CACHE BOOL "" FORCE)
+endforeach()
+# curl looks for libssh2 by itself: on a Mac with Homebrew that added scp and
+# sftp, and a binary that only starts where Homebrew's copy is.
+set(CURL_USE_LIBSSH2   OFF CACHE BOOL "" FORCE)
+set(CURL_USE_LIBSSH    OFF CACHE BOOL "" FORCE)
 set(CURL_USE_PKGCONFIG OFF CACHE BOOL "" FORCE)
 set(CURL_USE_CMAKECONFIG OFF CACHE BOOL "" FORCE)
 set(CURL_ZLIB          OFF CACHE STRING "" FORCE)
@@ -2154,6 +2164,10 @@ list(APPEND BOGGART_LUA_SUITES looplag)
 add_test(NAME memtags COMMAND ${CMAKE_COMMAND} -E env HOME=${CMAKE_CURRENT_BINARY_DIR}/testhome/memtags BOGGART_MEMTAGS=1 BOGGART_TEST_BIN=$<TARGET_FILE:boggart> $<TARGET_FILE:boggart> --eval ${CMAKE_CURRENT_SOURCE_DIR}/tests/memtags.lua)
 set_tests_properties(memtags PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} TIMEOUT 60)
 list(APPEND BOGGART_LUA_SUITES http_body)
+# stream_idle: an agent waiting on a slow reply sleeps; http and https only
+list(APPEND BOGGART_LUA_SUITES stream_idle)
+# linked_libs: on macOS the binary loads only the system's libraries
+list(APPEND BOGGART_LUA_SUITES linked_libs)
 list(APPEND BOGGART_LUA_SUITES web)
 # BBENCH-26/27: web_fetch and server-side web_search through a whole -p turn
 # against the stand-in Messages API; runs the binary, so it gets its path.
