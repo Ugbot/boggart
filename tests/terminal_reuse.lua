@@ -26,9 +26,15 @@ end
 -- is told to go still has somewhere to go.
 if mac then
   local said = dir .. '/reuse-said'
-  local t = open(([[trap 'if echo bye; then echo kept >&3; else echo lost >&3; fi; exit' HUP; exec 3>'%s'; printf READY; while :; do sleep 0.02; done]]):format(said))
-  ready(t); t:close(); settle('a program that says goodbye')
-  local f = assert(io.open(said)); local all = f:read('a'); f:close(); os.remove(said)
+  local all, till = '', uv.hrtime() + 120e9
+  -- It has a quarter of a second to speak before it is killed. On a busy
+  -- machine it may not have run at all by then, which says nothing: ask again.
+  while all == '' do
+    assert(uv.hrtime() < till, 'the program was never given time to say goodbye')
+    local t = open(([[trap 'if echo bye; then echo kept >&3; else echo lost >&3; fi; exit' HUP; exec 3>'%s'; printf READY; while :; do sleep 0.02; done]]):format(said))
+    ready(t); t:close(); settle('a program that says goodbye')
+    local f = assert(io.open(said)); all = f:read('a'); f:close(); os.remove(said)
+  end
   assert(all == 'kept\n', 'the terminal went before its program did: ' .. all)
 end
 
