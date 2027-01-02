@@ -207,6 +207,28 @@ perm.guard("bash", { command = "make" }, st4)
 perm.guard("bash", { command = "ls" }, st4)
 eq((perm.guard("bash", { command = "make" }, st4)), nil, "a different call breaks the streak")
 
+-- the same call is the same arguments, whatever a tool calls them
+do
+  local function third(name, a, b, c)
+    local st = { mode = "auto", tool_policy = {} }
+    perm.guard(name, a, st); perm.guard(name, b, st)
+    return (perm.guard(name, c, st))
+  end
+  eq(third("svc_get", { id = 1 }, { id = 2 }, { id = 3 }), nil, "three records of a service are three calls")
+  eq(third("svc_get", { id = 1 }, { id = 1 }, { id = 1 }), "ask", "one record three times running asks")
+  eq(third("read", { path = "a", start_line = 1 }, { path = "a", start_line = 121 }, { path = "a", start_line = 241 }), nil,
+     "three pages of a file are three calls")
+  eq(third("read", { path = "a", start_line = 1 }, { start_line = 1, path = "a" }, { path = "a", start_line = 1 }), "ask",
+     "the order the arguments came in does not matter")
+  local big = ("x"):rep(5000)
+  eq(third("svc_put", { text = big .. "1" }, { text = big .. "2" }, { text = big .. "3" }), nil, "long arguments are compared whole")
+  eq(third("svc_put", { text = big }, { text = big }, { text = big }), "ask", "and the same long ones ask")
+  eq(third("bash", { command = "make", timeout_s = 1 }, { command = "make", timeout_s = 2 }, { command = "make" }), "ask",
+     "a command is the same with another timeout")
+  eq(third("bash", { command = "make", cwd = "a" }, { command = "make", cwd = "b" }, { command = "make", cwd = "c" }), nil,
+     "and another in another directory")
+end
+
 -- guards are a default, not a law
 local st5 = { mode = "auto", tool_policy = {}, guards = false }
 eq((perm.guard("read", { path = "/home/x/.env" }, st5)), nil, "guards can be turned off")

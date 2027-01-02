@@ -108,7 +108,7 @@ guards ship on by default because every peer has them and boggart had none:
 `.git-credentials`, `gh`'s `hosts.yml`, docker and kube configs and the like,
 matched on the path as written and where it really lands — denied, and no rule
 can open them), **outside the workspace** (asks), and **doom loops** (the same
-call three times running asks). Two more refuse what no rule should allow: a
+call, with the same arguments, three times running asks). Two more refuse what no rule should allow: a
 path tool aimed at a FIFO, socket or device is denied (opening one blocks the
 agent), and a `kv`/`sql` write to a `config.*` key asks.
 `st.guards = false` turns them off per project.

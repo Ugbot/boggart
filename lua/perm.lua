@@ -1031,6 +1031,24 @@ end
 -- resolves before them (see decide), so they can be turned off per project.
 
 M.DOOM_LIMIT = 3     -- the same call this many times running is a loop
+
+-- call_key(name, subject, input) -> what makes two calls the same one: the
+-- tool and everything it was given. Not the subject: that is one argument, and
+-- "" for a tool whose arguments it does not know, so the next page of a file
+-- and the third record of a service would count as the same call again. A bash
+-- command is the same with another timeout, not in another directory.
+local function call_key(name, subject, input)
+  if name == "bash" then
+    return name .. "\0" .. subject .. (type(input.cwd) == "string" and "\0" .. input.cwd or "")
+  end
+  local ok, all = pcall(require("json").encode, input)  -- keys come out sorted
+  if not ok or type(all) ~= "string" then return name .. "\0" .. subject end
+  if #all > 256 then
+    local okh, h = pcall(require, "hash_c")
+    if okh and type(h) == "table" and h.sha256 then all = h.sha256(all) end
+  end
+  return name .. "\0" .. all
+end
 -- Files whose whole content is a credential: keys, tokens, password stores.
 -- Matched against the path as written AND where it really lands (a relative
 -- path in a session whose cwd is $HOME, a link to ~/.ssh), see is_credential.
@@ -2343,9 +2361,7 @@ function M.guard(name, input, st)
   -- at best waste and at worst a runaway. Ask rather than deny, because a
   -- retry loop is sometimes legitimate and the human can say so.
   st.recent = st.recent or {}
-  local key = name .. "\0" .. subject
-  -- the same command in another directory is another call
-  if name == "bash" and type(input.cwd) == "string" then key = key .. "\0" .. input.cwd end
+  local key = call_key(name, subject, input)
   local last = st.recent[#st.recent]
   if last and last.key == key then
     last.n = last.n + 1
