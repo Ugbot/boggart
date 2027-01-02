@@ -65,6 +65,22 @@ generated. The send service never removes duplicates, so a repeated send shows.
 transactions save, clear and restore that hook around storage. The probe fails
 if the hook is called as a string, or if a transaction does not put it back.
 
+## With a real model
+
+`tools/process_bench_model.lua` asks a model to write the program of each family, puts what it wrote through the cycle
+above, and prices three ways of doing the same tasks in dollars: the learned program, a question per item, and one
+question with all the data. The services stay stubs. It is billed, and it starts no call once the limit is spent:
+
+```sh
+PROCESS_BENCH_URL=https://api.example.com/v1/messages PROCESS_BENCH_KEY=... PROCESS_BENCH_MODEL=NAME \
+PROCESS_BENCH_PRICE=IN/CACHED/OUT PROCESS_BENCH_MAX_USD=0.50 PROCESS_BENCH_OUT=/tmp/process-bench \
+  ./boggart --eval tools/process_bench_model.lua
+```
+
+The price is in dollars per million tokens. `PROCESS_BENCH_OUT` gets `model.json` and `model.md`; the directory must exist.
+The last published run is [2027-01-02-process-learning-model.md](benchmarks/2027-01-02-process-learning-model.md).
+`tests/process_bench_model.lua` runs all of it against a scripted model.
+
 ## Reading the numbers
 
 - **Attempted** is every case, probes included. **Verified** is the cases the
@@ -91,9 +107,10 @@ cannot be looked up afterwards.
 
 - Two families, seven production inputs and one hand-written source per family.
   This is a regression gate, not a statistical estimate.
-- The learned code comes from Lua that already existed. The cost of a model
-  writing that Lua is not in the learning cost.
-- No real Slack, model, network failure or human was involved. The time a person
+- In the fixture run the learned code comes from Lua that already existed, and
+  the cost of writing it is not in the learning cost. The run with a real model
+  has it.
+- No real Slack, network failure or human was involved. The time a person
   spends on corrections is not measured.
 - The restart probe learns its own copy of version 1 in a fresh database. That
   setup is not in the learning cost.

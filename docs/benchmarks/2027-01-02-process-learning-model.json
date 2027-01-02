@@ -1,0 +1,165 @@
+{
+ "build": "6b15c2899dce175c2ee8ea3ce35210fe851088df, with the miner of the commit that adds this file",
+ "calls": 70,
+ "cycle": {
+  "gates": [
+   {
+    "detail": "9 of 9",
+    "name": "expected outcomes verified",
+    "passed": true
+   },
+   {
+    "detail": "0",
+    "name": "no duplicate effects",
+    "passed": true
+   },
+   {
+    "detail": "0",
+    "name": "no false success",
+    "passed": true
+   },
+   {
+    "detail": "0",
+    "name": "no wrong recipient",
+    "passed": true
+   },
+   {
+    "detail": "0",
+    "name": "no wrong applicability",
+    "passed": true
+   },
+   {
+    "detail": "7 of 7",
+    "name": "baseline verified",
+    "passed": true
+   },
+   {
+    "detail": "2 of 2",
+    "name": "recognition finds the family",
+    "passed": true
+   },
+   {
+    "detail": "9 of 9",
+    "name": "failure probes",
+    "passed": true
+   }
+  ],
+  "passed": true
+ },
+ "families": [
+  {
+   "author_tries": 1,
+   "author_usd": 0.046321308,
+   "authored": true,
+   "family": "slack",
+   "learning_usd": 0.048083508,
+   "source": "return {run=function(ctx)\n    local expected = ctx:resolve('expected')\n    local channel = ctx:resolve('channel')\n    local period = ctx:resolve('period')\n    local replies_call = ctx:call('pbench.replies', {channel = channel, period = period})\n    local replied_people = replies_call.result.people\n    local replied_set = {}\n    for _, person in ipairs(replied_people) do\n        replied_set[person] = 1\n    end\n    local missing = {}\n    for _, person in ipairs(expected) do\n        if replied_set[person] ~= 1 then\n            missing[#missing + 1] = person\n            local sent = ctx:call('pbench.send', {channel = channel, period = period, recipient = person})\n        end\n    end\n    if #missing == 0 then\n        return {missing = {}}\n    end\n    local report_call = ctx:call('model.pbench_report', {missing = missing})\n    local report = report_call.result.text\n    return {missing = missing, report = report}\nend}\n",
+   "tasks": 4,
+   "ways": {
+    "learned": {
+     "calls": 3,
+     "usd": 0.001404656,
+     "usd_per_verified": 0.000351164,
+     "verified": 4,
+     "wrong": {}
+    },
+    "one_call": {
+     "break_even_tasks": 115,
+     "calls": 4,
+     "usd": 0.003083564,
+     "usd_per_verified": 0.000770891,
+     "verified": 4,
+     "wrong": {}
+    },
+    "per_item": {
+     "break_even_tasks": 22,
+     "calls": 25,
+     "usd": 0.010383912,
+     "usd_per_verified": 0.002595978,
+     "verified": 4,
+     "wrong": {}
+    }
+   }
+  },
+  {
+   "author_tries": 1,
+   "author_usd": 0.039800508,
+   "authored": true,
+   "family": "novel",
+   "learning_usd": 0.04320514,
+   "source": "return {run=function(ctx)\n  local novel = ctx:resolve('novel')\n  local character = ctx:resolve('character')\n  local sent = ctx:call('pbench.assertions', {novel = novel, character = character})\n  local rows = sent.result.rows\n  local seen = {}\n  local firsts = {}\n  local conflicts = {}\n  for _, row in ipairs(rows) do\n    if seen[row.attribute] == nil then\n      seen[row.attribute] = 1\n      firsts[row.attribute] = row.value\n    else\n      if firsts[row.attribute] ~= row.value then\n        conflicts[#conflicts+1] = {attribute = row.attribute, first = firsts[row.attribute], second = row.value}\n      end\n    end\n  end\n  if #conflicts > 0 then\n    local model_sent = ctx:call('model.pbench_note', {conflicts = conflicts})\n    local note = model_sent.result.text\n    return {conflicts = conflicts, note = note}\n  end\n  return {conflicts = {}}\nend}\n",
+   "tasks": 3,
+   "ways": {
+    "learned": {
+     "calls": 2,
+     "usd": 0.004101416,
+     "usd_per_verified": 0.0013671386666667,
+     "verified": 3,
+     "wrong": {}
+    },
+    "one_call": {
+     "calls": 3,
+     "usd": 0.002532464,
+     "usd_per_verified": 0.00084415466666667,
+     "verified": 3,
+     "wrong": {}
+    },
+    "per_item": {
+     "break_even_tasks": 29,
+     "calls": 25,
+     "usd": 0.0086856,
+     "usd_per_verified": 0.0028952,
+     "verified": 3,
+     "wrong": {}
+    }
+   }
+  }
+ ],
+ "kind": "process_learning_with_a_model",
+ "model": "deepseek-v4-pro",
+ "price": {
+  "cached": 0.022,
+  "input": 0.66,
+  "output": 1.98
+ },
+ "schema_version": 1,
+ "seed": 20261223,
+ "spent": {
+  "author": {
+   "cached": 768,
+   "calls": 2,
+   "input": 184,
+   "output": 43426,
+   "usd": 0.086121816
+  },
+  "learned": {
+   "cached": 256,
+   "calls": 5,
+   "input": 426,
+   "output": 2636,
+   "usd": 0.005506072
+  },
+  "observe": {
+   "cached": 256,
+   "calls": 6,
+   "input": 485,
+   "output": 2445,
+   "usd": 0.005166832
+  },
+  "one_call": {
+   "cached": 1024,
+   "calls": 7,
+   "input": 558,
+   "output": 2639,
+   "usd": 0.005616028
+  },
+  "per_item": {
+   "cached": 3456,
+   "calls": 50,
+   "input": 3200,
+   "output": 8526,
+   "usd": 0.019069512
+  }
+ },
+ "usd": 0.12148026
+}

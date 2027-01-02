@@ -60,6 +60,8 @@ function M.run(o)
  local seed=o.seed or M.SEED
  assert(not o.fault or FAULTS[o.fault],'unknown fault: '..tostring(o.fault))
  local cycle=dofile('tests/fixtures/process_bench/cycle.lua')
+ -- o.sources: other programs to observe (tools/process_bench_model.lua)
+ for family,source in pairs(o.sources or {}) do cycle.world.sources[family]=source end
  local path=os.tmpname()
  local h=cycle.open{path=path,seed=seed};h.world_def=cycle.world;h.versions={slack={},novel={}}
  local workflow=require('workflow')
