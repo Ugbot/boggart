@@ -3,11 +3,11 @@
 -- in). curl once found Homebrew's libssh2 for itself, and a binary built here
 -- did not start anywhere else. Skipped off macOS and without the tools.
 local t = bog.test
-local bin = os.getenv("BOGGART_TEST_BIN")
+local bin = require("uv").exepath()
 local p = io.popen("uname -s; xcrun -f otool 2>/dev/null")
 local os_name, tool = p:read("l"), p:read("l")
 p:close()
-if os_name ~= "Darwin" or not tool or not bin then
+if os_name ~= "Darwin" or not tool then
   t.pending("linked libraries", os_name ~= "Darwin" and "not macOS" or "no otool")
   return t.finish()
 end
